@@ -220,12 +220,12 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
         tools: [...legacyAdvertisedTools],
       }));
     },
-    listV1(): ProtectedAgentV1[] {
+    listV1(webSearchAvailable = false): ProtectedAgentV1[] {
       return agents.map((agent) => ({
         id: agent.id,
         name: agent.name,
         description: agent.description,
-        tools: [...agent.tools],
+        tools: agent.tools.filter((name) => name !== "web_search" || webSearchAvailable),
         selectable: agent.selectable,
         examplePrompts: [...agent.examplePrompts],
         skills: agent.skills.map(({ id, name, description }) => ({ id, name, description })),
@@ -250,7 +250,7 @@ function sharedHeader(
     "You are an agent in Alcove, a private chat app. Use only the tools and access granted for this turn. Your specific role is in the Current agent section.",
     "## Shared tools",
     [
-      "- `web_search` finds current public pages and `web_fetch` reads one. Name the source for facts you take from the web.",
+      "- When available, `web_search` finds current public pages and `web_fetch` reads one. Name the source for facts you take from the web.",
       "- If research_topics is available, use it to read and track permitted topics. To post a topic result, use sessions_send mode=post with its current deliveryContextId and a stable operationId. A staged response means pending source commit, not confirmed delivery. Topic completion and delivery receipts remain host-owned.",
       "- `show_widget` shows an HTML widget in this chat. A follow-up widget adds a new version; earlier widgets stay unchanged.",
       "- When `script_execute` is available, use it for calculations, transformations, and checks that need executable evidence. Use the temporary file tools for scratch, and report only what actually ran.",

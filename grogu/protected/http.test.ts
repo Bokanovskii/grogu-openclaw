@@ -833,11 +833,12 @@ void test(
         assert.ok(toolNames.includes("skills_read"));
         assert.ok(toolNames.includes("file"));
         assert.ok(!toolNames.includes("create_artifact"));
-        assert.ok(ALCOVE_BROWSER_TOOL_NAMES.every((name) => !toolNames.includes(name)));
+        assert.ok(ALCOVE_BROWSER_TOOL_NAMES.every((name) => toolNames.includes(name)));
         const allowedTools = new Set<string>([
           "route_to_agent",
           "research_topics",
           ...protectedAgentTools,
+          ...ALCOVE_BROWSER_TOOL_NAMES,
           ...SCRIPT_TOOL_NAMES,
         ]);
         assert.ok(toolNames.every((name) => allowedTools.has(name)));
@@ -1550,7 +1551,7 @@ void test(
           JSON.stringify(automationRequest?.messages),
           /Summarize synthetic public news/u,
         );
-        assert.ok(automationRequest?.tools?.some((tool) => tool.function.name === "web_search"));
+        assert.ok(!automationRequest?.tools?.some((tool) => tool.function.name === "web_search"));
         assert.ok(automationRequest?.tools?.some((tool) => tool.function.name === "web_fetch"));
         assert.ok(
           automationRequest?.tools?.some((tool) => tool.function.name === "script_execute"),
@@ -1750,6 +1751,7 @@ void test(
         notifyAutomation = true;
         await scripts.shutdown();
         const unavailableRequestStart = requests.length;
+        const browsersBeforeUnavailable = browserSessions.opened;
         const foreignHeaders = { "x-synthetic-subject": "synthetic-other" };
         assert.equal((await call("/me", { headers: foreignHeaders })).status, 200);
         assert.equal(
@@ -1835,7 +1837,7 @@ void test(
         );
         assert.equal(
           browserSessions.opened,
-          0,
+          browsersBeforeUnavailable,
           "Unavailable scripts do not fall back to host browsing.",
         );
         await close(server);
@@ -2244,11 +2246,23 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
   const { publishConfiguredModelRuntimeSnapshots } =
     await import("../../src/gateway/server-startup-model-runtime.js");
   await publishConfiguredModelRuntimeSnapshots({ cfg: config, workspaceDir });
-  const browserSessions = { opened: 0 };
+  const browserSessions = { opened: 0, closed: 0 };
   const browser: ProtectedBrowserBroker = {
     openSession() {
       browserSessions.opened++;
-      assert.fail("Enabled scripts must not bind the legacy host browser.");
+      const unused = async () => ({ status: "unavailable" as const, reason: "synthetic" });
+      return {
+        bindings: {
+          browser: "fresh",
+          open: unused,
+          snapshot: unused,
+          followLink: unused,
+          back: unused,
+        },
+        async close() {
+          browserSessions.closed++;
+        },
+      };
     },
     async shutdown() {},
   };
@@ -2387,6 +2401,8 @@ function getOrdinaryScriptProof() {
 async function proveOrdinaryScriptOutput() {
   const { call, requests, workerCalls, user, scriptOutput, scriptFileBytes, browserSessions } =
     await getScriptHttpFixture();
+  const browsersOpened = browserSessions.opened;
+  const browsersClosed = browserSessions.closed;
   const created = await call("/chats", { method: "POST", body: "{}" });
   assert.equal(created.status, 200, await created.clone().text());
   const { chat } = await created.json();
@@ -2458,7 +2474,11 @@ async function proveOrdinaryScriptOutput() {
   assert.equal(download.status, 200);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), scriptFileBytes);
   const scriptRequest = requests[scriptRequestStart];
-  assert.ok(scriptRequest?.tools?.some((tool) => tool.function.name === "script_execute"));
+  const toolNames = scriptRequest?.tools?.map((tool) => tool.function.name);
+  assert.ok(toolNames?.includes("script_execute"));
+  assert.ok(toolNames.includes("browser_open"));
+  assert.ok(toolNames.includes("web_fetch"));
+  assert.ok(!toolNames.includes("web_search"));
   assert.match(
     JSON.stringify(scriptRequest?.messages),
     /VM with no network interface or host shares/u,
@@ -2501,7 +2521,8 @@ async function proveOrdinaryScriptOutput() {
     history: savedScriptChat,
     legacyHistory: legacyScriptChat,
   });
-  assert.equal(browserSessions.opened, 0, "Enabled scripts never bind the legacy host browser.");
+  assert.equal(browserSessions.opened, browsersOpened + 1);
+  assert.equal(browserSessions.closed, browsersClosed + 1);
   return { chat, savedScriptChat, outputEvent };
 }
 
@@ -2512,6 +2533,7 @@ void test("protected script files preserve ordinary output", async () => {
 void test("protected script files preserve selected-child output", async () => {
   const { call, user, browserSessions } = await getScriptHttpFixture();
   const { chat, savedScriptChat, outputEvent } = await getOrdinaryScriptProof();
+  const browsersOpened = browserSessions.opened;
   const selectedGrogu = await call(`/chats/${chat.id}/agent`, {
     method: "PATCH",
     headers: { "if-match": savedScriptChat.version },
@@ -2578,7 +2600,7 @@ void test("protected script files preserve selected-child output", async () => {
     ),
     "Other runs' script work must not enter the selected child result.",
   );
-  assert.equal(browserSessions.opened, 0, "Enabled scripts never bind the legacy host browser.");
+  assert.equal(browserSessions.opened, browsersOpened + 1, "Only the parent opens a browser.");
   await captureScriptFixture("specialist-history", {
     stream: specialistEvents.filter((event) => event.type !== "reasoning"),
     selectedHistory,
@@ -3727,7 +3749,7 @@ void test("protected responses use neutral service wording", async (t) => {
   assert.equal(user.setupRequired, true);
   assert.equal(
     disclosure,
-    "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can search the public web through DuckDuckGo, which receives the search words, and can fetch public URLs.",
+    "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. When Brave Search is configured, Brave receives the search words.",
   );
   const memoryCapability = await app.fetch(
     new Request(`${origin}/api/protected/v1/me`, {
@@ -6810,7 +6832,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     ["travel-dashboard"],
   );
   assert.deepEqual(groguV1.examplePrompts, ["What can you help me with?"]);
-  assert.ok(groguV1.tools.includes("web_search"));
+  assert.ok(!groguV1.tools.includes("web_search"));
   assert.ok(groguV1.tools.includes("sessions_search"));
   for (const agent of catalogV1.agents) {
     assert.deepEqual(agent.tools, groguV1.tools, "every agent shares one tool surface");
@@ -10330,7 +10352,6 @@ async function exerciseCanonicalTurns(
     "sessions_send",
     "show_widget",
     "web_fetch",
-    "web_search",
   ];
   const mainRunTools = ["research_topics", "route_to_agent", ...sharedTools].toSorted();
   // Core subagent policy withholds sessions_send from native children; they answer through the announce chain.

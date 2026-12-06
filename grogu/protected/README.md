@@ -220,7 +220,8 @@ cannot enable it. The runtime reads this setting once at startup.
 Source registration does not grant execution authority or prove that a worker is installed.
 There is no host execution fallback or public switch that enables this feature.
 The deployment owner must accept the native worker and its isolation evidence before activation.
-An enabled but unavailable script runtime never falls back to the legacy host browser.
+An enabled but unavailable script runtime never falls back to the host browser.
+Normal owner chats can use the separately configured guarded browser alongside scripts.
 
 For an explicitly approved instance test, the existing deployment owner controls
 the configuration change. This procedure does not grant live maintenance authority:
@@ -3233,10 +3234,10 @@ It is null when paused, when the scheduler is stopped, or while no wakeup is arm
 Omitted patch fields are retained; `doneWhen: null` clears
 that rule and `thinking: null` resets to the catalog default.
 
-Chat agents and Research use `web_search` for public search and `web_fetch`
-for known URLs. The runtime uses Brave Search when the service has a Brave
-API key. If the file is absent, it uses DuckDuckGo without a key. The runtime
-archive must include `extensions/brave` and `extensions/duckduckgo`.
+Chat agents and Research use `web_fetch` for known URLs. The runtime offers
+`web_search` with Brave Search when the service has a Brave API key. If the
+file is absent, public search is unavailable. The runtime archive still
+includes `extensions/brave` and `extensions/duckduckgo`.
 
 On Grogubot, install the key at `/Users/groguProtected/secrets/brave-search-key`.
 Use a regular file owned by `groguProtected` with mode `0600` and one API key
@@ -5359,7 +5360,9 @@ classification.
 ### Private browser
 
 The browser is off by default. Set `"browser": "fresh"` in `protected.json` to
-give interactive member turns and automation runs, isolated ones included, four read-only tools: `browser_open`,
+enable the guarded browser. Normal owner chats can use it alongside scripts.
+Other eligible turns get it only when scripts are disabled. It offers four
+read-only tools: `browser_open`,
 `browser_snapshot`, `browser_follow_link`, and `browser_back`. Each turn gets a new,
 empty headless Chromium context that the turn closes when it ends. No cookies,
 storage, or history survive the turn or are shared between members or chats.

@@ -836,6 +836,7 @@ export function createProtectedHttp(options: {
   }
   const encryption = options.encryption ?? ownedEncryption;
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
+  const listAgentsV1 = () => agentCatalog.listV1(options.turns.webSearchAvailable === true);
   const fetchProtectedCopilotModels = createProtectedCopilotModelLookup();
   const chatDisclosures = createProtectedChatDisclosures();
   const mainMessagesConsent = createMainMessagesConsent(options.stateDir);
@@ -2395,6 +2396,7 @@ export function createProtectedHttp(options: {
     profile: { id: string; displayName?: string | null };
     ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
     countOwnerRoute?: true;
+    interactiveOwner?: true;
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
     syntheticMainConnector?: SyntheticMainConnectorHost;
@@ -4411,7 +4413,12 @@ export function createProtectedHttp(options: {
                     ...(researchTopics ? { researchTopics } : {}),
                     ...(replyContextText ? { replyContextText } : {}),
                     ...(browserEligible && !originalTask
-                      ? { browserAccess: "fresh" as const }
+                      ? {
+                          browserAccess: "fresh" as const,
+                          ...(context.interactiveOwner && !authoring
+                            ? { ownerChatBrowser: true as const }
+                            : {}),
+                        }
                       : {}),
                     mentionedAgents,
                     ...(originalTask && retryAgent
@@ -9299,7 +9306,7 @@ export function createProtectedHttp(options: {
           }
         }
         const disclosure =
-          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can search the public web through DuckDuckGo, which receives the search words, and can fetch public URLs.";
+          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. When Brave Search is configured, Brave receives the search words.";
         return profileJson({
           user: profileCapability
             ? accountUser(profile.displayName, await readAccountIcon())
@@ -10268,7 +10275,7 @@ export function createProtectedHttp(options: {
           request.headers,
           "agents-v1",
         )
-          ? { defaultAgentId, agents: agentCatalog.listV1() }
+          ? { defaultAgentId, agents: listAgentsV1() }
           : { defaultAgentId, agents: agentCatalog.list() };
         return profileJson(catalog);
       }
@@ -10448,7 +10455,7 @@ export function createProtectedHttp(options: {
         await revalidate();
         const baseCatalog: ProtectedAutomationCatalog | ProtectedAutomationCatalogV1 =
           hasClientCapability(request.headers, "agents-v1")
-            ? { ...automationCatalog, agents: protectedAutomationAgents(agentCatalog.listV1()) }
+            ? { ...automationCatalog, agents: protectedAutomationAgents(listAgentsV1()) }
             : automationCatalog;
         const deletionCatalog =
           (hasClientCapability(request.headers, "automation-delete-v1") ||
@@ -11780,6 +11787,7 @@ export function createProtectedHttp(options: {
           id,
           first,
           profile,
+          ...(isOwner && identity.kind === "human" ? { interactiveOwner: true as const } : {}),
           ...(isOwner &&
           identity.kind === "human" &&
           (options.ownerCopilotAllChats || options.ownerCopilotChat === id)

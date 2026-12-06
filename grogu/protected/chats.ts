@@ -218,9 +218,20 @@ function transcriptText(content: unknown): string {
 
 function memberFacingAlertText(text: string, allowRoutine = false): string {
   const notice = extractAutomationNotice(text);
-  if (!notice) {
-    return "";
-  }
+  return notice ? filterAlertBody(notice, allowRoutine) : "";
+}
+
+// A Main alert saved before its text was filtered still reads without run plumbing. Its heading stays, and an alert
+// with nothing useful left keeps its place with a short line, so message IDs, pages and replies stay stable.
+export function memberFacingSavedAlertText(text: string): string {
+  const notice = extractAutomationNotice(text);
+  const heading = notice ? undefined : /^(\*\*From [^\n]*\*\*)\n\n/u.exec(text);
+  const body = filterAlertBody(notice ?? (heading ? text.slice(heading[0].length) : text), true);
+  const kept = body || "✅ Nothing new to report.";
+  return heading ? `${heading[1]}\n\n${kept}` : kept;
+}
+
+function filterAlertBody(notice: string, allowRoutine: boolean): string {
   // A member never needs the run's plumbing: Main delivery state, authorization, source and provider budgets, or the
   // scheduler's next check. Each concept is matched on its own, so a reworded sentence still counts as internal.
   const internalPatterns = [
@@ -1051,7 +1062,7 @@ export function createProtectedChats(options: {
         messages.push({
           id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
           role: "assistant",
-          text: content,
+          text: memberFacingSavedAlertText(content),
           status: "complete",
           automationAlert: message.protectedAutomationAlert as ProtectedAutomationAlert,
         });

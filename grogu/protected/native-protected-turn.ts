@@ -185,7 +185,13 @@ export async function runNativeProtectedTurn(options: {
   let usage = makeZeroUsageSnapshot();
   const retainedActivity = new Map<
     string,
-    { name: string; failed: boolean; timestamp: number; browserTarget?: string }
+    {
+      name: string;
+      failed: boolean;
+      timestamp: number;
+      browserTarget?: string;
+      script?: ProtectedActivity["script"];
+    }
   >();
   const retainedWidgets = new Map<string, { id: string; title: string }>();
   const hostActivity = new Map<string, ProtectedActivity>();
@@ -383,6 +389,7 @@ export async function runNativeProtectedTurn(options: {
           failed: event.status !== "done",
           timestamp: Date.now(),
           browserTarget: enriched ? undefined : activity.detail?.target,
+          script: activity.script,
         });
       }
     }
@@ -828,6 +835,8 @@ export async function runNativeProtectedTurn(options: {
                             presentation: { title: widget.title },
                           },
                         }),
+                        // Readback reprojects saved script details into the same Script row.
+                        ...(!widget && activity.script && { details: activity.script }),
                       },
                     ];
                   }),

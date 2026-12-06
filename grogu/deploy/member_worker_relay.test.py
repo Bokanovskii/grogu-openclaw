@@ -42,6 +42,48 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_connection_waits_for_previous_handler_to_return_its_slot(self):
+        relay = MagicMock()
+        bootstrap = MagicMock()
+        bootstrap.relay = relay
+        bootstrap.shutdown.return_value = True
+        service = relay_module.Service(None, bootstrap)
+        for _ in range(service.connection_limit):
+            self.assertTrue(service.slots.acquire(blocking=False))
+        acquire = service.slots.acquire
+        handoffs = []
+
+        def acquire_during_handoff(*, blocking=True, timeout=None):
+            if blocking:
+                service.slots.release()
+            return acquire(blocking=blocking, timeout=timeout)
+
+        listener = MagicMock()
+        listener.__enter__.return_value = listener
+        connection = MagicMock()
+        peer = (2, 1234)
+
+        def accept_next():
+            service.stop.set()
+            return connection, peer
+
+        def handle_next(connection, peer):
+            handoffs.append((connection, peer))
+            service.slots.release()
+
+        listener.accept.side_effect = accept_next
+        with (patch.object(relay_module.socket, "socket", return_value=listener),
+              patch.object(relay_module.socket, "AF_VSOCK", 40, create=True),
+              patch.object(relay_module.socket, "VMADDR_CID_ANY", -1, create=True),
+              patch.object(service.slots, "acquire", side_effect=acquire_during_handoff),
+              patch.object(service, "connection", side_effect=handle_next),
+              patch.object(relay_module.threading, "Thread",
+                           side_effect=lambda *, target, args, daemon:
+                           SimpleNamespace(start=lambda: target(*args)))):
+            service.run()
+        self.assertEqual(handoffs, [(connection, peer)])
+        connection.close.assert_not_called()
+
     def test_dynamic_admission_reserves_growth_and_recovers_only_above_high_water(self):
         resources = sys.modules["member_worker_relay_engine"]
         mib = 1024**2

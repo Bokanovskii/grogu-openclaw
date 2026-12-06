@@ -390,6 +390,7 @@ void test("member script maintenance reports only its setting and restores each 
     stateDir,
     allowedSubjects: [],
     sparkySecret: sparkyRef,
+    ownerCopilotDelegationCredentialFile: path.join(stateDir, "copilot-requests-pat"),
     browser: "fresh",
     otherOwnerSetting: { value: "synthetic-preserved" },
     storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },

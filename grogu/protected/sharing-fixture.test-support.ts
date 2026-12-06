@@ -49,6 +49,7 @@ export async function createSharingFixture(
     proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
     agentExtensions?: Parameters<typeof createProtectedHttp>[0]["agentExtensions"];
     reportReader?: Parameters<typeof createProtectedHttp>[0]["reportReader"];
+    ownerCopilotDelegation?: Parameters<typeof createProtectedHttp>[0]["ownerCopilotDelegation"];
     managedResearchOwnerFactory?: Parameters<
       typeof createProtectedHttp
     >[0]["managedResearchOwnerFactory"];
@@ -83,6 +84,7 @@ export async function createSharingFixture(
       },
     },
     ownerSubject: subjects.admin,
+    ownerCopilotDelegation: options.ownerCopilotDelegation,
     reportReader: options.reportReader,
     onRemoveSubject: (subject) => allowed.delete(subject),
     stateDir,

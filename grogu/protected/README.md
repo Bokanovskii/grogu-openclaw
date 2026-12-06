@@ -90,18 +90,32 @@ Requests use the member's own account or an explicitly selected model grant.
 They never inherit agent credentials or silently choose another member's account.
 Explicit device and visit credentials keep their existing request path.
 
+Before upgrading the protected runtime, set `ownerCopilotDelegationCredentialFile`
+in `protected.json` to the absolute path of the service's private
+`copilot-requests-pat` file. Use a dedicated fine-grained PAT without repository
+permissions. Startup refuses a missing, unreadable, or invalid credential.
+Set `ownerCopilotDelegationPrivateRepository` to a private repository that the
+credential owner can read. The default is `Bokanovskii/Alcove`. Verify that the
+repository is private using the owner's GitHub account before provisioning.
+Startup and storage provisioning require HTTP 403 or 404 when the delegated
+credential requests that repository. This does not prove the token lacks
+access to every other repository.
+Delegated inference and GitHub tools use this file, not the owner's personal
+account. The protected v32 migration keeps grant IDs and limits and removes the
+old account binding. An older backend cannot read the migrated database.
+
 Clients that negotiate `chat-warm-v1` and receive `/me.capabilities.chatWarm`
 can `POST /chat-warm` with `chatId` or `draftRequestId` and the same `provider`
 and `model` fields as Send. Send this on composer focus or typing, not on chat
 open. Use the same draft ID as the later first-turn `requestId`. Include
 `accountGrantId` for a delegated server Copilot account. Server Copilot and
 Sparky can warm. Sparky defaults to the configured model if the client omits it.
-Native Sparky chats use the member's own permitted server GitHub account for
-GitHub tools. Sparky still handles inference. Without a supported connected
-account, GitHub tools are unavailable, but Sparky can still answer. If the SDK
-cannot initialize the GitHub identity, Send retries the open once without those
-tools. No prompt goes to the failed session. Ordinary Sparky automations use
-the same account for GitHub tools. Isolated automations do not use this account.
+Native Sparky chats and automations use the member's own permitted server
+GitHub account or the default owner delegation. Extra Copilot models require
+an explicit grant. Sparky still handles inference. Isolated automations keep
+GitHub tools without gaining access to member memory, Research topics, or
+personal connections. The managed Research job keeps its own topic access.
+If GitHub admission fails, Alcove reports the error and does not send the prompt.
 The server applies the same account and grant checks as Send. It prepares one
 speculative workspace and SDK session globally for a recently active member.
 It does not create a chat, load its transcript, send a provider turn, or start

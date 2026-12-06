@@ -820,6 +820,10 @@ export function createProtectedHttp(options: {
   stateDir: string;
   accessIssuer: string;
   ownerSubject?: string;
+  ownerCopilotDelegation?: Extract<
+    NonNullable<ReturnType<typeof nativeSessionCredential>>,
+    { kind: "delegated-copilot" }
+  >;
   ownerCopilotChat?: string;
   ownerCopilotAllChats?: boolean;
   ownerCopilotScheduled?: boolean;
@@ -1035,37 +1039,68 @@ export function createProtectedHttp(options: {
         }
       : catalog;
   };
-  const modelAccounts = createProtectedModelAccounts(options.stateDir, (profileId) => {
-    shutdown.signal.throwIfAborted();
-    if (deniedProfiles.has(profileId) || retiringProfiles.has(profileId)) {
-      throw new ProtectedError(
-        403,
-        "model_account_grant_unavailable",
-        "This model account member no longer has access.",
-      );
-    }
-  });
-  const prepareOwnNativeGithubTools = async (
-    authority: Parameters<typeof modelAccounts.prepare>[0],
-  ) => {
-    if (!modelAccounts.available()) {
+  const modelAccounts = createProtectedModelAccounts(
+    options.stateDir,
+    (profileId) => {
+      shutdown.signal.throwIfAborted();
+      if (deniedProfiles.has(profileId) || retiringProfiles.has(profileId)) {
+        throw new ProtectedError(
+          403,
+          "model_account_grant_unavailable",
+          "This model account member no longer has access.",
+        );
+      }
+    },
+    options.ownerCopilotDelegation && {
+      token: options.ownerCopilotDelegation.token,
+      resolveOwnerProfileId: () => resolveDelegationOwnerProfileId(),
+    },
+  );
+  const resolveDelegationOwnerProfileId = async () => {
+    if (!options.ownerCopilotDelegation) {
       return undefined;
     }
-    const account = await modelAccounts.prepare(authority).catch((error: unknown) => {
+    const owner = await readCopilotTestAdmission(options.ownerSubject);
+    if (!owner) {
+      return undefined;
+    }
+    await revalidateCopilotTestAdmission(owner);
+    return owner.profileId;
+  };
+  const prepareNativeGithubTools = async (
+    authority: Parameters<typeof modelAccounts.prepare>[0],
+  ) => {
+    const own = await modelAccounts.prepare(authority).catch((error: unknown) => {
       if (!(error instanceof ProtectedError) || error.code !== "model_account_reconnect_required") {
         throw error;
       }
       return undefined;
     });
-    if (!account) {
-      return undefined;
+    const ownGithub = nativeSessionCredential(own?.credential.accessToken);
+    if (own && ownGithub) {
+      await own.revalidateOwnSelection();
+      return { github: ownGithub, assertCurrent: own.assertCurrent };
     }
-    const github = nativeSessionCredential(account.credential.accessToken);
-    if (!github) {
-      return undefined;
+    const delegatedGithub = options.ownerCopilotDelegation;
+    if (delegatedGithub && !(await isDevelopmentModelRecipient(authority.profileId))) {
+      const owner = await readCopilotTestAdmission(options.ownerSubject);
+      if (owner && owner.profileId !== authority.profileId) {
+        await revalidateCopilotTestAdmission(owner);
+        await authority.revalidate();
+        return {
+          github: delegatedGithub,
+          assertCurrent() {
+            assertCopilotTestAdmission(owner);
+            authority.assertCurrent();
+          },
+        };
+      }
     }
-    await account.revalidateOwnSelection();
-    return { github, assertCurrent: account.assertCurrent };
+    throw new ProtectedError(
+      401,
+      "provider_credential_required",
+      "Connect GitHub Copilot or ask the owner to restore the default connection.",
+    );
   };
   const delegatedLimits = createDelegatedModelLimits();
   let delegatedUsageReady = false;
@@ -1167,7 +1202,8 @@ export function createProtectedHttp(options: {
             },
           }
         : authority;
-    if (delegated) {
+    const delegationOwnerId = delegated ? await resolveDelegationOwnerProfileId() : undefined;
+    if (delegationOwnerId) {
       let cursor: string | undefined;
       do {
         const page = await modelAccounts.listGrants(authority, cursor);
@@ -1175,6 +1211,7 @@ export function createProtectedHttp(options: {
           ...page.grants.filter(
             (grant) =>
               grant.recipient.personId === authority.profileId &&
+              grant.grantor.personId === delegationOwnerId &&
               (!developmentRecipient ||
                 (testOwner?.profileId === grant.grantor.personId &&
                   grant.modelId === PROTECTED_MODEL_ACCOUNT_TEST_MODEL)),
@@ -3635,7 +3672,9 @@ export function createProtectedHttp(options: {
       };
     };
     const researchTopics: ProtectedTurn["researchTopics"] =
-      researchOwner && replyResearchAllowed
+      researchOwner &&
+      replyResearchAllowed &&
+      (context.automationContextAccess !== "isolated" || researchPass)
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
             observationSource:
@@ -4313,10 +4352,8 @@ export function createProtectedHttp(options: {
                         }),
                       }),
                     assertNativePrimaryAccount: serverAccount?.assertCurrent,
-                    ...(context.automationContextAccess !== "isolated" && {
-                      prepareNativeGithubTools: () =>
-                        prepareOwnNativeGithubTools({ ...runAuthority, revalidate: checkRun }),
-                    }),
+                    prepareNativeGithubTools: () =>
+                      prepareNativeGithubTools({ ...runAuthority, revalidate: checkRun }),
                     ...(context.interactiveOwner &&
                       input.provider === "sparky" && {
                         prepareNativeFallback: async (fallbackSignal: AbortSignal) => {
@@ -12071,14 +12108,16 @@ export function createProtectedHttp(options: {
           return grant ? profileJson({ grant: withDelegatedUsage(grant) }) : notFound();
         }
         if (modelGrant && method === "DELETE") {
-          const removed = await modelAccounts.revokeGrant(accountAuthority, modelGrant[1]!);
-          if (!removed) {
+          const revoked = await modelAccounts.revokeGrant(accountAuthority, modelGrant[1]!);
+          if (!revoked) {
             return notFound();
           }
-          retireSharing(removed);
           return noContent();
         }
         if (pathname === "/model-accounts/grants" && method === "POST") {
+          if (!isOwner || identity.kind !== "human") {
+            throw new ProtectedError(403, "owner_required", "Owner access is required.");
+          }
           const input = await body(request);
           if (
             !isProtectedModelAccountGrantRequest(input) ||
@@ -12140,14 +12179,14 @@ export function createProtectedHttp(options: {
           };
           await revalidate();
           await revalidateRecipient();
-          const account = await modelAccounts.prepare(accountAuthority);
+          const account = await modelAccounts.prepareDelegationOwner(accountAuthority);
           const models = await fetchServerCopilotModels(request, account);
           assertRecipient();
           if (!models.some(({ model }) => model.id === input.modelId)) {
             throw new ProtectedError(
               422,
               "model_unavailable",
-              "Choose a model available to your own server account.",
+              "Choose a model available to the owner's delegation account.",
             );
           }
           const grantAuthority = {
@@ -12165,19 +12204,21 @@ export function createProtectedHttp(options: {
             profileId: profile.id,
             recipientProfileId: input.recipientPersonId,
             modelId: input.modelId,
-            authProfileId: account.authProfileId,
+            regrantId: input.regrantId,
             grantId: randomUUID(),
             now: Date.now(),
             storageOverheadBytes: storageEntryOverheadBytes,
           };
-          const created = await storeSharingEntry(
-            `model-account-grant:${grantInput.grantId}`,
-            () => modelAccounts.createGrant(grantAuthority, grantInput),
-            {
-              bytes: userModelAccountGrantStorageBytes(grantInput),
-              inventory: modelAccounts.grantStorage,
-            },
-          );
+          const created = input.regrantId
+            ? await modelAccounts.createGrant(grantAuthority, grantInput)
+            : await storeSharingEntry(
+                `model-account-grant:${grantInput.grantId}`,
+                () => modelAccounts.createGrant(grantAuthority, grantInput),
+                {
+                  bytes: userModelAccountGrantStorageBytes(grantInput),
+                  inventory: modelAccounts.grantStorage,
+                },
+              );
           if (!created) {
             throw new ProtectedError(
               409,
@@ -12430,9 +12471,7 @@ export function createProtectedHttp(options: {
               })
             : undefined;
         const githubTools =
-          input.provider === "sparky"
-            ? await prepareOwnNativeGithubTools(warmAuthority)
-            : undefined;
+          input.provider === "sparky" ? await prepareNativeGithubTools(warmAuthority) : undefined;
         if (account?.grant) {
           if (!delegatedUsageReady) {
             await seedDelegatedUsage();

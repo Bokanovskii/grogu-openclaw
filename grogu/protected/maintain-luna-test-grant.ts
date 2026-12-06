@@ -30,7 +30,7 @@ export async function maintainLunaTestGrant(
     settings,
     { configuredOwner: true },
     "Luna test grant maintenance",
-    async ({ authority, openStorage, assertCurrent }) => {
+    async ({ authority, openStorage, assertCurrent, ownerCopilotDelegation }) => {
       const admission = (await listProtectedAdmissions(stateDir)).find(
         (entry) =>
           entry.issuer === settings.accessIssuer &&
@@ -50,7 +50,13 @@ export async function maintainLunaTestGrant(
         assertCurrent();
       };
       const scoped = { ...authority, revalidate };
-      const accounts = createProtectedModelAccounts(stateDir, () => assertCurrent());
+      const accounts = createProtectedModelAccounts(stateDir, () => assertCurrent(), {
+        token: ownerCopilotDelegation.token,
+        async resolveOwnerProfileId() {
+          await authority.revalidate();
+          return authority.profileId;
+        },
+      });
       if (operation === "revoke") {
         let cursor: string | undefined;
         const matches: string[] = [];
@@ -75,7 +81,7 @@ export async function maintainLunaTestGrant(
         }
         return { operation, status: revoked ? "revoked" : "absent" } as const;
       }
-      const account = await accounts.prepare(scoped);
+      const account = await accounts.prepareDelegationOwner(scoped);
       const models = await createProtectedCopilotModelLookup()(account.credential, {
         profileId: account.requestProfileId,
         signal: AbortSignal.timeout(60_000),
@@ -89,14 +95,16 @@ export async function maintainLunaTestGrant(
             definition.api === "openai-responses",
         )
       ) {
-        refuse("test_grant_unavailable", "The owner's server account does not offer GPT-6 Luna.");
+        refuse(
+          "test_grant_unavailable",
+          "The owner's delegation account does not offer GPT-6 Luna.",
+        );
       }
       const { storage, limit } = await openStorage(createProtectedAgentCatalog());
       const input = {
         profileId: authority.profileId,
         recipientProfileId: recipient.profileId,
         modelId: PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
-        authProfileId: account.authProfileId,
         grantId: randomUUID(),
         now: Date.now(),
         storageOverheadBytes: storageEntryOverheadBytes,
@@ -120,7 +128,10 @@ export async function maintainLunaTestGrant(
         refuse("test_grant_unavailable", "The Luna test grant could not be saved.");
       }
       reservation.settle(result);
-      return { operation, status: result.created ? "granted" : "present" } as const;
+      return {
+        operation,
+        status: result.created || result.regranted ? "granted" : "present",
+      } as const;
     },
   );
 }

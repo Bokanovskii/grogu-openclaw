@@ -19,6 +19,8 @@ import {
   parseRuntimeSettings,
   protectedMaxFileBytes,
   protectedOpenClawConfig,
+  readOwnerCopilotDelegationCredential,
+  verifyOwnerCopilotDelegationRepositoryDenial,
   sparkyRef,
   subjectPattern,
   testClientIdPattern,
@@ -599,6 +601,10 @@ async function main() {
           stateDir,
           allowedSubjects: [],
           sparkySecret: sparkyRef,
+          ownerCopilotDelegationCredentialFile: path.resolve(
+            configDir,
+            "../secrets/copilot-requests-pat",
+          ),
           storageLimits,
         },
         null,
@@ -610,6 +616,14 @@ async function main() {
     return;
   }
   if (action === "provision-storage-key" && arg === undefined && rest.length === 0) {
+    const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
+    const credential = await readOwnerCopilotDelegationCredential(
+      settings.ownerCopilotDelegationCredentialFile,
+    );
+    await verifyOwnerCopilotDelegationRepositoryDenial(
+      credential.token,
+      settings.ownerCopilotDelegationPrivateRepository,
+    );
     const { configureProtectedRuntimeWorkers } = await import("./runtime-workers.js");
     await configureProtectedRuntimeWorkers(fileURLToPath(new URL("../..", import.meta.url)));
     const { acquireProtectedStateOwner } = await import("./state-owner.js");

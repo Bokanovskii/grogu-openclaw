@@ -2530,6 +2530,21 @@ The checkpoint normally does not apply to a read-only query that preserves exist
 
 For an urgent data-loss, security, or recovery fix, a maintainer may authorize a narrowly scoped exception before implementation. The appropriate public or private review record must capture the reason, temporary scope, rollback and validation plan, and any follow-up needed for the full design decision. The exception accelerates the design record; it does not waive review before merge.
 
+## Protected Copilot model grants
+
+Protected schema v32 removes the personal account ID from each Copilot model
+grant. The protected startup transaction preserves grant IDs, recipients,
+models, storage charges, and usage limits. It marks unavailable grants as
+revoked instead of restoring access. Existing automation references keep the
+same grant IDs. Owner revocation and re-grant use the same row and retain its
+quota history.
+
+The deployment owns the dedicated credential. It must grant Copilot access
+without repository permissions. Startup reads it from the required private
+credential file before admitting or migrating state. Delegated requests never
+read the grantor's personal credential. A backend that predates v32 refuses
+the migrated database.
+
 ## Protected Alcove access invites
 
 The maintainer accepted recipient-entered email, one verified claim and the

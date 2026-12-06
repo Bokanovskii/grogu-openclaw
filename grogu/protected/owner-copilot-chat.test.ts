@@ -265,6 +265,12 @@ test("native idle cache uses only exact saved chat history and falls back before
     undefined,
     { stateDir },
   );
+  for (const member of ["admin", "recipient"] as const) {
+    await createProtectedModelAccounts(stateDir, () => {}).connect(
+      { profileId: id(member), assertCurrent() {}, async revalidate() {} },
+      { accessToken: "gho_syntheticoauth" },
+    );
+  }
   useCanonicalTurns({
     models: [
       {
@@ -319,8 +325,12 @@ test("native idle cache uses only exact saved chat history and falls back before
     );
     assert.equal(response.status, 200);
     const frames = await response.text();
-    assert.match(frames, /"type":"done"/u);
-    assert.doesNotMatch(frames, /"type":"error"/u);
+    if (rejectGithubTools) {
+      assert.match(frames, /"code":"provider_unavailable"/u);
+    } else {
+      assert.match(frames, /"type":"done"/u);
+      assert.doesNotMatch(frames, /"type":"error"/u);
+    }
   };
   await send("Cache fixture seed.");
   await send("Cache fixture resume.");
@@ -369,10 +379,9 @@ test("native idle cache uses only exact saved chat history and falls back before
   );
   rejectGithubTools = true;
   const promptCount = prompts.length;
-  await send("Sparky works when GitHub identity fails.");
-  assert.deepEqual(toolAdmissions, [true, false]);
-  assert.equal(prompts.length, promptCount + 1);
-  assert.match(prompts.at(-1) ?? "", /Sparky works when GitHub identity fails/u);
+  await send("Do not send without the admitted GitHub identity.");
+  assert.deepEqual(toolAdmissions, [true]);
+  assert.equal(prompts.length, promptCount);
 
   rejectGithubTools = false;
   const sideCreated = await call(
@@ -478,6 +487,7 @@ test("native idle cache uses only exact saved chat history and falls back before
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {
   const copilotModel = "gpt-6-luna";
+  const delegationPat = "github_pat_syntheticDedicated";
   const timingRecords: Record<string, unknown>[] = [];
   const originalInfo = console.info;
   t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
@@ -523,9 +533,16 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     { after: (callback) => cleanup.defer(callback) },
     undefined,
     undefined,
-    { stateDir },
+    { stateDir, ownerCopilotDelegation: { kind: "delegated-copilot", token: delegationPat } },
   );
   const { call, ok } = fixture;
+  const accounts = createProtectedModelAccounts(stateDir, () => {});
+  for (const memberName of ["admin", "recipient"] as const) {
+    await accounts.connect(
+      { profileId: fixture.id(memberName), assertCurrent() {}, async revalidate() {} },
+      { accessToken: memberName === "admin" ? "github_pat_syntheticOwner" : "gho_syntheticMember" },
+    );
+  }
   let messagesReads = 0;
   const messagesRevoked = new AbortController();
   cleanup.defer(() => messagesRevoked.abort());
@@ -618,6 +635,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
 
   const prompts: string[] = [];
   const pending = new Map<string, { turnId: string; step: number }>();
+  const githubToolJobs = new Set<string>();
+  const delegatedGithubToolJobs = new Set<string>();
   const copilotPending = new Map<string, { id: string; reasoning: boolean }>();
   let copilotTurns = 0;
   let copilotOpens = 0;
@@ -629,6 +648,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   let interactiveCalendarRead = false;
   let scheduledMessagesRead = false;
   let sawIsolatedTurn = false;
+  let expectDelegatedGithub = false;
   const scriptOutput = "42\n";
   const scriptSteps = [
     { name: "temporary_file_write", arguments: { path: "calc.py", text: "print(6 * 7)" } },
@@ -708,6 +728,15 @@ test("native turns preserve chat history and read owner connectors as ordinary t
           case "native.exchange": {
             const frame = request.frame;
             if (frame?.type === "open") {
+              if (
+                frame.github?.kind === "delegated-copilot" &&
+                frame.github.token === "github_pat_syntheticOwner"
+              ) {
+                githubToolJobs.add(request.jobId);
+              }
+              if (frame.github?.token === delegationPat) {
+                delegatedGithubToolJobs.add(request.jobId);
+              }
               if (frame.model === copilotModel) {
                 copilotOpens++;
               }
@@ -718,6 +747,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               };
             }
             if (frame?.type === "turn" && frame.model === copilotModel) {
+              if (onCopilotTurn) {
+                assert.ok(delegatedGithubToolJobs.has(request.jobId));
+                assert.equal(githubToolJobs.has(request.jobId), false);
+              }
               copilotTurns++;
               await onCopilotTurn?.();
               onCopilotTurn = undefined;
@@ -791,6 +824,24 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               }
               const memberTurn = frame.prompt.includes("Synthetic member question.");
               const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
+              if (isolatedTurn) {
+                assert.ok(githubToolJobs.has(request.jobId), "Isolated runs retain GitHub tools.");
+              }
+              if (memberTurn) {
+                assert.equal(delegatedGithubToolJobs.has(request.jobId), expectDelegatedGithub);
+                assert.equal(githubToolJobs.has(request.jobId), false);
+              }
+              for (const name of [
+                "file",
+                "script_execute",
+                "temporary_file_write",
+                "travel_awards",
+              ]) {
+                assert.ok(
+                  frame.tools.some((tool) => tool.name === name),
+                  `${name} is missing`,
+                );
+              }
               assert.deepEqual(
                 frame.tools
                   .map(({ name }) => name)
@@ -1019,6 +1070,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     accessAudience: "a".repeat(64),
     allowedSubjects: [],
     sparkySecret: sparkyRef,
+    ownerCopilotDelegationCredentialFile: path.join(stateDir, "copilot-requests-pat"),
     storageLimits: {
       globalBytes: 64 * 1024 * 1024,
       userBytes: 32 * 1024 * 1024,
@@ -1241,13 +1293,6 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.ifError(failure);
 
   const delegatedCaps = `${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},${PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY},${PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY}`;
-  const accounts = createProtectedModelAccounts(stateDir, () => {});
-  for (const memberName of ["admin", "recipient"] as const) {
-    await accounts.connect(
-      { profileId: fixture.id(memberName), assertCurrent() {}, async revalidate() {} },
-      { accessToken: memberName === "admin" ? "gho_syntheticOwner" : "gho_syntheticMember" },
-    );
-  }
   const { grant } = await ok(
     await call(
       "admin",
@@ -1539,12 +1584,55 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   await isolatedRun.run();
   assert.ifError(failure);
   assert.equal(sawIsolatedTurn, true);
+  await accounts.revoke({
+    profileId: fixture.id("recipient"),
+    assertCurrent() {},
+    async revalidate() {},
+  });
+  assert.equal(
+    (await call("admin", `/model-accounts/grants/${grant.id}`, { method: "DELETE" }, delegatedCaps))
+      .status,
+    204,
+  );
+  const revokedLuna = await copilotTurn("recipient", member.chat.id, grant.id);
+  assert.equal(revokedLuna.status, 403);
+  assert.equal(await fixture.errorCode(revokedLuna), "model_account_grant_revoked");
+  expectDelegatedGithub = true;
+  const delegatedSparky = await call("recipient", `/chats/${member.chat.id}/turns`, {
+    method: "POST",
+    body: {
+      provider: model.provider,
+      model: model.id,
+      text: "Synthetic member question.",
+      requestId: randomUUID(),
+    },
+  });
+  assert.match(await delegatedSparky.text(), /Synthetic member reply/u);
+  assert.ifError(failure);
+  const restartedGrant = await ok(
+    await call(
+      "admin",
+      "/model-accounts/grants",
+      {
+        method: "POST",
+        body: {
+          recipientPersonId: fixture.id("recipient"),
+          provider: "github-copilot",
+          modelId: copilotModel,
+          regrantId: grant.id,
+        },
+      },
+      delegatedCaps,
+    ),
+  );
+  assert.equal(restartedGrant.grant.id, grant.id);
 });
 
 test("the configured owner chat uses the worker for Sparky and its own Copilot account", async (t) => {
   const luna = "gpt-6-luna";
   const copilotBase = "https://api.individual.githubcopilot.com";
-  const token = "synthetic-owner-oauth";
+  const token = "gho_syntheticOwnerOAuth";
+  const delegationToken = "github_pat_syntheticDelegationOnly";
   const accessIssuer = "https://synthetic.cloudflareaccess.com";
   let accountChecks = 0;
   const searchCalls: unknown[] = [];
@@ -1576,8 +1664,8 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       ...copilotApi,
       async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
         accountChecks++;
-        assert.equal(githubToken, token);
-        return { apiKey: token, source: "fixture", baseUrl: copilotBase };
+        assert.ok(githubToken === token || githubToken === delegationToken);
+        return { apiKey: githubToken, source: "fixture", baseUrl: copilotBase };
       },
       async fetchCopilotModelCatalog() {
         return [
@@ -1617,7 +1705,13 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     { after: (callback) => cleanup.defer(callback) },
     undefined,
     undefined,
-    { stateDir, accessIssuer, maxChatsPerUser: 10, maxFileBytes: 16 * 1024 },
+    {
+      stateDir,
+      accessIssuer,
+      maxChatsPerUser: 10,
+      maxFileBytes: 16 * 1024,
+      ownerCopilotDelegation: { kind: "delegated-copilot", token: delegationToken },
+    },
   );
   const { call, ok } = fixture;
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
@@ -2198,7 +2292,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   };
   assert.equal(
     (await call("owner", grantPath, { method: "POST", body: grantBody }, delegation)).status,
-    404,
+    403,
   );
   assert.equal(
     (
@@ -2225,12 +2319,14 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     testClientId: `${"d".repeat(32)}.access`,
     memberScripts: true,
     sparkySecret: sparkyRef,
+    ownerCopilotDelegationCredentialFile: path.join(stateDir, "copilot-requests-pat"),
     storageLimits: {
       globalBytes: 64 * 1024 * 1024,
       userBytes: 32 * 1024 * 1024,
       freeFloorBytes: 1,
     },
   });
+  await writeFile(settings.ownerCopilotDelegationCredentialFile, delegationToken, { mode: 0o600 });
   const stopListener = async () => {
     await fixture.stop();
     await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(process.env));

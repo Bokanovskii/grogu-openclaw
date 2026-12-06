@@ -111,7 +111,6 @@ export function expireSelectedUserModelAccountAsync(
     credential: AuthProfileCredential;
     assertCurrent: (roles?: readonly ModelAccountRole[]) => void;
     authorityProfileIds?: readonly string[];
-    grantSelection?: { grantId: string; recipientProfileId: string; modelId: string };
   },
   options: AccountOptions = {},
 ) {
@@ -122,7 +121,6 @@ export function expireSelectedUserModelAccountAsync(
       authProfileId: params.authProfileId,
       credential: params.credential,
       authorityProfileIds: [...(params.authorityProfileIds ?? [])],
-      grantSelection: params.grantSelection,
     },
     params.assertCurrent,
     options,
@@ -274,15 +272,11 @@ export function setUserModelAccountGrantLimitsAsync(
   return mutate("userProfiles.modelAccount.grant.setLimits", input, assertCurrent, options);
 }
 
-export async function readSelectedUserModelAccountGrantAsync(
+export function readSelectedUserModelAccountGrantAsync(
   params: OpenClawStateWorkerOperations["userProfiles.modelAccount.grant.selected"]["input"],
   options: AccountOptions = {},
 ) {
-  const result = await read("userProfiles.modelAccount.grant.selected", params, options);
-  if (result) {
-    registerUserModelAuthProfileSecrets(result.account.credential);
-  }
-  return result;
+  return read("userProfiles.modelAccount.grant.selected", params, options);
 }
 
 export async function readUserModelAccountGrantStorageAsync(options: AccountOptions = {}) {

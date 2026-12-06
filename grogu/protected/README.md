@@ -3508,6 +3508,16 @@ workspace and worker socket are ready, and when the SDK session acknowledges
 open. `nativeStartAccepted` marks the worker's acknowledgement of the start
 request, after any capacity retries. The next gap, to `nativeWorkerReady`,
 includes waiting for worker admission and polling the control channel.
+For a foreground workspace open, `nativeReadinessStarted` → `nativeReadinessReady`
+measures readiness checks, and `nativeWorkspaceQueued` → `nativeWorkspaceDequeued`
+measures the host FIFO wait. When capacity is refused, `nativeWorkspaceCapacityRefused`
+marks the first refusal; the gap from there to `nativeWorkspaceOpenDispatched`
+includes retry delays and any further refused attempts. `nativeWorkspaceOpenDispatched`
+is the dispatch time of the successful `workspace.open` RPC. The gap to
+`nativeWorkspaceReady` includes guest provisioning, control transport, and the
+host's final authority check; it is not an isolated guest timer.
+These setup marks describe only the first open attempt in a turn, even
+if a cache miss or provider fallback triggers another open.
 Native turns with a configured provider reuse the confined model runtime
 prepared at listener startup. Each turn still admits its own host tools and
 checks its current authority. If the shared runtime is unavailable, the turn

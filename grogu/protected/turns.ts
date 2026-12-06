@@ -331,7 +331,7 @@ export type ProtectedTurn = {
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
   markTiming: (phase: "providerRequestStartMs" | "firstProviderOutputMs") => void;
-  markStep: (step: ProtectedTurnMark) => void;
+  markStep: ProtectedTurnTimer["at"];
   noteTiming?: ProtectedTurnTimer["note"];
   noteNativeSdkTiming?: ProtectedTurnTimer["nativeSdk"];
   /** Reports one finished tool call of the turn or of a specialist it started. */

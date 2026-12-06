@@ -680,6 +680,13 @@ test("native chat waits for confirmed workspace and start capacity without repla
   const deniedWorkspace = Promise.withResolvers<void>();
   const deniedStart = Promise.withResolvers<void>();
   const setupStages: string[] = [];
+  const workspaceStages = [
+    "nativeReadinessStarted",
+    "nativeReadinessReady",
+    "nativeWorkspaceQueued",
+    "nativeWorkspaceDequeued",
+    "nativeWorkspaceCapacityRefused",
+  ];
   let workspaceAvailable = false;
   let startAvailable = false;
   const { broker, calls } = fixture(async (request) => {
@@ -726,15 +733,22 @@ test("native chat waits for confirmed workspace and start capacity without repla
   );
   assert.equal(await Promise.race([deniedWorkspace.promise, result]), undefined);
   await setImmediate();
+  assert.deepEqual(setupStages, workspaceStages);
   workspaceAvailable = true;
   t.mock.timers.tick(250);
   assert.equal(await Promise.race([deniedStart.promise, result]), undefined);
-  assert.deepEqual(setupStages, ["nativeWorkspaceReady"]);
+  assert.deepEqual(setupStages, [
+    ...workspaceStages,
+    "nativeWorkspaceOpenDispatched",
+    "nativeWorkspaceReady",
+  ]);
   await setImmediate();
   startAvailable = true;
   t.mock.timers.tick(250);
   const session = await opening;
   assert.deepEqual(setupStages, [
+    ...workspaceStages,
+    "nativeWorkspaceOpenDispatched",
     "nativeWorkspaceReady",
     "nativeStartAccepted",
     "nativeWorkerReady",

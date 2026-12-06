@@ -19,6 +19,8 @@ export const SCRIPT_TOOL_NAMES = [
   "script_publish",
 ] as const;
 
+export const SCRIPT_BROWSER_SOURCE_UNREADABLE = "script_browser_source_unreadable";
+
 const node = <T extends import("typebox").TProperties>(properties: T) =>
   Type.Object(properties, { additionalProperties: false });
 const path = Type.String({

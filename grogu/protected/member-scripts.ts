@@ -58,6 +58,7 @@ import {
   isTemporaryRead,
   isTemporaryWrite,
   ownerScriptTools,
+  SCRIPT_BROWSER_SOURCE_UNREADABLE,
   type OwnerScriptToolName,
   type ScriptBindings,
   type ScriptStatus,
@@ -2137,17 +2138,35 @@ export function createProtectedScriptBroker(options: {
                 "Maintained browser scripts are unavailable in this turn.",
               );
             }
-            const code = await readText(scope, {
-              op: "workspace.read",
-              path: input.path,
-              offset: 0,
-              limit: chunkBytes,
+            let code: ScriptText;
+            try {
+              code = await readText(scope, {
+                op: "workspace.read",
+                path: input.path,
+                offset: 0,
+                limit: chunkBytes,
+              });
+            } catch (error) {
+              if (
+                !(error instanceof MemberWorkerFailure) ||
+                error.operation !== "workspace.read" ||
+                error.reason !== "invalid-request"
+              ) {
+                throw error;
+              }
+              await check(scope);
+              throw new ProtectedError(
+                422,
+                SCRIPT_BROWSER_SOURCE_UNREADABLE,
+                "The worker refused to read the staged browser source.",
+              );
+            }
+            // Python's isspace() also accepts the four information separators.
+            const hasCode = Array.from(code.text).some((character) => {
+              const unit = character.charCodeAt(0);
+              return (unit < 0x1c || unit > 0x1f) && !/[\p{White_Space}\ufeff]/u.test(character);
             });
-            if (
-              !code.text.trim() ||
-              code.totalBytes > chunkBytes ||
-              code.nextOffset !== undefined
-            ) {
+            if (!hasCode || code.totalBytes > chunkBytes || code.nextOffset !== undefined) {
               throw new ProtectedError(
                 422,
                 "script_invalid",

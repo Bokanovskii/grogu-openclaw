@@ -5,6 +5,7 @@ import {
 import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import {
+  SCRIPT_BROWSER_SOURCE_UNREADABLE,
   SCRIPT_PLUGIN_ID,
   SCRIPT_TOOL_NAMES,
   ScriptEmptySchema,
@@ -104,13 +105,32 @@ function createTools(context: OpenClawPluginToolContext<2>) {
       description:
         "Queue a staged Bash, Python, or Node script in the private Linux worker. " +
         (bindings.browserAvailable
-          ? 'For maintained MCP browser work, use language:"browser" and a file containing an async (page, memberBrowser) => ... function. The broker stages its trusted helper in this Job and grants only its bounded public browser proxy. '
+          ? 'For maintained MCP browser work, first use temporary_file_write in this run to save an async (page, memberBrowser) => ... function. Then use language:"browser" with that exact relative path. The broker stages its trusted helper in this Job and grants only its bounded public browser proxy. '
           : "Maintained browser scripts are unavailable. ") +
         "No host execution or service credentials. Limits: 60 seconds, 512 MiB, 64 tasks, 256 MiB scratch, 64 KiB combined output. Read the latest output before another execution. Check status for settlement.",
       parameters: bindings.browserAvailable ? ScriptBrowserExecuteSchema : ScriptExecuteSchema,
       async execute(_id: string, input: unknown) {
         context.assertInvocationCurrent();
-        return isScriptExecute(input) ? invoke(() => bindings.execute(input)) : invalid();
+        if (!isScriptExecute(input)) {
+          return invalid();
+        }
+        try {
+          return await invoke(() => bindings.execute(input));
+        } catch (error) {
+          if (
+            input.language !== "browser" ||
+            !(error instanceof Error) ||
+            !("code" in error) ||
+            error.code !== SCRIPT_BROWSER_SOURCE_UNREADABLE
+          ) {
+            throw error;
+          }
+          context.assertInvocationCurrent();
+          return textResult(
+            "No script ran. Use temporary_file_write with a fresh relative path in this run, then call script_execute with that exact path.",
+            { error: SCRIPT_BROWSER_SOURCE_UNREADABLE },
+          );
+        }
       },
     },
     {

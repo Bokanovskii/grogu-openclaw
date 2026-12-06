@@ -517,6 +517,8 @@ Do not reuse an installed disk or run this proof during live qualification.
 
 1. Prepare the unmodified baseline inputs and their proof manifest.
 2. Run `member-worker-native-measurement-seed.py` with a new private output directory and the exact control manifest SHA-256.
+   If you composed an image other than the pinned service image, also pass the
+   exact `imageDigest` from the same control manifest as the last argument.
 3. Prepare a second proof manifest with that seed in `next`. Never install this seed.
 4. Run the paired proof below with the reviewed manifest hashes and disk identity.
 

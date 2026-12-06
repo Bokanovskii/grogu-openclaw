@@ -35,6 +35,14 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "worker": "c16d0bad00d8e360b1d710660a4b581ff15d5616f8ef97f9bf2400be7cb016c4",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
+    "seed.iso": "dea03ac5bf10225616e20e1aada7d5bf9e2505acb07725151934ecfb42f2fa5a",
+    "control.iso": "a6b94cf5445f8f47c050155b9cec70d6919435fa81e0e28a0215c6f3d9832f50",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
+MEDIA_REPLACEMENT_FROM_PINS = {
     "worker": "b8b2c89d72502a1e810dcb992176429f67e6b1f1636c3f59108f77f199f7de98",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
@@ -42,16 +50,8 @@ PRODUCTION_PINS = {
     "control.iso": "122005ecc683e1acfa1458a273525aa36865c1d920dddf606169e8bc030276fd",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "141b0c2cc86d114463fc97749c70dfd5aa6beec3a37ba4cc619c1fb5be370219",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
-    "seed.iso": "3778d13fe0de97695af0aee85d5dc11e6c5f0e173976855516a00a46ff052319",
-    "control.iso": "3bedba2be2eabcccd287057cd522eac78ebc8b8af81da07212cb79306f1d31e0",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-}
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
-MEDIA_ROLLBACK_INSTALLER_SHA256 = "f2c1711252a8130ed05358a8085ea8b94dcd75db641306a9f5fddffab71ad307"
+MEDIA_ROLLBACK_INSTALLER_SHA256 = "b3af9ef486879ad3bfd72f6a1d3792c5818321a6c73cb9ab6687ee419aecc84a"
 MEDIA_STAGE = ".payload-media-next"
 MEDIA_START = ".guest-media-start"
 MEDIA_METADATA_HEADROOM = 1024**2

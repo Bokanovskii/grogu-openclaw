@@ -4,17 +4,18 @@ import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
 test(
-  "restores settled tool history and forks at an exclusive event boundary",
+  "restores settled tool history, forks at an exclusive boundary, and resumes after compaction",
   { timeout: 30_000 },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "alcove-sdk-restart-"));
     const isolated = join(root, "generation-1");
     const restored = join(root, "generation-2");
+    const compacted = join(root, "compacted-side");
     const other = join(root, "other-member");
     const token = "synthetic-secret-that-must-not-persist";
     const initial = "Synthetic original question.";
@@ -23,6 +24,11 @@ test(
     const failedPrompt = "Synthetic rejected request.";
     const abortedPrompt = "Synthetic cancelled request.";
     const enteredCancellation = Promise.withResolvers();
+    const toolResult = "Synthetic tool result.";
+    const summary = `Synthetic compacted context marker: ${toolResult}`;
+    const afterCompaction = "Synthetic post-compaction request.";
+    let compacting = false;
+    let compactedSessionId;
     const requests = [];
     const usageEvents = [];
     let toolExecutions = 0;
@@ -48,6 +54,7 @@ test(
         return;
       }
       const hasResult = body.messages.some((message) => message.role === "tool");
+      const summarizeResult = compacting && JSON.stringify(body.messages).includes(toolResult);
       const deltas =
         isInitial && !hasResult
           ? [
@@ -67,7 +74,10 @@ test(
               [{}, "tool_calls"],
             ]
           : [
-              [{ role: "assistant", content: "Synthetic answer." }, null],
+              [
+                { role: "assistant", content: summarizeResult ? summary : "Synthetic answer." },
+                null,
+              ],
               [{}, "stop"],
             ];
       if (body.stream !== true) {
@@ -132,7 +142,7 @@ test(
             parameters: { type: "object", properties: {}, additionalProperties: false },
             handler: () => {
               toolExecutions++;
-              return { textResultForLlm: "Synthetic tool result.", resultType: "success" };
+              return { textResultForLlm: toolResult, resultType: "success" };
             },
           },
         ],
@@ -177,6 +187,25 @@ test(
         unsubscribe();
       }
     };
+    const copyJournal = async (from, to, journalSessionId) => {
+      const copied = [];
+      for (const entry of await readdir(from, { recursive: true, withFileTypes: true })) {
+        if (
+          !entry.isFile() ||
+          (entry.name !== "events.jsonl" && entry.name !== "workspace.yaml") ||
+          basename(entry.parentPath) !== journalSessionId
+        ) {
+          continue;
+        }
+        const source = join(entry.parentPath, entry.name);
+        const destination = join(to, relative(from, source));
+        assert.ok(!(await readFile(source)).includes(token), "Synthetic token in snapshot source.");
+        await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+        await copyFile(source, destination);
+        copied.push(entry.name);
+      }
+      assert.deepEqual(copied.toSorted(), ["events.jsonl", "workspace.yaml"]);
+    };
     try {
       await withSdk(async (client) => {
         const session = await client.createSession({ ...config, sessionId });
@@ -192,25 +221,7 @@ test(
         await send(session, otherMarker);
         await session.disconnect();
       });
-      const admittedFiles = new Set(["events.jsonl", "workspace.yaml"]);
-      const copied = [];
-      for (const entry of await readdir(isolated, { recursive: true, withFileTypes: true })) {
-        if (!entry.isFile() || !admittedFiles.has(entry.name)) {
-          continue;
-        }
-        const source = join(entry.parentPath, entry.name);
-        const name = relative(isolated, source);
-        const destination = join(restored, name);
-        assert.ok(!(await readFile(source)).includes(token), "Synthetic token in snapshot source.");
-        await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-        await copyFile(source, destination);
-        assert.ok(
-          !(await readFile(destination)).includes(token),
-          "Synthetic token in copied snapshot.",
-        );
-        copied.push(entry.name);
-      }
-      assert.deepEqual(copied.toSorted(), ["events.jsonl", "workspace.yaml"]);
+      await copyJournal(isolated, restored, sessionId);
       await rm(isolated, { recursive: true, force: true });
       await withSdk(async (client) => {
         const session = await client.resumeSession(sessionId, {
@@ -258,6 +269,14 @@ test(
           ),
         );
         await send(side, "Synthetic side chat question.");
+        compactedSessionId = side.sessionId;
+        compacting = true;
+        const compaction = await side.rpc.history.compact({ trigger: "manual" }).finally(() => {
+          compacting = false;
+        });
+        assert.ok(compaction.success, JSON.stringify(compaction));
+        assert.ok(compaction.messagesRemoved > 0, JSON.stringify(compaction));
+        assert.ok(compaction.summaryContent.includes(summary));
         await assert.rejects(
           side.sendAndWait({ prompt: failedPrompt, clientTurnId: "fixture-error" }, 5_000),
           /Synthetic provider rejection/u,
@@ -266,6 +285,14 @@ test(
         await enteredCancellation.promise;
         await side.abort();
         const outcomes = await side.getEvents();
+        assert.ok(
+          outcomes.some(
+            ({ type, data }) =>
+              type === "session.compaction_complete" &&
+              data.success === true &&
+              data.trigger === "manual",
+          ),
+        );
         const rejected = outcomes.find(
           ({ type, data }) => type === "user.message" && data.clientTurnId === "fixture-error",
         );
@@ -291,6 +318,31 @@ test(
       assert.doesNotMatch(sideRequest, /Synthetic follow-up after fork boundary/);
       assert.equal(toolExecutions, 1, "Restore and fork must not replay a settled tool.");
       assert.deepEqual(usageEvents, [101, 102, 103, 104, 105]);
+      assert.ok(compactedSessionId);
+      await copyJournal(restored, compacted, compactedSessionId);
+      await withSdk(async (client) => {
+        const side = await client.resumeSession(compactedSessionId, {
+          ...config,
+          configDirectory: compacted,
+          continuePendingWork: false,
+          allowTranscriptRecovery: false,
+        });
+        const history = await side.getEvents();
+        assert.ok(
+          history.some(
+            ({ type, data, checkpoint }) =>
+              type === "user.message" && data.content === initial && checkpoint !== true,
+          ),
+          "Runtime compaction must preserve the original visible user event.",
+        );
+        await send(side, afterCompaction);
+        await side.disconnect();
+      }, compacted);
+      const compactedRequest = JSON.stringify(requests.at(-1));
+      assert.ok(requests.at(-1).at(-1)?.content?.includes(afterCompaction));
+      assert.ok(compactedRequest.includes(summary));
+      assert.doesNotMatch(compactedRequest, /Synthetic separate member marker/);
+      assert.equal(toolExecutions, 1, "Restoring compaction must not replay a settled tool.");
       const files = (await readdir(restored, { recursive: true, withFileTypes: true })).filter(
         (entry) => entry.isFile(),
       );

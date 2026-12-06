@@ -103,6 +103,15 @@ Qualified guests set a soft workspace memory limit only during contention.
 The guest clears it after pressure recovers, even if no new workspace opens.
 The hard workspace limit stays in force throughout.
 
+The launcher logs the previous guest's death receipt at its next boot. The guest
+keeps one root-owned record with the service exit status, the last sampled
+protocol stage, and up to four memory samples taken five seconds apart. Each
+sample contains `MemAvailable` (KiB), memory PSI `some avg10` (hundredths of a
+percent), and the aggregate cgroup's `oom` and `oom_kill` counters. An unclean
+receipt without an exit status does not prove OOM. A kernel panic marker can
+also appear in the launcher log during the failed boot. No request or output
+text is retained.
+
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.
 The host stops admitting work first. It gives the guest up to 25 seconds to power

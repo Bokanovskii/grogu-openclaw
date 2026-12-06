@@ -59,6 +59,98 @@ COMMAND_LOCK = threading.Lock()
 COMMANDS = set()
 STOP_EXECUTION = threading.Event()
 BOOT = None
+DEATH_DIR = Path("/var/lib/grogu-worker-death")
+DEATH_STAGES = "boot|ready|workspace-open|dispatch|reply"
+DEATH_SAMPLE = r"[0-9]{1,12}(?:,[0-9]{1,12}){3}"
+DEATH_RECORD = re.compile(
+    rf"(running|exit|signal|oom-kill|unclean):([0-9]{{1,3}}):({DEATH_STAGES}):"
+    rf"(-|{DEATH_SAMPLE}(?:;{DEATH_SAMPLE}){{0,3}})"
+)
+
+
+class DeathReceipt:
+    def __init__(self, directory):
+        require_root_path(directory, directory=True, mode=0o700)
+        self.path = directory / "last"
+        self.stage = "boot"
+        self.samples = []
+
+    def read(self):
+        try:
+            with self.path.open("rb") as stream:
+                raw = stream.read(256)
+        except FileNotFoundError:
+            return None
+        match = DEATH_RECORD.fullmatch(raw.decode("ascii", errors="replace"))
+        return match.groups() if match else None
+
+    def write(self, reason, code, stage, samples):
+        temporary = self.path.with_suffix(".next")
+        with temporary.open("w", encoding="ascii") as stream:
+            stream.write(f"{reason}:{code}:{stage}:{samples}")
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(self.path)
+        fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def report_previous(self):
+        previous = self.read()
+        if previous is None or previous[:2] == ("exit", "0"):
+            return
+        reason, code, stage, samples = previous
+        if reason == "running":
+            reason = "unclean"
+        try:
+            with open("/dev/console", "w", encoding="ascii") as output:
+                print(f"GROGU_WORKER_DEATH:{reason}:{code}:{stage}:{samples}", file=output)
+        except OSError:
+            print("Guest death receipt could not reach the native console.", file=sys.stderr)
+
+    def sample(self):
+        try:
+            available = re.search(r"(?m)^MemAvailable:\s+([0-9]+) kB$",
+                                  Path("/proc/meminfo").read_text())[1]
+            psi = re.search(r"(?m)^some avg10=([0-9]+\.[0-9]{2}) ",
+                            Path("/proc/pressure/memory").read_text())[1].replace(".", "")
+            events = dict(line.split() for line in (CGROUP / "memory.events").read_text().splitlines())
+            snapshot = ",".join((available, psi, events["oom"], events["oom_kill"]))
+            if re.fullmatch(DEATH_SAMPLE, snapshot):
+                self.samples = [*self.samples[-3:], snapshot]
+        except (OSError, TypeError, KeyError, ValueError):
+            pass  # The cgroup may not exist yet; still record the protocol stage.
+        try:
+            self.write("running", 0, self.stage, ";".join(self.samples) or "-")
+        except OSError:
+            print("Guest death receipt could not be saved.", file=sys.stderr)
+
+    def record(self, stop):
+        while not stop.is_set():
+            self.sample()
+            stop.wait(5)
+
+    def terminate(self, environment):
+        previous = self.read()
+        stage, samples = previous[2:] if previous else ("boot", "-")
+        result = environment.get("SERVICE_RESULT")
+        status = environment.get("EXIT_STATUS", "")
+        exit_code = environment.get("EXIT_CODE")
+        code = int(status) if re.fullmatch(r"[0-9]{1,3}", status) else 0
+        if not code and exit_code in ("killed", "dumped"):
+            value = getattr(signal, f"SIG{status}", None)
+            code = int(value) if isinstance(value, signal.Signals) else 0
+        if result == "oom-kill":
+            reason = "oom-kill"
+        elif exit_code in ("killed", "dumped"):
+            reason = "signal"
+        elif exit_code == "exited" and re.fullmatch(r"[0-9]{1,3}", status):
+            reason = "exit"
+        else:
+            reason = "unclean"
+        self.write(reason, code, stage, samples)
 
 
 def stream_sha(stream):
@@ -1036,8 +1128,9 @@ def prove_relay(image, connection):
 class GuestBoot:
     """The sole guest clock, initialization, and admitted-engine lifecycle."""
 
-    def __init__(self, pins):
+    def __init__(self, pins, death=None):
         self.pins = pins
+        self.death = death
         self.guest_id = str(uuid.uuid4())
         self.boot_id = None
         self.sample = None
@@ -1178,6 +1271,17 @@ class GuestBoot:
         from member_worker_relay import Relay
         from member_worker_relay_engine import Engine
         from member_worker_relay_protocol import Refused
+        death = self.death
+        relay_type = Relay
+        if death is not None:
+            class ObservedRelay(Relay):
+                def dispatch(self, request):
+                    death.stage = "workspace-open" if request["op"] == "workspace.open" else "dispatch"
+                    result = super().dispatch(request)
+                    death.stage = "reply"
+                    return result
+
+            relay_type = ObservedRelay
         engine = None
         phase = "bootstrap"
         try:
@@ -1223,13 +1327,15 @@ class GuestBoot:
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
                 if OWNER_COPILOT:
-                    self.relay = Relay(engine, copilot_proof=True, owner_turn=True,
-                                       sdk_idle=engine.sdk_idle if engine.native_network else None,
-                                       memory_admission=engine.memory_admission)
+                    self.relay = relay_type(engine, copilot_proof=True, owner_turn=True,
+                                            sdk_idle=engine.sdk_idle if engine.native_network else None,
+                                            memory_admission=engine.memory_admission)
                 elif COPILOT_CONTROL_PROOF:
-                    self.relay = Relay(engine, copilot_proof=True)
+                    self.relay = relay_type(engine, copilot_proof=True)
                 else:
-                    self.relay = Relay(engine)
+                    self.relay = relay_type(engine)
+                if death is not None:
+                    death.stage = "ready"
                 END = float("inf")
                 self.phase = "ready"
                 engine = None
@@ -1319,6 +1425,12 @@ def stop_daemons():
 def service():
     global BOOT
     require(len(sys.argv) == 1, "The production guest accepts no arguments.")
+    try:
+        death = DeathReceipt(DEATH_DIR)
+        death.report_previous()
+    except (OSError, ValueError):
+        print("Guest death receipt is unavailable.", file=sys.stderr)
+        death = None
     source_hashes = {}
     for name in RELAY_SOURCE_SHA256:
         path = Path(__file__).with_name(name)
@@ -1332,8 +1444,10 @@ def service():
     require((pins.get("ownerCopilot") is True) ==
             ("member_worker_owner_inference.py" in source_hashes),
             "Owner Copilot requires its exact relay closure.")
-    BOOT = GuestBoot(pins)
+    BOOT = GuestBoot(pins, death)
     listener = Service(None, bootstrap=BOOT)
+    if death is not None:
+        threading.Thread(target=death.record, args=(listener.stop,), daemon=True).start()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: listener.stop.set())
     def request_maintenance(*_):
@@ -1393,6 +1507,9 @@ def main():
 
 if __name__ == "__main__":
     if OPERATION == "service":
-        service()
+        if sys.argv[1:] == ["--record-service-exit"]:
+            DeathReceipt(DEATH_DIR).terminate(os.environ)
+        else:
+            service()
     else:
         main()

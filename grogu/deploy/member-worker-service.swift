@@ -888,6 +888,7 @@ final class WorkerService: VMOwner {
 
   func run() {
     let rootCheck = self.rootCheck
+    let guestDeath = GuestDeathConsole()
     #if MEMBER_WORKER_TEST
     let proofConsole = self.proofConsole
     #endif
@@ -898,6 +899,9 @@ final class WorkerService: VMOwner {
       #endif
       if let result = rootCheck.consume(bytes) {
         workerLog.notice("Guest root check: \(result.rawValue, privacy: .public)")
+      }
+      for report in guestDeath.consume(bytes) {
+        workerLog.error("Guest death receipt: \(report, privacy: .public)")
       }
     }
     DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: startup.deadline)) {

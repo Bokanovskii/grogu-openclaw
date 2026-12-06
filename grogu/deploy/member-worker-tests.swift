@@ -10,6 +10,17 @@ precondition(rootCheck.consume(Data("ECK:ERROR_FS\r\n".utf8)) == .error)
 precondition(rootCheck.consume(Data("GROGU_ROOT_CHECK:REPAIRED\n".utf8)) == nil)
 precondition(rootCheck.seal() == .error)
 
+let guestDeath = GuestDeathConsole()
+precondition(guestDeath.consume(Data("GROGU_WORKER_DEATH:exit:1:private input:-\n".utf8)).isEmpty)
+precondition(guestDeath.consume(Data("GROGU_WORKER_DEATH:oom-".utf8)).isEmpty)
+precondition(
+  guestDeath.consume(Data("kill:9:workspace-open:92738,34,2,1\n".utf8))
+    == ["oom-kill:9:workspace-open:92738,34,2,1"])
+precondition(guestDeath.consume(Data("GROGU_WORKER_DEATH:signal:9:reply:-\n".utf8)).isEmpty)
+precondition(
+  guestDeath.consume(Data("[   23.263] Kernel panic - not syncing: private detail\n".utf8))
+    == ["kernel-panic"])
+
 func expectRefusal(_ action: () throws -> Void) {
   do {
     try action()

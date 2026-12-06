@@ -3485,6 +3485,63 @@ void test("Main recovers at the private chat limit without blocking other member
   );
 });
 
+void test("protected chat persists a reply before member automation startup", async (t) => {
+  const { app, call, chats, id, ok } = await createSharingFixture(t);
+  const owner = { profileId: id("owner"), assertCurrent() {} };
+  const previousMain = (await chats.list(owner)).find((chat) => chat.main);
+  assert.ok(previousMain);
+  await chats.delete(owner, previousMain.id, previousMain.version, async () => {});
+  const globalRecovery = Promise.withResolvers<void>();
+  const startMembers = Promise.withResolvers<void>();
+  const health = () => app.fetch(new Request("https://alcove.example/healthz"));
+  assert.equal((await health()).status, 503);
+  const scheduler = app.startAutomations(
+    () => {},
+    undefined,
+    undefined,
+    () => {
+      globalRecovery.resolve();
+      return startMembers.promise;
+    },
+  );
+  try {
+    await Promise.race([globalRecovery.promise, scheduler]);
+    assert.equal((await health()).status, 200);
+    await ok(await call("owner", "/me", {}, ""));
+    assert.equal(
+      (await chats.list(owner)).some((chat) => chat.main),
+      false,
+      "Legacy sign-in must leave Main creation to the member startup that owns it.",
+    );
+    const capabilities = "automation-runs-v1";
+    const inbox = await call("owner", "/automations/inbox", {}, capabilities);
+    assert.equal(inbox.status, 503);
+    assert.equal((await inbox.json()).error.code, "scheduler_unavailable");
+    const { chat } = await ok(
+      await call("recipient", "/chats", {
+        method: "POST",
+        body: { title: "Startup chat" },
+      }),
+    );
+    const turn = await call("recipient", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", text: "Chat before scheduler" },
+    });
+    assert.equal(turn.status, 200);
+    assert.match(await turn.text(), /"type":"done"/u);
+    const { chat: saved } = await ok(await call("recipient", `/chats/${chat.id}`));
+    assert.deepEqual(
+      saved.messages.map((message: ProtectedMessage) => message.text),
+      ["Chat before scheduler", "Synthetic reply to Chat before scheduler"],
+    );
+  } finally {
+    startMembers.resolve();
+    await scheduler;
+  }
+  assert.equal((await call("owner", "/automations/inbox", {}, "automation-runs-v1")).status, 200);
+  assert.equal((await chats.list(owner)).find((chat) => chat.main)?.id, previousMain.id);
+});
+
 async function pendingLinkedResearch(t: TestContext, holdMain = false) {
   const busyEntered = createDeferredCore<void>();
   const releaseBusy = createDeferredCore<void>();

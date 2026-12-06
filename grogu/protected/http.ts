@@ -1327,7 +1327,20 @@ export function createProtectedHttp(options: {
   const deniedProfiles = new Set<string>();
   const retiringProfiles = new Set<string>();
   const retiringAdmissions = new Set<string>();
-  const creating = new Set<string>();
+  const creating = new Map<string, PromiseWithResolvers<void>>();
+  const beginChatCreation = (profileId: string) => {
+    const settled = Promise.withResolvers<void>();
+    creating.set(profileId, settled);
+    return () => {
+      creating.delete(profileId);
+      settled.resolve();
+    };
+  };
+  class ChatCreationBusy extends ProtectedError {
+    constructor(readonly settled: Promise<void>) {
+      super(409, "busy", "Another chat is being created.");
+    }
+  }
   const mutations = new Set<string>();
   const shutdown = new AbortController();
   let travelOAuth: ReturnType<typeof createProtectedTravelOAuth> | undefined;
@@ -1658,6 +1671,7 @@ export function createProtectedHttp(options: {
         }
       },
       async save(authority, automationId, request, previouslySaved) {
+        assertAutomationMemberNotStarting(authority.profileId);
         if (!pacingCatalog || !admitStorage) {
           throw new ProtectedError(503, "unavailable", "Automation creation is unavailable.");
         }
@@ -1732,7 +1746,7 @@ export function createProtectedHttp(options: {
         }
       },
       async activate(authority, automationId) {
-        if (!pacingCatalog || !admitStorage || !automationSchedulerStarted) {
+        if (!pacingCatalog || !admitStorage || !automationMemberReady(authority.profileId)) {
           throw new ProtectedError(
             503,
             "scheduler_unavailable",
@@ -1918,11 +1932,13 @@ export function createProtectedHttp(options: {
         throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
       }
       const grant = automationAuthority(member);
-      if (kind === "create" && creating.has(authority.profileId)) {
-        throw new ProtectedError(409, "busy", "Another chat is being created.");
-      }
+      let finishCreation: (() => void) | undefined;
       if (kind === "create") {
-        creating.add(authority.profileId);
+        const current = creating.get(authority.profileId);
+        if (current) {
+          throw new ChatCreationBusy(current.promise);
+        }
+        finishCreation = beginChatCreation(authority.profileId);
       }
       let storage: StorageAdmission | undefined;
       try {
@@ -1942,9 +1958,7 @@ export function createProtectedHttp(options: {
         return result;
       } finally {
         storage?.release();
-        if (kind === "create") {
-          creating.delete(authority.profileId);
-        }
+        finishCreation?.();
       }
     },
   });
@@ -2652,7 +2666,9 @@ export function createProtectedHttp(options: {
     let researchLane =
       context.researchLane ??
       (context.automationContextAccess === "isolated" ? "isolated" : "member");
-    let automationCatalog = catalogFor(request);
+    let automationCatalog = startingAutomationMembers.has(profile.id)
+      ? undefined
+      : catalogFor(request);
     const attachmentClient = hasClientCapability(request.headers, attachmentsCapability);
     const requestBody =
       context.first || context.specialistRetry
@@ -3049,6 +3065,7 @@ export function createProtectedHttp(options: {
       };
     }
     if (authoringInput) {
+      assertAutomationMemberNotStarting(profile.id);
       automationCatalog = await memberAutomationCatalog(request, { ...authority, revalidate });
     }
     // Only the server-held binding admits authoring tools.
@@ -5698,6 +5715,18 @@ export function createProtectedHttp(options: {
     }
   });
   let automationSchedulerStarted = false;
+  const startingAutomationMembers = new Map<string, PromiseWithResolvers<void>>();
+  const automationMemberReady = (profileId: string) =>
+    automationSchedulerStarted && !startingAutomationMembers.has(profileId);
+  const assertAutomationMemberNotStarting = (profileId: string) => {
+    if (startingAutomationMembers.has(profileId)) {
+      throw new ProtectedError(
+        503,
+        "scheduler_unavailable",
+        "Your automations are still starting. Try again shortly.",
+      );
+    }
+  };
   /** Owner usage views carry schedule state and redacted names, never instructions or results. */
   const automationUsageItem = <
     T extends { id: string; version: string; name: string; enabled: boolean },
@@ -5787,7 +5816,7 @@ export function createProtectedHttp(options: {
     authority: Parameters<typeof readOwnedProtectedAutomationStorageRecord>[2],
     revalidate: () => Promise<void>,
   ) => {
-    if (!automationSchedulerStarted || automationStorageRecovery.status().admissionClosed) {
+    if (!automationMemberReady(profileId) || automationStorageRecovery.status().admissionClosed) {
       throw new ProtectedError(
         503,
         "scheduler_unavailable",
@@ -5833,6 +5862,7 @@ export function createProtectedHttp(options: {
     clientRunsScheduler: boolean;
   }) => {
     const { profileId, automationId } = input;
+    assertAutomationMemberNotStarting(profileId);
     if (
       isManagedResearchAutomation(profileId, automationId) &&
       Object.keys(input.patch).some((key) => !managedResearchMemberPatchKeys.has(key))
@@ -5853,7 +5883,7 @@ export function createProtectedHttp(options: {
         revalidate: input.revalidate,
         scheduledRead: scheduledPersonalRead,
         schedulerAvailable:
-          automationSchedulerStarted &&
+          automationMemberReady(profileId) &&
           !automationStorageRecovery.status().admissionClosed &&
           input.clientRunsScheduler,
         provision: async () => {
@@ -5890,7 +5920,7 @@ export function createProtectedHttp(options: {
           : {}),
       },
     );
-    if (saved.status === "updated" && automationSchedulerStarted) {
+    if (saved.status === "updated" && automationMemberReady(profileId)) {
       const member = await findAutomationMember(profileId);
       if (!member) {
         automationScheduler.remove(saved.automation.id);
@@ -6170,51 +6200,65 @@ export function createProtectedHttp(options: {
             subject: member.subject,
             revision: member.revision,
           });
-          const target = mainInboxTarget(grant.authority.profileId);
-          const release = chatDisclosures.tryAcquireDisclosure(target);
-          if (!release) {
-            process.stderr.write(
-              `${JSON.stringify({
-                event: "automation-alert-push",
-                runId,
-                outcome: "main-admission-closed",
-              })}\n`,
-            );
-            continue;
-          }
-          try {
-            const entry = (
-              await syncMainInbox(
-                { ...grant.authority, revalidate: grant.revalidate },
-                { automationId, runId },
-              )
-            ).find((item) => item.automationId === automationId && item.runId === runId);
-            if (!entry?.main) {
-              continue;
+          const deliver = async () => {
+            if (!automationMemberReady(grant.authority.profileId) || releaseMaintenance.active) {
+              return;
             }
-            const { notifyProtectedAutomationAlert } = await loadProtectedPush();
-            // The copied preview stays admitted until the native send settles, not just prepares.
-            await notifyProtectedAutomationAlert({
-              stateDir: options.stateDir,
-              issuer: options.accessIssuer,
-              ownerSubject: options.ownerSubject,
-              main: entry.main,
-              automationName: entry.automationName,
-              text: entry.mainText ?? "",
-              automation: {
-                ...grant.authority,
-                automationId,
-                runId,
-                ...(quietHours ? { quietHours } : {}),
-                revalidate: grant.revalidate,
-              },
-            });
-          } catch (error) {
-            process.stderr.write(
-              `Protected automation alert delivery failed for one recipient (${publicError(error).code}).\n`,
-            );
-          } finally {
-            release();
+            const target = mainInboxTarget(grant.authority.profileId);
+            const release = chatDisclosures.tryAcquireDisclosure(target);
+            if (!release) {
+              process.stderr.write(
+                `${JSON.stringify({
+                  event: "automation-alert-push",
+                  runId,
+                  outcome: "main-admission-closed",
+                })}\n`,
+              );
+              return;
+            }
+            const releaseDrain = releaseMaintenance.trackUser();
+            try {
+              await grant.revalidate();
+              const entry = (
+                await syncMainInbox(
+                  { ...grant.authority, revalidate: grant.revalidate },
+                  { automationId, runId },
+                )
+              ).find((item) => item.automationId === automationId && item.runId === runId);
+              if (!entry?.main) {
+                return;
+              }
+              const { notifyProtectedAutomationAlert } = await loadProtectedPush();
+              // The copied preview stays admitted until the native send settles, not just prepares.
+              await notifyProtectedAutomationAlert({
+                stateDir: options.stateDir,
+                issuer: options.accessIssuer,
+                ownerSubject: options.ownerSubject,
+                main: entry.main,
+                automationName: entry.automationName,
+                text: entry.mainText ?? "",
+                automation: {
+                  ...grant.authority,
+                  automationId,
+                  runId,
+                  ...(quietHours ? { quietHours } : {}),
+                  revalidate: grant.revalidate,
+                },
+              });
+            } catch (error) {
+              process.stderr.write(
+                `Protected automation alert delivery failed for one recipient (${publicError(error).code}).\n`,
+              );
+            } finally {
+              release();
+              releaseDrain();
+            }
+          };
+          const starting = startingAutomationMembers.get(grant.authority.profileId);
+          if (starting) {
+            void track(starting.promise.then(deliver));
+          } else {
+            await deliver();
           }
         }
       })(),
@@ -6449,7 +6493,7 @@ export function createProtectedHttp(options: {
             if (!admitStorage || creating.has(member.profileId)) {
               throw new ProtectedError(409, "busy", "Another chat is being created.");
             }
-            creating.add(member.profileId);
+            const finishCreation = beginChatCreation(member.profileId);
             try {
               await runAuthority.revalidate();
               chatCreation = await admitStorage(
@@ -6470,7 +6514,7 @@ export function createProtectedHttp(options: {
                 chats.scope(runAuthority.authority, chatId).sessionKey,
               );
             } finally {
-              creating.delete(member.profileId);
+              finishCreation();
             }
             entry = await chats.readEntry(runAuthority.authority, chatId);
           }
@@ -6569,7 +6613,7 @@ export function createProtectedHttp(options: {
                   if (creating.has(member.profileId)) {
                     throw new Error("Private scheduled handoff cannot reserve chat storage.");
                   }
-                  creating.add(member.profileId);
+                  const finishCreation = beginChatCreation(member.profileId);
                   let storage: StorageAdmission | undefined;
                   try {
                     storage = await admitStorage(
@@ -6631,7 +6675,7 @@ export function createProtectedHttp(options: {
                     );
                   } finally {
                     storage?.release();
-                    creating.delete(member.profileId);
+                    finishCreation();
                   }
                 },
               },
@@ -7114,6 +7158,9 @@ export function createProtectedHttp(options: {
         resolveProtectedProfile(identity, { env: chats.env, assertCurrent: rawCurrent }),
       );
       timing.at("memberResolved");
+      if (pathname === "/automations" || pathname.startsWith("/automations/")) {
+        assertAutomationMemberNotStarting(profile.id);
+      }
       const assertGrant = () => {
         shutdown.signal.throwIfAborted();
         rawCurrent();
@@ -9737,12 +9784,15 @@ export function createProtectedHttp(options: {
               process.stderr.write(`Protected ${step} setup waits for storage (${code}).\n`);
             }
           };
-          if (!personalConnectionsSettingsNegotiated) {
+          if (
+            !personalConnectionsSettingsNegotiated &&
+            !startingAutomationMembers.has(profile.id)
+          ) {
             await deferWhenFull("Main", () => conversations.main({ ...authority, revalidate }));
           }
           if (
             managedResearch &&
-            automationSchedulerStarted &&
+            automationMemberReady(profile.id) &&
             (!personalConnectionsSettingsNegotiated || settingsMainExists)
           ) {
             await deferWhenFull("Research", () => reconcileManagedResearchSetup(profile.id));
@@ -9869,14 +9919,14 @@ export function createProtectedHttp(options: {
                     // Development identities never receive managed Research (GET /research).
                     research: Boolean(
                       researchStorage &&
-                      automationSchedulerStarted &&
+                      automationMemberReady(profile.id) &&
                       identity.kind !== "development",
                     ),
                     topics: Boolean(admitStorage),
                     outcomes: Boolean(admitStorage),
                     close: Boolean(
                       researchStorage &&
-                      automationSchedulerStarted &&
+                      automationMemberReady(profile.id) &&
                       identity.kind !== "development",
                     ),
                     createAndStart: Boolean(admitStorage && pacingCatalog),
@@ -9918,7 +9968,11 @@ export function createProtectedHttp(options: {
         method === "GET"
       ) {
         requireProfile();
-        if (!managedResearch || !automationSchedulerStarted || identity.kind === "development") {
+        if (
+          !managedResearch ||
+          !automationMemberReady(profile.id) ||
+          identity.kind === "development"
+        ) {
           throw new ProtectedError(
             503,
             "research_unavailable",
@@ -10005,7 +10059,7 @@ export function createProtectedHttp(options: {
         method === "POST"
       ) {
         requireProfile();
-        if (!researchStorage || !automationSchedulerStarted) {
+        if (!researchStorage || !automationMemberReady(profile.id)) {
           throw new ProtectedError(503, "unavailable", "Topic Close is unavailable.");
         }
         const requestBody = await body(request);
@@ -11280,7 +11334,7 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(409, "busy", "Another chat is being created.");
         }
         // One creation at a time per member keeps one bound chat per saved automation.
-        creating.add(profile.id);
+        const finishCreation = beginChatCreation(profile.id);
         let storage;
         try {
           await revalidate();
@@ -11375,7 +11429,7 @@ export function createProtectedHttp(options: {
           return json(result, 201);
         } finally {
           storage?.release();
-          creating.delete(profile.id);
+          finishCreation();
         }
       }
       const runNow = /^\/automations\/([^/]+)\/run$/u.exec(pathname);
@@ -12370,7 +12424,7 @@ export function createProtectedHttp(options: {
         if (creating.has(profile.id)) {
           throw new ProtectedError(409, "busy", "Another chat is being created.");
         }
-        creating.add(profile.id);
+        const finishCreation = beginChatCreation(profile.id);
         let storage;
         try {
           const selectedAgentId = selection.selectedAgentId ?? agentCatalog.defaultAgentId;
@@ -12414,7 +12468,7 @@ export function createProtectedHttp(options: {
           return json({ chat });
         } finally {
           storage?.release();
-          creating.delete(profile.id);
+          finishCreation();
         }
       }
       if (pathname === "/export" && method === "GET") {
@@ -13670,7 +13724,7 @@ export function createProtectedHttp(options: {
         if (mutations.has(parentId)) {
           throw new ProtectedError(409, "busy", "Try the side chat again in a moment.");
         }
-        creating.add(profile.id);
+        const finishCreation = beginChatCreation(profile.id);
         mutations.add(parentId);
         let storage;
         try {
@@ -13697,7 +13751,7 @@ export function createProtectedHttp(options: {
         } finally {
           storage?.release();
           mutations.delete(parentId);
-          creating.delete(profile.id);
+          finishCreation();
         }
       }
       if (rest === "side/return" && method === "POST") {
@@ -14298,11 +14352,15 @@ export function createProtectedHttp(options: {
           | "managedResearchMs",
       ) => void,
       recordMemberStep?: (step: string, durationMs: number) => void,
+      beforeMemberStartup?: () => Promise<void>,
     ) {
       if (automationSchedulerStarted || !admitStorage) {
         return;
       }
       assertAutomationHostCurrent = assertHostCurrent;
+      const settled = Promise.withResolvers<void>();
+      track(settled.promise);
+      const releaseDrain = releaseMaintenance.trackUser();
       try {
         const admissions = await listProtectedAdmissions(options.stateDir);
         const owner = admissions.find(
@@ -14424,7 +14482,11 @@ export function createProtectedHttp(options: {
           }
         }
         recordStep?.("removedResearchMs");
-        const scheduled: Array<Parameters<typeof automationScheduler.update>> = [];
+        for (const profileId of members.keys()) {
+          startingAutomationMembers.set(profileId, Promise.withResolvers<void>());
+        }
+        automationSchedulerStarted = true;
+        await beforeMemberStartup?.();
         const measureMember = async <T>(step: string, run: () => Promise<T>): Promise<T> => {
           if (!recordMemberStep) {
             return await run();
@@ -14437,12 +14499,36 @@ export function createProtectedHttp(options: {
           }
         };
         const startMember = async (member: AutomationMember) => {
+          shutdown.signal.throwIfAborted();
+          if (releaseMaintenance.active) {
+            return;
+          }
           assertHostCurrent();
+          const scheduled: Array<Parameters<typeof automationScheduler.update>> = [];
           const authority = automationAuthority(member);
           await measureMember("accessMs", authority.revalidate);
           try {
             const access = { ...authority.authority, revalidate: authority.revalidate };
-            await measureMember("mainMs", () => conversations.main(access));
+            await measureMember("mainMs", async () => {
+              for (;;) {
+                access.assertCurrent();
+                if (releaseMaintenance.active) {
+                  return;
+                }
+                try {
+                  await conversations.main(access);
+                  return;
+                } catch (error) {
+                  if (!(error instanceof ChatCreationBusy)) {
+                    throw error;
+                  }
+                  await error.settled;
+                }
+              }
+            });
+            if (releaseMaintenance.active) {
+              return;
+            }
             await measureMember("mainInboxMs", () => syncMainInbox(access));
             if (researchStorage) {
               await measureMember("chatResultsMs", () => reconcileChatResults(member.profileId));
@@ -14459,6 +14545,9 @@ export function createProtectedHttp(options: {
             listOwnedProtectedAutomationStorageRecords(options.stateDir, authority.authority),
           );
           for (const automation of automations) {
+            if (releaseMaintenance.active) {
+              return;
+            }
             try {
               await measureMember("automationInboxMs", () =>
                 retryProtectedAutomationInbox(member, automation.id),
@@ -14490,10 +14579,31 @@ export function createProtectedHttp(options: {
               );
             }
           }
+          await authority.revalidate();
+          if (releaseMaintenance.active) {
+            return;
+          }
+          for (const entry of scheduled) {
+            automationScheduler.update(...entry);
+          }
+        };
+        const startAndReleaseMember = async (member: AutomationMember) => {
+          try {
+            await startMember(member);
+          } catch (error) {
+            if (!(error instanceof ProtectedError) || error.code !== "member_inactive") {
+              throw error;
+            }
+          }
+          const started = startingAutomationMembers.get(member.profileId);
+          if (!releaseMaintenance.active) {
+            startingAutomationMembers.delete(member.profileId);
+          }
+          started?.resolve();
         };
         // Keep each profile's recovery ordered, but overlap independent profiles.
         const startup = await runTasksWithConcurrency({
-          tasks: Array.from(members.values(), (member) => () => startMember(member)),
+          tasks: Array.from(members.values(), (member) => () => startAndReleaseMember(member)),
           limit: 4,
           errorMode: "stop",
         });
@@ -14501,20 +14611,23 @@ export function createProtectedHttp(options: {
           throw startup.firstError;
         }
         assertHostCurrent();
-        for (const entry of scheduled) {
-          automationScheduler.update(...entry);
-        }
-        automationSchedulerStarted = true;
         recordStep?.("memberStartupMs");
-        if (managedResearch) {
+        if (managedResearch && !releaseMaintenance.active) {
           for (const member of members.values()) {
+            if (releaseMaintenance.active) {
+              break;
+            }
             if (!subjectPattern.test(member.subject)) {
               continue;
             }
             assertHostCurrent();
             try {
+              await automationAuthority(member).revalidate();
               await reconcileManagedResearchSetup(member.profileId);
             } catch (error) {
+              if (error instanceof ProtectedError && error.code === "member_inactive") {
+                continue;
+              }
               if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
                 throw error;
               }
@@ -14529,7 +14642,13 @@ export function createProtectedHttp(options: {
       } catch (error) {
         automationSchedulerStarted = false;
         automationScheduler.beginClose();
+        for (const member of startingAutomationMembers.values()) {
+          member.resolve();
+        }
         throw error;
+      } finally {
+        releaseDrain();
+        settled.resolve();
       }
     },
     recoverTransient(assertCurrent: () => void) {

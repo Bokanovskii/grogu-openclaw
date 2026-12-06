@@ -287,6 +287,7 @@ export async function createSharingFixture(
         | "ownerGmail"
         | "localForegroundCalendarList"
         | "localForegroundRecentMessages"
+        | "syntheticForegroundRecentMessages"
         | "privateConnectorCopilotOrigin"
       >,
     ) => {

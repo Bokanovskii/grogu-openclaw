@@ -180,9 +180,8 @@ export async function loadInstalledSeaglass(
     await assertEnabled(binding, lifetime);
     const qualifiedCopilot =
       privateCopilotOrigin !== undefined && isPublicCopilotAccountEndpoint(privateCopilotOrigin);
-    if (!qualifiedCopilot && !isMainConnectorLoopback(modelBaseUrl)) {
-      return undefined;
-    }
+    // Native owner chats read without a private model route; only private replay needs one.
+    const privateRoute = qualifiedCopilot || isMainConnectorLoopback(modelBaseUrl);
     return composeProtectedPersonalConnectionHost(settings, {
       issuer: admission.issuer,
       ownerSubject: admission.subject,
@@ -193,7 +192,12 @@ export async function loadInstalledSeaglass(
         generation: binding.registrationGeneration,
         tls: { ca, cert, key },
         revoked: lifetime,
-        main: { admission, model: qualifiedCopilot ? PRIVATE_CONNECTOR_COPILOT_MODEL : sparky.id },
+        ...(privateRoute && {
+          main: {
+            admission,
+            model: qualifiedCopilot ? PRIVATE_CONNECTOR_COPILOT_MODEL : sparky.id,
+          },
+        }),
         mainOnly: true,
         assertEnabled,
       },

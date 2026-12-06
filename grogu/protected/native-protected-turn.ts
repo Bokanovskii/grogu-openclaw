@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { ProtectedActivity, ProtectedMessage } from "@openclaw/gateway-protocol/protected";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import {
   chargeTranscriptWrite,
@@ -19,10 +18,6 @@ import {
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
 import { ProtectedError } from "./errors.js";
-import {
-  MAIN_CONNECTOR_READ_NOT_RELEASED,
-  MAIN_CONNECTOR_TOOL_NAMES,
-} from "./main-connector-tools/contract.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
@@ -41,11 +36,9 @@ import {
   withActivityFile,
   projectFileOutcome,
 } from "./tool-events.js";
-import type { ProtectedHostToolIntent, ProtectedTurn, TurnInput } from "./turns.js";
+import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
-type NativeResult = Awaited<ReturnType<NativeSession["send"]>>;
-type Retired = Extract<NativeResult, { type: "retired" }>;
 type Selection = Pick<
   TurnInput,
   | "provider"
@@ -144,40 +137,17 @@ export async function runNativeProtectedTurn(options: {
   history: readonly ProtectedMessage[];
   systemPrompt: string;
   tools: readonly AnyAgentTool[];
-  allowPrivateHandoff: boolean;
   sparkyBaseUrl?: string;
   resolveSparkyKey(): Promise<string>;
 }) {
   const { turn, scriptBroker } = options;
   const { images, messages } = await collectInput(turn, options.history);
-  const tools = new Map(
-    options.tools
-      .filter(({ name }) => !MAIN_CONNECTOR_TOOL_NAMES.some((connector) => connector === name))
-      .map((tool) => [tool.name, tool]),
-  );
+  const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
   const definitions = [...tools.values()].map(({ name, description, parameters }) => ({
     name,
     description,
     parameters,
   }));
-  const offerPrivateConnections = turn.nativeOwner && turn.automationContextAccess !== "isolated";
-  const revalidatePrivateRead =
-    offerPrivateConnections && options.allowPrivateHandoff
-      ? turn.revalidateNativeScheduledRead
-      : undefined;
-  if (offerPrivateConnections) {
-    await revalidatePrivateRead?.();
-    for (const name of MAIN_CONNECTOR_TOOL_NAMES) {
-      definitions.push({
-        name,
-        description: "Request an owner-only private read. The result is never sent to this worker.",
-        parameters: { type: "object", properties: {}, additionalProperties: false },
-      });
-    }
-  }
-  let scheduledRead:
-    | { receipt: Omit<Retired, "type">; intent: ProtectedHostToolIntent }
-    | undefined;
   let usage = makeZeroUsageSnapshot();
   const retainedActivity = new Map<
     string,
@@ -242,33 +212,7 @@ export async function runNativeProtectedTurn(options: {
         ? "provider_unavailable"
         : failureReason,
     );
-  const dispatch: Send["onTool"] = async (event, signal, custody) => {
-    if (MAIN_CONNECTOR_TOOL_NAMES.some((name) => name === event.name)) {
-      if (
-        !revalidatePrivateRead ||
-        !isRecord(event.arguments) ||
-        Object.keys(event.arguments).length !== 0
-      ) {
-        return { type: "reply", text: MAIN_CONNECTOR_READ_NOT_RELEASED };
-      }
-      await revalidatePrivateRead();
-      signal.throwIfAborted();
-      if (scheduledRead) {
-        throw new Error("The private scheduled read was already requested.");
-      }
-      const { name: toolName, callId, turnId } = event;
-      scheduledRead = {
-        receipt: { ...custody, turnId, callId },
-        intent: {
-          kind: "host_tool_intent",
-          nativeWorkerRetired: true,
-          toolName,
-          callId,
-          arguments: {},
-        },
-      };
-      return { type: "retire" };
-    }
+  const dispatch: Send["onTool"] = async (event, signal) => {
     const tool = tools.get(event.name);
     if (!tool || !Value.Check(tool.parameters, event.arguments)) {
       return { type: "reply", text: "Invalid arguments for this tool." };
@@ -495,7 +439,7 @@ export async function runNativeProtectedTurn(options: {
   turn.modelSelected?.(selection.provider, selection.model);
   turn.markStep("runnerStarting");
   const primary = await open(selection);
-  let result: NativeResult;
+  let result: Awaited<ReturnType<NativeSession["send"]>>;
   try {
     await turn.saveUserMessage();
     if (selection.accountGrantId) {
@@ -572,22 +516,7 @@ export async function runNativeProtectedTurn(options: {
   }
   const reply = result;
   if (reply.type !== "complete") {
-    if (
-      !scheduledRead ||
-      !revalidatePrivateRead ||
-      reply.turnId !== scheduledRead.receipt.turnId ||
-      reply.callId !== scheduledRead.receipt.callId ||
-      reply.jobId !== scheduledRead.receipt.jobId ||
-      reply.workspaceId !== scheduledRead.receipt.workspaceId
-    ) {
-      throw new Error("Unexpected native worker retirement.");
-    }
-    await revalidatePrivateRead();
-    turn.signal.throwIfAborted();
-    return scheduledRead.intent;
-  }
-  if (scheduledRead) {
-    throw new Error("The native worker finished without retiring the private tool call.");
+    throw new Error("Unexpected native worker retirement.");
   }
   await turn.revalidate();
   if (!visible) {

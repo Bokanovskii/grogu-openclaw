@@ -274,12 +274,8 @@ async function startProtectedRuntimeWithEntries({
         settings.privateConnectorCopilotOrigin,
       )
     : undefined;
-  if (settings.localPersonalConnections && !personalConnection) {
-    process.stderr.write("Seaglass pins are staged. Main reads require a qualified model route.\n");
-  }
   const config =
-    personalConnection ||
-    (behindReleaseEntry && settings.privateConnectorCopilotOrigin && settings.ownerGmail)
+    personalConnection || (behindReleaseEntry && settings.ownerGmail)
       ? protectedOpenClawConfig(stateRoot.rootReal, serviceRoot, true, searchProvider)
       : baseConfig;
   const { publishConfiguredModelRuntimeSnapshots } =

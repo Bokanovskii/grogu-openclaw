@@ -45,6 +45,12 @@ the Copilot SDK, MCP/Playwright, Chromium, their runtime system dependencies and
 content checks.
 No package installation is permitted during member runs.
 
+On the networked native route, the SDK owns `web_fetch`. When the turn already
+has an admitted GitHub Copilot account, it also requests Copilot's web search
+toolset. Search availability depends on that account and model. When native
+search is unavailable, the session can search public pages through its guest
+browser. This route does not use an external search key or a host web tool.
+
 The content smoke runs a synthetic Copilot turn against a job-local loopback fixture.
 It uses the same SDK turn adapter that accepts a caller's prompt and streams text
 deltas and a projection of the SDK's token counts. The smoke checks the counts

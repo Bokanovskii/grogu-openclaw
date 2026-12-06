@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createConnection } from "node:net";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
@@ -119,8 +120,40 @@ function bindTools(definitions, turn, socket) {
 
 function observeTools(turnId, publish) {
   const calls = new Map();
-  return ({ type, data }) => {
-    if (type === "tool.execution_start") {
+  const hostedSearches = new Map();
+  return ({ type, data, agentId }) => {
+    if (type === "assistant.turn_start") {
+      hostedSearches.delete(agentId);
+    } else if (type === "assistant.server_tool_progress") {
+      const { kind, outputIndex, status } = data;
+      if (
+        kind !== "web_search" ||
+        !Number.isSafeInteger(outputIndex) ||
+        outputIndex < 0 ||
+        !["in_progress", "searching", "completed"].includes(status)
+      ) {
+        return;
+      }
+      let searches = hostedSearches.get(agentId);
+      let callId = searches?.get(outputIndex);
+      if (callId === undefined) {
+        if (calls.size >= maxActivity) {
+          return;
+        }
+        if (!searches) {
+          searches = new Map();
+          hostedSearches.set(agentId, searches);
+        }
+        callId = randomUUID();
+        searches.set(outputIndex, callId);
+        calls.set(callId, kind);
+        publish({ type: "activity", turnId, callId, name: kind, status: "running" });
+      }
+      if (status === "completed" && calls.get(callId) === kind) {
+        calls.set(callId, undefined);
+        publish({ type: "activity", turnId, callId, name: kind, status: "done" });
+      }
+    } else if (type === "tool.execution_start") {
       const { toolCallId: callId } = data;
       const name = data.mcpToolName ?? data.toolName;
       if (

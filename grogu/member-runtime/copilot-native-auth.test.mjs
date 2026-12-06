@@ -307,6 +307,68 @@ test("native turns register the whole host catalog and can call its last tool", 
   await worker;
 });
 
+test("native web activity crosses the socket without registering a host web tool", async (t) => {
+  let emit;
+  const setTools = t.mock.fn(async () => {});
+  const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools,
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
+    sendAndWait: async () => {
+      for (const status of ["in_progress", "searching", "completed", "completed"]) {
+        emit({
+          type: "assistant.server_tool_progress",
+          data: { kind: "web_search", outputIndex: 0, status },
+        });
+      }
+      emit({
+        type: "tool.execution_start",
+        data: { toolCallId: "fetch-call", toolName: "web_fetch" },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: { toolCallId: "fetch-call", success: true },
+      });
+      return { data: { content: "Public sources read." } };
+    },
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const model = "gpt-6-luna";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "member-oauth", token: "gho_syntheticoauth" },
+    sparky: null,
+  });
+  assert.deepEqual(await receive(), { type: "ready" });
+  assert.deepEqual(createSession.mock.calls[0].arguments[0].github.mcp.additionalToolsets, [
+    "web_search",
+  ]);
+  const turnId = "web-turn";
+  send({ type: "turn", model, turnId, prompt: "Search and read a public page.", tools: [] });
+  const first = await receive();
+  assert.ok(first.callId);
+  assert.deepEqual(first, {
+    type: "activity",
+    turnId,
+    callId: first.callId,
+    name: "web_search",
+    status: "running",
+  });
+  assert.deepEqual(await receive(), { ...first, status: "done" });
+  const fetch = { type: "activity", turnId, callId: "fetch-call", name: "web_fetch" };
+  assert.deepEqual(await receive(), { ...fetch, status: "running" });
+  assert.deepEqual(await receive(), { ...fetch, status: "done" });
+  assert.deepEqual(await receive(), { type: "complete", turnId, text: "Public sources read." });
+  assert.deepEqual(setTools.mock.calls[0].arguments, [[]]);
+  send({ type: "close" });
+  await worker;
+});
+
 test("native image chunks reach the SDK as one attachment on only their bound turn", async (t) => {
   const sendAndWait = t.mock.fn(async () => ({ data: { content: "Seen." } }));
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
@@ -378,6 +440,7 @@ test("a Sparky-only SDK turn makes its provider request through the native socke
   }
   const body = JSON.parse(Buffer.concat(parts));
   assert.equal(body.model, model);
+  assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
   assert.ok(
     body.messages.some(
       ({ role, content }) => role === "user" && content.includes("Reply in one line."),

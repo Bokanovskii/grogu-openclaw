@@ -4998,7 +4998,7 @@ export function createProtectedHttp(options: {
             errorCode = issue.code;
             if (issue instanceof MemberWorkerFailure) {
               const operation = issue.operation ? ` (${issue.operation})` : "";
-              errorDiagnostic = `Native worker refusal: ${memberWorkerAdmissionCode(issue)}${operation}.`;
+              errorDiagnostic ??= `Native worker refusal: ${memberWorkerAdmissionCode(issue)}${operation}.`;
             }
             send({
               type: "error",

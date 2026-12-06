@@ -88,6 +88,8 @@ class NativeJobChannel:
                 raise Refused("not-ready")
             if outbound is not None:
                 send(self.connection, outbound, deadline)
+                if outbound["type"] == "close":
+                    return None
             if select.select([self.connection], [], [], 0)[0]:
                 return receive(self.connection, deadline=deadline, validator=lambda frame: frame)
             return None

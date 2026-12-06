@@ -629,7 +629,9 @@ def probe(phase, child, owner_copilot=False, measurements=None):
         raise RuntimeError("The disposable worker did not reach boot-authenticated readiness.")
     expected = {"ready": True} if phase == "next" else {"error": "not-ready"}
     if phase == "next":
-        require(exchange("readiness.native") == expected,
+        native = exchange("readiness.native")
+        require(native.pop("sdkCache", True) is True and native.get("ready") is True
+                and native == expected,
                 "The replacement boot did not admit native job networking.")
         if measurements is not None:
             return native_measurement_fixture(measurements)

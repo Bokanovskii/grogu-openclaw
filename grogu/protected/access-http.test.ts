@@ -31,6 +31,7 @@ import { readProtectedAutomationStorageUsage } from "./automations-store.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { createProtectedPolicySync, type ProtectedPolicyResult } from "./policy-sync.js";
+import { COPILOT_TOKEN_SETTINGS_URL } from "./push.js";
 import { createProtectedStaticClient } from "./static-client.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 
@@ -491,6 +492,8 @@ void test("the public page has a separate static asset tree", async (t) => {
   const get = (pathname: string) => serve(new Request(`https://alcove.example${pathname}`));
   assert.equal(await (await get("/request-access"))?.text(), "Public request");
   assert.equal(await (await get("/settings/admin"))?.text(), "Private app");
+  assert.equal(await (await get(COPILOT_TOKEN_SETTINGS_URL))?.text(), "Private app");
+  assert.equal(await get("/settings/models/other"), undefined);
   assert.equal(await (await get("/s/share-token"))?.text(), "Private app");
   assert.equal(await get("/s/share-token/extra"), undefined);
   for (const [name, content] of [

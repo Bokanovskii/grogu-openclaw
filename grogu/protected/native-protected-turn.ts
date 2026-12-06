@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ProtectedActivity, ProtectedMessage } from "@openclaw/gateway-protocol/protected";
 import { Value } from "typebox/value";
 import {
@@ -8,6 +8,8 @@ import {
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
 import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../src/config/sessions/session-transcript-anchor-read.js";
+import type { TranscriptEntryAnchor } from "../../src/config/sessions/transcript-entry-anchor.js";
 import type { SessionTranscriptAssistantMessage } from "../../src/config/sessions/transcript.js";
 import { appendExactAssistantMessageToSessionTranscript } from "../../src/config/sessions/transcript.js";
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
@@ -26,7 +28,11 @@ import {
   MEMBER_WORKER_VERSION,
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
 } from "./member-worker-contract.js";
-import { NativeWorkerRequestFailure, type NativeSession } from "./member-worker-native-session.js";
+import {
+  NativeSdkCacheMiss,
+  NativeWorkerRequestFailure,
+  type NativeSession,
+} from "./member-worker-native-session.js";
 import {
   activityToolName,
   mergeActivityDetail,
@@ -51,6 +57,23 @@ type Selection = Pick<
   | "thinking"
   | "contextSize"
 >;
+
+type IdleSession = {
+  receipt: string;
+  sessionId: string;
+  binding: string;
+  history: string;
+  anchor: TranscriptEntryAnchor;
+  expires: number;
+};
+
+const idleSessions = new WeakMap<ProtectedScriptBroker, Map<string, IdleSession>>();
+const idleSessionSlots = 4;
+const idleSessionMaxAgeMs = 120_000;
+
+function digest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
 
 function visibleTool(
   name: string,
@@ -144,6 +167,14 @@ export async function runNativeProtectedTurn(options: {
 }) {
   const { turn, scriptBroker } = options;
   const { images, messages } = await collectInput(turn, options.history);
+  const cacheKey = JSON.stringify([turn.profileId, turn.id, turn.target]);
+  let cache = idleSessions.get(scriptBroker);
+  if (!cache) {
+    cache = new Map<string, IdleSession>();
+    idleSessions.set(scriptBroker, cache);
+  }
+  const previous = cache.get(cacheKey);
+  cache.delete(cacheKey);
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
   const definitions = [...tools.values()].map(({ name, description, parameters }) => ({
     name,
@@ -318,14 +349,15 @@ export async function runNativeProtectedTurn(options: {
       await turn.reasoning(event.text);
     } else {
       const enriched = event.status !== "running" ? hostActivity.get(event.callId) : undefined;
-      const previous = retainedActivity.get(event.callId);
+      const previousActivity = retainedActivity.get(event.callId);
       const activity =
         enriched ??
         visibleTool(
           event.name,
           event.callId,
           event.status,
-          event.target ?? (previous?.name === event.name ? previous.browserTarget : undefined),
+          event.target ??
+            (previousActivity?.name === event.name ? previousActivity.browserTarget : undefined),
         );
       if (activity) {
         if (event.status === "running") {
@@ -350,7 +382,11 @@ export async function runNativeProtectedTurn(options: {
       }
     }
   };
-  const open = async (selected: Selection, assertCredentialCurrent?: () => void) => {
+  const open = async (
+    selected: Selection,
+    assertCredentialCurrent?: () => void,
+    allowCache = false,
+  ) => {
     const attemptAuthority = assertCredentialCurrent
       ? {
           ...authority,
@@ -404,6 +440,7 @@ export async function runNativeProtectedTurn(options: {
     );
     const id = randomUUID();
     let input: Send | undefined;
+    let selectedStart: number | undefined;
     let low = 0;
     let high = starts.length - 1;
     while (low <= high) {
@@ -443,6 +480,7 @@ export async function runNativeProtectedTurn(options: {
         }),
       );
       if (bytes <= OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
+        selectedStart = start;
         input = {
           turn: request,
           images: turnImages,
@@ -471,32 +509,115 @@ export async function runNativeProtectedTurn(options: {
     if (traceSdk) {
       turn.noteNativeSdkTiming?.({ status: "unavailable" });
     }
-    const session = await scriptBroker.openNativeCopilot(
-      { ...attemptAuthority, memberId: turn.profileId, sessionId: turn.target.nativeSessionId },
-      {
-        type: "open",
-        sessionId: randomUUID(),
-        model,
-        github,
-        sparky: sparky ? { model: selected.model } : null,
-        traceSdk,
-      },
-      sparky && options.sparkyBaseUrl
-        ? {
-            model: selected.model,
-            baseUrl: options.sparkyBaseUrl,
-            resolveCredential: options.resolveSparkyKey,
+    const cacheable =
+      allowCache &&
+      !traceSdk &&
+      !turn.automationContextAccess &&
+      !turn.userTurnTranscriptRecorder &&
+      !turn.replyContextText &&
+      images.length === 0 &&
+      selectedStart === 0 &&
+      messages.length === options.history.length + 1;
+    // Partition by transcript target and live model configuration.
+    // Do not store a credential, a prompt, or transcript text in the host index.
+    const cacheKeyForSparky = cacheable && sparky ? await options.resolveSparkyKey() : undefined;
+    const binding = cacheable
+      ? digest([
+          model,
+          selected.accountGrantId,
+          selected.contextSize,
+          reasoningEffort,
+          reasoningSummary,
+          streamReasoning,
+          github,
+          options.sparkyBaseUrl,
+          cacheKeyForSparky,
+          options.systemPrompt,
+          definitions,
+        ])
+      : undefined;
+    const openSession = (sessionId: string, sdkCache?: string) =>
+      scriptBroker.openNativeCopilot(
+        { ...attemptAuthority, memberId: turn.profileId, sessionId: turn.target.nativeSessionId },
+        {
+          type: "open",
+          sessionId,
+          model,
+          github,
+          sparky: sparky ? { model: selected.model } : null,
+          traceSdk,
+          sdkCache,
+        },
+        sparky && options.sparkyBaseUrl
+          ? {
+              model: selected.model,
+              baseUrl: options.sparkyBaseUrl,
+              resolveCredential: cacheKeyForSparky
+                ? async () => {
+                    const current = await options.resolveSparkyKey();
+                    if (current !== cacheKeyForSparky) {
+                      throw new ProtectedError(
+                        409,
+                        "provider_credential_changed",
+                        "The model credentials changed. Retry this turn.",
+                      );
+                    }
+                    return current;
+                  }
+                : options.resolveSparkyKey,
+            }
+          : undefined,
+        turn.markStep,
+      );
+    if (
+      binding &&
+      previous &&
+      previous.expires > performance.now() &&
+      previous.binding === binding &&
+      options.history.at(-1)?.id === previous.anchor.entryId &&
+      previous.history === digest(messages.slice(0, -1))
+    ) {
+      const anchor = await readActiveTranscriptEntryAnchorAsync(
+        {
+          ...turn.target,
+          sessionId: turn.target.nativeSessionId,
+          entryId: previous.anchor.entryId,
+        },
+        turn.signal,
+      );
+      await attemptAuthority.revalidate();
+      if (
+        anchor?.generation === previous.anchor.generation &&
+        anchor.rawSeq === previous.anchor.rawSeq
+      ) {
+        try {
+          const session = await openSession(previous.sessionId, previous.receipt);
+          return {
+            session,
+            binding,
+            sessionId: previous.sessionId,
+            input: {
+              ...input,
+              turn: { ...input.turn, prompt: turn.input.text },
+            },
+          };
+        } catch (error) {
+          if (!(error instanceof NativeSdkCacheMiss)) {
+            throw error;
           }
-        : undefined,
-      turn.markStep,
-    );
-    return { session, input };
+        }
+      }
+    }
+    const sessionId = randomUUID();
+    const session = await openSession(sessionId, binding ? "seed" : undefined);
+    return { session, input, binding, sessionId };
   };
   await turn.revalidate();
   turn.modelSelected?.(selection.provider, selection.model);
   turn.markStep("runnerStarting");
-  const primary = await open(selection);
+  const primary = await open(selection, undefined, true);
   let result: Awaited<ReturnType<NativeSession["send"]>>;
+  let parkPrimary = false;
   try {
     await turn.saveUserMessage();
     if (selection.accountGrantId) {
@@ -547,6 +668,7 @@ export async function runNativeProtectedTurn(options: {
         : undefined,
     );
     record(result.type);
+    parkPrimary = result.type === "complete" && !reason && Boolean(primary.session.park);
   } catch (error) {
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
@@ -583,130 +705,179 @@ export async function runNativeProtectedTurn(options: {
     }
     throw error;
   } finally {
-    await primary.session.close();
-  }
-  const reply = result;
-  if (reply.type !== "complete") {
-    throw new Error("Unexpected native worker retirement.");
-  }
-  await turn.revalidate();
-  if (!emittedAnswer) {
-    if (!reasoning.length) {
-      turn.markTiming("firstProviderOutputMs");
+    if (!parkPrimary) {
+      await primary.session.close();
     }
-    await turn.delta(reply.text);
   }
-  usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
-  const message = {
-    role: "assistant",
-    content: [
-      ...(reasoning.length ? [{ type: "thinking" as const, thinking: reasoning.join("") }] : []),
-      { type: "text", text: reply.text },
-    ],
-    api: selection.provider === "sparky" ? "openai-completions" : "openai-responses",
-    provider: selection.provider,
-    model: selection.model,
-    usage,
-    stopReason: "stop",
-    timestamp: Date.now(),
-    protectedAnsweringModel: {
-      provider: selection.provider,
-      id: selection.model,
-      accountGrantId: selection.accountGrantId,
-    },
-    ...(reason && {
-      protectedFallbackReason: reason,
-      protectedRequestedModel: {
-        provider: turn.input.provider,
-        id: turn.input.model,
-        ...(turn.input.accountGrantId && { accountGrantId: turn.input.accountGrantId }),
-      },
-    }),
-  } satisfies SessionTranscriptAssistantMessage & {
-    protectedAnsweringModel: unknown;
-    protectedFallbackReason?: string;
-    protectedRequestedModel?: unknown;
-  };
-  const guards = {
-    expectedLifecycleRevision: turn.target.lifecycleRevision,
-    assertCurrent: turn.assertCurrent,
-  };
-  const idempotencyKey = `protected-native:${turn.runId}`;
-  const workerPreparation = hasTranscriptWriteBudget()
-    ? {
-        prepareMessageAfterIdempotencyCheck(candidate: unknown) {
-          chargeTranscriptWrite(candidate);
-          return candidate;
-        },
+  try {
+    const reply = result;
+    if (reply.type !== "complete") {
+      throw new Error("Unexpected native worker retirement.");
+    }
+    await turn.revalidate();
+    if (!emittedAnswer) {
+      if (!reasoning.length) {
+        turn.markTiming("firstProviderOutputMs");
       }
-    : undefined;
-  const saved = retainedActivity.size
-    ? (
-        await appendTranscriptMessages(
-          { ...turn.target, sessionId: turn.target.nativeSessionId },
-          {
-            ...guards,
-            touchSessionEntry: true,
-            updateMode: "inline",
-            messages: [
-              ...[...retainedActivity].flatMap(([id, activity], index) => {
-                const widget = activity.failed ? undefined : retainedWidgets.get(id);
-                return [
-                  {
-                    ...message,
-                    content: [
-                      {
-                        type: "toolCall",
-                        id,
-                        name: activity.name,
-                        arguments: activity.browserTarget ? { target: activity.browserTarget } : {},
-                      },
-                    ],
-                    stopReason: "toolUse",
-                    usage: makeZeroUsageSnapshot(),
-                    timestamp: activity.timestamp,
-                    excludeFromContext: true,
-                    idempotencyKey: `${idempotencyKey}:${index}:call`,
-                  },
-                  {
-                    role: "toolResult",
-                    toolCallId: id,
-                    toolName: activity.name,
-                    content: [],
-                    isError: activity.failed,
-                    timestamp: activity.timestamp,
-                    excludeFromContext: true,
-                    idempotencyKey: `${idempotencyKey}:${index}:result`,
-                    ...(widget && {
-                      details: {
-                        kind: "canvas",
-                        view: { id: widget.id },
-                        presentation: { title: widget.title },
-                      },
-                    }),
-                  },
-                ];
-              }),
-              { ...message, idempotencyKey },
-            ].map((entry) => ({ message: entry, idempotencyLookup: "scan", workerPreparation })),
+      await turn.delta(reply.text);
+    }
+    usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
+    const message = {
+      role: "assistant",
+      content: [
+        ...(reasoning.length ? [{ type: "thinking" as const, thinking: reasoning.join("") }] : []),
+        { type: "text", text: reply.text },
+      ],
+      api: selection.provider === "sparky" ? "openai-completions" : "openai-responses",
+      provider: selection.provider,
+      model: selection.model,
+      usage,
+      stopReason: "stop",
+      timestamp: Date.now(),
+      protectedAnsweringModel: {
+        provider: selection.provider,
+        id: selection.model,
+        accountGrantId: selection.accountGrantId,
+      },
+      ...(reason && {
+        protectedFallbackReason: reason,
+        protectedRequestedModel: {
+          provider: turn.input.provider,
+          id: turn.input.model,
+          ...(turn.input.accountGrantId && { accountGrantId: turn.input.accountGrantId }),
+        },
+      }),
+    } satisfies SessionTranscriptAssistantMessage & {
+      protectedAnsweringModel: unknown;
+      protectedFallbackReason?: string;
+      protectedRequestedModel?: unknown;
+    };
+    const guards = {
+      expectedLifecycleRevision: turn.target.lifecycleRevision,
+      assertCurrent: turn.assertCurrent,
+    };
+    const idempotencyKey = `protected-native:${turn.runId}`;
+    const workerPreparation = hasTranscriptWriteBudget()
+      ? {
+          prepareMessageAfterIdempotencyCheck(candidate: unknown) {
+            chargeTranscriptWrite(candidate);
+            return candidate;
           },
-        )
-      ).length ===
-      retainedActivity.size * 2 + 1
-    : (
-        await appendExactAssistantMessageToSessionTranscript({
-          ...turn.target,
-          ...guards,
-          expectedSessionId: turn.target.nativeSessionId,
-          idempotencyKey,
-          message,
-        })
-      ).ok;
-  turn.assertCurrent();
-  if (!saved) {
-    throw new ProtectedError(500, "save_failed", "The reply could not be saved.");
+        }
+      : undefined;
+    const exactSave =
+      retainedActivity.size === 0
+        ? await appendExactAssistantMessageToSessionTranscript({
+            ...turn.target,
+            ...guards,
+            expectedSessionId: turn.target.nativeSessionId,
+            idempotencyKey,
+            message,
+          })
+        : undefined;
+    const saved =
+      exactSave?.ok ??
+      (retainedActivity.size > 0
+        ? (
+            await appendTranscriptMessages(
+              { ...turn.target, sessionId: turn.target.nativeSessionId },
+              {
+                ...guards,
+                touchSessionEntry: true,
+                updateMode: "inline",
+                messages: [
+                  ...[...retainedActivity].flatMap(([id, activity], index) => {
+                    const widget = activity.failed ? undefined : retainedWidgets.get(id);
+                    return [
+                      {
+                        ...message,
+                        content: [
+                          {
+                            type: "toolCall",
+                            id,
+                            name: activity.name,
+                            arguments: activity.browserTarget
+                              ? { target: activity.browserTarget }
+                              : {},
+                          },
+                        ],
+                        stopReason: "toolUse",
+                        usage: makeZeroUsageSnapshot(),
+                        timestamp: activity.timestamp,
+                        excludeFromContext: true,
+                        idempotencyKey: `${idempotencyKey}:${index}:call`,
+                      },
+                      {
+                        role: "toolResult",
+                        toolCallId: id,
+                        toolName: activity.name,
+                        content: [],
+                        isError: activity.failed,
+                        timestamp: activity.timestamp,
+                        excludeFromContext: true,
+                        idempotencyKey: `${idempotencyKey}:${index}:result`,
+                        ...(widget && {
+                          details: {
+                            kind: "canvas",
+                            view: { id: widget.id },
+                            presentation: { title: widget.title },
+                          },
+                        }),
+                      },
+                    ];
+                  }),
+                  { ...message, idempotencyKey },
+                ].map((entry) => ({
+                  message: entry,
+                  idempotencyLookup: "scan",
+                  workerPreparation,
+                })),
+              },
+            )
+          ).length ===
+          retainedActivity.size * 2 + 1
+        : false);
+    turn.assertCurrent();
+    if (!saved) {
+      throw new ProtectedError(500, "save_failed", "The reply could not be saved.");
+    }
+    turn.usage(metered ? usage.totalTokens : null);
+    turn.answeringModel?.(message.protectedAnsweringModel, reason);
+    const anchor = exactSave?.ok ? exactSave.anchor : undefined;
+    if (
+      parkPrimary &&
+      anchor &&
+      primary.binding &&
+      primary.session.park &&
+      !retainedActivity.size
+    ) {
+      try {
+        const receipt = await primary.session.park();
+        await authority.revalidate();
+        if (receipt) {
+          cache.set(cacheKey, {
+            receipt,
+            sessionId: primary.sessionId,
+            binding: primary.binding,
+            anchor,
+            history: digest([...messages, { role: "assistant", text: reply.text }]),
+            expires: performance.now() + idleSessionMaxAgeMs,
+          });
+          if (cache.size > idleSessionSlots) {
+            const oldest = cache.keys().next();
+            if (!oldest.done) {
+              cache.delete(oldest.value);
+            }
+          }
+        }
+      } catch {
+        turn.nativeErrorDiagnostic?.("The completed native reply could not retain SDK state.");
+      }
+    }
+    return undefined;
+  } finally {
+    if (parkPrimary) {
+      await primary.session.close();
+    }
   }
-  turn.usage(metered ? usage.totalTokens : null);
-  turn.answeringModel?.(message.protectedAnsweringModel, reason);
-  return undefined;
 }

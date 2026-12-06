@@ -39,7 +39,11 @@ export async function createProtectedStaticClient(root: Root) {
   return async (request: Request): Promise<Response | undefined> => {
     const pathname = new URL(request.url).pathname;
     const appRoute =
-      pathname === "/" || pathname === "/settings/admin" || /^\/s\/[^/]+$/u.test(pathname);
+      pathname === "/" ||
+      pathname === "/settings/admin" ||
+      // Copilot token expiry alerts link here (push.ts COPILOT_TOKEN_SETTINGS_URL).
+      pathname === "/settings/models/github-copilot" ||
+      /^\/s\/[^/]+$/u.test(pathname);
     const name = appRoute
       ? "index.html"
       : pathname === "/request-access"

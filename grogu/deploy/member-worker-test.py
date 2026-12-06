@@ -126,7 +126,9 @@ class BootstrapTests(unittest.TestCase):
             owner.assert_called_once_with(web_search=False, member_research=False)
 
         def exchange(op, **fields):
-            if op in ("readiness", "readiness.native"):
+            if op == "readiness.native":
+                return dict(native_readiness)
+            if op == "readiness":
                 return {"ready": True}
             if op == "workspace.open":
                 return {"opened": True}
@@ -146,10 +148,15 @@ class BootstrapTests(unittest.TestCase):
                 return {"admitted": True, "frame": reply}
             self.fail(f"Unexpected proof operation: {op}")
 
-        with patch.object(retained_proof, "exchange", side_effect=exchange) as control:
-            with self.assertRaisesRegex(RuntimeError, "did not request inference"):
-                retained_proof.probe("next", child, "native")
-            self.assertEqual(control.call_args.args[0], "workspace.close")
+        for native_readiness, error, last_operation in (
+                ({"ready": True}, "did not request inference", "workspace.close"),
+                ({"ready": True, "sdkCache": True}, "did not request inference", "workspace.close"),
+                ({"ready": True, "sdkCache": 1}, "did not admit native", "readiness.native")):
+            with self.subTest(native_readiness=native_readiness), \
+                    patch.object(retained_proof, "exchange", side_effect=exchange) as control:
+                with self.assertRaisesRegex(RuntimeError, error):
+                    retained_proof.probe("next", child, "native")
+                self.assertEqual(control.call_args.args[0], last_operation)
 
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
     def test_native_measurement_refuses_an_unreviewed_retained_disk_before_boot(self):
@@ -715,7 +722,8 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual(create_engine.call_args.kwargs["native_network"],
                                      "grogu-native-jobs")
                     relay.assert_called_once_with(engine, copilot_proof=True,
-                                                 **({"owner_turn": True} if seed else {}))
+                                                 **({"owner_turn": True, "sdk_idle": engine.sdk_idle}
+                                                    if seed else {}))
 
     def test_runtime_cache_retirement_preserves_current_and_container_references(self):
         current = "docker.io/library/grogu-runtime@sha256:" + "a" * 64

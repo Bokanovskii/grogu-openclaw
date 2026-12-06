@@ -147,6 +147,7 @@ async function sendTurn(
         }
       } else if (
         event.type === "assistant.usage" ||
+        event.type === "assistant.server_tool_progress" ||
         event.type === "tool.execution_start" ||
         event.type === "subagent.started" ||
         event.type === "assistant.message_delta" ||
@@ -248,9 +249,20 @@ export async function createNativeCopilotSession({
       sessionId,
       workingDirectory: directory,
       model: initialModel,
-      systemMessage,
+      systemMessage: browser
+        ? {
+            ...systemMessage,
+            sections: {
+              ...systemMessage.sections,
+              identity: {
+                action: "replace",
+                content: `${alcoveIdentity}\nUse native web search and fetch when available. If native search is unavailable, use the browser to search public pages.`,
+              },
+            },
+          }
+        : systemMessage,
       github: {
-        ...(github ? { token } : {}),
+        ...(github ? { token, mcp: { additionalToolsets: ["web_search"] } } : {}),
         capi: { enabled: Boolean(github) },
         telemetryEnabled: false,
       },

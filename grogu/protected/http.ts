@@ -142,7 +142,6 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
-import { withPrivateLogScope } from "../../src/logging/console.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
@@ -216,7 +215,6 @@ import {
 import {
   type ConversationAdmission,
   createProtectedAutomationConversations,
-  ProtectedMarkedMainSourceError,
 } from "./automation-conversations.js";
 import {
   bindFreshScheduledOccurrence,
@@ -334,7 +332,6 @@ import {
 import type {
   createProtectedProxyDisclosureRegistrar,
   ExistingChatPrivacyAuthority,
-  ExistingChatPrivacySelection,
   WithClosedProtectedChatAdmission,
 } from "./deployment-control.js";
 import { ProtectedError, publicError, unavailable } from "./errors.js";
@@ -359,7 +356,6 @@ import {
 } from "./feedback-store.js";
 import {
   beginFirstTurnFiles,
-  hasPendingFirstTurnFiles,
   recoverFirstTurnFiles,
   settleFirstTurnFiles,
 } from "./first-turn-files.js";
@@ -382,12 +378,9 @@ import {
   type ProtectedIdentityVerifier,
 } from "./identity.js";
 import {
-  createMainConnectorGrant,
   matchesPrivateConnectorChat,
   PRIVATE_CONNECTOR_COPILOT_MODEL,
   type LocalMainConnectorHost,
-  type PrivateConnectorCopilotPilot,
-  type SyntheticMainConnectorHost,
 } from "./main-connector-grant.js";
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import {
@@ -560,7 +553,6 @@ type ProtectedTurnCompletion = {
 const settingsUnavailable = () =>
   unavailable("Personal Connections are unavailable for this Main chat.");
 type MainMessagesSettingsEnable = {
-  confirmMainPrivate: boolean;
   qualify(
     owner: LocalMainConnectorHost["owner"],
     scope: ProtectedChatAuthority & { revalidate(): Promise<void> },
@@ -822,13 +814,7 @@ export function createProtectedHttp(options: {
   localForegroundMessagesReader?: LocalForegroundMessagesReader;
   syntheticForegroundMessagesConversation?: SyntheticForegroundMessagesConversation;
   syntheticForegroundGmailSearch?: ForegroundGmailSearchSource;
-  syntheticMainConnectors?: SyntheticMainConnectorHost;
-  syntheticPrivateReplay?: true;
   privateConnectorCopilotOrigin?: string;
-  // Trusted source fixtures can bind an exact ordinary or Main target.
-  privateConnectorCopilotPilot?: PrivateConnectorCopilotPilot;
-  // Source composition only. The installed runtime does not admit this host.
-  localMainGmail?: LocalMainConnectorHost;
   ownerGmail?: ReturnType<typeof createOwnerGmail>;
   syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
   localScheduledCalendarRead?: ScheduledCalendarRead;
@@ -2301,16 +2287,7 @@ export function createProtectedHttp(options: {
         })
       : undefined;
   const reconcileManagedResearchSetup = async (profileId: string) => {
-    try {
-      await managedResearch?.reconcile(profileId);
-    } catch (error) {
-      // Managed creation also uses Main's intent. A marked Main must not block
-      // sign-in or stop the scheduler for other members.
-      if (!(error instanceof ProtectedMarkedMainSourceError)) {
-        throw error;
-      }
-      process.stderr.write("Protected Research setup remains pending for a private Main.\n");
-    }
+    await managedResearch?.reconcile(profileId);
   };
   const automationCreationSafety = (authority: {
     profileId: string;
@@ -2482,17 +2459,6 @@ export function createProtectedHttp(options: {
     interactiveOwner?: true;
     automationOwner?: true;
     personalMcpEligible?: boolean;
-    mainConnectorOwner?: LocalMainConnectorHost["owner"];
-    syntheticMainConnector?: SyntheticMainConnectorHost;
-    privateConnectorCopilotPilot?: PrivateConnectorCopilotPilot;
-    ordinaryConnectorTarget?: LocalMainConnectorHost["ordinary"];
-    mainCalendar?: { model: string; sessionHash: string };
-    mainMessages?: {
-      model: string;
-      sessionHash: string;
-      consentTarget?: { chatId: string; lifecycleRevision: string };
-    };
-    mainGmail?: { model: string; sessionHash: string; expiresAt: number };
     closeScheduledPersonalRead?: () => void;
     revalidateNativeScheduledRead?: () => Promise<void>;
     sessionHash?: string;
@@ -2731,10 +2697,8 @@ export function createProtectedHttp(options: {
         context.ownerCopilot === "owner" ||
         context.ownerCopilot === "owner-wide" ||
         context.ownerCopilot === "scheduled");
-    const pilot = context.privateConnectorCopilotPilot;
     if (
       context.ownerCopilot === "owner" &&
-      !pilot &&
       data.provider === "github-copilot" &&
       (data.account !== "server" ||
         data.accountGrantId !== undefined ||
@@ -2755,49 +2719,6 @@ export function createProtectedHttp(options: {
         "model_unavailable",
         "This test grant supports only GPT-6 Luna.",
       );
-    }
-    const pilotOrdinary = pilot?.target.kind === "ordinary" ? pilot.target : undefined;
-    const privateRouteUnavailable = () =>
-      new ProtectedError(403, "model_unavailable", "The private model route is unavailable.");
-    if (
-      !pilot &&
-      !context.first &&
-      data.provider === "github-copilot" &&
-      (await chats.isOwnerPrivate(authority, id))
-    ) {
-      throw privateRouteUnavailable();
-    }
-    if (pilot) {
-      if (
-        context.first ||
-        context.automationId ||
-        context.automationContextAccess !== undefined ||
-        context.specialistRetry ||
-        context.fallbackModel ||
-        data.mentions?.length ||
-        data.provider !== "github-copilot" ||
-        data.model !== PRIVATE_CONNECTOR_COPILOT_MODEL ||
-        data.account !== "server" ||
-        data.accountGrantId !== undefined ||
-        data.credential !== undefined ||
-        !isPublicCopilotAccountEndpoint(pilot.baseUrl) ||
-        !assertStorageHostCurrent
-      ) {
-        throw privateRouteUnavailable();
-      }
-      assertStorageHostCurrent();
-      const entry = await chats.readEntry(authority, id);
-      if (
-        entry.lifecycleRevision !== pilot.target.lifecycleRevision ||
-        entry.archivedAt !== undefined ||
-        !matchesPrivateConnectorChat(entry, profile.id, pilotOrdinary) ||
-        !(await chats.isOwnerPrivate(authority, id, true)) ||
-        !(await isProtectedAdmissionCurrent(options.stateDir, pilot.owner))
-      ) {
-        throw privateRouteUnavailable();
-      }
-      await revalidate();
-      assertStorageHostCurrent();
     }
     // Admission checks the request separately; an admitted run and its title outlive it.
     const accountAuthority = {
@@ -2840,17 +2761,6 @@ export function createProtectedHttp(options: {
       };
       await revalidateTestAccount();
     }
-    if (pilot) {
-      if (
-        !serverAccount ||
-        serverAccount.grant ||
-        serverAccount.requestProfileId !== pilot.owner.profileId ||
-        serverAccount.authProfileId !== pilot.authProfileId
-      ) {
-        throw privateRouteUnavailable();
-      }
-      await serverAccount.revalidateOwnSelection();
-    }
     let fallbackServerAccount: Awaited<ReturnType<typeof modelAccounts.prepare>> | undefined;
     const credential = serverAccount?.credential ?? data.credential;
     if (credential !== undefined && (!isRecord(credential) || data.provider === "sparky")) {
@@ -2881,7 +2791,6 @@ export function createProtectedHttp(options: {
           ? fetchServerCopilotModels(request, serverAccount, {
               includeContextSizes:
                 context.automationId !== undefined || data.contextSize !== undefined,
-              ...(pilot ? { freshPublicAccountEndpoint: pilot.baseUrl } : {}),
               note: timing.note,
             })
           : fetchProtectedCopilotModels(
@@ -2897,9 +2806,6 @@ export function createProtectedHttp(options: {
       );
       const requested = data.model ?? fixedModel?.id;
       copilotModel = models.find(({ model }) => model.id === requested);
-    }
-    if (pilot && !isQualifiedPrivateCopilotModel(copilotModel, pilot.baseUrl)) {
-      throw privateRouteUnavailable();
     }
     const model =
       copilotModel?.model ??
@@ -3268,27 +3174,6 @@ export function createProtectedHttp(options: {
             ? replySource.admission
             : chatDisclosures.admitTranscriptWrite(target);
         }
-        // A privacy reservation can exist before the first transcript write.
-        const ownerPrivate = await chats.isOwnerPrivate(authority, id);
-        const syntheticReplay =
-          options.syntheticPrivateReplay === true &&
-          !options.privateConnectorCopilotPilot &&
-          input.provider === "sparky" &&
-          !input.fallback;
-        if (
-          ownerPrivate &&
-          (!tracksProtectedChatAdmission(currentEntry, profile.id) || !(pilot || syntheticReplay))
-        ) {
-          throw privateRouteUnavailable();
-        }
-        if (
-          pilot &&
-          (!ownerPrivate ||
-            currentEntry.lifecycleRevision !== pilot.target.lifecycleRevision ||
-            !matchesPrivateConnectorChat(currentEntry, profile.id, pilotOrdinary))
-        ) {
-          throw privateRouteUnavailable();
-        }
         let firstRecorder: ProtectedTurn["userTurnTranscriptRecorder"];
         if (context.first) {
           const assertAdmission = () => {
@@ -3393,8 +3278,6 @@ export function createProtectedHttp(options: {
           retryAgent,
           storage,
           profileAuthority,
-          ownerPrivate,
-          syntheticReplay,
           sessionEntry: currentEntry,
           parentLifecycleRevision: currentEntry.lifecycleRevision ?? null,
           parentSessionId: currentEntry.sessionId,
@@ -3425,13 +3308,10 @@ export function createProtectedHttp(options: {
       retryAgent,
       storage,
       profileAuthority,
-      ownerPrivate,
-      syntheticReplay,
       sessionEntry,
       parentLifecycleRevision,
       parentSessionId,
     } = admission;
-    const privateReplay = ownerPrivate && tracksProtectedChatAdmission(sessionEntry, profile.id);
     timing.mark("admissionMs");
     // The run does not follow request.signal. A phone that sleeps or loses the tunnel only
     // detaches from the stream, and the reply still finishes and saves.
@@ -3440,11 +3320,6 @@ export function createProtectedHttp(options: {
       run.controller.signal,
       AbortSignal.timeout(protectedTurnTimeoutMs + 5000),
     ]);
-    const localMainConnector = context.mainGmail || context.mainCalendar || context.mainMessages;
-    const mainConnectorReader = localMainConnector ? new AbortController() : undefined;
-    const mainConnectorSignal = mainConnectorReader
-      ? AbortSignal.any([signal, request.signal, mainConnectorReader.signal])
-      : undefined;
     let activeModelAccount = serverAccount;
     const assertRun = () => {
       assertGrant();
@@ -3525,11 +3400,8 @@ export function createProtectedHttp(options: {
           },
         })
       : undefined;
-    // Automation bindings are not part of the private replay tool surface.
     const automationChat =
-      !ownerPrivate &&
-      supportsAutomationsChat(request) &&
-      automationCatalog?.capabilities.automations.list
+      supportsAutomationsChat(request) && automationCatalog?.capabilities.automations.list
         ? createProtectedAutomationsChatBindings({
             stateDir: options.stateDir,
             catalog: automationCatalog,
@@ -3616,7 +3488,7 @@ export function createProtectedHttp(options: {
       };
     };
     const researchTopics: ProtectedTurn["researchTopics"] =
-      researchOwner && replyResearchAllowed && !ownerPrivate
+      researchOwner && replyResearchAllowed
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
             observationSource:
@@ -3744,7 +3616,6 @@ export function createProtectedHttp(options: {
     let nativeWriteUncertain = false;
     const sessionAccess = {
       creatorProfileId: profile.id,
-      ...(ownerPrivate ? { memoryDisabled: true as const } : {}),
       transcriptWriteSettlement: {
         sessionId: id,
         observe(settlement: Promise<unknown>) {
@@ -3766,7 +3637,7 @@ export function createProtectedHttp(options: {
       assertCurrent: assertRun,
       revalidate: checkRun,
       signal,
-      ...(researchOwner && !ownerPrivate
+      ...(researchOwner
         ? {
             postResult: async (
               post: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0],
@@ -3933,7 +3804,7 @@ export function createProtectedHttp(options: {
       await checkRun();
       const researchHistory =
         context.researchLane === "member" && action === "history" && memberResearchHistory;
-      if ((researchPass && !researchHistory) || (ownerPrivate && action === "send")) {
+      if (researchPass && !researchHistory) {
         return undefined;
       }
       const targetId = reference.startsWith(profileSessionPrefix)
@@ -3968,13 +3839,6 @@ export function createProtectedHttp(options: {
           if (!release) {
             return undefined;
           }
-        }
-        if (
-          targetId !== id &&
-          (trackedCrossChat || !ownerPrivate) &&
-          (await chats.isOwnerPrivate(runAuthority, targetId))
-        ) {
-          return undefined;
         }
         await checkRun();
         // A tool's grant outlives this resolver and its result can feed the rest of the turn.
@@ -4222,231 +4086,6 @@ export function createProtectedHttp(options: {
                     await createTask(agent.id, taskText);
                   }
                 }
-                const connectorHost = context.syntheticMainConnector;
-                const mainGmail =
-                  context.mainGmail?.model === input.model ? context.mainGmail : undefined;
-                const mainCalendar =
-                  context.mainCalendar?.model === input.model ? context.mainCalendar : undefined;
-                const mainMessages =
-                  context.mainMessages?.model === input.model ? context.mainMessages : undefined;
-                const connectorOwner = pilot?.owner ?? context.mainConnectorOwner;
-                const ordinary = pilot ? pilotOrdinary : context.ordinaryConnectorTarget;
-                const requestId = input.requestId;
-                let mainConnectorGrant: ProtectedTurn["mainConnectorGrant"];
-                let privateReplayDestination: ProtectedTurn["privateReplayDestination"] =
-                  privateReplay && syntheticReplay ? "loopback" : undefined;
-                if (
-                  connectorOwner &&
-                  assertStorageHostCurrent &&
-                  privateReplay &&
-                  matchesPrivateConnectorChat(sessionEntry, profile.id, ordinary) &&
-                  parentLifecycleRevision &&
-                  (pilot ||
-                    (syntheticReplay &&
-                      (mainGmail ||
-                        mainCalendar ||
-                        mainMessages ||
-                        (!localMainConnector &&
-                          requestId &&
-                          input.model === connectorHost?.model)))) &&
-                  !input.fallback &&
-                  !context.first &&
-                  !context.automationId &&
-                  context.automationContextAccess === undefined &&
-                  !originalTask &&
-                  !mentionedAgents.length &&
-                  (!ordinary || (await chats.isOwnerPrivate(runAuthority, id, true)))
-                ) {
-                  const assertCurrent = () => {
-                    assertRun();
-                    assertStorageHostCurrent();
-                    if (!pilot) {
-                      mainConnectorSignal?.throwIfAborted();
-                    }
-                    if (
-                      connectorOwner.subject !== options.ownerSubject ||
-                      connectorOwner.issuer !== options.accessIssuer ||
-                      connectorOwner.issuer !== options.directory.issuer ||
-                      (pilot &&
-                        ((options.privateConnectorCopilotPilot
-                          ? options.privateConnectorCopilotPilot !== pilot
-                          : options.privateConnectorCopilotOrigin !== pilot.baseUrl) ||
-                          run.sessionHash !== pilot.sessionHash)) ||
-                      (!pilot &&
-                        context.ordinaryConnectorTarget &&
-                        run.sessionHash !== context.ordinaryConnectorTarget.sessionHash) ||
-                      retiringProfiles.has(profile.id) ||
-                      !options.directory.allowedSubjects.includes(connectorOwner.subject)
-                    ) {
-                      unauthorized();
-                    }
-                    serverAccount?.assertCurrent();
-                  };
-                  const connectorAuthority = { profileId: profile.id, assertCurrent };
-                  const revalidateConnector = async () => {
-                    assertCurrent();
-                    await checkRun();
-                    const entry = await chats.readEntry(connectorAuthority, id);
-                    if (
-                      !matchesPrivateConnectorChat(entry, profile.id, ordinary) ||
-                      entry.archivedAt !== undefined ||
-                      entry.lifecycleRevision !== parentLifecycleRevision ||
-                      !(await chats.isOwnerPrivate(
-                        connectorAuthority,
-                        id,
-                        pilot || ordinary ? true : undefined,
-                      )) ||
-                      !(await isProtectedAdmissionCurrent(options.stateDir, connectorOwner))
-                    ) {
-                      unauthorized();
-                    }
-                    await serverAccount?.revalidateOwnSelection();
-                    assertCurrent();
-                  };
-                  let releasedMessages: Awaited<ReturnType<typeof mainMessagesConsent.bind>>;
-                  let releasedGmail: Awaited<
-                    ReturnType<NonNullable<typeof ownerGmail>["prepareMainInboxRead"]>
-                  >;
-                  if (pilot) {
-                    await revalidateConnector();
-                    privateReplayDestination = {
-                      baseUrl: pilot.baseUrl,
-                      turnOnlyToolResults: [
-                        ...(mainMessages?.consentTarget ? (["recent_messages"] as const) : []),
-                        ...(mainGmail ? (["gmail_search_threads"] as const) : []),
-                      ],
-                      assertCurrent() {
-                        assertCurrent();
-                        releasedMessages?.assertCurrent();
-                        releasedGmail?.assertCurrent();
-                      },
-                      async revalidate() {
-                        await revalidateConnector();
-                        await releasedMessages?.revalidate();
-                        await releasedGmail?.revalidate();
-                      },
-                    };
-                  }
-                  const operations =
-                    !localMainConnector && requestId && connectorHost?.model === input.model
-                      ? connectorHost?.operationsForRequest(requestId)
-                      : undefined;
-                  if (mainGmail || mainCalendar || mainMessages || operations) {
-                    await revalidateConnector();
-                    const gmail =
-                      mainGmail && mainConnectorSignal && ownerGmail
-                        ? await ownerGmail.prepareMainInboxRead({
-                            ...connectorAuthority,
-                            sessionHash: mainGmail.sessionHash,
-                            expiresAt: mainGmail.expiresAt,
-                            runId: run.id,
-                            signal: mainConnectorSignal,
-                            revalidate: revalidateConnector,
-                          })
-                        : undefined;
-                    const foregroundAuthority = mainConnectorSignal && {
-                      ...connectorAuthority,
-                      signal: mainConnectorSignal,
-                      revalidate: revalidateConnector,
-                    };
-                    const consentTarget = mainMessages?.consentTarget;
-                    const consent =
-                      consentTarget && foregroundAuthority
-                        ? await mainMessagesConsent.bind(
-                            {
-                              ...consentTarget,
-                              ownerProfileId: profile.id,
-                              owner: connectorOwner,
-                            },
-                            assertCurrent,
-                          )
-                        : undefined;
-                    const revalidateMessagesConsent = async () => {
-                      if (consentTarget && consentTarget.chatId !== id) {
-                        const mainEntry = await chats.readEntry(
-                          connectorAuthority,
-                          consentTarget.chatId,
-                        );
-                        if (
-                          mainEntry.archivedAt !== undefined ||
-                          mainEntry.lifecycleRevision !== consentTarget.lifecycleRevision ||
-                          !matchesPrivateConnectorChat(mainEntry, profile.id, undefined)
-                        ) {
-                          unauthorized();
-                        }
-                      }
-                      await consent?.revalidate();
-                    };
-                    const messages =
-                      mainMessages &&
-                      foregroundAuthority &&
-                      (!mainMessages.consentTarget || consent)
-                        ? await foregroundMessages?.prepareMainRead(
-                            consent
-                              ? {
-                                  ...foregroundAuthority,
-                                  assertCurrent: consent.assertCurrent,
-                                  async revalidate() {
-                                    await revalidateConnector();
-                                    await revalidateMessagesConsent();
-                                  },
-                                }
-                              : foregroundAuthority,
-                            mainMessages.sessionHash,
-                          )
-                        : undefined;
-                    const { sessionKey, storePath } = chats.scope(runAuthority, id);
-                    mainConnectorGrant = createMainConnectorGrant(
-                      {
-                        ...connectorAuthority,
-                        chatId: id,
-                        sessionKey,
-                        storePath,
-                        lifecycleRevision: parentLifecycleRevision,
-                        ordinary,
-                        requestId,
-                        runId: run.id,
-                        signal,
-                        revalidate: revalidateConnector,
-                      },
-                      operations,
-                      gmail && pilot
-                        ? {
-                            ...gmail,
-                            assertCurrent() {
-                              gmail.assertCurrent();
-                              releasedGmail = gmail;
-                            },
-                          }
-                        : gmail,
-                      mainCalendar && foregroundAuthority
-                        ? foregroundCalendar?.prepareMainRead(
-                            foregroundAuthority,
-                            mainCalendar.sessionHash,
-                          )
-                        : undefined,
-                      messages && consent
-                        ? {
-                            ...messages,
-                            assertCurrent() {
-                              messages.assertCurrent();
-                              // Guard provider transport too, if the tool result entered its context.
-                              releasedMessages = {
-                                assertCurrent: messages.assertCurrent,
-                                async revalidate() {
-                                  await revalidateMessagesConsent();
-                                  await messages.revalidate();
-                                },
-                              };
-                            },
-                          }
-                        : messages,
-                    );
-                  }
-                }
-                if (privateReplay && !privateReplayDestination) {
-                  throw privateRouteUnavailable();
-                }
                 const execute = () =>
                   options.turns.run({
                     id,
@@ -4458,25 +4097,24 @@ export function createProtectedHttp(options: {
                     ...(countOwnerRoute
                       ? {
                           countOwnerRoute: ownerRouteCounts.record,
-                          ownerEmbeddedRule:
-                            ownerPrivate || context.closeScheduledPersonalRead
-                              ? "private-host-route"
-                              : ownerCopilot
-                                ? undefined
-                                : data.accountGrantId
-                                  ? "delegated-account"
-                                  : context.fallbackModel
-                                    ? "configured-fallback"
-                                    : context.specialistRetry
-                                      ? "specialist"
-                                      : data.provider !== "github-copilot"
-                                        ? "unsupported-model"
-                                        : context.researchLane === "member"
-                                          ? "managed-member-research-embedded"
-                                          : "unsupported-turn",
+                          ownerEmbeddedRule: context.closeScheduledPersonalRead
+                            ? "private-host-route"
+                            : ownerCopilot
+                              ? undefined
+                              : data.accountGrantId
+                                ? "delegated-account"
+                                : context.fallbackModel
+                                  ? "configured-fallback"
+                                  : context.specialistRetry
+                                    ? "specialist"
+                                    : data.provider !== "github-copilot"
+                                      ? "unsupported-model"
+                                      : context.researchLane === "member"
+                                        ? "managed-member-research-embedded"
+                                        : "unsupported-turn",
                         }
                       : {}),
-                    ...(ownerCopilot && !ownerPrivate
+                    ...(ownerCopilot
                       ? {
                           ownerCopilot: {
                             history: scheduledCopilot ? [] : before.messages,
@@ -4496,11 +4134,7 @@ export function createProtectedHttp(options: {
                           },
                         }
                       : {}),
-                    ...(privateReplay ? { privateReplay: true as const } : {}),
-                    ...(privateReplayDestination ? { privateReplayDestination } : {}),
-                    ...(mainConnectorGrant ? { mainConnectorGrant } : {}),
-                    ...(!ownerPrivate &&
-                      !sessionEntry.protectedSideForkedAt && {
+                    ...(!sessionEntry.protectedSideForkedAt && {
                         nativeHistory: context.automationRunId ? [] : before.messages,
                         nativeOwner: context.interactiveOwner ?? context.automationOwner,
                         assertNativePrimaryAccount: serverAccount?.assertCurrent,
@@ -5248,7 +4882,7 @@ export function createProtectedHttp(options: {
             let telemetryReservation:
               | ReturnType<NonNullable<typeof storage>["reserveStoredData"]>
               | undefined;
-            if (storage && !ownerPrivate) {
+            if (storage) {
               try {
                 telemetryReservation = storage.reserveStoredData(telemetryBytes);
               } catch {
@@ -5259,20 +4893,18 @@ export function createProtectedHttp(options: {
               }
             }
             try {
-              const storedEntries = ownerPrivate
-                ? []
-                : await recordProtectedUsage(options.stateDir, {
-                    runId: run.id,
-                    profileId: profile.id,
-                    chatId: id,
-                    model: `${input.provider}/${input.model}`,
-                    messages: messageCount,
-                    tokens,
-                    failed,
-                    now: telemetry.createdAt,
-                    ...(delegatedUsage.length ? { delegated: delegatedUsage } : {}),
-                    ...(recordTelemetry ? { telemetry } : {}),
-                  });
+              const storedEntries = await recordProtectedUsage(options.stateDir, {
+                runId: run.id,
+                profileId: profile.id,
+                chatId: id,
+                model: `${input.provider}/${input.model}`,
+                messages: messageCount,
+                tokens,
+                failed,
+                now: telemetry.createdAt,
+                ...(delegatedUsage.length ? { delegated: delegatedUsage } : {}),
+                ...(recordTelemetry ? { telemetry } : {}),
+              });
               telemetryReservation?.settle({
                 created: storedEntries.length > 0,
                 entries: storedEntries,
@@ -5327,7 +4959,7 @@ export function createProtectedHttp(options: {
           }
           return { runId: run.id, outcome, errorCode, responseId };
         };
-        completion = track(privateReplay ? withPrivateLogScope(complete) : complete());
+        completion = track(complete());
         settled = track(
           completion
             .then(
@@ -5375,7 +5007,6 @@ export function createProtectedHttp(options: {
         // Stop is an explicit route. A closed connection only detaches the reader.
         // A private read, unlike a turn, cannot outlive its foreground reader.
         closePrivatePersonalRead();
-        mainConnectorReader?.abort();
         attached = false;
       },
     });
@@ -6413,10 +6044,7 @@ export function createProtectedHttp(options: {
                 automationId,
                 runId,
                 ...(quietHours ? { quietHours } : {}),
-                revalidate: async () => {
-                  await grant.revalidate();
-                  await chats.assertUnmarkedPublicationChat(grant.authority, target.chatId);
-                },
+                revalidate: grant.revalidate,
               },
             });
           } catch (error) {
@@ -8984,7 +8612,6 @@ export function createProtectedHttp(options: {
           privacyRegister,
           update.enabled
             ? {
-                confirmMainPrivate: "confirmMainPrivate" in update,
                 qualify: (currentOwner, scope, signal) =>
                   qualifyMainMessagesSettings(session.sessionHash, currentOwner, scope, signal),
               }
@@ -12357,139 +11984,6 @@ export function createProtectedHttp(options: {
         first?: Parameters<typeof startProtectedTurn>[0]["first"],
       ) => {
         requireProfile();
-        const existingMain = id === protectedConversationId(profile.id, "main");
-        const matchesOwner = (owner: LocalMainConnectorHost["owner"]) =>
-          isOwner &&
-          identity.kind === "human" &&
-          owner.profileId === profile.id &&
-          owner.issuer === identity.issuer &&
-          owner.subject === identity.subject;
-        const pilot = options.privateConnectorCopilotPilot;
-        const fixturePilot =
-          !first &&
-          pilot &&
-          matchesOwner(pilot.owner) &&
-          pilot.sessionHash === session.sessionHash &&
-          pilot.target.chatId === id &&
-          (pilot.target.kind === "main") === existingMain
-            ? pilot
-            : undefined;
-        const replayOrigin = options.privateConnectorCopilotOrigin;
-        let installedReplay: PrivateConnectorCopilotPilot | undefined;
-        if (
-          !pilot &&
-          !first &&
-          isOwner &&
-          identity.kind === "human" &&
-          replayOrigin &&
-          assertStorageHostCurrent &&
-          (await chats.isOwnerPrivate(authority, id, true))
-        ) {
-          assertStorageHostCurrent();
-          const entry = await chats.readEntry(authority, id);
-          const owner = (await listProtectedAdmissions(options.stateDir)).find(
-            (member) =>
-              member.status === "approved" &&
-              member.issuer === identity.issuer &&
-              member.subject === identity.subject &&
-              member.profileId === profile.id,
-          );
-          if (
-            owner &&
-            entry.lifecycleRevision &&
-            entry.archivedAt === undefined &&
-            matchesPrivateConnectorChat(
-              entry,
-              profile.id,
-              existingMain ? undefined : { chatId: id, lifecycleRevision: entry.lifecycleRevision },
-            )
-          ) {
-            const authProfileId = await modelAccounts.selectedAccountId({
-              ...authority,
-              revalidate,
-            });
-            if (authProfileId) {
-              installedReplay = {
-                owner: {
-                  id: owner.id,
-                  profileId: profile.id,
-                  issuer: identity.issuer,
-                  subject: identity.subject,
-                  revision: owner.revision,
-                },
-                target: {
-                  kind: existingMain ? "main" : "ordinary",
-                  chatId: id,
-                  lifecycleRevision: entry.lifecycleRevision,
-                },
-                sessionHash: session.sessionHash,
-                authProfileId,
-                baseUrl: replayOrigin,
-              };
-            }
-          }
-        }
-        const privateConnectorCopilotPilot = fixturePilot ?? installedReplay;
-        const forChat = <Host extends LocalMainConnectorHost>(host: Host | undefined) =>
-          !first &&
-          !installedReplay &&
-          host &&
-          (host.ordinary
-            ? !existingMain &&
-              host.ordinary.chatId === id &&
-              host.ordinary.sessionHash === session.sessionHash
-            : existingMain)
-            ? host
-            : undefined;
-        const installedOrdinaryGmail =
-          installedReplay?.target.kind === "ordinary" && ownerGmail?.canSearch(profile.id);
-        const gmailHost = ownerGmail ? forChat(options.localMainGmail) : undefined;
-        const calendarHost = foregroundCalendar?.available(profile.id, session.sessionHash)
-          ? forChat(localForegroundCalendarList?.main)
-          : undefined;
-        const messagesMain = localForegroundMessagesReader?.main;
-        const messagesHost = foregroundMessages?.available(profile.id, session.sessionHash)
-          ? installedReplay
-            ? installedMainMessagesReader(installedReplay.owner, session.sessionHash)
-            : forChat(messagesMain)
-          : undefined;
-        let messagesConsentTarget: { chatId: string; lifecycleRevision: string } | undefined;
-        if (messagesHost && installedReplay) {
-          const main = mainInboxTarget(profile.id);
-          if (existingMain) {
-            messagesConsentTarget = installedReplay.target;
-          } else if (await chats.isOwnerPrivate(authority, main.chatId, true)) {
-            const entry = await chats.readEntry(authority, main.chatId);
-            if (
-              entry.archivedAt === undefined &&
-              entry.lifecycleRevision &&
-              matchesPrivateConnectorChat(entry, profile.id, undefined)
-            ) {
-              messagesConsentTarget = {
-                chatId: main.chatId,
-                lifecycleRevision: entry.lifecycleRevision,
-              };
-            }
-          }
-        }
-        const syntheticHost = forChat(options.syntheticMainConnectors);
-        const configuredHost = gmailHost ?? calendarHost ?? messagesHost ?? syntheticHost;
-        const configuredOwner = privateConnectorCopilotPilot?.owner ?? configuredHost?.owner;
-        const connectorOwner =
-          configuredOwner && matchesOwner(configuredOwner) ? configuredOwner : undefined;
-        const matchesConnectorOwner = (host: LocalMainConnectorHost) =>
-          connectorOwner &&
-          host.owner.id === connectorOwner.id &&
-          host.owner.revision === connectorOwner.revision &&
-          host.owner.profileId === connectorOwner.profileId &&
-          host.owner.issuer === connectorOwner.issuer &&
-          host.owner.subject === connectorOwner.subject &&
-          host.ordinary?.lifecycleRevision ===
-            (privateConnectorCopilotPilot
-              ? privateConnectorCopilotPilot.target.kind === "ordinary"
-                ? privateConnectorCopilotPilot.target.lifecycleRevision
-                : undefined
-              : configuredHost?.ordinary?.lifecycleRevision);
         const turn = await startProtectedTurn({
           request,
           id,
@@ -12505,49 +11999,12 @@ export function createProtectedHttp(options: {
                   : ("owner" as const),
               }
             : !first &&
-                !existingMain &&
+                id !== protectedConversationId(profile.id, "main") &&
                 identity.kind === "development" &&
                 options.copilotTestSubject === identity.subject
               ? { ownerCopilot: "test-grant" as const }
               : {}),
           personalMcpEligible: identity.kind === "human",
-          privateConnectorCopilotPilot,
-          syntheticMainConnector:
-            syntheticHost && matchesConnectorOwner(syntheticHost) ? syntheticHost : undefined,
-          ordinaryConnectorTarget: configuredHost?.ordinary,
-          ...(installedOrdinaryGmail || (gmailHost && matchesConnectorOwner(gmailHost))
-            ? {
-                mainGmail: {
-                  model: gmailHost?.model ?? PRIVATE_CONNECTOR_COPILOT_MODEL,
-                  sessionHash: session.sessionHash,
-                  expiresAt: session.expiresAt,
-                },
-              }
-            : {}),
-          ...(calendarHost && matchesConnectorOwner(calendarHost)
-            ? { mainCalendar: { model: calendarHost.model, sessionHash: session.sessionHash } }
-            : {}),
-          ...(messagesHost &&
-          (installedReplay ? messagesConsentTarget : matchesConnectorOwner(messagesHost))
-            ? {
-                mainMessages: {
-                  model: messagesHost.model,
-                  sessionHash: session.sessionHash,
-                  ...(messagesConsentTarget ? { consentTarget: messagesConsentTarget } : {}),
-                },
-              }
-            : {}),
-          ...(connectorOwner
-            ? {
-                mainConnectorOwner: {
-                  id: connectorOwner.id,
-                  profileId: connectorOwner.profileId,
-                  issuer: connectorOwner.issuer,
-                  subject: connectorOwner.subject,
-                  revision: connectorOwner.revision,
-                },
-              }
-            : {}),
           sessionHash: session.sessionHash,
           authority,
           assertCurrent,
@@ -12636,9 +12093,6 @@ export function createProtectedHttp(options: {
         for (const chat of await visibleChats()) {
           await revalidate();
           await holdChatDisclosure(profile.id, chat.id, "export");
-          if (await chats.isOwnerPrivate(authority, chat.id)) {
-            continue;
-          }
           result.push((await readChat(chat.id)).chat);
         }
         await revalidate();
@@ -12957,11 +12411,7 @@ export function createProtectedHttp(options: {
         }
         const check = async () => {
           const current = await readAccess();
-          if (
-            !current ||
-            !isDeepStrictEqual(current.view, access.view) ||
-            (profile.id === ownerProfileId && (await chats.isOwnerPrivate(owner, chatId)))
-          ) {
+          if (!current || !isDeepStrictEqual(current.view, access.view)) {
             notFound();
           }
           await revalidate();
@@ -14276,7 +13726,7 @@ export function createProtectedHttp(options: {
         options.proxyDisclosures !== register ||
         releaseMaintenance.active
       ) {
-        unavailable("Chat privacy requires the current state owner and live public entry.");
+        unavailable("Personal Connections require the current state owner and live public entry.");
       }
       authority.assertCurrent();
       assertStorageHostCurrent();
@@ -14298,137 +13748,78 @@ export function createProtectedHttp(options: {
     };
     return { owner, signal, ownerRequired, assertOwner };
   };
-  const privacy = {
-    markExistingChatPrivate(
-      authority: ExistingChatPrivacyAuthority,
-      selection: ExistingChatPrivacySelection,
-      lifetime: AbortSignal,
-      withClosedAdmission: WithClosedProtectedChatAdmission,
-      register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
-      settings?: MainMessagesSettingsEnable,
-    ) {
-      const { owner, signal, ownerRequired, assertOwner } = mainPrivacyAuthority(
-        authority,
-        lifetime,
-        register,
-      );
-      const { profileId } = owner;
-      const target = {
-        ownerProfileId: profileId,
-        chatId:
-          selection.kind === "main" ? protectedConversationId(profileId, "main") : selection.chatId,
-      };
-      return track(
-        (async () => {
-          assertOwner();
-          const release = releaseMaintenance.trackUser();
-          try {
-            if (selection.kind === "ordinary") {
-              await authority.revalidate();
-              assertOwner();
-              if (!(await isProtectedAdmissionCurrent(options.stateDir, owner))) {
-                throw ownerRequired();
-              }
-              assertOwner();
-            }
-            const result = await withClosedAdmission(
-              target,
-              signal,
-              async (fence) => {
-                const assertCurrent = () => {
-                  assertOwner();
-                  fence.assertCurrent(target);
-                };
-                const revalidate = async () => {
-                  assertCurrent();
-                  await authority.revalidate();
-                  assertCurrent();
-                };
-                const scope = { profileId, assertCurrent, revalidate };
-                await revalidate();
-                return await chats.withExistingPrivacyTarget(
-                  scope,
-                  target.chatId,
-                  selection,
-                  fence.signal,
-                  (lifecycleRevision, assertNativeCurrent) =>
-                    memberArtifacts.withChatPrivacyCustody(scope, target.chatId, async () => {
-                      if (
-                        selection.kind === "ordinary" &&
-                        (await hasPendingFirstTurnFiles(
-                          options.usersRoot,
-                          profileId,
-                          target.chatId,
-                        ))
-                      ) {
-                        throw new ProtectedError(
-                          409,
-                          "artifact_custody_unconfirmed",
-                          "This chat has an unsettled first upload. No privacy change was made.",
-                        );
-                      }
-                      const assertQualified = settings
-                        ? await settings.qualify(owner, scope, fence.signal)
-                        : undefined;
+  const enableMainMessages = (
+    authority: ExistingChatPrivacyAuthority,
+    lifetime: AbortSignal,
+    withClosedAdmission: WithClosedProtectedChatAdmission,
+    register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
+    settings: MainMessagesSettingsEnable,
+  ) => {
+    const { owner, signal, ownerRequired, assertOwner } = mainPrivacyAuthority(
+      authority,
+      lifetime,
+      register,
+    );
+    const { profileId } = owner;
+    const target = mainInboxTarget(profileId);
+    return track(
+      (async () => {
+        assertOwner();
+        const release = releaseMaintenance.trackUser();
+        try {
+          const result = await withClosedAdmission(
+            target,
+            signal,
+            async (fence) => {
+              const assertCurrent = () => {
+                assertOwner();
+                fence.assertCurrent(target);
+              };
+              const revalidate = async () => {
+                assertCurrent();
+                await authority.revalidate();
+                assertCurrent();
+              };
+              const scope = { profileId, assertCurrent, revalidate };
+              await revalidate();
+              return await chats.withExistingMainTarget(
+                scope,
+                target.chatId,
+                fence.signal,
+                async (lifecycleRevision, assertNativeCurrent) => {
+                  const assertQualified = await settings.qualify(owner, scope, fence.signal);
+                  assertNativeCurrent();
+                  return await runProtectedSharing(
+                    options.stateDir,
+                    "protectedSharing.enableMainMessagesConsent",
+                    { ...target, owner, lifecycleRevision },
+                    () => {
+                      assertCurrent();
                       assertNativeCurrent();
-                      const native = { ...target, owner, lifecycleRevision };
-                      return await runProtectedSharing(
-                        options.stateDir,
-                        "protectedSharing.markExistingChatPrivate",
-                        settings
-                          ? {
-                              ...native,
-                              enableMainMessages: true,
-                              confirmMainPrivate: settings.confirmMainPrivate,
-                            }
-                          : native,
-                        () => {
-                          assertCurrent();
-                          assertNativeCurrent();
-                          assertQualified?.();
-                        },
-                      );
-                    }),
-                );
-              },
-              settings ? "refuse_active_writes" : undefined,
-            );
-            if (
-              result.status === "exporting" ||
-              (result.status === "completed" && result.value === "shared")
-            ) {
-              throw new ProtectedError(
-                409,
-                "chat_shared",
-                settings
-                  ? "Main is shared. Stop sharing before turning on Personal Connections for Messages."
-                  : "This chat is shared. Stop sharing to use Gmail, Calendar or Messages here.",
+                      assertQualified();
+                    },
+                  );
+                },
               );
-            }
-            if (settings && (result.status === "busy" || result.status === "already_closed")) {
-              throw new ProtectedError(409, "busy", "Main is busy. Try again after it finishes.");
-            }
-            if (result.status !== "completed") {
-              unavailable("Chat privacy admission is already closed.");
-            }
-            if (result.value === "confirmation_required") {
-              throw new ProtectedError(
-                409,
-                "main_privacy_confirmation_required",
-                "Confirm that Main will stay private before turning on Personal Connections for Messages.",
-              );
-            }
-            if (result.value !== "marked") {
-              throw ownerRequired();
-            }
-            modelHealth = undefined;
-            assertOwner();
-          } finally {
-            release();
+            },
+            "refuse_active_writes",
+          );
+          if (result.status === "busy" || result.status === "already_closed") {
+            throw new ProtectedError(409, "busy", "Main is busy. Try again after it finishes.");
           }
-        })(),
-      );
-    },
+          if (result.status !== "completed") {
+            unavailable("Main admission is already closed.");
+          }
+          if (result.value !== "enabled") {
+            throw ownerRequired();
+          }
+          modelHealth = undefined;
+          assertOwner();
+        } finally {
+          release();
+        }
+      })(),
+    );
   };
   function setMainMessagesConsent(
     authority: ExistingChatPrivacyAuthority,
@@ -14446,14 +13837,7 @@ export function createProtectedHttp(options: {
     return track(
       mainMessagesConsent.change(owner.profileId, settings !== undefined, async () => {
         if (settings) {
-          await privacy.markExistingChatPrivate(
-            authority,
-            { kind: "main" },
-            lifetime,
-            withClosedAdmission,
-            register,
-            settings,
-          );
+          await enableMainMessages(authority, lifetime, withClosedAdmission, register, settings);
           return { enabled: true, mainPrivacyConfirmationRequired: false };
         }
         const release = releaseMaintenance.trackUser();
@@ -14477,7 +13861,6 @@ export function createProtectedHttp(options: {
     );
   }
   return {
-    ...privacy,
     seedDelegatedUsage,
     chatDisclosures: {
       hasActive: chatDisclosures.hasActive,

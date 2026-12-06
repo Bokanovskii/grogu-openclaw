@@ -519,12 +519,6 @@ export function createProtectedChats(options: {
       { ownerProfileId: authority.profileId, chatId, requireUnshared },
       authority.assertCurrent,
     );
-  const assertUnmarkedPublicationChat = async (authority: ProtectedChatAuthority, id: string) => {
-    if (await isOwnerPrivate(authority, id)) {
-      throw new ProtectedError(409, "delivery_pending", "This chat is private.");
-    }
-    authority.assertCurrent();
-  };
   const withTrackedChatWrite = <T>(
     authority: ProtectedChatAuthority,
     entry: SessionEntry,
@@ -1386,14 +1380,13 @@ export function createProtectedChats(options: {
     storePath,
     scope,
     readEntry,
-    withExistingPrivacyTarget<T>(
+    withExistingMainTarget<T>(
       authority: ProtectedChatAuthority,
       chatId: string,
-      target: { kind: "main" } | { kind: "ordinary"; lifecycleRevision: string },
       signal: AbortSignal,
       use: (lifecycleRevision: string, assertNativeCurrent: () => void) => Promise<T>,
     ) {
-      if (!validId(chatId) || (target.kind === "ordinary" && !validId(target.lifecycleRevision))) {
+      if (!validId(chatId)) {
         return missing();
       }
       const { sessionKey } = scope(authority, chatId);
@@ -1410,45 +1403,12 @@ export function createProtectedChats(options: {
                 chatId,
                 result.entries.find((candidate) => candidate.sessionKey === sessionKey)?.entry,
               );
-              if (entry.archivedAt !== undefined || !entry.lifecycleRevision) {
+              if (
+                entry.archivedAt !== undefined ||
+                !entry.lifecycleRevision ||
+                !isExactProtectedMainChat(entry, authority.profileId)
+              ) {
                 return missing();
-              }
-              if (target.kind === "main") {
-                if (!isExactProtectedMainChat(entry, authority.profileId)) {
-                  return missing();
-                }
-              } else {
-                if (
-                  !isExactProtectedOrdinaryChat(
-                    entry,
-                    authority.profileId,
-                    chatId,
-                    target.lifecycleRevision,
-                  )
-                ) {
-                  return missing();
-                }
-                // Forks already hold copied bytes. Do not silently convert or remove them.
-                const entries = await readSessionEntrySummariesInWorker(scope(authority, chatId));
-                assertCurrent();
-                authority.assertCurrent();
-                if (
-                  entries.some(
-                    ({ entry: child }: { entry: InternalSessionEntry }) =>
-                      child.protectedSideParentId === chatId ||
-                      child.spawnedBySessionId === chatId ||
-                      child.parentSessionKey === sessionKey ||
-                      child.spawnedBy === sessionKey ||
-                      child.transientLifetime?.parentSessionKey === sessionKey ||
-                      child.transientLifetime?.parentSessionId === chatId,
-                  )
-                ) {
-                  throw new ProtectedError(
-                    409,
-                    "chat_dependencies",
-                    "This chat has dependent content. No privacy change was made.",
-                  );
-                }
               }
               return await use(entry.lifecycleRevision, assertCurrent);
             },
@@ -1624,7 +1584,6 @@ export function createProtectedChats(options: {
         operationId: string;
         text: string;
         expectedLifecycleRevision?: string | null;
-        requireUnmarkedDestination?: true;
         allowRoutineAlert?: true;
         alert?: ProtectedAutomationAlert;
         creationIntent?: ProtectedAutomationStartRequest;
@@ -1726,9 +1685,6 @@ export function createProtectedChats(options: {
         authority,
         entry,
         async () => {
-          if (input.requireUnmarkedDestination) {
-            await assertUnmarkedPublicationChat(authority, id);
-          }
           return await appendExactAssistantMessageToSessionTranscript(appendOptions);
         },
         admittedTurn,
@@ -1837,7 +1793,6 @@ export function createProtectedChats(options: {
       if ((entry.lifecycleRevision ?? null) !== source.lifecycleRevision) {
         throw new ProtectedError(409, "delivery_pending", "The result source was replaced.");
       }
-      await assertUnmarkedPublicationChat(authority, source.sessionId);
       const ownEvents = events.slice(entry.protectedSideForkedAt?.eventCount ?? 0);
       const responses = new Set<string>();
       for (const event of ownEvents) {
@@ -1913,8 +1868,7 @@ export function createProtectedChats(options: {
       const entry = await readEntry(authority, id);
       if (
         entry.protectedShareDisclosureEpoch !== reference.epoch ||
-        !isOrdinaryProtectedChat(entry) ||
-        (await isOwnerPrivate(authority, id))
+        !isOrdinaryProtectedChat(entry)
       ) {
         return undefined;
       }
@@ -1956,7 +1910,7 @@ export function createProtectedChats(options: {
           const entry = await readEntry(authority, id);
           const owns = (current: InternalSessionEntry) =>
             isExactProtectedOrdinaryChat(current, authority.profileId, id, lifecycleRevision);
-          if (!owns(entry) || (await isOwnerPrivate(authority, id))) {
+          if (!owns(entry)) {
             return missing();
           }
           const { generation, maxSeq } = await readSessionTranscriptWatermarkAsync(target);
@@ -2284,7 +2238,6 @@ export function createProtectedChats(options: {
       return stats.sizeBytes;
     },
     isOwnerPrivate,
-    assertUnmarkedPublicationChat,
     withTrackedChatWrite,
     async withPrivateScheduledTarget(
       authority: ProtectedChatAuthority,
@@ -2510,11 +2463,7 @@ export function createProtectedChats(options: {
         ? await readEntry(authority, requested.protectedSideParentId)
         : requested;
       return await withTrackedChatWrite(authority, parent, async () => {
-        if (
-          parent.protectedAutomationRunId ||
-          parent.protectedAuthoringKind ||
-          (await isOwnerPrivate(authority, parent.sessionId))
-        ) {
+        if (parent.protectedAutomationRunId || parent.protectedAuthoringKind) {
           throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
         }
         const owned = await ownedEntries(authority);
@@ -2623,9 +2572,6 @@ export function createProtectedChats(options: {
       const parentId = side.protectedSideParentId;
       const parentEntry = await readEntry(authority, parentId);
       return await withTrackedChatWrite(authority, parentEntry, async () => {
-        if (isOrdinaryProtectedChat(parentEntry) && (await isOwnerPrivate(authority, parentId))) {
-          throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
-        }
         const source = await readTranscriptSource(authority, parentId);
         const settle = (parent: SessionEntry, events: typeof source.events, messageId: string) => {
           const message = projectTranscriptSource(parent, events).chat.messages.find(

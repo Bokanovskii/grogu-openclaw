@@ -156,15 +156,6 @@ import {
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { copilotRateLimited, ProtectedError, providerTimeout } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
-import {
-  PRIVATE_CONNECTOR_COPILOT_MODEL,
-  type MainConnectorGrant,
-} from "./main-connector-grant.js";
-import {
-  isMainConnectorLoopback,
-  MAIN_CONNECTOR_PLUGIN_ID,
-  MAIN_CONNECTOR_RESULT_GUIDANCE,
-} from "./main-connector-tools/contract.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import {
@@ -272,18 +263,7 @@ export type ProtectedTurn = {
     revalidateAccount?: () => Promise<void>;
     resolveMemberResearchHistory?: HostSessionAccess["resolve"];
   };
-  /** Admitted from the durable marker on the exact native chat, never from a tool grant. */
-  privateReplay?: true;
-  privateReplayDestination?:
-    | "loopback"
-    | {
-        baseUrl: string;
-        turnOnlyToolResults?: readonly string[];
-        assertCurrent: () => void;
-        revalidate: () => Promise<void>;
-      };
   automationContextAccess?: "isolated" | "member";
-  mainConnectorGrant?: MainConnectorGrant;
   target: {
     agentId: string;
     sessionKey: string;
@@ -414,10 +394,6 @@ const automationsChatInstructions =
 type ProtectedMemberMemoryLease = Awaited<
   ReturnType<ReturnType<typeof createProtectedMemberMemory>["open"]>
 >;
-
-const privateReplayToolGuidance =
-  "This conversation is private. Web, browser, and sharing tools are unavailable here. When offered, scripts run without network access and cannot publish files. Connector reads require a separate per-turn grant.";
-const privateReplayScriptTools = SCRIPT_TOOL_NAMES.filter((name) => name !== "script_publish");
 
 function turnAgentTools(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
   const tools = turn.sessionAccess.memoryDisabled
@@ -559,10 +535,7 @@ async function runMentionedAgent(
       }
       // Specialists act for the parent turn, so only Main's own model may apply automation edits.
       const automationChat =
-        !turn.privateReplay &&
-        turn.automationContextAccess !== "isolated" &&
-        turn.automationChat &&
-        !turn.automationDraft
+        turn.automationContextAccess !== "isolated" && turn.automationChat && !turn.automationDraft
           ? { chat: (({ update: _update, run: _run, ...chat }) => chat)(turn.automationChat) }
           : undefined;
       const automationNames = automationChat ? automationToolNames(automationChat) : [];
@@ -572,7 +545,7 @@ async function runMentionedAgent(
           throw new Error("This specialist no longer owns its invocation.");
         }
       };
-      const parentResearch = turn.privateReplay ? undefined : turn.researchTopics;
+      const parentResearch = turn.researchTopics;
       const researchTopics = parentResearch
         ? {
             ...parentResearch,
@@ -582,22 +555,20 @@ async function runMentionedAgent(
             },
           }
         : undefined;
-      const bindChildFiles = turn.privateReplay ? undefined : turn.fileActions?.bindChild;
+      const bindChildFiles = turn.fileActions?.bindChild;
       const travel = bindTravel?.({ ...turn, assertCurrent: assertChildCurrent });
       const attachmentTools = turn.availableAttachments?.some((item) => item.kind === "document")
         ? [ATTACHMENT_TOOL_NAME]
         : [];
-      const tools = turn.privateReplay
-        ? [...attachmentTools, ...(child.scripts ? privateReplayScriptTools : [])]
-        : [
-            ...turnAgentTools(turn, agent),
-            ...attachmentTools,
-            ...(travel ? [travel.name] : []),
-            ...(child.memoryGrant ? memberMemoryToolNames : []),
-            ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
-            ...automationNames,
-            ...(researchTopics ? researchToolNames : []),
-          ];
+      const tools = [
+        ...turnAgentTools(turn, agent),
+        ...attachmentTools,
+        ...(travel ? [travel.name] : []),
+        ...(child.memoryGrant ? memberMemoryToolNames : []),
+        ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
+        ...automationNames,
+        ...(researchTopics ? researchToolNames : []),
+      ];
       return {
         onResultUsage: (usage: NormalizedUsage | undefined) => {
           usageReported = true;
@@ -650,7 +621,6 @@ async function runMentionedAgent(
         toolExecutionAllow: tools,
         extraSystemPrompt: [
           turnAgentPrompt(turn, agent),
-          ...(turn.privateReplay ? [privateReplayToolGuidance] : []),
           ...(child.memoryGrant ? [memberMemoryGuidance] : []),
           ...(bindChildFiles
             ? [
@@ -1477,7 +1447,6 @@ async function runOwnerCopilotChat(
         : undefined;
   const unsupportedTurn =
     (!text.trim() && !currentImages.length && (!documents || !currentAttachments.length)) ||
-    turn.privateReplay ||
     turn.automationDraft ||
     (scheduled
       ? (!memberContext && turn.automationContextAccess !== "isolated") ||
@@ -2163,17 +2132,12 @@ export function createCanonicalProtectedTurns(options: {
     async run(turn: ProtectedTurn): Promise<void | ProtectedHostToolIntent> {
       let { provider, model } = turn.input;
       const { config } = options;
-      const replayDestination = turn.privateReplayDestination;
       let embeddedRule = turn.ownerEmbeddedRule;
-      if (Boolean(replayDestination) !== Boolean(turn.privateReplay)) {
-        throw new Error("The private model route requires a marked chat and an exact destination.");
-      }
       const native =
         options.nativeDispatcher &&
         options.scripts &&
         turn.nativeHistory &&
         (provider === "sparky" || provider === "github-copilot") &&
-        !turn.privateReplay &&
         !turn.mentionedAgents.length &&
         !turn.specialistRetry
           ? { scripts: options.scripts, history: turn.nativeHistory }
@@ -2185,7 +2149,7 @@ export function createCanonicalProtectedTurns(options: {
           "This delegated model requires a native chat turn to track its usage. Choose another model.",
         );
       }
-      if (!native && turn.ownerCopilot && !turn.privateReplay) {
+      if (!native && turn.ownerCopilot) {
         let declined: Awaited<ReturnType<typeof runOwnerCopilotChat>>;
         try {
           declined = await runOwnerCopilotChat(turn, {
@@ -2211,31 +2175,6 @@ export function createCanonicalProtectedTurns(options: {
           }
         }
       }
-      const pilot = replayDestination === "loopback" ? undefined : replayDestination;
-      const qualifiedRuntimeAuth = pilot
-        ? turn.input.copilotModel?.qualifiedRuntimeAuth
-        : undefined;
-      if (turn.privateReplay) {
-        const valid =
-          replayDestination === "loopback"
-            ? provider === "sparky" &&
-              isMainConnectorLoopback(config.models?.providers?.sparky?.baseUrl)
-            : pilot &&
-              provider === "github-copilot" &&
-              model === PRIVATE_CONNECTOR_COPILOT_MODEL &&
-              turn.input.account === "server" &&
-              turn.input.accountGrantId === undefined &&
-              turn.input.copilotModel?.baseUrl === pilot.baseUrl &&
-              turn.input.copilotModel.definition.api === "openai-responses" &&
-              qualifiedRuntimeAuth !== undefined &&
-              !turn.specialistRetry &&
-              !turn.mentionedAgents.length &&
-              turn.automationContextAccess === undefined;
-        if (!valid || turn.input.fallback) {
-          throw new Error("The private model route is unavailable.");
-        }
-        await pilot?.revalidate();
-      }
       if (embeddedRule) {
         turn.countOwnerRoute?.(embeddedRule);
       }
@@ -2257,7 +2196,7 @@ export function createCanonicalProtectedTurns(options: {
       const admission = prepareAgentRunAdmission({
         cfg: config,
         operationalRunInstance: createOperationalRunInstanceRef(turn.runId),
-        assertSourceCurrent: pilot?.assertCurrent ?? turn.assertCurrent,
+        assertSourceCurrent: turn.assertCurrent,
         facts: {
           runId: turn.runId,
           agentId: turn.target.agentId,
@@ -2446,41 +2385,23 @@ export function createCanonicalProtectedTurns(options: {
           accountModel,
           accessToken,
           expiresAt: turn.input.credential?.expiresAt,
-          assertCurrent: pilot?.assertCurrent ?? turn.assertCurrent,
-          ...(pilot ? {} : { revalidateProviderRetry: turn.revalidate }),
-          ...(pilot
-            ? {
-                destination: {
-                  api: "openai-responses",
-                  baseUrl: pilot.baseUrl,
-                  requestUrl: `${pilot.baseUrl}/responses`,
-                  authorization: `Bearer ${parseGithubCopilotBoundToken(accessToken)?.token ?? accessToken}`,
-                  revalidate: pilot.revalidate,
-                  turnOnlyToolResults: pilot.turnOnlyToolResults,
-                },
-              }
-            : {}),
+          assertCurrent: turn.assertCurrent,
+          revalidateProviderRetry: turn.revalidate,
         });
         credential = requestCredential;
-        const mainConnectors =
-          turn.privateReplay && turn.automationContextAccess === undefined
-            ? await turn.mainConnectorGrant?.forTurn(turn)
-            : undefined;
-        const routing = turn.privateReplay || native ? undefined : turn.routing;
+        const routing = native ? undefined : turn.routing;
         const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
-        const automationTools = turn.privateReplay
-          ? undefined
-          : chatBindings.chat || chatBindings.draft
+        const automationTools =
+          chatBindings.chat || chatBindings.draft
             ? {
                 bindings: chatBindings,
                 names: automationToolNames(chatBindings),
               }
             : automationRunTools(turn, turn.assertCurrent);
-        const researchTopics = turn.privateReplay ? undefined : turn.researchTopics;
-        const fileActions = turn.privateReplay ? undefined : turn.fileActions;
+        const researchTopics = turn.researchTopics;
+        const fileActions = turn.fileActions;
         browserSession =
           !native &&
-          !turn.privateReplay &&
           turn.browserAccess === "fresh" &&
           options.browser &&
           (turn.ownerChatBrowser ||
@@ -2491,9 +2412,8 @@ export function createCanonicalProtectedTurns(options: {
                 ...(turn.ownerChatBrowser ? { assertCurrent: turn.assertCurrent } : {}),
               })
             : undefined;
-        scriptSession = pilot ? undefined : openScriptSession(options.scripts, turn);
+        scriptSession = openScriptSession(options.scripts, turn);
         if (
-          !turn.privateReplay &&
           options.memberMemory &&
           turn.automationContextAccess !== "isolated" &&
           !turn.sessionAccess.memoryDisabled
@@ -2604,31 +2524,25 @@ export function createCanonicalProtectedTurns(options: {
             .update(`${turn.profileId}:${turn.id}:${turn.runId}`)
             .digest("hex"),
         };
-        const attachmentBindings =
-          !mainConnectors && turn.availableAttachments?.some((item) => item.kind === "document")
-            ? createAttachmentBindings(runChatFiles, turn.availableAttachments, turn.revalidate)
-            : undefined;
+        const attachmentBindings = turn.availableAttachments?.some(
+          (item) => item.kind === "document",
+        )
+          ? createAttachmentBindings(runChatFiles, turn.availableAttachments, turn.revalidate)
+          : undefined;
         const attachmentTools = attachmentBindings ? [ATTACHMENT_TOOL_NAME] : [];
         const travel = options.bindTravel?.(turn);
-        const executionTools = turn.privateReplay
-          ? [
-              ...(mainConnectors?.names ?? attachmentTools),
-              ...(scriptSession ? privateReplayScriptTools : []),
-            ]
-          : [
-              ...turnAgentTools(turn, turn.agent),
-              ...(automationTools?.names ?? []),
-              ...(researchTopics ? researchToolNames : []),
-              ...(memberMemory ? memberMemoryToolNames : []),
-              ...(browserSession ? ALCOVE_BROWSER_TOOL_NAMES : []),
-              ...(scriptSession ? SCRIPT_TOOL_NAMES : []),
-              ...attachmentTools,
-              ...(travel ? [travel.name] : []),
-            ];
+        const executionTools = [
+          ...turnAgentTools(turn, turn.agent),
+          ...(automationTools?.names ?? []),
+          ...(researchTopics ? researchToolNames : []),
+          ...(memberMemory ? memberMemoryToolNames : []),
+          ...(browserSession ? ALCOVE_BROWSER_TOOL_NAMES : []),
+          ...(scriptSession ? SCRIPT_TOOL_NAMES : []),
+          ...attachmentTools,
+          ...(travel ? [travel.name] : []),
+        ];
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
-          ...(turn.privateReplay ? [privateReplayToolGuidance] : []),
-          ...(mainConnectors ? [MAIN_CONNECTOR_RESULT_GUIDANCE] : []),
           ...(turn.replyContextText ? [turn.replyContextText] : []),
           ...(automationTools && turn.automationChat ? [automationsChatInstructions] : []),
           ...(automationTools && turn.automationDraft ? [automationsAuthoringInstructions] : []),
@@ -2642,7 +2556,6 @@ export function createCanonicalProtectedTurns(options: {
           ),
         ].join("\n\n");
         const toolRuntimeBindings = {
-          ...(mainConnectors ? { [MAIN_CONNECTOR_PLUGIN_ID]: mainConnectors } : {}),
           ...(attachmentBindings ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings } : {}),
           ...(automationTools ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationTools.bindings } : {}),
           ...(memberMemory ? { "memory-core": memberMemory.binding } : {}),
@@ -2981,9 +2894,6 @@ export function createCanonicalProtectedTurns(options: {
                             : [],
                         }
                       : {}),
-                    // The protected transport owns admission retries; do not replay a run
-                    // after it exhausts its request budget.
-                    ...(pilot ? { modelFallbacksOverride: [] } : {}),
                     providerFailureRecovery: "caller",
                     ...turn.target,
                     sessionId: turn.id,
@@ -3093,17 +3003,13 @@ export function createCanonicalProtectedTurns(options: {
                       replaySafe = false;
                       turn.reasoningLength(delta.length);
                       updates = updates
-                        .then(() => {
-                          pilot?.assertCurrent();
-                          return turn.reasoning(delta);
-                        })
+                        .then(() => turn.reasoning(delta))
                         .catch((error: unknown) => {
                           updateError ??= error;
                         });
                     },
                     onPartialReply: async ({ delta }) => {
                       if (delta) {
-                        pilot?.assertCurrent();
                         replaySafe = false;
                         await turn.delta(delta);
                       }
@@ -3120,14 +3026,12 @@ export function createCanonicalProtectedTurns(options: {
         };
         const runCandidate: typeof runProtectedCandidate = (...args) => {
           const execute = () =>
-            qualifiedRuntimeAuth
-              ? qualifiedRuntimeAuth(() => runProtectedCandidate(...args))
-              : turn.scriptEvidence && !pilot
-                ? withProviderPromptToolObserver(turn.scriptEvidence.offered, () =>
-                    runProtectedCandidate(...args),
-                  )
-                : runProtectedCandidate(...args);
-          return !turn.privateReplay && options.sharedTurnRuntime
+            turn.scriptEvidence
+              ? withProviderPromptToolObserver(turn.scriptEvidence.offered, () =>
+                  runProtectedCandidate(...args),
+                )
+              : runProtectedCandidate(...args);
+          return options.sharedTurnRuntime
             ? options.sharedTurnRuntime.run(turn.target.agentId, args[0], turn.signal, execute)
             : execute();
         };
@@ -3182,7 +3086,6 @@ export function createCanonicalProtectedTurns(options: {
             : new Error("Could not publish the turn update.", { cause: updateError });
         }
         await turn.revalidate();
-        await pilot?.revalidate();
         if (result.meta.timeoutPhase !== undefined) {
           throw providerTimeout();
         }
@@ -3421,7 +3324,7 @@ function openScriptSession(
   turn: ProtectedTurn,
   child?: { sessionId: string; runId: string; assertCurrent: () => void },
 ) {
-  if (!broker?.availability(turn.privateReplay).available) {
+  if (!broker?.availability().available) {
     return undefined;
   }
   return broker.openSession({
@@ -3432,15 +3335,13 @@ function openScriptSession(
     signal: turn.signal,
     assertCurrent: child?.assertCurrent ?? turn.assertCurrent,
     revalidate: turn.revalidate,
-    ...(turn.privateReplay
-      ? { networkless: true }
-      : child
-        ? turn.fileActions?.bindChild
-          ? { files: turn.fileActions.bindChild(child.assertCurrent) }
-          : {}
-        : turn.fileActions
-          ? { files: turn.fileActions }
-          : {}),
+    ...(child
+      ? turn.fileActions?.bindChild
+        ? { files: turn.fileActions.bindChild(child.assertCurrent) }
+        : {}
+      : turn.fileActions
+        ? { files: turn.fileActions }
+        : {}),
     inputs: (turn.input.attachments ?? []).map(({ metadata, bytes }) => {
       if (metadata.size !== bytes.length) {
         throw new Error("The admitted script input size changed.");

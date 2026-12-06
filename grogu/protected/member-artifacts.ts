@@ -33,7 +33,6 @@ import {
 } from "./artifacts.js";
 import {
   chatArtifactsDirectory,
-  chatFilesDirectory,
   chatGeneratedArtifactsDirectory,
   chatWidgetsDirectory,
   isChatAttachmentFilename,
@@ -962,15 +961,10 @@ export function createProtectedMemberArtifacts(options: {
     const sources = new Set(
       records.flatMap(({ artifact }) => (artifact.source?.chatId ? [artifact.source.chatId] : [])),
     );
-    if (!scope.shared) {
-      sources.delete(chatId);
-    }
-    const marked = await privateChats(scope, scope.shared ? [...sources, chatId] : sources);
+    sources.delete(chatId);
+    const marked = await privateChats(scope, sources);
     if (scope.shared) {
-      if (marked.has(chatId)) {
-        throw absent();
-      }
-      const disclosed = [...sources].filter((source) => source !== chatId && !marked.has(source));
+      const disclosed = [...sources].filter((source) => !marked.has(source));
       for (const source of disclosed) {
         await scope.shared.holdSource(source);
       }
@@ -1306,61 +1300,6 @@ export function createProtectedMemberArtifacts(options: {
       };
     },
     migrate: (scope: Scope) => exclusive(scope, () => migrate(scope)),
-    withChatPrivacyCustody<T>(
-      scope: Pick<Scope, "profileId" | "assertCurrent" | "revalidate">,
-      chatId: string,
-      use: () => Promise<T>,
-    ) {
-      return exclusive(scope, async () => {
-        const { profileId } = scope;
-        const inventory = await runProtectedArtifacts(
-          options.stateDir,
-          "protectedArtifacts.listExisting",
-          profileId,
-          scope.assertCurrent,
-        );
-        if (
-          uncertainProfiles.has(profileId) ||
-          migrationReceipts.has(profileId) ||
-          [...writeReceipts.values(), ...relocationReceipts.values()].some(
-            (receipt) => receipt.profileId === profileId,
-          ) ||
-          inventory.some(({ current, pending }) => {
-            // A journal can refer to a physical location without giving it a chat owner.
-            if (pending) {
-              return true;
-            }
-            if (!current) {
-              return false;
-            }
-            const { source, chatIds } = current.artifact;
-            const ownLocation = current.location.startsWith(`${chatFilesDirectory(chatId)}/`);
-            const ownAlias = (alias: string) =>
-              alias.startsWith(`${chatId}~`) || alias.startsWith(`generated~${chatId}~`);
-            const belongs =
-              source?.chatId === chatId ||
-              chatIds.includes(chatId) ||
-              ownLocation ||
-              current.aliases.some(ownAlias);
-            return (
-              belongs &&
-              (source?.chatId !== chatId ||
-                chatIds.some((id) => id !== chatId) ||
-                (current.location.startsWith("chats/") && !ownLocation) ||
-                current.aliases.some((alias) => !ownAlias(alias)))
-            );
-          })
-        ) {
-          throw new ProtectedError(
-            409,
-            "artifact_custody_unconfirmed",
-            "This chat has unresolved or mixed file custody. No privacy change was made.",
-          );
-        }
-        scope.assertCurrent();
-        return await use();
-      });
-    },
     restoreLegacyLayout: (scope: Scope, dryRun: boolean) =>
       exclusive(scope, () => restoreLegacyLayout(scope, dryRun)),
     savedFileLocations: (scope: Scope) => exclusive(scope, () => savedFileLocations(scope)),

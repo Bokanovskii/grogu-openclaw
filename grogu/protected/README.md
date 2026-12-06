@@ -32,7 +32,7 @@ the host for 30 seconds; the endpoint
 does not probe providers or disclose usage counts or member IDs. Owner-private
 chats do not contribute to this member-visible signal.
 
-In an ordinary native owner chat, a Sparky rate limit or provider outage can
+In a native owner chat, including Main, a Sparky rate limit or provider outage can
 switch the turn to GPT-6 Luna on the owner's connected Copilot account. The
 worker closes the original attempt before switching and does not replay a turn
 that has already streamed output or started tool work.
@@ -2096,13 +2096,6 @@ not a paid embedding service. The service builds that index when a memory tool
 runs, so chats that never use memory do not wait for it. Existing chats are not
 backfilled.
 
-Permanently owner-private chats and their specialists do not read or write
-these shared profile notes. They skip automatic and pre-compaction memory
-saves and post-compaction indexing. Their private transcripts and ordinary
-transcript compaction remain available. Model session tools cannot move
-content from a private chat into an ordinary chat. This does not scrub existing
-notes or detect private text that a person manually pastes into an ordinary chat.
-
 Ordinary chats, itineraries, automation instructions, and run details do not
 need memory notes. Grogu saves short personal context only when it can help
 future chats. The memory tool rejects entries over 500 characters and skips
@@ -2524,268 +2517,61 @@ run and audience. Push `payload.url` uses
 `/#main/<encoded-chatId>/<encoded-messageId>`, never private result text.
 Older clients receive the existing inbox/chat shape without added fields.
 
-Main's no-share rule is not the owner-private chat marker. If that marker
-exists, automation alerts do not append to Main or supply inbox previews and
-push text from its transcript. Research holds pending publications from marked
-chats or to marked destinations, even when a result ID was already saved. It
-needs the exact native reply for a chat source and does not turn a held
-publication into a completed outcome. It cannot quote a marked Main card into
-an automation discussion. It does not discard or revoke anything.
+Main runs on the same native Copilot SDK path, native history, and shared tool
+list as every other owner chat. There is no owner-private Main route: turns,
+sides, shares, and export treat Main and other chats the same way. Chats that
+an older release marked owner-private (the `protected_owner_private_chats`
+table) keep only report, usage, telemetry, and cross-chat artifact hiding;
+the marker no longer changes model routing, tools, logging, sharing, or
+side creation. Scheduled private custody can still create marked chats.
 
-The exact native Main now uses the chat disclosure registry for foreground
-turns, specialist replies, and alert and Research appends. It also tracks side
-fork commits, returns to Main, and creation and reply records appended to Main.
+The exact native Main uses the chat disclosure registry for foreground turns,
+specialist replies, and alert and Research appends. It also tracks side fork
+commits, returns to Main, and creation and reply records appended to Main.
 Closing admission waits for the native writer; an unknown outcome refuses the
 close. Another member's Main keeps its own admission.
 
 Inbox previews hold that exact Main before reading it and until both the runtime
 and public HTTP responses finish or are canceled. The Web Push queue holds the
 same target from projection until the native send settles, even if delivery
-fails. It still rechecks membership, inbox access, and the marker before
-sending. Closing admission rejects new copies without blocking another
-member's Main.
+fails. It still rechecks membership and inbox access before sending. Closing
+admission rejects new copies without blocking another member's Main.
 
 Create-and-start holds exact Main admission from the intent read through the
 native automation save, activation, and Main receipt. Replies linked to Main
 hold the source through destination binding and Research topic linking. A turn
 using that reply context keeps Main held until native work settles, even if the
 reader disconnects. Chat-result reconciliation holds an exact Main source
-through native Research binding and delivery. A marked Main cannot supply
-these cross-chat copies; results that do not use Main keep their existing path.
+through native Research binding and delivery.
 
 Cross-chat tools hold each exact Main or ordinary chat they resolve before
-checking its marker or reading its transcript. A closed or marked target
-cannot grant new access. Earlier grants stay held through tool result delivery,
-requesting-turn cleanup, and native source transcript settlement, even if the
-response disconnects. The owner's direct chat screen is unaffected.
+reading its transcript. A closed target cannot grant new access. Earlier grants
+stay held through tool result delivery, requesting-turn cleanup, and native
+source transcript settlement, even if the response disconnects.
 
 Title and agent changes on these targets hold admission through the native
 session entry write. Chat-scoped file actions hold it through the native
 lifecycle lock and artifact work. File tools in an already admitted turn reuse
 that admission while the fence drains. Side forks and returns hold the parent
-through their native write, and a marked ordinary parent refuses both. A
-genuinely unknown native write outcome prevents that target from closing
-admission in the current runtime generation.
-
-This does not make existing ordinary chats ready to mark. Chat-source Research
-publication recovery still only holds Main across reconciliation; ordinary chat
-deletion and its side-chat cascade also need to be serialized with conversion.
-The shared artifact and journal limits below apply to ordinary conversion too.
-
-This fence does not mark Main or enable connector use. Main's first creation is
-outside the fence; a marker operation must prove the exact native entry already
-exists and prove current configured-owner authority. Artifact mutations aimed
-at a different chat can affect files also linked to Main; library deletion,
-member-wide migration and pending-journal recovery also run outside Main's
-chat-scoped admission. Before marking Main, the marker owner must quiesce or
-transactionally exclude those writers for affected artifacts, including
-unsettled journals. An owner-only Main screen does not make a device preview
-private. The automation result commit and inbox writer still handle ordinary
-run data. They need separate source proof before any private automation result
-can use them, including proof for existing follower access.
-
-The real entry and worker must finish marking the existing Main before a
-connector grant can open. The canonical runner offers only fixed reads for the
-exact turn.
-Gmail uses the same foreground read broker, credential custody, and Gmail MCP
-adapter as Settings. On a normal turn, the model decides whether to call the
-argument-free Gmail tool. A call reads at most 10 inbox threads from the past
-seven days. The provider receives only the fixed inbox query and limit, not
-the user's message or other data from the turn. The model filters the returned
-subjects and message counts privately; it receives no IDs, message bodies, or
-pagination tokens.
-
-The source-only `localMainGmail` host binding is not installed or enabled by
-default. It requires the exact configured human owner admission, current
-login, existing marked native Main, and a qualified model destination. The grant binds
-that Main revision and run, and checks current authority, privacy, and the same
-Gmail credential again at dispatch and release. A stored credential alone does
-not grant Main access after a restart: the current Gmail owner must have
-verified it during online sign-in. Settings retains its existing behavior. If
-Google requests more approval, Main refuses the read because it has no
-owner-bound prompt. No grant passes to a specialist or automation.
-
-Calendar is a separate source-only opt-in on the existing native foreground
-Calendar registration (`calendarReader.main`). It binds the exact configured
-human owner admission and revision, profile, registered login, and qualified
-model to a normal turn in the already-marked existing Main. It can be
-offered alongside Gmail. The model decides whether to call the argument-free
-tool. It reads once from the first calendar in the host's reviewed selection,
-from invocation time through the next seven days, with at most 10 events.
-The native operation accepts one calendar ID per read; Main does not enumerate
-calendars, fan out across the selection, or choose another calendar on failure.
-The provider sees only the reviewed ID, fixed window, and limit. The model
-receives the foreground projection without native IDs, notes, or raw provider
-output and can filter it privately.
-
-The read uses the same approval broker, fresh grant generation, and shared
-foreground reader slot as Settings. It checks current registration and turn
-authority before dispatch and after retirement; an ignored tool never launches
-the reader. Revocation or loss of authority withholds the result. A future host
-caller must separately qualify the exact installed native reader, its signed
-launch and settlement path, and the same reviewed selection and owner login.
-The synthetic loopback proof is not that qualification. Settings keeps its
-existing calendar choices and explicit per-read approval.
-
-Apple Messages uses the sealed native Seaglass reader registration
-(`messagesReader.main`). The same owner, admission, exact login,
-model, and already-marked Main checks apply. The model may request one
-argument-free read alongside Gmail and Calendar. The worker requests up to
-10 rows for the 24 hours ending at invocation, with `offset: 0` and
-`include_text: false`. The model sees only timestamps, incoming or outgoing
-direction, and whether more rows exist. There is no paging, sender lookup,
-search, sync, or send. The shared foreground slot stays occupied if retirement
-is uncertain, and revocation or unconfirmed retirement withholds the result.
-If the same registration also supplies a reviewed conversation, Settings can
-read it after explicit approval. Both operations use the same foreground slot
-and exact registration; neither can launch while the other is unsettled.
-Settings approval is unchanged. This source path does not install or qualify a
-signed macOS reader or grant Messages access. See the [owner-private boundary
-decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7399126061)
-and [marked Main read decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7407638606).
-
-The same trusted source bindings can opt into one existing ordinary chat
-instead of Main. The host supplies the exact chat ID and native lifecycle
-revision from the existing-chat privacy transition, and binds the current owner
-login. A normal turn only gets the same bounded tools after the durable marker
-commits and the transition's write fence reopens. The runtime verifies the
-native creator and lifecycle, checks for raw share links and grants, and
-revalidates them before a read and before release. Other ordinary chats, even
-if marked private, get no connector tools from that binding. Neither a turn
-request nor a model can select a target or change the operation. This source
-support does not register a host or deploy a privacy-transition caller.
-
-Main and owner-private ordinary chat connector tools report `ok` only after
-the server releases the read. An `ok` result can contain an empty list.
-`unavailable` contains no results and does not mean that the list is empty.
-The model receives instructions to report the failed read instead of guessing
-a count. The server still blocks private model requests if authority over
-previously released data ends.
-
-The durable marker also limits model routing and tools on later turns in Main
-and in ordinary chats reserved as owner-private. The
-[pilot destination decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7414208067)
-permits only `github-copilot/gpt-6-luna` through the configured human owner's own
-connected server account. The source host binds one exact native chat, current
-owner admission and login, expected server account ID, and exact public Copilot
-account endpoint. The server verifies the current account and its Responses
-catalog entry over direct HTTPS without redirects or capture. The Copilot
-runtime uses that turn's in-memory account receipt, not its shared account
-cache. A missing or expired receipt cannot authorize another account lookup.
-The server rechecks durable authority before sending each model request and
-releasing each connector result. The host checks that authority is still current
-before releasing response bytes to the runner. It refuses alternate credentials,
-delegates, fallbacks, redirects, and proxies. Marked replay without a current qualified
-destination is blocked, even if a turn requests no connector.
-
-For installed private replay, the optional operator setting `privateConnectorCopilotOrigin`
-pins one exact public Copilot origin: `https://api.individual.githubcopilot.com`,
-`https://api.business.githubcopilot.com`, or `https://api.enterprise.githubcopilot.com`.
-Leave it absent until release qualification. It does not mark Main, enable a
-reader, or depend on `localPersonalConnections`. Each replay uses the configured
-human owner's current, explicitly selected own server account and qualifies it
-fresh. The account response must provide the exact pinned `endpoints.api`;
-missing or different values are refused. Restart does not remove the stored chat
-marker or account selection, and replay does not grant connector reads.
-
-Chats with this privacy marker stay on the embedded runner even when selected
-for the confined Copilot SDK. The existing connector consent, account checks,
-and turn-only result rules still apply. The SDK worker does not receive these
-chats' prompts, connector results, or provider output.
-
-The same installed route accepts an exact native ordinary chat that already
-has the owner-private marker and no share links or grants. It uses Main's
-tool registration. Messages uses the current registered login and existing
-Messages consent for Main. Gmail uses the existing online owner credential
-and bounded inbox read. Neither tool opens an approval prompt. If the reader
-or credential is unavailable, the private turn can continue without that tool.
-The tool results stay in that turn. The owner's reply stays in the private
-transcript, outside sharing, export, report evidence, and diagnostics.
-
-The public chat creation and first-turn routes do not reserve owner-private
-chats. This backend path does not open connector access to existing ordinary
-chats, convert them, or remove their shares. Scheduled and isolated automations
-do not use this path.
-
-On an installed release with the origin pinned, the existing maintenance helper
-can test account and catalog qualification without a live browser session:
-
-```sh
-sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run qualify-owner-copilot
-```
-
-The command takes no arguments. It prints `{"status":"qualified"}` on success
-or `{"status":"unavailable"}` with exit status 1 if qualification is refused.
-If the runtime cannot run the check, the helper reports a fixed error and exits
-with status 1. The check uses the configured owner's current approved profile
-and selected own account. It does not update consent, create or mark Main, read
-a connector, or send an inference request. It does not grant access to Settings
-or to chat turns.
-
-The pilot can read already admitted documents but does not offer scripts or
-specialist tasks. The separate loopback proof still exercises the networkless
-temporary script tools when the native worker confirms isolation. Bash, Python, and Node run
-in the existing isolated guest container without a network adapter or broker
-socket, and may stage only exact input bytes admitted to the current turn.
-Browser-language jobs, downloads, package installs, external credentials,
-and script publication are unavailable. Specialists use separate scratch
-and never inherit connector grants. An older or unconfirmed worker does not
-offer script tools in these marked chats and never falls back to ordinary execution.
-
-Replies and compaction still use the private transcript. The pilot only
-permits the pinned Responses endpoint; a different compaction endpoint cannot
-receive the transcript. The model cannot
-route or spawn more agents, call other sessions, publish files or widgets, or
-use web search, fetch, or browser navigation from this scope. Even a read-only
-search or URL can send private text to another service. Unmarked chats keep
-their ordinary tools.
-
-Marked Main and marked ordinary chat turns are excluded from runtime log and
-diagnostic capture, even with payload debugging enabled. The committed chat
-marker applies to later turns without a connector grant, including transcript
-compaction. Replies and summaries still save in the private transcript.
-Unmarked chats keep their normal diagnostics. This does not mark existing
-ordinary chats or grant them connector access.
-
-Installed Main can supply the
-[Seaglass Main binding](#stage-the-installed-seaglass-registration). Its durable
-consent starts off. The first enable and the privacy marker commit together.
-Turning consent off retires outstanding Messages grants before the worker writes.
-It does not remove the marker or stop later private replay. A replacement
-admission or native Main lifecycle does not inherit consent.
-The model can use the Messages preview in that turn, but later replay does not
-include the preview. The private transcript still saves the conversation.
-
-This is source-only qualification. Synthetic tests exercise the pinned Copilot
-Responses transport and sealed reader settlement. They do not prove installed
-host readiness or grant Apple Messages access. Text, request IDs, tool arguments,
-and public turn fields cannot grant access.
+through their native write. A genuinely unknown native write outcome prevents
+that target from closing admission in the current runtime generation.
 
 The configured human owner can negotiate `personal-connections-settings-v1`.
 `GET /api/protected/v1/me` can return
-`capabilities.personalConnectionsSettings: { enabled, mainPrivacyConfirmationRequired }`.
-Discovery does not create or mark Main, launch the reader, or contact the model
-provider for Settings. An enabled owner can still find the Off action if the
-provider or reader stops qualifying.
+`capabilities.personalConnectionsSettings: { enabled, mainPrivacyConfirmationRequired }`;
+`mainPrivacyConfirmationRequired` is always `false`. Discovery does not create
+Main, launch the reader, or contact the model provider.
 
 Send `PUT /api/protected/v1/account/personal-connections` with that capability
-and `x-grogu-profile`. Use `{ "enabled": true, "confirmMainPrivate": true }` to
-confirm the first permanent privacy mark, `{ "enabled": true }` to turn reads
-back on after Main is marked, or `{ "enabled": false }` to turn them off. The
-successful response returns the same Settings object and is not cacheable.
-This control affects only Seaglass Messages reads in the owner's exact existing
-Main. It does not enable Gmail, Calendar, or a read in any other chat.
-
-On requires the installed reader to report readiness for the pinned login and
-a fresh qualification of the owner's own Copilot account and pinned GPT-6 Luna
-Responses route. The runtime refuses an active Main writer (`409 busy`) instead
-of waiting for it. It reports `409 chat_shared` for a held export or any
-existing sharing link or grant. The storage worker can return
-`409 main_privacy_confirmation_required` if the first mark still needs
-confirmation. Missing or unconfirmed prerequisites return `503 unavailable`.
-Off needs current owner authority but no reader or provider qualification.
-The release entry must recognize this exact non-disclosing `PUT` before On is
-available. An older entry cannot authorize On; it does not prevent Off.
+and `x-grogu-profile`. Use `{ "enabled": true }` to turn Seaglass Messages
+consent on or `{ "enabled": false }` to turn it off. An older client's
+`confirmMainPrivate` field is accepted and ignored. The successful response
+returns the same Settings object and is not cacheable. On requires the exact
+existing Main, current owner authority, and the installed reader's
+qualification; it refuses an active Main writer (`409 busy`) instead of
+waiting. Missing prerequisites return `503 unavailable`. Off needs current
+owner authority only. Enabling consent does not mark Main or change its
+sharing.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads
@@ -3786,7 +3572,7 @@ fails closed rather than rebinding. No approved durable rebind mechanism is
 provided here. Client-supplied account or source data cannot select a binding.
 
 The source `messagesReader` binding can run without Calendar. The host opts
-into a marked Main read with `main`, a reviewed Settings conversation with
+into the Main read with `main`, a reviewed Settings conversation with
 `reviewedConversation`, or both. The existing recent Messages Settings read
 still requires explicit approval. All these reads use the same registration,
 revocation signal, and helper slot. For a reviewed conversation, the host
@@ -3861,11 +3647,11 @@ Changed pins invalidate a running binding.
 Rotate the registration generation when the login or TLS files change.
 
 The runtime derives issuer, subject, profile, and revision from the configured human owner's admission.
-Only that owner's pinned login can read from a pre-existing, durably marked Main.
+Only that owner's pinned login can read for the existing native Main.
 The read requires current consent for that admission and native Main lifecycle.
 The runtime does not rebind a login. The negotiated Settings control cannot
 install or start the native reader.
-The controller must report readiness before a marked Main turn receives the tool.
+The controller must report readiness before a Main turn receives the tool.
 Readiness does not launch a reader. A read still requires exact launch and retirement receipts.
 
 #### Dry acceptance for disabled Seaglass

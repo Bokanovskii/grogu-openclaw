@@ -51,13 +51,6 @@ export type ExistingChatPrivacyAuthority = ProtectedAdmissionIdentity & {
   assertCurrent(): void;
   revalidate(): Promise<void>;
 };
-export type ExistingOrdinaryChatPrivacyTarget = Readonly<{
-  chatId: string;
-  lifecycleRevision: string;
-}>;
-export type ExistingChatPrivacySelection =
-  | { kind: "main" }
-  | ({ kind: "ordinary" } & ExistingOrdinaryChatPrivacyTarget);
 export type WithClosedProtectedChatAdmission = <T>(
   target: ProtectedChatTarget,
   lifetime: AbortSignal,
@@ -77,13 +70,6 @@ type DisclosureRuntime = {
     withClosedAdmission?: WithClosedProtectedChatAdmission,
   ) => Promise<Response>;
   chatDisclosures: { closeTrackedAdmission: CloseLocalDisclosure };
-  markExistingChatPrivate?: (
-    authority: ExistingChatPrivacyAuthority,
-    selection: ExistingChatPrivacySelection,
-    lifetime: AbortSignal,
-    withClosedAdmission: WithClosedProtectedChatAdmission,
-    register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
-  ) => Promise<void>;
 };
 const actionsByTarget = {
   runtime: ["drain", acceptanceAction, ownerCopilotQualificationAction],
@@ -446,7 +432,7 @@ export function createProtectedRuntimeDisclosureTransport(socketPath: string) {
   return {
     register,
     bind: (app: DisclosureRuntime, lifetime: AbortSignal) =>
-      bindRuntimeDisclosureFence(socketPath, app, lifetime, register),
+      bindRuntimeDisclosureFence(socketPath, app, lifetime),
   };
 }
 
@@ -454,7 +440,6 @@ function bindRuntimeDisclosureFence(
   socketPath: string,
   app: DisclosureRuntime,
   runtimeLifetime: AbortSignal,
-  register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
 ) {
   const generation = randomUUID();
   const bound = {
@@ -625,39 +610,7 @@ function bindRuntimeDisclosureFence(
     fetch: DisclosureRuntime["fetch"];
     withClosedAdmission: WithClosedProtectedChatAdmission;
   };
-  const markExistingChatPrivate = (
-    authority: ExistingChatPrivacyAuthority,
-    selection: ExistingChatPrivacySelection,
-    lifetime: AbortSignal,
-  ) => {
-    if (!app.markExistingChatPrivate) {
-      return Promise.reject(new Error("This runtime cannot mark an existing chat private."));
-    }
-    return app.markExistingChatPrivate(
-      authority,
-      selection,
-      lifetime,
-      bound.withClosedAdmission,
-      register,
-    );
-  };
-  return {
-    ...bound,
-    markExistingMainPrivate(authority: ExistingChatPrivacyAuthority, lifetime: AbortSignal) {
-      return markExistingChatPrivate(authority, { kind: "main" }, lifetime);
-    },
-    markExistingOrdinaryChatPrivate(
-      authority: ExistingChatPrivacyAuthority,
-      target: ExistingOrdinaryChatPrivacyTarget,
-      lifetime: AbortSignal,
-    ) {
-      return markExistingChatPrivate(
-        authority,
-        { kind: "ordinary", chatId: target.chatId, lifecycleRevision: target.lifecycleRevision },
-        lifetime,
-      );
-    },
-  };
+  return bound;
 }
 
 /** Diagnostic only. An idle observation cannot replace closing admission at both owners. */

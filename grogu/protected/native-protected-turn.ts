@@ -1,0 +1,508 @@
+import { randomUUID } from "node:crypto";
+import type { ProtectedActivity, ProtectedMessage } from "@openclaw/gateway-protocol/protected";
+import { Value } from "typebox/value";
+import {
+  chargeTranscriptWrite,
+  hasTranscriptWriteBudget,
+} from "../../src/agents/sessions/transcript-write-budget.js";
+import type { AnyAgentTool } from "../../src/agents/tools/common.js";
+import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
+import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
+import type { SessionTranscriptAssistantMessage } from "../../src/config/sessions/transcript.js";
+import { appendExactAssistantMessageToSessionTranscript } from "../../src/config/sessions/transcript.js";
+import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
+import {
+  DEFAULT_GITHUB_COPILOT_DOMAIN,
+  parseGithubCopilotBoundToken,
+} from "../../src/plugin-sdk/github-copilot-domain.js";
+import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
+import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
+import { ProtectedError } from "./errors.js";
+import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
+import type { ProtectedScriptBroker } from "./member-scripts.js";
+import {
+  MEMBER_WORKER_TOOL_RESULT_BYTES,
+  OWNER_WORKER_INFERENCE_REQUEST_BYTES,
+} from "./member-worker-contract.js";
+import { NativeWorkerRequestFailure, type NativeSession } from "./member-worker-native-session.js";
+import {
+  activityToolName,
+  mergeActivityDetail,
+  projectActivity,
+  projectToolInput,
+  projectToolOutcome,
+  projectToolResult,
+  withActivityFile,
+  projectFileOutcome,
+} from "./tool-events.js";
+import type { ProtectedTurn, TurnInput } from "./turns.js";
+
+type Send = Parameters<NativeSession["send"]>[0];
+type Selection = Pick<
+  TurnInput,
+  | "provider"
+  | "model"
+  | "credential"
+  | "accountGrantId"
+  | "copilotModel"
+  | "thinking"
+  | "contextSize"
+>;
+
+function visibleTool(name: string, callId: string, status: ProtectedActivity["status"]) {
+  const activity = projectActivity(name, callId, status);
+  if (activity) {
+    activity.tool = activityToolName(name) ?? name;
+  }
+  return activity;
+}
+
+async function collectInput(turn: ProtectedTurn, history: readonly ProtectedMessage[]) {
+  const messages: { role: string; text: string; images?: number[] }[] = [];
+  const images: NonNullable<Send["images"]>[number][] = [];
+  const policy = protectedAttachmentPolicy(null);
+  let imageBytes = 0;
+  const reserveImage = (size: number) => {
+    if (images.length >= policy.maxAttachments || imageBytes + size > policy.maxTotalBytes) {
+      throw new ProtectedError(
+        422,
+        "attachment_limit",
+        "This conversation contains too many images for a native turn.",
+      );
+    }
+    imageBytes += size;
+  };
+  for (const message of history) {
+    if (message.role !== "user" && message.status !== "complete") {
+      continue;
+    }
+    const indices: number[] = [];
+    for (const attachment of message.attachments ?? []) {
+      if (attachment.kind === "image") {
+        if (!attachment.id.startsWith(`${turn.id}~`)) {
+          throw new ProtectedError(
+            422,
+            "attachment_changed",
+            "A previous image no longer belongs to this conversation.",
+          );
+        }
+        reserveImage(attachment.size);
+        const saved = await readSavedAttachmentImage(turn.files, attachment, turn.revalidate);
+        if (!saved) {
+          throw new ProtectedError(
+            422,
+            "attachment_changed",
+            "A previous image is no longer available.",
+          );
+        }
+        indices.push(
+          images.push({ mimeType: saved.mimeType, bytes: Buffer.from(saved.data, "base64") }),
+        );
+      }
+    }
+    messages.push({
+      role: message.role,
+      text: message.text,
+      ...(indices.length && { images: indices }),
+    });
+  }
+  const indices: number[] = [];
+  for (const { metadata, bytes } of turn.input.attachments ?? []) {
+    if (metadata.kind === "image") {
+      reserveImage(bytes.byteLength);
+      indices.push(images.push({ mimeType: metadata.mimeType, bytes }));
+    }
+  }
+  messages.push({
+    role: "user",
+    text: turn.input.text,
+    ...(indices.length && { images: indices }),
+  });
+  return { images, messages };
+}
+
+export async function runNativeProtectedTurn(options: {
+  turn: ProtectedTurn;
+  scriptBroker: ProtectedScriptBroker;
+  history: readonly ProtectedMessage[];
+  systemPrompt: string;
+  tools: readonly AnyAgentTool[];
+  sparkyBaseUrl?: string;
+  resolveSparkyKey(): Promise<string>;
+}) {
+  const { turn, scriptBroker } = options;
+  const { images, messages } = await collectInput(turn, options.history);
+  const tools = new Map(
+    options.tools
+      .filter(({ name }) => !MAIN_CONNECTOR_TOOL_NAMES.some((connector) => connector === name))
+      .map((tool) => [tool.name, tool]),
+  );
+  const definitions = [...tools.values()].map(({ name, description, parameters }) => ({
+    name,
+    description,
+    parameters,
+  }));
+  let usage = makeZeroUsageSnapshot();
+  const retainedActivity = new Map<string, { name: string; failed: boolean; timestamp: number }>();
+  const retainedWidgets = new Map<string, { id: string; title: string }>();
+  const hostActivity = new Map<string, ProtectedActivity>();
+  const activityStartedAt = new Map<string, number>();
+  let started = 0;
+  let recorded = false;
+  let metered = false;
+  let visible = false;
+  let selection: Selection = turn.input;
+  let reason: string | undefined;
+  const authority = {
+    signal: turn.signal,
+    assertCurrent() {
+      turn.assertCurrent();
+      turn.assertNativePrimaryAccount?.();
+    },
+    async revalidate() {
+      await turn.revalidate();
+      turn.assertNativePrimaryAccount?.();
+    },
+  };
+  const record = (outcome: string) => {
+    if (recorded) {
+      return;
+    }
+    recorded = true;
+    turn.modelRequest({
+      requestId: randomUUID(),
+      provider: selection.provider,
+      model: selection.model,
+      workClass: "protected-native",
+      outcome,
+      usageSource: metered ? "sdk" : null,
+      wallDurationMs: Math.round(performance.now() - started),
+      queueWaitMs: null,
+      timeToHeadersMs: null,
+      timeToFirstByteMs: null,
+      timeToFirstOutputMs: null,
+      timeToFirstTextMs: null,
+      timeToFirstReasoningMs: null,
+      inputTokens: metered ? usage.input : null,
+      outputTokens: metered ? usage.output : null,
+      cacheReadTokens: metered ? usage.cacheRead : null,
+      cacheWriteTokens: metered ? usage.cacheWrite : null,
+      reasoningTokens: null,
+    });
+  };
+  const dispatch: Send["onTool"] = async (event, signal) => {
+    const tool = tools.get(event.name);
+    if (!tool || !Value.Check(tool.parameters, event.arguments)) {
+      return { type: "reply", text: "Invalid arguments for this tool." };
+    }
+    await turn.revalidate();
+    signal.throwIfAborted();
+    turn.assertCurrent();
+    const result = await tool.execute(event.callId, event.arguments, signal);
+    await turn.revalidate();
+    signal.throwIfAborted();
+    const text = result.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    if (Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
+      return {
+        type: "reply",
+        text: "The tool result is too large to return. Request a smaller result.",
+      };
+    }
+    const projection = projectToolResult(event.name, result.details);
+    if (projection.sources.length) {
+      await turn.sources(projection.sources);
+    }
+    for (const widget of projection.widgets) {
+      await turn.widget(widget);
+      retainedWidgets.set(event.callId, widget);
+    }
+    for (const file of projection.files ?? []) {
+      await turn.file?.(file);
+    }
+    const activity = visibleTool(event.name, event.callId, "done");
+    if (activity) {
+      activity.detail = mergeActivityDetail(
+        projectToolInput(event.name, event.arguments),
+        projectToolOutcome(event.name, result.details),
+      );
+      withActivityFile(activity, projectFileOutcome(event.name, result.details));
+      hostActivity.set(event.callId, activity);
+    }
+    return { type: "reply", text };
+  };
+  const onEvent: Send["onEvent"] = async (event) => {
+    turn.assertCurrent();
+    if (event.type === "usage") {
+      metered = true;
+      usage.input += event.inputTokens ?? 0;
+      usage.output += event.outputTokens ?? 0;
+      usage.cacheRead += event.cacheReadTokens ?? 0;
+      usage.cacheWrite += event.cacheWriteTokens ?? 0;
+    } else if (event.type === "delta") {
+      if (!visible) {
+        visible = true;
+        turn.markTiming("firstProviderOutputMs");
+      }
+      await turn.delta(event.text);
+    } else {
+      const enriched = event.status !== "running" ? hostActivity.get(event.callId) : undefined;
+      const activity = enriched ?? visibleTool(event.name, event.callId, event.status);
+      if (activity) {
+        if (event.status === "running") {
+          activityStartedAt.set(event.callId, performance.now());
+        } else {
+          hostActivity.delete(event.callId);
+          activity.status = event.status;
+          activity.finishedAt = Date.now();
+          const start = activityStartedAt.get(event.callId);
+          if (start !== undefined) {
+            activity.durationMs = Math.round(performance.now() - start);
+            activityStartedAt.delete(event.callId);
+          }
+        }
+        await turn.activity(activity);
+        retainedActivity.set(event.callId, {
+          name: event.name,
+          failed: event.status !== "done",
+          timestamp: Date.now(),
+        });
+      }
+    }
+  };
+  const open = async (selected: Selection, assertCredentialCurrent?: () => void) => {
+    const attemptAuthority = assertCredentialCurrent
+      ? {
+          ...authority,
+          assertCurrent() {
+            authority.assertCurrent();
+            assertCredentialCurrent();
+          },
+          async revalidate() {
+            await authority.revalidate();
+            assertCredentialCurrent();
+          },
+        }
+      : authority;
+    await attemptAuthority.revalidate();
+    const sparky = selected.provider === "sparky";
+    const bound =
+      selected.credential && parseGithubCopilotBoundToken(selected.credential.accessToken);
+    const token = bound?.token ?? selected.credential?.accessToken;
+    const github =
+      !sparky && (!bound || bound.githubDomain === DEFAULT_GITHUB_COPILOT_DOMAIN) && token
+        ? /^gh[ou]_[A-Za-z0-9]+$/u.test(token)
+          ? { kind: "member-oauth" as const, token }
+          : /^github_pat_[A-Za-z0-9_]+$/u.test(token)
+            ? { kind: "delegated-copilot" as const, token }
+            : null
+        : null;
+    const model = sparky ? `sparky/${selected.model}` : selected.model;
+    if ((!sparky && !github) || (sparky && !options.sparkyBaseUrl)) {
+      throw new ProtectedError(401, "provider_credential_required", "Connect this provider first.");
+    }
+    const reasoningEffort = selected.copilotModel
+      ? resolveOpenAIRequestReasoning(
+          {
+            ...selected.copilotModel.definition,
+            provider: selected.provider,
+            api: "openai-responses",
+          },
+          selected.thinking ?? "off",
+        ).effort
+      : undefined;
+    const input: Send = {
+      turn: {
+        model,
+        reasoningEffort,
+        contextSize: selected.contextSize,
+        prompt: `${options.systemPrompt}\n\nContinue this conversation and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(messages)}`,
+        tools: definitions,
+      },
+      authority: attemptAuthority,
+      images,
+      onEvent,
+      onTool: dispatch,
+    };
+    if (
+      Buffer.byteLength(
+        JSON.stringify({
+          ...input.turn,
+          ...(images.length > 0 && { imageCount: images.length }),
+          type: "turn",
+          turnId: randomUUID(),
+        }),
+      ) > OWNER_WORKER_INFERENCE_REQUEST_BYTES
+    ) {
+      throw new ProtectedError(
+        422,
+        "native_turn_size",
+        "This conversation and its tools exceed the native worker request size. Start a new chat or send a shorter message.",
+      );
+    }
+    const session = await scriptBroker.openNativeCopilot(
+      { ...attemptAuthority, memberId: turn.profileId, sessionId: turn.target.nativeSessionId },
+      {
+        type: "open",
+        sessionId: randomUUID(),
+        model,
+        github,
+        sparky: sparky ? { model: selected.model } : null,
+      },
+      sparky && options.sparkyBaseUrl
+        ? {
+            model: selected.model,
+            baseUrl: options.sparkyBaseUrl,
+            resolveCredential: options.resolveSparkyKey,
+          }
+        : undefined,
+    );
+    return { session, input };
+  };
+  await turn.revalidate();
+  turn.modelSelected?.(selection.provider, selection.model);
+  turn.markStep("runnerStarting");
+  const primary = await open(selection);
+  let result: Awaited<ReturnType<NativeSession["send"]>>;
+  try {
+    await turn.saveUserMessage();
+    started = performance.now();
+    turn.markTiming("providerRequestStartMs");
+    const fallback = turn.input.fallback;
+    result = await primary.session.send(
+      primary.input,
+      fallback
+        ? {
+            async prepare() {
+              fallback.assertCurrent?.();
+              await turn.revalidate();
+              const next = await open(fallback, fallback.assertCurrent);
+              return next;
+            },
+            onAttempt(event) {
+              record(event.reason);
+              selection = fallback;
+              reason = event.reason;
+              recorded = false;
+              metered = false;
+              usage = makeZeroUsageSnapshot();
+              started = performance.now();
+              turn.modelSelected?.(fallback.provider, fallback.model);
+            },
+          }
+        : undefined,
+    );
+    record("complete");
+  } catch (error) {
+    if (started > 0) {
+      record(error instanceof NativeWorkerRequestFailure ? error.failure.reason : "error");
+    }
+    throw error;
+  } finally {
+    await primary.session.close();
+  }
+  const reply = result;
+  if (reply.type !== "complete") {
+    throw new Error("Unexpected native worker retirement.");
+  }
+  await turn.revalidate();
+  if (!visible) {
+    turn.markTiming("firstProviderOutputMs");
+    await turn.delta(reply.text);
+  }
+  usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
+  const message = {
+    role: "assistant",
+    content: [{ type: "text", text: reply.text }],
+    api: selection.provider === "sparky" ? "openai-completions" : "openai-responses",
+    provider: selection.provider,
+    model: selection.model,
+    usage,
+    stopReason: "stop",
+    timestamp: Date.now(),
+    protectedAnsweringModel: {
+      provider: selection.provider,
+      id: selection.model,
+      accountGrantId: selection.accountGrantId,
+    },
+    ...(reason && { protectedFallbackReason: reason }),
+  } satisfies SessionTranscriptAssistantMessage & {
+    protectedAnsweringModel: unknown;
+    protectedFallbackReason?: string;
+  };
+  const guards = {
+    expectedLifecycleRevision: turn.target.lifecycleRevision,
+    assertCurrent: turn.assertCurrent,
+  };
+  const idempotencyKey = `protected-native:${turn.runId}`;
+  const workerPreparation = hasTranscriptWriteBudget()
+    ? {
+        prepareMessageAfterIdempotencyCheck(candidate: unknown) {
+          chargeTranscriptWrite(candidate);
+          return candidate;
+        },
+      }
+    : undefined;
+  const saved = retainedActivity.size
+    ? (
+        await appendTranscriptMessages(
+          { ...turn.target, sessionId: turn.target.nativeSessionId },
+          {
+            ...guards,
+            touchSessionEntry: true,
+            updateMode: "inline",
+            messages: [
+              ...[...retainedActivity].flatMap(([id, activity], index) => {
+                const widget = activity.failed ? undefined : retainedWidgets.get(id);
+                return [
+                  {
+                    ...message,
+                    content: [{ type: "toolCall", id, name: activity.name, arguments: {} }],
+                    stopReason: "toolUse",
+                    usage: makeZeroUsageSnapshot(),
+                    timestamp: activity.timestamp,
+                    excludeFromContext: true,
+                    idempotencyKey: `${idempotencyKey}:${index}:call`,
+                  },
+                  {
+                    role: "toolResult",
+                    toolCallId: id,
+                    toolName: activity.name,
+                    content: [],
+                    isError: activity.failed,
+                    timestamp: activity.timestamp,
+                    excludeFromContext: true,
+                    idempotencyKey: `${idempotencyKey}:${index}:result`,
+                    ...(widget && {
+                      details: {
+                        kind: "canvas",
+                        view: { id: widget.id },
+                        presentation: { title: widget.title },
+                      },
+                    }),
+                  },
+                ];
+              }),
+              { ...message, idempotencyKey },
+            ].map((entry) => ({ message: entry, idempotencyLookup: "scan", workerPreparation })),
+          },
+        )
+      ).length ===
+      retainedActivity.size * 2 + 1
+    : (
+        await appendExactAssistantMessageToSessionTranscript({
+          ...turn.target,
+          ...guards,
+          expectedSessionId: turn.target.nativeSessionId,
+          idempotencyKey,
+          message,
+        })
+      ).ok;
+  turn.assertCurrent();
+  if (!saved) {
+    throw new ProtectedError(500, "save_failed", "The reply could not be saved.");
+  }
+  turn.usage(metered ? usage.totalTokens : null);
+  turn.answeringModel?.(message.protectedAnsweringModel, reason);
+}

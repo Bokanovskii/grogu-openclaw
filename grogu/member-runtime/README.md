@@ -234,6 +234,12 @@ in git. Only the active build's required delivery artifacts remain protected.
 
 ## Image-content acceptance and remaining runtime gates
 
+Run `node --test grogu/member-runtime/copilot-journal.test.mjs` from the
+repository root with the pinned member-runtime dependencies installed. This
+offline SDK check restores a settled tool turn from journal files and verifies
+that a native fork excludes the selected boundary event. It does not qualify
+guest media or host publication.
+
 The supervisor supplies private mode-0700 `/work` owned by UID/GID 10001,
 including `HOME=/work/home`. The tool filesystem stays read-only. Run:
 

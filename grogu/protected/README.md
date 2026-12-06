@@ -1754,6 +1754,9 @@ refusal records the fixed reason and, for a bound worker reply, the control
 operation. Native Copilot diagnostics contain the exception name and message,
 plus the provider status and code when available. The worker masks credentials
 before sending the Copilot diagnostic.
+For an unexpected error during native send, the owner record includes the
+error class, status when available, last decoded event and registered tool, and safe
+code locations. It omits arbitrary exception text and full stack paths.
 The diagnostic is only included for the owner's own chats in this reader. It
 does not appear in member-facing error messages. It follows the existing
 telemetry retention and is cleared when chat evidence is removed.

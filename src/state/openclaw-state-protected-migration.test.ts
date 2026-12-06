@@ -84,6 +84,8 @@ it.each([
         PRAGMA user_version = 20;
         INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
           VALUES ('primary', 'global', 20, 1, 1);
+        CREATE TABLE user_profiles (id TEXT PRIMARY KEY) STRICT;
+        INSERT INTO user_profiles VALUES ('member');
         INSERT INTO protected_feedback_runs
           (id, profile_id, member_label, created_at, feature, status, chat_id,
            response_id, completion_ms, files_json)

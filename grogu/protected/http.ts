@@ -5072,7 +5072,7 @@ export function createProtectedHttp(options: {
             );
             if (issue instanceof MemberWorkerFailure) {
               const operation = issue.operation ? ` (${issue.operation})` : "";
-              errorDiagnostic = `Native worker refusal: ${memberWorkerAdmissionCode(issue)}${operation}.`;
+              errorDiagnostic ??= `Native worker refusal: ${memberWorkerAdmissionCode(issue)}${operation}.`;
             }
             let terminalEvent: ProtectedAuthoringTurnEvent = {
               type: "error",

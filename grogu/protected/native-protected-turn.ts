@@ -20,8 +20,10 @@ import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachmen
 import { ProtectedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
+  MemberWorkerFailure,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
+  memberWorkerAdmissionCode,
   nativeSessionCredential,
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
 } from "./member-worker-contract.js";
@@ -47,6 +49,7 @@ import { providerTurnIssue, turnErrorIssue } from "./turn-diagnostics.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
+type NativeSendEvent = Parameters<NonNullable<Send["onFrame"]>>[0];
 type Selection = Pick<
   TurnInput,
   | "provider"
@@ -69,6 +72,77 @@ type IdleSession = {
 const idleSessions = new WeakMap<ProtectedScriptBroker, Map<string, IdleSession>>();
 const idleSessionSlots = 4;
 const idleSessionMaxAgeMs = 120_000;
+
+export function nativeSendErrorDiagnostic(
+  error: unknown,
+  event?: NativeSendEvent,
+  tool?: string,
+): string {
+  const errorClass =
+    error instanceof MemberWorkerFailure
+      ? "MemberWorkerFailure"
+      : error instanceof ProtectedError
+        ? "ProtectedError"
+        : error instanceof TypeError
+          ? "TypeError"
+          : error instanceof RangeError
+            ? "RangeError"
+            : error instanceof Error
+              ? "Error"
+              : "non-Error";
+  const status: unknown =
+    error instanceof ProtectedError
+      ? error.status
+      : error instanceof Error
+        ? (Object.getOwnPropertyDescriptor(error, "status")?.value ??
+          Object.getOwnPropertyDescriptor(error, "statusCode")?.value)
+        : undefined;
+  const message =
+    error instanceof MemberWorkerFailure
+      ? `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`
+      : error instanceof ProtectedError
+        ? redactSensitiveText(error.message, { mode: "tools" })
+        : "Exception message withheld.";
+  let frames: string[] = [];
+  if (error instanceof Error) {
+    try {
+      const stack = error.stack;
+      const header = `${error.name}${error.message ? `: ${error.message}` : ""}\n`;
+      // Remove the entire message and keep locations only from known host modules.
+      if (typeof stack === "string" && stack.startsWith(header)) {
+        frames = stack
+          .slice(header.length)
+          .split("\n", 12)
+          .flatMap((line) => {
+            const location =
+              /^\s*at .*[/\\](native-protected-turn|member-worker-native-session|member-worker-native-sparky|member-worker-contract|turns|http)(?:-[\w-]{6,16})?(\.[cm]?[jt]s:\d{1,6}:\d{1,4})\)?$/u.exec(
+                line,
+              );
+            return location ? [`${location[1]}${location[2]}`] : [];
+          })
+          .slice(0, 4);
+      }
+    } catch {
+      // A custom stack accessor must not interfere with failure accounting.
+    }
+  }
+  return truncateUtf8Prefix(
+    [
+      "Native send",
+      errorClass,
+      typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599
+        ? `HTTP ${status}`
+        : "",
+      event ? `event=${event}` : "",
+      tool ? `tool=${tool}` : "",
+      frames.length ? `stack=${frames.join(", ")}` : "",
+      message,
+    ]
+      .filter(Boolean)
+      .join(": "),
+    1024,
+  );
+}
 
 function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -254,6 +328,8 @@ export async function runNativeProtectedTurn(options: {
   let metered = false;
   let firstModelOutputMs: number | null = null;
   let emittedAnswer = false;
+  let lastNativeEvent: NativeSendEvent | undefined;
+  let lastNativeTool: string | undefined;
   const reasoning: string[] = [];
   let selection: Selection = turn.input;
   let reason: string | undefined;
@@ -557,6 +633,12 @@ export async function runNativeProtectedTurn(options: {
           images: turnImages,
           authority: attemptAuthority,
           onEvent,
+          onFrame(type, tool) {
+            lastNativeEvent = type;
+            if (tool) {
+              lastNativeTool = tool;
+            }
+          },
           onTool: dispatch,
         };
         high = mid - 1;
@@ -807,6 +889,8 @@ export async function runNativeProtectedTurn(options: {
               recorded = false;
               metered = false;
               firstModelOutputMs = null;
+              lastNativeEvent = undefined;
+              lastNativeTool = undefined;
               usage = makeZeroUsageSnapshot();
               started = performance.now();
               turn.modelSelected?.(fallback.provider, fallback.model);
@@ -874,6 +958,15 @@ export async function runNativeProtectedTurn(options: {
             error,
           ),
         );
+        if (!turn.signal.aborted) {
+          try {
+            turn.nativeErrorDiagnostic?.(
+              nativeSendErrorDiagnostic(error, lastNativeEvent, lastNativeTool),
+            );
+          } catch {
+            // Diagnostic inspection cannot replace the original send failure.
+          }
+        }
       }
     }
     throw error;

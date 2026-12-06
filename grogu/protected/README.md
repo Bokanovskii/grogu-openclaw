@@ -563,6 +563,9 @@ A successful `pnpm build`, `git archive`, or health check alone does not qualify
 Make sure that the extracted backend release archive contains the exact admitted bytes.
 It is staged in the actual job workspace together with a separately staged
 function and fixed Node launcher. The host never imports or executes guest code.
+Use `temporary_file_write` to save the browser function in the current run.
+Pass the same relative path to `script_execute`. If the worker refuses to read
+the file, the tool reports that no script ran and prompts for a new staged file.
 Only one controlled browser execution can run at a time.
 Its public browser grant is issued after native execution acceptance and before
 the initial empty network exchange; ordinary Bash, Python, and Node executions

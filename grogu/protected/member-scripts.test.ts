@@ -2055,11 +2055,24 @@ test("maintained browser jobs stage trusted bytes and share one browser admissio
     ? validateGuestBrowserModule(await readFile(process.env.GROGU_BROWSER_MODULE_FIXTURE))
     : await loadGuestBrowserModule();
   const code = Buffer.from("async (page) => ({ title: await page.title() })");
+  const path = "browse.js";
+  const stagedByWorkspace = new Map<string, string>();
   const f = fixture(
-    async (request) =>
-      request.op === "workspace.read"
-        ? { data: code.toString("base64"), totalBytes: code.length, eof: true }
-        : undefined,
+    async (request) => {
+      if (request.op === "workspace.write" && request.path === path) {
+        stagedByWorkspace.set(request.workspaceId, request.data);
+      }
+      if (request.op === "workspace.read") {
+        if (request.path === "worker-failure.js") {
+          return { error: "internal-error" };
+        }
+        assert.equal(request.path, path);
+        const data = stagedByWorkspace.get(request.workspaceId);
+        return data
+          ? { data, totalBytes: Buffer.from(data, "base64").length, eof: true }
+          : { error: "invalid-request" };
+      }
+    },
     (options) => createProtectedScriptBroker({ ...options, loadBrowserModule: async () => module }),
   );
   t.after(() => f.broker.shutdown());
@@ -2069,8 +2082,29 @@ test("maintained browser jobs stage trusted bytes and share one browser admissio
   const registered = tools(first.bindings);
   assert.ok(Array.isArray(registered));
   const execute = registered.find((tool) => tool.name === "script_execute");
-  assert.ok(execute);
-  await execute.execute("browser", { language: "browser", path: "browse.js" });
+  const write = registered.find((tool) => tool.name === "temporary_file_write");
+  assert.ok(execute && write);
+  const browserInput = { language: "browser", path };
+  const refused = await execute.execute("missing", browserInput);
+  assert.deepEqual(refused.details, { error: "script_browser_source_unreadable" });
+  const correction = refused.content[0];
+  assert.ok(correction?.type === "text");
+  assert.match(correction.text, /No script ran.*temporary_file_write/u);
+  await assert.rejects(
+    execute.execute("worker-error", { ...browserInput, path: "worker-failure.js" }),
+    (error) =>
+      error instanceof MemberWorkerFailure &&
+      error.reason === "internal-error" &&
+      error.operation === "workspace.read",
+  );
+  assert.ok(
+    !f.calls.some((call) => call.op === "workspace.write" || call.op === "workspace.execute"),
+  );
+  await write.execute("stage-blank", { path, text: "\u001c\u0085\ufeff" });
+  await assert.rejects(execute.execute("blank", browserInput), { code: "script_invalid" });
+  assert.ok(!f.calls.some((call) => call.op === "workspace.execute"));
+  await write.execute("stage", { path, text: code.toString("utf8") });
+  await execute.execute("browser", browserInput);
   const staged = f.calls.find(
     (call) => call.op === "workspace.write" && call.path === GUEST_BROWSER_MODULE_PATH,
   );
@@ -2079,11 +2113,9 @@ test("maintained browser jobs stage trusted bytes and share one browser admissio
   const accepted = f.calls.find((call) => call.op === "workspace.execute");
   assert.ok(accepted?.op === "workspace.execute");
   assert.equal(accepted.language, "browser");
-  assert.notEqual(accepted.path, "browse.js");
-  assert.equal(
-    (await second.bindings.execute({ language: "browser", path: "browse.js" })).state,
-    "queued",
-  );
+  assert.notEqual(accepted.path, path);
+  await second.bindings.write({ path, text: code.toString("utf8") });
+  assert.equal((await second.bindings.execute({ language: "browser", path })).state, "queued");
   assert.equal(f.calls.filter((call) => call.op === "workspace.execute").length, 1);
   f.statuses.set(accepted.jobId, "exited");
   await first.bindings.status();

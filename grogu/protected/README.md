@@ -90,6 +90,28 @@ Requests use the member's own account or an explicitly selected model grant.
 They never inherit agent credentials or silently choose another member's account.
 Explicit device and visit credentials keep their existing request path.
 
+Clients that negotiate `chat-warm-v1` and receive `/me.capabilities.chatWarm`
+can `POST /chat-warm` with `chatId` or `draftRequestId` and the same `provider`
+and `model` fields as Send. Send this on composer focus or typing, not on chat
+open. Use the same draft ID as the later first-turn `requestId`. Include
+`accountGrantId` for a delegated server Copilot account. Server Copilot and
+Sparky can warm. Sparky defaults to the configured model if the client omits it.
+The server applies the same account and grant checks as Send. It does not create
+a chat, load its transcript, send a provider turn, or start Playwright.
+A Send takes an already-ready session only after the guest
+confirms its claim for the current chat and account. Otherwise it opens normally
+without waiting for warm-up or its cleanup. An uncertain claim stops the turn
+rather than trying a second session.
+The worker prepares at most one speculative session at a time. Cleanup retries
+run outside Send. If the guest supports SDK retention, warm-up prepares the
+same retained state as a normal Send. Only an eligible Send can claim that
+session, and only a completed Send can retain it.
+
+An explicit owner-test sample can collect SDK timing in private, memory-backed
+worker storage. Only a matching Send can return the report after promotion.
+The report labels spans that started before Send as `warm` and later spans as
+`send`. Ordinary warm-ups do not collect SDK traces.
+
 Clients negotiate `automations-models-v1` for personal primary models and
 one optional `fallbackModel: {provider, id, accountGrantId?}`.
 The catalog reports `capabilities.automations.models: true` independently of connected accounts.

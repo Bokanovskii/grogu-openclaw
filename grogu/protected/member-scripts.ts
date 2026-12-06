@@ -38,6 +38,7 @@ import {
   NativeSdkCacheMiss,
   openMemberWorkerNativeSession,
   retryNativeWorkerCapacity,
+  type NativeSession,
 } from "./member-worker-native-session.js";
 import {
   createOwnerWorkerInference,
@@ -98,6 +99,8 @@ type Scope = {
   memberKey: string;
   parent?: Scope;
   native?: true;
+  memoryAdmission?: true;
+  warm?: true;
   inputs: Map<string, Buffer>;
   inputReservation: ScriptBufferReservation;
   opened: boolean;
@@ -105,6 +108,7 @@ type Scope = {
   ownerReplySettled?: boolean;
   closed: boolean;
   closing?: Promise<void>;
+  warmCleanup?: ReturnType<typeof setTimeout>;
   busy: boolean;
   lifetime: AbortController;
   operations: Set<Promise<unknown>>;
@@ -121,6 +125,28 @@ const emptyStatus = (state: ScriptStatus["state"], settled = false): ScriptStatu
   textBytes: 0,
   textTruncated: false,
 });
+type NativeInvocation = Pick<
+  ScriptInvocation,
+  "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
+>;
+type NativeOpening = Parameters<typeof openMemberWorkerNativeSession>[0]["opening"];
+type HotLease = {
+  key: string;
+  retire(): void;
+  disarm(): void;
+  session?: NativeSession;
+};
+
+function hotLeaseKey(
+  binding: string,
+  model: string,
+  github: NativeOpening["github"],
+  traceSdk?: true,
+) {
+  return createHash("sha256")
+    .update(JSON.stringify([binding, model, github, traceSdk]))
+    .digest("hex");
+}
 function invalid(): never {
   throw new ProtectedError(422, "script_invalid", "Invalid temporary script request.");
 }
@@ -146,6 +172,8 @@ export function createProtectedScriptBroker(options: {
   const scopes = new Set<Scope>();
   const pendingNativeOpens: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const memberKeySecret = randomBytes(32);
+  const hotLeases = new Map<string, HotLease>();
+  let warming = false;
   const pending: Job[] = [];
   const active = new Set<Job>();
   const revokedTurns = new Set<string>();
@@ -234,12 +262,19 @@ export function createProtectedScriptBroker(options: {
     assertCurrent: () => void,
     signal?: AbortSignal,
     onDispatch?: () => void,
+    background?: true,
   ): Promise<Static<TObject<T>>> {
     if (!options.control) {
       unavailable();
     }
     assertCurrent();
-    const value = await options.control.exchange(operation, assertCurrent, signal, onDispatch);
+    const value = await options.control.exchange(
+      operation,
+      assertCurrent,
+      signal,
+      onDispatch,
+      background,
+    );
     assertCurrent();
     return parseMemberWorkerResponse(operation, fields, value);
   }
@@ -303,16 +338,17 @@ export function createProtectedScriptBroker(options: {
           },
       cleanup ? undefined : scope.lifetime.signal,
       onDispatch,
+      scope.warm,
     );
     return track(scope, operationPromise);
   }
 
   async function open(scope: Scope) {
     await check(scope);
-    if (!scope.opened && !scope.opening) {
+    if (!scope.warm && !scope.opened && !scope.opening) {
       // Retry the bound close, not the uncertain open or native start.
       for (const item of scopes) {
-        if (item.native && item.closed && (item.opened || item.opening)) {
+        if (item.native && !item.warm && item.closed && (item.opened || item.opening)) {
           await close(item);
           await check(scope);
         }
@@ -321,6 +357,7 @@ export function createProtectedScriptBroker(options: {
         .filter((item) => item.closed && item.opened && item.ownerReplySettled)
         .map((item) => close(item).catch(options.onCleanupError));
       if (
+        !scope.memoryAdmission &&
         pendingCleanup.length &&
         [...scopes].filter((item) => item.opened || item.opening).length >= 2
       ) {
@@ -333,7 +370,10 @@ export function createProtectedScriptBroker(options: {
     }
     if (!scope.opened) {
       if (!scope.opening) {
-        if ([...scopes].filter((item) => item.opened || item.opening).length >= 2) {
+        if (
+          !scope.memoryAdmission &&
+          [...scopes].filter((item) => item.opened || item.opening).length >= 2
+        ) {
           if (scope.native) {
             throw new MemberWorkerFailure("capacity");
           }
@@ -347,7 +387,9 @@ export function createProtectedScriptBroker(options: {
               {
                 op: "workspace.open",
                 memberKey: scope.memberKey,
-                ...(scope.parent && { parentWorkspaceId: scope.parent.workspaceId }),
+                ...(scope.warm
+                  ? { priority: "warm" as const }
+                  : scope.parent && { parentWorkspaceId: scope.parent.workspaceId }),
               },
               {
                 opened: Type.Literal(true),
@@ -918,6 +960,7 @@ export function createProtectedScriptBroker(options: {
     if (scope.closing) {
       return scope.closing;
     }
+    clearTimeout(scope.warmCleanup);
     scope.closed = true;
     scope.lifetime.abort();
     scope.job?.nativeSettlement?.reject(new NetworkFailure("grant_inactive"));
@@ -1014,6 +1057,12 @@ export function createProtectedScriptBroker(options: {
       () => {
         if (scope.closing === closing) {
           scope.closing = undefined;
+        }
+        if (scope.warm && !closed && scopes.has(scope)) {
+          scope.warmCleanup = setTimeout(() => {
+            void close(scope).catch(options.onCleanupError);
+          }, 1_000);
+          scope.warmCleanup.unref();
         }
       },
     );
@@ -1198,21 +1247,120 @@ export function createProtectedScriptBroker(options: {
       }
       return openSession(invocation);
     },
+    requestHot(
+      invocation: Omit<NativeInvocation, "signal">,
+      binding: string,
+      model: string,
+      github: NativeOpening["github"],
+      traceSdk?: true,
+      sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
+    ): void {
+      if (closed || failure || testAdmission || !options.control) {
+        return;
+      }
+      const target = JSON.stringify([invocation.memberId, invocation.sessionId]);
+      const key = hotLeaseKey(binding, model, github, traceSdk);
+      if (hotLeases.get(target)?.key === key) {
+        return;
+      }
+      hotLeases.get(target)?.retire();
+      // The guest admits one speculative workspace. Bound the host work before
+      // readiness and keep the reservation through workspace settlement.
+      if (warming || hotLeases.size || [...scopes].some((scope) => scope.warm)) {
+        return;
+      }
+      const lifetime = new AbortController();
+      const timer = setTimeout(() => lease.retire(), 30_000);
+      timer.unref();
+      const lease: HotLease = {
+        key,
+        disarm: () => clearTimeout(timer),
+        retire() {
+          lease.disarm();
+          if (hotLeases.get(target) === lease) {
+            hotLeases.delete(target);
+          }
+          lifetime.abort();
+        },
+      };
+      hotLeases.set(target, lease);
+      warming = true;
+      void broker
+        .openNativeCopilot(
+          { ...invocation, signal: lifetime.signal },
+          {
+            type: "open",
+            sessionId: randomUUID(),
+            model,
+            github,
+            sparky: sparky ? { model: sparky.model } : null,
+            prepareSdk: true,
+            traceSdk,
+            ...(!traceSdk && { sdkCache: "seed" }),
+          },
+          sparky,
+          undefined,
+          true,
+        )
+        .then((session) => {
+          if (!lifetime.signal.aborted) {
+            lease.session = session;
+          }
+        })
+        .catch((error) => {
+          if (
+            !lifetime.signal.aborted &&
+            !(
+              error instanceof MemberWorkerFailure &&
+              (error.reason === "not-ready" || error.reason === "capacity")
+            )
+          ) {
+            options.onCleanupError(error);
+          }
+          lease.retire();
+        })
+        .finally(() => {
+          warming = false;
+        });
+    },
+    takeReadyHot(
+      invocation: Pick<NativeInvocation, "memberId" | "sessionId">,
+      binding: string,
+      model: string,
+      github: NativeOpening["github"],
+      traceSdk?: true,
+      allowCacheSeed = false,
+    ): NativeSession | undefined {
+      const target = JSON.stringify([invocation.memberId, invocation.sessionId]);
+      const lease = hotLeases.get(target);
+      if (!lease) {
+        return undefined;
+      }
+      if (
+        !lease.session ||
+        (lease.session.park && !allowCacheSeed) ||
+        lease.key !== hotLeaseKey(binding, model, github, traceSdk)
+      ) {
+        lease.retire();
+        return undefined;
+      }
+      hotLeases.delete(target);
+      lease.disarm();
+      return lease.session;
+    },
     async openNativeCopilot(
-      invocation: Pick<
-        ScriptInvocation,
-        "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
-      >,
-      opening: Parameters<typeof openMemberWorkerNativeSession>[0]["opening"],
+      invocation: NativeInvocation,
+      opening: NativeOpening,
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
       markSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["markSetup"],
-    ) {
+      warm?: true,
+    ): Promise<NativeSession> {
       const control = options.control;
       if (!control || closed || failure || testAdmission) {
         unavailable();
       }
       const { assertCurrent, signal } = invocation;
-      if (!ready) {
+      if (!ready && !warm) {
         await waitForNativeReadiness(assertCurrent, signal);
         if (closed || failure || testAdmission) {
           unavailable();
@@ -1229,6 +1377,8 @@ export function createProtectedScriptBroker(options: {
         },
         assertCurrent,
         AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+        undefined,
+        warm,
       );
       if (testAdmission) {
         unavailable();
@@ -1237,9 +1387,16 @@ export function createProtectedScriptBroker(options: {
       if (sdkCache && sdkCache !== "seed" && !native.sdkCache) {
         throw new NativeSdkCacheMiss();
       }
-      const scope = openScope({ ...invocation, runId: randomUUID(), inputs: [] }, { native: true });
+      if (warm && !native.warmAdmission) {
+        throw new MemberWorkerFailure("not-ready");
+      }
+      ready = true;
+      const scope = openScope(
+        { ...invocation, runId: randomUUID(), inputs: [] },
+        { native: true, memoryAdmission: native.memoryAdmission, warm },
+      );
       try {
-        await openNativeWorkspace(scope);
+        await (warm ? open(scope) : openNativeWorkspace(scope));
         markSetup?.("nativeWorkspaceReady");
       } catch (error) {
         try {
@@ -1251,8 +1408,9 @@ export function createProtectedScriptBroker(options: {
         }
         throw error;
       }
-      return openMemberWorkerNativeSession({
+      const session = await openMemberWorkerNativeSession({
         opening: { ...frame, ...(native.sdkCache && { sdkCache }) },
+        warm,
         sparky,
         markSetup,
         workspaceId: scope.workspaceId,
@@ -1266,10 +1424,32 @@ export function createProtectedScriptBroker(options: {
               assertOperationCurrent();
             };
             assertOwned();
-            return track(scope, control.exchange(operation, assertOwned, operationSignal));
+            return track(
+              scope,
+              control.exchange(
+                operation,
+                assertOwned,
+                operationSignal,
+                undefined,
+                operation.op === "native.claim" ? undefined : scope.warm,
+              ),
+            );
           },
         },
       });
+      if (!warm) {
+        return session;
+      }
+      return {
+        ...session,
+        async claim(current, resolveSparkyCredential) {
+          const claimed = await session.claim(current, resolveSparkyCredential);
+          if (claimed) {
+            scope.warm = undefined;
+          }
+          return claimed;
+        },
+      };
     },
     async supportsOwnerScheduled(
       assertCurrent: () => void,
@@ -1565,7 +1745,12 @@ export function createProtectedScriptBroker(options: {
 
   function openScope(
     invocation: ScriptInvocation,
-    { parent, native }: { parent?: Scope; native?: true } = {},
+    {
+      parent,
+      native,
+      memoryAdmission,
+      warm,
+    }: Pick<Scope, "parent" | "native" | "memoryAdmission" | "warm"> = {},
   ) {
     if (!ready || closed || failure || (invocation.networkless && !networklessReady)) {
       unavailable();
@@ -1575,7 +1760,7 @@ export function createProtectedScriptBroker(options: {
     if (revokedTurns.has(turnKey(invocation))) {
       unavailable();
     }
-    if (scopes.size >= 16) {
+    if (!warm && [...scopes].filter((scope) => !scope.warm).length >= 16) {
       conflict("The script queue is full. Try again after a turn finishes.");
     }
     let totalBytes = 0;
@@ -1616,6 +1801,8 @@ export function createProtectedScriptBroker(options: {
       memberKey,
       parent,
       native,
+      memoryAdmission,
+      warm,
       inputs,
       inputReservation,
       opened: false,
@@ -1873,6 +2060,9 @@ export function createProtectedScriptBroker(options: {
     closed = true;
     ready = false;
     scriptsReady = false;
+    for (const lease of hotLeases.values()) {
+      lease.retire();
+    }
     const results = await Promise.allSettled([...scopes].map((scope) => close(scope)));
     const network = await Promise.allSettled([networkPolicy.restart()]);
     results.push(...network);

@@ -177,7 +177,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       supports("readiness.ownerWeb", assertCurrent, signal),
     supportsOwnerFetch: (assertCurrent, signal) =>
       supports("readiness.ownerFetch", assertCurrent, signal),
-    async exchange(request, assertCurrent, signal, onDispatch) {
+    async exchange(request, assertCurrent, signal, onDispatch, background) {
       const admitted = () => {
         signal?.throwIfAborted();
         assertCurrent();
@@ -191,6 +191,9 @@ export function createMemberWorkerControl(): MemberWorkerControl {
         process.getegid?.() !== gid
       ) {
         unavailable("The script worker requires the existing protected service identity.");
+      }
+      if (background && active >= 3) {
+        throw new MemberWorkerFailure("capacity");
       }
       if (active >= 4) {
         unavailable("The script worker control budget is full.");

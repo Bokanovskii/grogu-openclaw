@@ -9,6 +9,7 @@ import * as timers from "node:timers/promises";
 import {
   MEMBER_WORKER_VERSION,
   MemberWorkerAdmissionFailure,
+  MemberWorkerFailure,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
 
@@ -195,6 +196,21 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   await replyGate;
   inFlight.abort(new Error("Active job control revoked."));
   await assert.rejects(held, /Active job control revoked/u);
+  const busy = new AbortController();
+  const foreground = Array.from({ length: 3 }, () =>
+    control.exchange(warmRequest, assertCurrent, busy.signal),
+  );
+  try {
+    await assert.rejects(
+      control.exchange(warmRequest, assertCurrent, undefined, undefined, true),
+      (error) => error instanceof MemberWorkerFailure && error.reason === "capacity",
+    );
+    holdReply = false;
+    await control.exchange(warmRequest, assertCurrent);
+  } finally {
+    busy.abort();
+    await Promise.allSettled(foreground);
+  }
   holdReply = false;
   replyArrived = undefined;
   replaceOnConnect = true;

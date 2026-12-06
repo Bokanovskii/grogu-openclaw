@@ -60,7 +60,7 @@ type RequestFailure = Pick<
   "reason" | "status" | "diagnostic"
 >;
 type TurnInput = {
-  turn: Omit<Turn, "type" | "turnId" | "imageCount">;
+  turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
   images?: readonly { mimeType: string; bytes: Uint8Array }[];
   authority: Authority;
   onEvent(event: Output): void | Promise<void>;
@@ -80,6 +80,11 @@ type Fallback = {
   onAttempt(event: RequestFailure & { primaryModel: string; fallbackModel: string }): void;
 };
 export type NativeSession = {
+  readonly sessionId: string;
+  claim(
+    current: Authority,
+    resolveSparkyCredential?: NativeSparkyRoute["resolveCredential"],
+  ): Promise<boolean>;
   close(): Promise<void>;
   park?(): Promise<string | undefined>;
   send(input: TurnInput, fallback?: Fallback): Promise<TurnResult>;
@@ -107,6 +112,7 @@ export async function openMemberWorkerNativeSession(options: {
   workspaceId: string;
   opening: Opening;
   sparky?: NativeSparkyRoute;
+  warm?: true;
   authority: Authority;
   markSetup?: (
     stage: Extract<
@@ -118,8 +124,10 @@ export async function openMemberWorkerNativeSession(options: {
   onCleanupError(error: unknown): void;
 }): Promise<NativeSession> {
   const { control, workspaceId, authority, settleWorkspace } = options;
+  let exchangeAuthority = authority;
   const { traceSdk, sdkCache, ...opening } = options.opening;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
+  let promotedSparkyCredential: NativeSparkyRoute["resolveCredential"] | undefined;
   const jobId = randomUUID();
   const lifetime = new AbortController();
   const startSignal = AbortSignal.any([
@@ -133,6 +141,8 @@ export async function openMemberWorkerNativeSession(options: {
   let completedTurnId: string | undefined;
   let parking = false;
   let active = false;
+  let claimed = !options.warm;
+  let claiming = false;
   let reasoningSummaries = false;
   let streamReasoningAvailable = false;
   let canPark: boolean;
@@ -167,13 +177,13 @@ export async function openMemberWorkerNativeSession(options: {
     turnId: string | null,
   ) {
     signal.throwIfAborted();
-    if (current !== authority) {
-      await authority.revalidate();
+    if (current !== exchangeAuthority) {
+      await exchangeAuthority.revalidate();
     }
     await current.revalidate();
     const request = { ...envelope(), op: "native.exchange" as const, frame };
     const assertCurrent = () => {
-      authority.assertCurrent();
+      exchangeAuthority.assertCurrent();
       current.assertCurrent();
     };
     const response = await control.exchange(request, assertCurrent, signal);
@@ -185,8 +195,14 @@ export async function openMemberWorkerNativeSession(options: {
     if ((options.sparky?.model ?? null) !== (opening.sparky?.model ?? null)) {
       throw unexpected();
     }
-    sparky = options.sparky && prepareNativeSparkyRelay(options.sparky);
-    await retryNativeWorkerCapacity(async () => {
+    if (options.sparky) {
+      const route = options.sparky;
+      sparky = prepareNativeSparkyRelay({
+        ...route,
+        resolveCredential: () => (promotedSparkyCredential ?? route.resolveCredential)(),
+      });
+    }
+    const start = async () => {
       await authority.revalidate();
       startSignal.throwIfAborted();
       const request = {
@@ -212,7 +228,12 @@ export async function openMemberWorkerNativeSession(options: {
         }
         throw error;
       }
-    }, startSignal);
+    };
+    if (options.warm) {
+      await start();
+    } else {
+      await retryNativeWorkerCapacity(start, startSignal);
+    }
     options.markSetup?.("nativeStartAccepted");
     for (;;) {
       const { admitted, frame } = await exchange(null, authority, startSignal, null);
@@ -258,6 +279,7 @@ export async function openMemberWorkerNativeSession(options: {
     return retireAfterError(error);
   }
   return {
+    sessionId: opening.sessionId,
     ...(canPark && {
       async park() {
         const turnId = completedTurnId;
@@ -308,6 +330,42 @@ export async function openMemberWorkerNativeSession(options: {
         }
       },
     }),
+    async claim(current, resolveSparkyCredential) {
+      if (claimed || claiming) {
+        throw unexpected();
+      }
+      claiming = true;
+      const signal = AbortSignal.any([
+        authority.signal,
+        current.signal,
+        lifetime.signal,
+        AbortSignal.timeout(5_000),
+      ]);
+      try {
+        await authority.revalidate();
+        await current.revalidate();
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          authority.assertCurrent();
+          current.assertCurrent();
+        };
+        const request = { ...envelope(), op: "native.claim" as const };
+        assertCurrent();
+        const response = await control.exchange(request, assertCurrent, signal);
+        assertCurrent();
+        claimed = parseMemberWorkerResponse(request, { claimed: Type.Boolean() }, response).claimed;
+        if (claimed) {
+          exchangeAuthority = current;
+          promotedSparkyCredential = resolveSparkyCredential;
+        } else {
+          void close().catch(options.onCleanupError);
+        }
+        return claimed;
+      } catch (error) {
+        void close().catch(options.onCleanupError);
+        throw error;
+      }
+    },
     close() {
       const settlement = close();
       if (!replyComplete) {
@@ -326,7 +384,7 @@ export async function openMemberWorkerNativeSession(options: {
         AbortSignal.timeout(65_000),
       ]);
       signal.throwIfAborted();
-      if (active || parking) {
+      if (active || parking || !claimed) {
         throw new MemberWorkerFailure("conflict");
       }
       active = true;
@@ -355,6 +413,7 @@ export async function openMemberWorkerNativeSession(options: {
         ...turn,
         ...(summary && { reasoningSummary: summary }),
         ...(streamReasoning && { streamReasoning }),
+        ...(options.warm && traceSdk && { traceWarmSdk: true }),
         ...(images.length > 0 && { imageCount: images.length }),
         type: "turn",
         turnId,
@@ -497,13 +556,24 @@ export async function openMemberWorkerNativeSession(options: {
             case "usage":
               await onEvent(event);
               break;
-            case "sdkTiming":
-              if (!traceSdk || timingReceived) {
+            case "sdkTiming": {
+              const { report } = event;
+              if (
+                !traceSdk ||
+                timingReceived ||
+                (report.status !== "unavailable" &&
+                  report.spans.some((span) =>
+                    options.warm
+                      ? span.stage !== (span.startMs < report.sendMs ? "warm" : "send")
+                      : span.stage !== undefined,
+                  ))
+              ) {
                 throw unexpected();
               }
               timingReceived = true;
               await onEvent(event);
               break;
+            }
             case "sparkyRequest": {
               if (
                 !sparky ||

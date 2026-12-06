@@ -408,6 +408,7 @@ class Job:
         self.owner_turn = request.get("op") == "owner.start"
         self.native_session = request.get("op") == "native.start"
         self.native_channel = None
+        self.warm_sdk_timing = False
         self.sdk_state = None
         self.sdk_park_turn = None
         self.sdk_parked = False
@@ -623,7 +624,7 @@ class Job:
                 args += ["--mount", f"type=bind,src={self.native_channel.path},"
                          "dst=/run/grogu-copilot-session.sock,readonly"]
                 if self.request.get("traceSdk") is True:
-                    args.append("--env=GROGU_NATIVE_SDK_TIMING=1")
+                    args.append("--env=GROGU_NATIVE_SDK_TIMING=" + ("buffer" if self.warm_sdk_timing else "1"))
                 if self.sdk_state is not None:
                     _, path = self.sdk_state
                     args += ["--mount", f"type=bind,src={path},dst=/run/grogu-copilot-state",

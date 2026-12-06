@@ -884,6 +884,11 @@ source and build new media against the installed predecessor. Prove the forward
 transition on a disposable disk before installing the new media. After the
 worker starts, check native readiness and one authorized live turn.
 
+The warm admission repair changes the relay in the seed and control media.
+It keeps the same qualified OCI archive. The OCI archive contains the guest
+runtime image, not the relay. Prove the new media with the installed
+predecessor on a disposable disk before live installation.
+
 Run the synthetic source tests without sudo:
 
 ```sh

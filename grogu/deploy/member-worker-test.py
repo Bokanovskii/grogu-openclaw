@@ -722,7 +722,8 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual(create_engine.call_args.kwargs["native_network"],
                                      "grogu-native-jobs")
                     relay.assert_called_once_with(engine, copilot_proof=True,
-                                                 **({"owner_turn": True, "sdk_idle": engine.sdk_idle}
+                                                 **({"owner_turn": True, "sdk_idle": engine.sdk_idle,
+                                                     "memory_admission": engine.memory_admission}
                                                     if seed else {}))
 
     def test_runtime_cache_retirement_preserves_current_and_container_references(self):

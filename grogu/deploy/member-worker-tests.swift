@@ -30,6 +30,9 @@ precondition(!diskWarnings.sample(freeBytes: 900 * mib).recovered)
 precondition(diskWarnings.sample(freeBytes: 700 * mib).due.isEmpty)
 precondition(diskWarnings.sample(freeBytes: 1024 * mib).recovered)
 precondition(diskWarnings.sample(freeBytes: 700 * mib).due == [.warning, .critical])
+precondition(GuestDiskWarnings.Pressure(freeBytes: 1024 * mib) == .normal)
+precondition(GuestDiskWarnings.Pressure(freeBytes: 768 * mib) == .warning)
+precondition(GuestDiskWarnings.Pressure(freeBytes: 768 * mib - 1) == .critical)
 
 func expectRefusal(_ action: () throws -> Void) {
   do {
@@ -314,6 +317,16 @@ let nativeProbeObject: [String: Any] = [
   "version": workerVersion, "op": "readiness.native", "requestId": requestID,
 ]
 let nativeProbe = try ControlRequest(json(nativeProbeObject))
+let diskProbe = try ControlRequest(json([
+  "version": workerVersion, "op": "readiness.disk", "requestId": requestID,
+]))
+let diskResult = try privateJSONObject(diskProbe.diskPressure(.critical))
+precondition(diskResult["requestId"] as? String == requestID)
+precondition(diskResult["op"] as? String == "readiness.disk")
+precondition(diskResult["pressure"] as? String == "critical")
+let missingDiskResult = try privateJSONObject(diskProbe.diskPressure(nil))
+precondition(missingDiskResult["pressure"] == nil)
+precondition(missingDiskResult["error"] as? String == "not-ready")
 try nativeProbe.validateResponse(json([
   "version": workerVersion, "op": "readiness.native", "requestId": requestID,
   "ready": true, "contextTiers": true,

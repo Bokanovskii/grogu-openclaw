@@ -274,14 +274,18 @@ void test("members manage their own push devices and only the owner receives req
   );
   sendNotification.mock.resetCalls();
 
-  const { notifyProtectedHostStorage } = await import("./push.js");
+  const { notifyProtectedHostStorage, notifyProtectedWorkerStorage } = await import("./push.js");
   await notifyProtectedHostStorage({ stateDir, issuer, ownerSubject, thresholdGiB: 30 });
+  await notifyProtectedWorkerStorage({ stateDir, issuer, ownerSubject, pressure: "critical" });
   assert.deepEqual(
     sendNotification.mock.calls.map(({ arguments: [device, payload] }) => [
       device.endpoint,
       JSON.parse(payload),
     ]),
-    [[subscription.endpoint, { tag: "host-storage-low:30" }]],
+    [
+      [subscription.endpoint, { tag: "host-storage-low:30" }],
+      [subscription.endpoint, { tag: "worker-storage-low:critical" }],
+    ],
   );
   sendNotification.mock.resetCalls();
 

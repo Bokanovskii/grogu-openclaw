@@ -278,7 +278,7 @@ struct ControlRequest {
     "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
     "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
     "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-    "readiness.ownerFetch", "readiness.native",
+    "readiness.ownerFetch", "readiness.native", "readiness.disk",
   ]
   let object: [String: Any]
   let op: String
@@ -329,7 +329,7 @@ struct ControlRequest {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
       "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
       "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-      "readiness.ownerFetch", "readiness.native", "workspace.close": break
+      "readiness.ownerFetch", "readiness.native", "readiness.disk", "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
@@ -553,6 +553,13 @@ struct ControlRequest {
       if let value = object[key] { result[key] = value }
     }
     return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+  }
+
+  func diskPressure(_ pressure: GuestDiskWarnings.Pressure?) throws -> Data {
+    guard let pressure else { return try notReady() }
+    return try JSONSerialization.data(withJSONObject: [
+      "version": workerVersion, "requestId": requestId, "op": op, "pressure": pressure.rawValue,
+    ])
   }
 
   func forwardResponse(
@@ -947,6 +954,7 @@ final class WorkerService: VMOwner {
   private var maintenanceConnection: VZVirtioSocketConnection?
   private var maintenanceSequence = 0
   private var guestDiskWarnings = GuestDiskWarnings()
+  private var diskPressureSample: (pressure: GuestDiskWarnings.Pressure, expires: DispatchTime)?
   private var maintenanceProbeFailed = false
   private var networklessAdmitted = false
   private var orchestrationAdmitted = false
@@ -1013,6 +1021,10 @@ final class WorkerService: VMOwner {
   }
 
   func recordMaintenance(_ status: GuestMaintenance) {
+    let interval = balloonPolicy == nil ? 300 : 5
+    diskPressureSample = (
+      GuestDiskWarnings.Pressure(freeBytes: status.freeBytes), .now() + .seconds(interval + 10)
+    )
     if status.sequence > maintenanceSequence {
       maintenanceSequence = status.sequence
       if status.result == .failed {
@@ -1081,9 +1093,12 @@ final class WorkerService: VMOwner {
       if let status = proof?.maintenance {
         maintenanceProbeFailed = false
         recordMaintenance(status)
-      } else if !maintenanceProbeFailed {
-        maintenanceProbeFailed = true
-        maintenanceLog.error("Authenticated guest disk status is unavailable.")
+      } else {
+        diskPressureSample = nil
+        if !maintenanceProbeFailed {
+          maintenanceProbeFailed = true
+          maintenanceLog.error("Authenticated guest disk status is unavailable.")
+        }
       }
       let fresh = proof.map { DispatchTime.now().uptimeNanoseconds < $0.expiresAt } ?? false
       recordMemory(fresh ? proof?.memory : nil)
@@ -1169,6 +1184,20 @@ final class WorkerService: VMOwner {
   func dispatch(_ request: ControlRequest, client: Int32) {
     guard !finishing else {
       complete(client)
+      return
+    }
+    if request.op == "readiness.disk" {
+      let pressure = diskPressureSample.flatMap {
+        !starting && DispatchTime.now() < $0.expires ? $0.pressure : nil
+      }
+      DispatchQueue.global().async {
+        do {
+          try FramedSocket(client, seconds: 5).writeFrame(request.diskPressure(pressure))
+        } catch {
+          FileHandle.standardError.write(Data("Worker disk pressure could not be delivered.\n".utf8))
+        }
+        DispatchQueue.main.async { self.complete(client) }
+      }
       return
     }
     if starting || (request.requiresOrchestrationAdmission && !orchestrationAdmitted)

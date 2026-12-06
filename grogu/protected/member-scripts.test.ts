@@ -239,12 +239,15 @@ test("a failed native start does not disable later turns after workspace settlem
   }
 });
 
-test("preparing a native chat never waits on Send, and ready sessions need a guest claim", async (t) => {
+test("Send waits for a matching preparation, and ready sessions need a guest claim", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { scope } = invocation();
   const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
   const warmStarted = Promise.withResolvers<void>();
   const finishWarmOpen = Promise.withResolvers<void>();
+  const foregroundReadiness = Promise.withResolvers<void>();
+  const releaseForegroundReadiness = Promise.withResolvers<void>();
+  let holdForegroundReadiness = false;
   let holdWarmOpen = true;
   let openFailure: "capacity" | "not-ready" | undefined;
   let failStart = false;
@@ -253,6 +256,10 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
   const { broker, calls, errors } = fixture(async (request) => {
     switch (request.op) {
       case "readiness.native":
+        if (holdForegroundReadiness) {
+          foregroundReadiness.resolve();
+          await releaseForegroundReadiness.promise;
+        }
         return { ready: true, warmAdmission: true };
       case "workspace.open":
         if (request.priority === "warm" && openFailure) {
@@ -298,6 +305,7 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
   });
   t.after(async () => {
     finishWarmOpen.resolve();
+    releaseForegroundReadiness.resolve();
     await broker.shutdown();
   });
   const opening = {
@@ -317,32 +325,57 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
   await warmStarted.promise;
   const secondScope = { ...scope, sessionId: randomUUID() };
   broker.requestHot(secondScope, "binding", opening.model, github);
-  assert.deepEqual(broker.takeReadyHot(secondScope, "binding", opening.model, github), {
+  assert.deepEqual(await broker.takeReadyHot(secondScope, "binding", opening.model, github), {
     outcome: "no-lease",
     reason: "host-busy",
   });
   for (let index = 0; index < 5; index++) {
     broker.requestHot({ ...scope, sessionId: randomUUID() }, "binding", opening.model, github);
   }
+  broker.requestHot(scope, "other-binding", opening.model, github);
   await setImmediate();
   assert.equal(calls.filter(({ op }) => op === "readiness.native").length, 1);
-  assert.equal(broker.takeReadyHot(scope, "binding", opening.model, github).outcome, "pending");
-  const cold = await broker.openNativeCopilot(scope, opening);
-  assert.deepEqual(await cold.send(send), { type: "complete", text: "Ready." });
-  await cold.close();
+  const taking = broker.takeReadyHot(scope, "binding", opening.model, github);
   holdWarmOpen = false;
   finishWarmOpen.resolve();
-  await setImmediate();
+  const prepared = await taking;
+  assert.equal(prepared.outcome, "ready");
+  await prepared.session.close();
+  assert.deepEqual(await broker.takeReadyHot(scope, "other-binding", opening.model, github), {
+    outcome: "no-lease",
+    reason: "host-busy",
+  });
+
+  holdForegroundReadiness = true;
+  const openingCold = broker.openNativeCopilot(scope, opening);
+  await foregroundReadiness.promise;
+  const beforeHint = calls.length;
+  let afterHint: number;
+  try {
+    broker.requestHot(secondScope, "binding", opening.model, github);
+    afterHint = calls.length;
+  } finally {
+    holdForegroundReadiness = false;
+    releaseForegroundReadiness.resolve();
+  }
+  const cold = await openingCold;
+  assert.deepEqual(await cold.send(send), { type: "complete", text: "Ready." });
+  await cold.close();
+  assert.equal(afterHint, beforeHint, "A late hint must not call the worker.");
+  assert.deepEqual(await broker.takeReadyHot(secondScope, "binding", opening.model, github), {
+    outcome: "no-lease",
+    reason: "host-busy",
+  });
 
   for (const reason of ["capacity", "not-ready"] as const) {
     openFailure = reason;
     broker.requestHot(scope, "binding", opening.model, github);
     await setImmediate();
-    assert.deepEqual(broker.takeReadyHot(scope, "binding", opening.model, github), {
+    assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
       outcome: "no-lease",
       reason,
     });
-    assert.deepEqual(broker.takeReadyHot(scope, "binding", opening.model, github), {
+    assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
       outcome: "no-lease",
     });
   }
@@ -350,10 +383,10 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
   failStart = true;
   broker.requestHot(scope, "binding", opening.model, github);
   await setImmediate();
-  assert.deepEqual(broker.takeReadyHot(scope, "other-binding", opening.model, github), {
+  assert.deepEqual(await broker.takeReadyHot(scope, "other-binding", opening.model, github), {
     outcome: "no-lease",
   });
-  assert.deepEqual(broker.takeReadyHot(scope, "binding", opening.model, github), {
+  assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
     outcome: "no-lease",
     reason: "start-failed",
   });
@@ -362,10 +395,13 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
 
   broker.requestHot(scope, "binding", opening.model, github);
   await setImmediate();
-  const claimed = broker.takeReadyHot(scope, "binding", opening.model, github);
+  const claimed = await broker.takeReadyHot(scope, "binding", opening.model, github);
   assert.equal(claimed.outcome, "ready");
   const hot = claimed.session;
-  assert.equal(broker.takeReadyHot(scope, "binding", opening.model, github).outcome, "no-lease");
+  assert.equal(
+    (await broker.takeReadyHot(scope, "binding", opening.model, github)).outcome,
+    "no-lease",
+  );
   await assert.rejects(hot.send(send), /conflict/u);
   assert.equal(await hot.claim(scope), true);
   assert.deepEqual(await hot.send(send), { type: "complete", text: "Ready." });
@@ -385,7 +421,7 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
     claimResult = result;
     broker.requestHot(scope, "binding", opening.model, github);
     await setImmediate();
-    const ready = broker.takeReadyHot(scope, "binding", opening.model, github);
+    const ready = await broker.takeReadyHot(scope, "binding", opening.model, github);
     assert.equal(ready.outcome, "ready");
     const lease = ready.session;
     closeUnavailable = result === "unready";
@@ -469,13 +505,13 @@ test("a promoted native chat preserves cache retention after the completed turn 
   broker.requestHot(scope, "binding", "fixture", github);
   await setImmediate();
   assert.equal(
-    broker.takeReadyHot(scope, "binding", "fixture", github).outcome,
+    (await broker.takeReadyHot(scope, "binding", "fixture", github)).outcome,
     "binding-mismatch",
   );
   await setImmediate();
   broker.requestHot(scope, "binding", "fixture", github);
   await setImmediate();
-  const ready = broker.takeReadyHot(scope, "binding", "fixture", github, undefined, true);
+  const ready = await broker.takeReadyHot(scope, "binding", "fixture", github, undefined, true);
   assert.equal(ready.outcome, "ready");
   const { session } = ready;
   assert.equal(await session.claim(scope), true);

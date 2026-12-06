@@ -15,6 +15,7 @@ import { migrateProtectedSubjects } from "./admission-store.js";
 import * as chatStorage from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
+import { MemberWorkerConnectionLost } from "./member-worker-contract.js";
 import * as modelAccountStorage from "./model-accounts.js";
 import * as models from "./models.js";
 import { runNativeProtectedTurn } from "./native-protected-turn.js";
@@ -224,6 +225,8 @@ void test("server-account first turns preserve warm routing and account lifetime
   const warmups: Warm[] = [];
   let nativeDraftProof = true;
   const warmStarted = createDeferred<void>();
+  const firstSendStarted = createDeferred<void>();
+  const failWarmStart = createDeferred<void>();
   const ready = createDeferred<void>();
   const claims: string[] = [];
   const automationToolAccess = {
@@ -235,11 +238,17 @@ void test("server-account first turns preserve warm routing and account lifetime
   const parked = new Set<string>();
   let warmWorkspace: string | undefined;
   let holdWarm = true;
+  let warmLost = false;
+  let replacementReadiness = 0;
+  const warmErrors: unknown[] = [];
   const broker = createProtectedScriptBroker({
     enabled: true,
-    onCleanupError: (error) => assert.fail(String(error)),
+    onCleanupError(error) {
+      assert.ok(error instanceof MemberWorkerConnectionLost, String(error));
+      warmErrors.push(error);
+    },
     control: {
-      async exchange(request, assertCurrent, signal) {
+      async exchange(request, assertCurrent, _signal, _onDispatch, lease) {
         assertCurrent();
         const base = {
           version: request.version,
@@ -250,8 +259,14 @@ void test("server-account first turns preserve warm routing and account lifetime
         };
         switch (request.op) {
           case "readiness":
+            if (warmLost) {
+              replacementReadiness++;
+            }
             return { ...base, ready: true };
           case "readiness.native":
+            if (holdWarm && !lease?.background) {
+              assert.equal(replacementReadiness, 1, "Send must confirm replacement readiness.");
+            }
             return {
               ...base,
               ready: true,
@@ -272,13 +287,11 @@ void test("server-account first turns preserve warm routing and account lifetime
             starts.set(request.workspaceId, request.sdkCache);
             if (holdWarm && request.workspaceId === warmWorkspace) {
               warmStarted.resolve();
-              assert.ok(signal);
-              if (!signal.aborted) {
-                await new Promise<void>((resolve) => {
-                  signal.addEventListener("abort", () => resolve(), { once: true });
-                });
-              }
-              signal.throwIfAborted();
+              await failWarmStart.promise;
+              warmLost = true;
+              throw new MemberWorkerConnectionLost(
+                "Warm worker died before confirming native start.",
+              );
             }
             return { ...base, accepted: true };
           case "native.claim":
@@ -322,7 +335,10 @@ void test("server-account first turns preserve warm routing and account lifetime
       },
     },
   });
-  t.after(() => broker.shutdown());
+  t.after(() => {
+    failWarmStart.resolve();
+    return broker.shutdown();
+  });
   const fixture = await serverAccountFixture(t, {
     requestNativeChatWarm: (...args) => {
       if (nativeDraftProof) {
@@ -349,6 +365,7 @@ void test("server-account first turns preserve warm routing and account lifetime
       }
       if (nativeDraftProof) {
         assert.ok(turn.nativeHistory);
+        firstSendStarted.resolve();
         return await runNativeProtectedTurn({
           turn,
           scriptBroker: broker,
@@ -392,86 +409,95 @@ void test("server-account first turns preserve warm routing and account lifetime
       }
     },
   });
-  await t.test("a first turn keeps the exact saved chat resident for the next Send", async () => {
-    assert.equal(fixture.capabilities.chatWarm, true);
-    for (const run of ["pending", "ready"]) {
-      const draftRequestId = randomUUID();
-      holdWarm = run === "pending";
-      const warm = await fixture.memberRequest("/chat-warm", {
-        method: "POST",
-        body: JSON.stringify({ draftRequestId, provider: "github-copilot", model: modelId }),
-      });
-      assert.equal(warm.status, 204);
-      assert.equal((await fixture.memberRequest(`/first-turns/${draftRequestId}`)).status, 404);
-      await withinTest(holdWarm ? warmStarted.promise : ready.promise, t.signal);
-      await setImmediate();
-      const response = await fixture.memberRequest("/first-turns", {
-        method: "POST",
-        body: JSON.stringify({
-          requestId: draftRequestId,
-          provider: "github-copilot",
-          model: modelId,
-          account: "server",
-          thinking: "medium",
-          text: `Local warm first turn (${run}).`,
-        }),
-      });
-      const stream = await response.text();
-      assert.equal(response.status, 200, stream);
-      assert.match(stream, /"type":"done"/u);
-      assert.doesNotMatch(stream, /"type":"error"/u);
-      assert.match(stream, /Exact local reply\./u);
-      assert.equal(
-        sends.at(-1) === warmWorkspace,
-        run === "ready",
-        `Expected ${run} lease routing`,
-      );
-      assert.equal(
-        starts.get(sends.at(-1)!),
-        undefined,
-        "A first turn must use the ordinary SDK configuration.",
-      );
-      const chatId = /"chatId":"([^"]+)"/u.exec(stream)?.[1];
-      assert.ok(chatId);
-      const saved = await fixture.readChat(chatId);
-      assert.deepEqual(
-        saved.messages.map(({ role, text }) => [role, text]),
-        [
-          ["user", `Local warm first turn (${run}).`],
-          ["assistant", "Exact local reply."],
-        ],
-      );
-      const workspace = sends.at(-1);
-      const followUp = await fixture.memberRequest(`/chats/${chatId}/turns`, {
-        method: "POST",
-        body: JSON.stringify({
-          provider: "github-copilot",
-          model: modelId,
-          account: "server",
-          thinking: "medium",
-          text: "Continue the saved chat.",
-        }),
-      });
-      const followUpStream = await followUp.text();
-      assert.equal(followUp.status, 200, followUpStream);
-      assert.match(followUpStream, /"type":"done"/u);
-      assert.doesNotMatch(followUpStream, /"type":"error"/u);
-      assert.equal(sends.at(-1), workspace, "The next Send must use the first turn's workspace.");
-      assert.equal(claims.at(-1), workspace);
-      assert.deepEqual(
-        (await fixture.readChat(chatId)).messages.map(({ role, text }) => [role, text]),
-        [
-          ["user", `Local warm first turn (${run}).`],
-          ["assistant", "Exact local reply."],
-          ["user", "Continue the saved chat."],
-          ["assistant", "Exact local reply."],
-        ],
-      );
-    }
-    assert.equal(starts.size, 3);
-    assert.equal(sends.length, 4);
-    assert.deepEqual(claims, [sends[0], warmWorkspace, sends[2]]);
-  });
+  await t.test(
+    "a first turn recovers a lost warm worker and keeps the saved chat resident",
+    async () => {
+      assert.equal(fixture.capabilities.chatWarm, true);
+      for (const run of ["pending", "ready"]) {
+        const draftRequestId = randomUUID();
+        holdWarm = run === "pending";
+        const warm = await fixture.memberRequest("/chat-warm", {
+          method: "POST",
+          body: JSON.stringify({ draftRequestId, provider: "github-copilot", model: modelId }),
+        });
+        assert.equal(warm.status, 204);
+        assert.equal((await fixture.memberRequest(`/first-turns/${draftRequestId}`)).status, 404);
+        await withinTest(holdWarm ? warmStarted.promise : ready.promise, t.signal);
+        await setImmediate();
+        const responsePromise = fixture.memberRequest("/first-turns", {
+          method: "POST",
+          body: JSON.stringify({
+            requestId: draftRequestId,
+            provider: "github-copilot",
+            model: modelId,
+            account: "server",
+            thinking: "medium",
+            text: `Local warm first turn (${run}).`,
+          }),
+        });
+        if (holdWarm) {
+          await withinTest(firstSendStarted.promise, t.signal);
+          failWarmStart.resolve();
+        }
+        const response = await responsePromise;
+        const stream = await response.text();
+        assert.equal(response.status, 200, stream);
+        assert.match(stream, /"type":"done"/u);
+        assert.doesNotMatch(stream, /"type":"error"/u);
+        assert.match(stream, /Exact local reply\./u);
+        assert.equal(
+          sends.at(-1) === warmWorkspace,
+          run === "ready",
+          `Expected ${run} lease routing`,
+        );
+        assert.equal(
+          starts.get(sends.at(-1)!),
+          undefined,
+          "A first turn must use the ordinary SDK configuration.",
+        );
+        const chatId = /"chatId":"([^"]+)"/u.exec(stream)?.[1];
+        assert.ok(chatId);
+        const saved = await fixture.readChat(chatId);
+        assert.deepEqual(
+          saved.messages.map(({ role, text }) => [role, text]),
+          [
+            ["user", `Local warm first turn (${run}).`],
+            ["assistant", "Exact local reply."],
+          ],
+        );
+        const workspace = sends.at(-1);
+        const followUp = await fixture.memberRequest(`/chats/${chatId}/turns`, {
+          method: "POST",
+          body: JSON.stringify({
+            provider: "github-copilot",
+            model: modelId,
+            account: "server",
+            thinking: "medium",
+            text: "Continue the saved chat.",
+          }),
+        });
+        const followUpStream = await followUp.text();
+        assert.equal(followUp.status, 200, followUpStream);
+        assert.match(followUpStream, /"type":"done"/u);
+        assert.doesNotMatch(followUpStream, /"type":"error"/u);
+        assert.equal(sends.at(-1), workspace, "The next Send must use the first turn's workspace.");
+        assert.equal(claims.at(-1), workspace);
+        assert.deepEqual(
+          (await fixture.readChat(chatId)).messages.map(({ role, text }) => [role, text]),
+          [
+            ["user", `Local warm first turn (${run}).`],
+            ["assistant", "Exact local reply."],
+            ["user", "Continue the saved chat."],
+            ["assistant", "Exact local reply."],
+          ],
+        );
+      }
+      assert.equal(starts.size, 3);
+      assert.equal(sends.length, 4);
+      assert.equal(warmErrors.length, 1);
+      assert.deepEqual(claims, [sends[0], warmWorkspace, sends[2]]);
+    },
+  );
   nativeDraftProof = false;
 
   // The client goes away after the provider request starts; the admitted run still settles.

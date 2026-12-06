@@ -437,6 +437,8 @@ export class MemberWorkerAdmissionFailure extends Error {
   }
 }
 
+export class MemberWorkerConnectionLost extends Error {}
+
 export type MemberWorkerAdmissionCode =
   | "unknown"
   | "script_unavailable"

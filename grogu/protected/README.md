@@ -1511,7 +1511,13 @@ worker diagnostics, and aggregate route decisions in process logs do not have
 an exact chat or run link, so the reader does not return them.
 Time-window queries omit member rows whose chat link was removed.
 
-The grant cannot change a report or open an arbitrary member chat. It can read
+Use `--resolve REPORT_ID` to mark a report as reviewed. The same grant permits
+`PATCH /api/protected/v1/report-reader/reports/:id` with `{"status":"reviewed"}`
+or `{"status":"open"}` to reopen it. The request requires the exact service
+`Origin` and returns only the report ID and status. The endpoint uses the same
+status update rules as the owner admin route.
+
+The grant cannot change report content or open an arbitrary member chat. It can read
 the owner's private chats, such as chats with Messages or Gmail content.
 Keep command output private. The API allows 30 requests per minute and logs
 outcomes without the token or transcript.

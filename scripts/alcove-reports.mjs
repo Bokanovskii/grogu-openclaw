@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 const service = "ai.grogu.alcove-report-reader";
 const usage =
   "Usage: node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN " +
-  "[--all | REPORT_ID | --chat-id CHAT_ID | --from START_MS --to END_MS] [--cursor CURSOR]";
+  "[--all | REPORT_ID | --resolve REPORT_ID | --chat-id CHAT_ID | --from START_MS --to END_MS] [--cursor CURSOR]";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 
 async function main() {
@@ -14,6 +14,7 @@ async function main() {
     options: {
       origin: { type: "string" },
       all: { type: "boolean" },
+      resolve: { type: "string" },
       "chat-id": { type: "string" },
       from: { type: "string" },
       to: { type: "string" },
@@ -26,11 +27,13 @@ async function main() {
       `${usage}\n` +
         "Lists open reports across members. Use --all to include reviewed reports.\n" +
         "Use REPORT_ID for saved evidence. Use --chat-id or --from and --to for telemetry.\n" +
+        "Use --resolve REPORT_ID to mark a report as reviewed.\n" +
         "Times are Unix milliseconds, including --from and excluding --to. Keep the output private.\n",
     );
     return;
   }
-  const [id] = positionals;
+  const resolving = values.resolve !== undefined;
+  const id = values.resolve ?? positionals[0];
   const origin = new URL(values.origin ?? "");
   const chatId = values["chat-id"];
   const windowRequested = values.from !== undefined || values.to !== undefined;
@@ -39,6 +42,7 @@ async function main() {
     origin.protocol !== "https:" ||
     origin.href !== `${origin.origin}/` ||
     positionals.length > 1 ||
+    (resolving && positionals.length > 0) ||
     (id !== undefined &&
       (!uuid.test(id) || values.all || telemetry || values.cursor !== undefined)) ||
     (chatId !== undefined && !uuid.test(chatId)) ||
@@ -81,12 +85,14 @@ async function main() {
     }
   }
   const response = await fetch(url, {
+    ...(resolving ? { method: "PATCH", body: JSON.stringify({ status: "reviewed" }) } : {}),
     headers: {
       "CF-Access-Client-Id": clientId,
       "CF-Access-Client-Secret": clientSecret,
       "X-Grogu-Test-Client-Id": clientId,
       "X-Grogu-Test-Client-Secret": clientSecret,
       Authorization: `Bearer ${token}`,
+      ...(resolving ? { Origin: origin.origin, "Content-Type": "application/json" } : {}),
     },
     redirect: "error",
     signal: AbortSignal.timeout(id || telemetry ? 60_000 : 15_000),
@@ -105,7 +111,7 @@ try {
 } catch {
   // Child-process and HTTP errors can retain credential material.
   process.stderr.write(
-    "Could not read Alcove reports. Check the HTTPS origin, Keychain item, and Access credentials.\n",
+    "Could not complete the Alcove reports request. Check the HTTPS origin, Keychain item, and Access credentials.\n",
   );
   process.exitCode = 1;
 }

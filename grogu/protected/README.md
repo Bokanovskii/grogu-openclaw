@@ -96,6 +96,12 @@ and `model` fields as Send. Send this on composer focus or typing, not on chat
 open. Use the same draft ID as the later first-turn `requestId`. Include
 `accountGrantId` for a delegated server Copilot account. Server Copilot and
 Sparky can warm. Sparky defaults to the configured model if the client omits it.
+Native Sparky chats use the member's own permitted server GitHub account for
+GitHub tools. Sparky still handles inference. Without a supported connected
+account, GitHub tools are unavailable, but Sparky can still answer. If the SDK
+cannot initialize the GitHub identity, Send retries the open once without those
+tools. No prompt goes to the failed session. Ordinary Sparky automations use
+the same account for GitHub tools. Isolated automations do not use this account.
 The server applies the same account and grant checks as Send. It does not create
 a chat, load its transcript, send a provider turn, or start Playwright.
 A Send takes an already-ready session only after the guest
@@ -671,13 +677,11 @@ The receipt does not include rejected output or timestamps.
 ### Prepare exact artifacts
 
 Build each backend archive from one clean, reviewed source revision.
-Run the production build and the two protected startup builds from that checkout,
-using the target runtime's Node version and platform:
+Build from that checkout with the target runtime's Node version and platform.
+This command runs the production build and both protected startup builds:
 
 ```sh
-pnpm build
-node grogu/protected/build-runtime-source.mjs "$BACKEND_SHA"
-node grogu/protected/build-startup-plugins.mjs "$BACKEND_SHA"
+bash grogu/deploy/build-protected-backend.sh "$BACKEND_SHA"
 ```
 
 Before hashing the archive, include the complete `dist/` and required workspace
@@ -931,6 +935,8 @@ The backend command extracts and checks the exact archive, installs frozen
 dependencies, and runs synthetic candidate tests while the installed runtime runs.
 It then starts maintenance and the bounded user drain.
 After native stop, both installed and candidate code must pass `release-check`.
+Each check uses its release's compiled runtime source when available. Without
+a matching archive, the check runs from source.
 Only code moves between `service/` and `releases/previous/`.
 State, secrets, configuration, and the independent client tree never move.
 Retain one previous code release for recovery, not a copy of member data.
@@ -994,19 +1000,19 @@ OPENCLAW_CONFIG_PATH=/absolute/private/config/openclaw.json \
 node --import ./scripts/tsx.mjs grogu/protected/main.ts /absolute/private/config/protected.json
 ```
 
-For production, run `pnpm build` from the exact source revision being packaged.
+For a production archive, use the [protected backend build](#prepare-exact-artifacts).
 Include the complete generated root `dist/` and workspace package build outputs
 in the runtime archive, alongside that source and the client build. The source
-entrypoint uses the production workers when `dist/` is present; an incomplete
-build stops startup. If `dist/` is absent, source-only development continues to
-use TypeScript workers. Never combine workers and source from different builds.
-The installed launcher does not need to change.
+entry point uses the production workers when `dist/` is present. An incomplete
+build stops startup. Without `dist/`, source-only development uses TypeScript
+workers. Do not combine workers and source from different builds. The installed
+launcher does not need to change.
 
-The [prepared release](#prepare-exact-artifacts) can carry precompiled runtime and
-plugin code in the same backend archive. The launcher keeps the original module
-paths, package resolution, and SDK identity. It uses tsx for older releases and
-missing, unreadable, or mismatched runtime code. The private startup log reports
-how many runtime entries the launcher admitted.
+The prepared release includes precompiled runtime and plugin code in the backend
+archive. The launcher keeps the original module paths, package resolution, and
+SDK identity. It uses tsx for older releases and for missing, unreadable, or
+mismatched runtime code. The private startup log reports how many runtime
+entries the launcher admitted.
 
 The prepared-release runtime checks the five compiled plugins against its own
 source, build inputs, Node version, platform, and compiled bytes. A missing or

@@ -63,7 +63,7 @@ RUN --mount=type=bind,source=artifacts/npm-cache,target=/tmp/npm-seed \
 
 FROM system AS runtime
 LABEL ai.grogu.native-sdk-cache="1"
-LABEL ai.grogu.native-workspace-peak-bytes="67108864"
+LABEL ai.grogu.native-workspace-peak-bytes=""
 COPY --from=build /tmp/node/bin/node /usr/local/bin/node
 COPY --from=build /opt/member-runtime /opt/member-runtime
 COPY --from=build /opt/python-site /opt/python-site

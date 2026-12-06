@@ -89,6 +89,14 @@ class WorkerCustodyTest(unittest.TestCase):
                 with self.assertRaisesRegex(worker.Refused, "change only"):
                     worker.main(["replace-guest-media"])
 
+    def test_sparky_github_media_replaces_worker_seed_and_control_without_a_new_disk(self):
+        previous, candidate, changed = worker.media_replacement_contract()
+        self.assertEqual(changed, {"worker", "seed.iso", "control.iso"})
+        for name in ("kernel", "initrd", "root.img"):
+            self.assertEqual(previous[name], candidate[name], name)
+        self.assertEqual(worker.media_replacement_contract(reverse=True),
+                         (candidate, previous, changed))
+
     def test_guest_media_admits_only_directional_root_check_initrd_transition(self):
         source, target = worker.ROOT_CHECK_INITRD_TRANSITION
         previous = {**worker.MEDIA_REPLACEMENT_FROM_PINS, "initrd": source}

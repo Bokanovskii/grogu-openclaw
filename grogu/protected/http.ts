@@ -1041,6 +1041,28 @@ export function createProtectedHttp(options: {
       );
     }
   });
+  const prepareOwnNativeGithubTools = async (
+    authority: Parameters<typeof modelAccounts.prepare>[0],
+  ) => {
+    if (!modelAccounts.available()) {
+      return undefined;
+    }
+    const account = await modelAccounts.prepare(authority).catch((error: unknown) => {
+      if (!(error instanceof ProtectedError) || error.code !== "model_account_reconnect_required") {
+        throw error;
+      }
+      return undefined;
+    });
+    if (!account) {
+      return undefined;
+    }
+    const github = nativeSessionCredential(account.credential.accessToken);
+    if (!github) {
+      return undefined;
+    }
+    await account.revalidateOwnSelection();
+    return { github, assertCurrent: account.assertCurrent };
+  };
   const delegatedLimits = createDelegatedModelLimits();
   let delegatedUsageReady = false;
   let delegatedUsageLoad: Promise<void> | undefined;
@@ -4267,6 +4289,10 @@ export function createProtectedHttp(options: {
                           }),
                         }),
                       assertNativePrimaryAccount: serverAccount?.assertCurrent,
+                      ...(context.automationContextAccess !== "isolated" && {
+                        prepareNativeGithubTools: () =>
+                          prepareOwnNativeGithubTools({ ...runAuthority, revalidate: checkRun }),
+                      }),
                       ...(context.interactiveOwner &&
                         input.provider === "sparky" && {
                           prepareNativeFallback: async (fallbackSignal: AbortSignal) => {
@@ -12205,16 +12231,21 @@ export function createProtectedHttp(options: {
           "chatId" in input
             ? input.chatId
             : firstTurnChatId(authorizedUserFilesDirectory(profile.id), input.draftRequestId);
+        const warmAuthority = {
+          profileId: profile.id,
+          assertCurrent: assertGrant,
+          revalidate: () => checkGrant(),
+        };
         const account =
           input.provider === "github-copilot"
-            ? await modelAccounts.prepare(
-                {
-                  profileId: profile.id,
-                  assertCurrent: assertGrant,
-                  revalidate: () => checkGrant(),
-                },
-                { accountGrantId: input.accountGrantId, modelId: model },
-              )
+            ? await modelAccounts.prepare(warmAuthority, {
+                accountGrantId: input.accountGrantId,
+                modelId: model,
+              })
+            : undefined;
+        const githubTools =
+          input.provider === "sparky"
+            ? await prepareOwnNativeGithubTools(warmAuthority)
             : undefined;
         if (account?.grant) {
           if (!delegatedUsageReady) {
@@ -12225,7 +12256,9 @@ export function createProtectedHttp(options: {
             account.limits,
           );
         }
-        const github = account ? nativeSessionCredential(account.credential.accessToken) : null;
+        const github = account
+          ? nativeSessionCredential(account.credential.accessToken)
+          : (githubTools?.github ?? null);
         if (account && !github) {
           throw new ProtectedError(
             401,
@@ -12235,7 +12268,8 @@ export function createProtectedHttp(options: {
         }
         await revalidate();
         if (!runs.has(id) && !mutations.has(id)) {
-          const assertWarmCurrent = account?.assertCurrent ?? assertGrant;
+          const assertWarmCurrent =
+            account?.assertCurrent ?? githubTools?.assertCurrent ?? assertGrant;
           assertWarmCurrent();
           warm(
             {
@@ -12254,6 +12288,7 @@ export function createProtectedHttp(options: {
                 } else {
                   await checkGrant();
                   await account?.revalidateOwnSelection();
+                  githubTools?.assertCurrent();
                 }
               },
             },
@@ -12266,6 +12301,7 @@ export function createProtectedHttp(options: {
             model,
             github,
             traceNativeSdk,
+            input.provider,
           );
         }
         return noContent();

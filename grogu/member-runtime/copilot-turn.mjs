@@ -353,10 +353,11 @@ export async function createNativeCopilotSession({
       !/^[A-Za-z0-9._-]{1,128}$/u.test(sparky.model) ||
       typeof sparky.key !== "string" ||
       !sparky.key ||
-      (!github && initialModel !== `sparky/${sparky.model}`))
+      initialModel !== `sparky/${sparky.model}`)
   ) {
     throw new Error("Native Copilot requires an admitted Sparky provider and model.");
   }
+  const allowCopilotInference = Boolean(github) && !sparky;
   const client = runtime?.client ?? nativeClient(directory);
   let stopping;
   const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
@@ -376,7 +377,7 @@ export async function createNativeCopilotSession({
       }),
       github: {
         ...(github ? { token, mcp: { additionalToolsets: ["web_search"] } } : {}),
-        capi: { enabled: Boolean(github) },
+        capi: { enabled: allowCopilotInference },
         telemetryEnabled: false,
       },
       ...(sparky && {
@@ -503,7 +504,7 @@ export async function createNativeCopilotSession({
       }
       active = true;
       try {
-        if (reasoningSummary && !github) {
+        if (reasoningSummary && !allowCopilotInference) {
           throw new Error("This session cannot stream Copilot reasoning summaries.");
         }
         if (
@@ -513,7 +514,7 @@ export async function createNativeCopilotSession({
             reasoningSummary !== undefined ||
             contextSize !== undefined)
         ) {
-          if (!github && model !== `sparky/${sparky.model}`) {
+          if (sparky && model !== `sparky/${sparky.model}`) {
             throw new Error("This session cannot select a GitHub Copilot model.");
           }
           await session.setModel(model, {

@@ -58,6 +58,7 @@ async function serverAccountFixture(
               await authority.revalidate();
               assertCurrent();
             };
+            assertCurrent();
             return {
               requestProfileId: authority.profileId,
               authProfileId: "synthetic-server-account",
@@ -130,8 +131,9 @@ async function serverAccountFixture(
     directory: { issuer: origin, allowedSubjects: ["owner"] },
     stateDir,
     usersRoot: await root(usersDir),
-    maxChatsPerUser: 4,
+    maxChatsPerUser: 8,
     maxFileBytes: protectedMaxFileBytes,
+    storageLimits: { globalBytes: 16_000_000, userBytes: 8_000_000, freeFloorBytes: 1 },
     verifyIdentity: async () => ({
       issuer: origin,
       subject: "owner",
@@ -142,7 +144,14 @@ async function serverAccountFixture(
       async revalidate() {},
     }),
     turns: {
-      models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+      models: [
+        {
+          provider: "sparky",
+          id: "synthetic",
+          label: "Synthetic",
+          thinking: { levels: ["medium"], default: "medium" },
+        },
+      ],
       ...turns,
       async steer() {
         assert.fail("No steering in this fixture.");
@@ -154,7 +163,10 @@ async function serverAccountFixture(
     const headers = new Headers(init?.headers);
     headers.set("origin", origin);
     headers.set("content-type", "application/json");
-    headers.set("x-alcove-capabilities", "first-turn-v1, model-accounts-server-v1, chat-warm-v1");
+    headers.set(
+      "x-alcove-capabilities",
+      "first-turn-v1, model-accounts-server-v1, chat-warm-v1, automation-runs-v1, automation-results-v1, automations-context-v1, automation-conversations-v1",
+    );
     return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));
   };
   const me = await call("/me");
@@ -162,7 +174,12 @@ async function serverAccountFixture(
   const { user, capabilities } = await me.json();
   const memberRequest = (route: string, init?: RequestInit) =>
     call(route, { ...init, headers: { "x-grogu-profile": user.id } });
-  const firstTurn = (text: string, signal?: AbortSignal, requestId = randomUUID()) => {
+  const firstTurn = (
+    text: string,
+    signal?: AbortSignal,
+    requestId = randomUUID(),
+    provider: "github-copilot" | "sparky" = "github-copilot",
+  ) => {
     return {
       id: chatStorage.firstTurnChatId(authorizedUserFilesDirectory(user.id), requestId),
       response: call("/first-turns", {
@@ -171,9 +188,8 @@ async function serverAccountFixture(
         ...(signal ? { signal } : {}),
         body: JSON.stringify({
           requestId,
-          provider: "github-copilot",
-          model: modelId,
-          account: "server",
+          provider,
+          ...(provider === "github-copilot" && { model: modelId, account: "server" }),
           text,
         }),
       }),
@@ -187,7 +203,14 @@ async function serverAccountFixture(
       messages: { role: string; text: string }[];
     };
   };
-  return { account, capabilities, memberRequest, firstTurn, readChat };
+  return {
+    account,
+    capabilities,
+    memberRequest,
+    firstTurn,
+    readChat,
+    startAutomations: () => app.startAutomations(() => {}),
+  };
 }
 
 void test("server-account first turns preserve warm routing and account lifetime", async (t) => {
@@ -203,6 +226,10 @@ void test("server-account first turns preserve warm routing and account lifetime
   const warmStarted = createDeferred<void>();
   const ready = createDeferred<void>();
   const claims: string[] = [];
+  const automationToolAccess = {
+    member: createDeferred<boolean>(),
+    isolated: createDeferred<boolean>(),
+  };
   const starts = new Map<string, string | undefined>();
   const sends: string[] = [];
   let warmWorkspace: string | undefined;
@@ -293,12 +320,27 @@ void test("server-account first turns preserve warm routing and account lifetime
   const fixture = await serverAccountFixture(t, {
     requestNativeChatWarm: (...args) => {
       if (nativeDraftProof) {
-        broker.requestHot(...args);
+        const [invocation, binding, model, github, traceSdk, provider] = args;
+        assert.equal(provider, "github-copilot");
+        broker.requestHot(invocation, binding, model, github, traceSdk);
       } else {
         warmups.push(args);
       }
     },
     async run(turn) {
+      if (turn.automationContextAccess) {
+        assert.equal(turn.input.provider, "sparky");
+        const hasGithubTools = Boolean(await turn.prepareNativeGithubTools?.());
+        await turn.saveUserMessage();
+        await turn.saveChildResult({
+          runId: randomUUID(),
+          agentId: "grogu",
+          text: "Automation replay complete.",
+          timestamp: Date.now(),
+        });
+        automationToolAccess[turn.automationContextAccess].resolve(hasGithubTools);
+        return;
+      }
       if (nativeDraftProof) {
         assert.ok(turn.nativeHistory);
         return await runNativeProtectedTurn({
@@ -313,6 +355,13 @@ void test("server-account first turns preserve warm routing and account lifetime
       if (turn.input.text === "while away") {
         assert.equal(turn.target.nativeSessionId, warmups[0]?.[0].sessionId);
         assert.equal(turn.nativeHotBinding, warmups[0]?.[1]);
+      }
+      if (turn.input.provider === "sparky") {
+        assert.equal(turn.input.credential, undefined, "Tool auth is not an inference credential");
+        const tools = await turn.prepareNativeGithubTools?.();
+        assert.deepEqual(tools?.github, warmups[1]?.[3]);
+        assert.ok(tools);
+        tools.assertCurrent();
       }
       await turn.saveUserMessage();
       const gate = gates.get(turn.input.text);
@@ -401,6 +450,7 @@ void test("server-account first turns preserve warm routing and account lifetime
     text: string,
     beforeRelease = () => {},
     requestId?: ReturnType<typeof randomUUID>,
+    provider?: "github-copilot" | "sparky",
   ) => {
     const gate: Gate = {
       started: createDeferred<void>(),
@@ -410,7 +460,7 @@ void test("server-account first turns preserve warm routing and account lifetime
     gates.set(text, gate);
     t.after(() => gate.release.resolve());
     const client = new AbortController();
-    const turn = fixture.firstTurn(text, client.signal, requestId);
+    const turn = fixture.firstTurn(text, client.signal, requestId, provider);
     const response = await turn.response;
     assert.equal(response.status, 200, response.ok ? "" : await response.text());
     await withinTest(gate.started.promise, t.signal);
@@ -440,12 +490,56 @@ void test("server-account first turns preserve warm routing and account lifetime
       assert.equal(saved.title, "while away");
       assert.ok(saved.messages.some((message) => message.text === "Answer to while away"));
       assert.equal(warmups.length, 1, "Reading a chat never requests warm-up");
-      const defaultWarm = await fixture.memberRequest("/chat-warm", {
-        method: "POST",
-        body: JSON.stringify({ draftRequestId: randomUUID(), provider: "sparky" }),
-      });
-      assert.equal(defaultWarm.status, 204);
-      assert.deepEqual(warmups[1]?.slice(2, 4), ["synthetic", null]);
+    },
+  );
+
+  await t.test("default Sparky warms and sends with its own GitHub tool account", async () => {
+    const draftRequestId = randomUUID();
+    const defaultWarm = await fixture.memberRequest("/chat-warm", {
+      method: "POST",
+      body: JSON.stringify({ draftRequestId, provider: "sparky" }),
+    });
+    assert.equal(defaultWarm.status, 204);
+    assert.deepEqual(warmups[1]?.slice(2, 6), [
+      "synthetic",
+      { kind: "member-oauth", token: "gho_synthetic" },
+      undefined,
+      "sparky",
+    ]);
+    assert.equal(
+      (await disconnect("Sparky fixture", undefined, draftRequestId, "sparky")).outcome,
+      "saved",
+    );
+  });
+
+  await t.test(
+    "ordinary Sparky automations get GitHub tools and isolated automations do not",
+    async () => {
+      await fixture.startAutomations();
+      for (const contextAccess of ["member", "isolated"] as const) {
+        const created = await fixture.memberRequest("/automations", {
+          method: "POST",
+          body: JSON.stringify({
+            name: `${contextAccess} tool access`,
+            instructions: "Return an automation result.",
+            whenToNotify: "Never",
+            agentId: "grogu",
+            model: { provider: "sparky", id: "synthetic" },
+            contextAccess,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+          }),
+        });
+        assert.equal(created.status, 201, created.ok ? "" : await created.text());
+        const { automation } = await created.json();
+        const run = await fixture.memberRequest(`/automations/${automation.id}/run`, {
+          method: "POST",
+        });
+        assert.equal(run.status, 202, run.ok ? "" : await run.text());
+        assert.equal(
+          await withinTest(automationToolAccess[contextAccess].promise, t.signal),
+          contextAccess === "member",
+        );
+      }
     },
   );
 
@@ -460,5 +554,15 @@ void test("server-account first turns preserve warm routing and account lifetime
       stopped.messages.some((message) => message.text === "Answer to after revocation"),
       false,
     );
+    assert.equal(
+      (
+        await fixture.memberRequest("/chat-warm", {
+          method: "POST",
+          body: JSON.stringify({ draftRequestId: randomUUID(), provider: "sparky" }),
+        })
+      ).status,
+      204,
+    );
+    assert.equal(warmups.at(-1)?.[3], null, "A revoked tool account does not block Sparky");
   });
 });

@@ -332,6 +332,35 @@ async function nativeSocketFixture(
   return { send, receive, worker, disconnect: () => host.end() };
 }
 
+test("a Sparky GitHub identity failure reports no readiness or private error details", async (t) => {
+  const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => {
+    throw Object.assign(
+      new Error(
+        "Request session.create failed with message: Standalone managed telemetry preparation failed: private error",
+      ),
+      { code: -32603 },
+    );
+  });
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: "sparky/fixture",
+    github: { kind: "member-oauth", token: "gho_syntheticoauth" },
+    sparky: { model: "fixture" },
+  });
+  const frame = await Promise.race([
+    receive(),
+    worker.then(() => assert.fail("Worker closed before reporting the admission failure.")),
+  ]);
+  assert.deepEqual(frame, { type: "githubToolsUnavailable" });
+  assert.equal(createSession.mock.callCount(), 1);
+  send({ type: "close" });
+  await worker;
+});
+
 test("the native socket acknowledges idle retention only for the last completed turn", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
@@ -554,7 +583,7 @@ test("native provider exceptions reach the bound turn without exposing credentia
   }
 });
 
-test("native turns register the whole host catalog and can call its last tool", async (t) => {
+async function checkNativeToolCatalog(t, provider) {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const tools = Array.from({ length: 48 }, (_, index) => ({
     name: `catalog_tool_${index}`,
@@ -563,7 +592,7 @@ test("native turns register the whole host catalog and can call its last tool", 
   }));
   let registered;
   let emit;
-  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+  const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools: async (definitions) => {
       registered = definitions;
     },
@@ -593,15 +622,20 @@ test("native turns register the whole host catalog and can call its last tool", 
         throw error ?? new Error("Native worker closed before the turn completed.");
       }),
     ]);
-  const model = "claude-haiku-5.5";
+  const isSparky = provider === "sparky";
+  const model = isSparky ? "sparky/fixture" : "claude-haiku-5.5";
   send({
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
     model,
     github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
-    sparky: null,
+    sparky: isSparky ? { model: "fixture" } : null,
   });
   assert.equal((await receiveWhileRunning()).type, "ready");
+  const config = createSession.mock.calls[0].arguments[0];
+  assert.deepEqual(config.github.mcp, { additionalToolsets: ["web_search"] });
+  assert.equal(config.github.capi.enabled, !isSparky);
+  assert.deepEqual(config.inference?.models, isSparky ? [{ id: "fixture", provider }] : undefined);
   for (const streamReasoning of [undefined, true]) {
     const turnId = streamReasoning ? "catalog-thinking" : "catalog-turn";
     send({
@@ -637,9 +671,27 @@ test("native turns register the whole host catalog and can call its last tool", 
       text: "Tool replied.",
     });
   }
+  if (isSparky) {
+    send({
+      type: "turn",
+      model: "claude-haiku-5.5",
+      turnId: "wrong-model",
+      prompt: "Answer briefly.",
+      tools,
+    });
+    const refusal = await receiveWhileRunning();
+    assert.equal(refusal.type, "requestFailed");
+    assert.equal(refusal.replaySafe, false);
+    assert.match(refusal.diagnostic.message, /cannot select a GitHub Copilot model/u);
+  }
   send({ type: "close" });
   await worker;
-});
+}
+
+for (const provider of ["github-copilot", "sparky"]) {
+  test(`native ${provider} turns register the whole host catalog and the same GitHub toolsets`, (t) =>
+    checkNativeToolCatalog(t, provider));
+}
 
 test("native web and Playwright activity crosses the socket without host wrappers", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});

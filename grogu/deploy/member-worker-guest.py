@@ -28,7 +28,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(library))
 
 from member_worker_resources import (
-    CGROUP, GUEST_ROOT as ROOT, TEXT_BYTES as TEXT_LIMIT, EXECUTION_SECONDS,
+    CGROUP, GUEST_ROOT as ROOT, TEXT_BYTES as TEXT_LIMIT, EXECUTION_SECONDS, LEAF_LIMITS,
     install_aggregate, create_leaf, container_args, job_policy, docker,
 )
 
@@ -41,6 +41,8 @@ SERVICE_FREE_BYTES = 256 * 1024**2
 NATIVE_JOB_NETWORK = "grogu-native-jobs"
 SERVICE_TMPFILES = "/etc/grogu-member-worker-tmpfiles.conf"
 RUNTIME_IMAGE_NAME = "docker.io/library/grogu-runtime"
+QUALIFICATION_IMAGE_NAME = "docker.io/library/grogu-qualification-source"
+WORKSPACE_PEAK_LABEL = "ai.grogu.native-workspace-peak-bytes"
 END = 0
 DAEMONS = []
 EVIDENCE = {}
@@ -503,7 +505,7 @@ def inspect_oci_content(document, size, verified_blobs, expected):
     require(config["architecture"] == "arm64" and config["os"] == "linux", "OCI architecture differs from the guest.")
     for item in manifest["layers"]:
         blob(item)
-    return digest
+    return digest, config
 
 
 def inspect_oci(layout, expected=None):
@@ -547,10 +549,57 @@ def import_oci(archive, name):
                 "--base-name", name, str(archive)), seconds=120)
 
 
-def build():
-    context = ROOT / "context"
-    extract(MEDIA / "recipe.tar", context, limit=2 * 1024**2)
-    require({p.name for p in context.iterdir()} == {
+def runtime_payload(config, workspace_peak):
+    runtime = config["config"]
+    labels = runtime["Labels"]
+    require(isinstance(labels, dict) and labels.get(WORKSPACE_PEAK_LABEL, "") == workspace_peak,
+            "Runtime build has an unqualified native workspace peak label.")
+    # BuildKit writes new image history and creation metadata for the LABEL step.
+    return {**{key: value for key, value in config.items() if key not in ("created", "history")},
+            "config": {**runtime, "Labels": {key: value for key, value in labels.items()
+                                            if key != WORKSPACE_PEAK_LABEL}}}
+
+
+def prepare_qualification(context, inputs_sha):
+    plan = json.loads((context / "qualification.json").read_bytes())
+    require(OPERATION == "runtime" and isinstance(plan, dict) and set(plan) == {
+        "sourceImageDigest", "sourceArchiveSHA256", "measurementSHA256", "measuredSealSHA256",
+    } and plan["sourceArchiveSHA256"] == inputs_sha
+            and isinstance(plan["sourceImageDigest"], str)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", plan["sourceImageDigest"]),
+            "Native workspace qualification does not match its source archive.")
+    measurement = context / "native-measurement.json"
+    require(sha(measurement) == plan["measurementSHA256"],
+            "Native workspace qualification does not match its measurement receipt.")
+    receipt = json.loads(measurement.read_bytes())["nativeMeasurement"]
+    measured = receipt["measure"]
+    require(measured["manifestSha256"] == plan["measuredSealSHA256"]
+            and receipt["image"] == {"digest": plan["sourceImageDigest"], "archiveSHA256": inputs_sha}
+            and receipt["baseline"]["shutdownExitCode"] == measured["shutdownExitCode"] == 143
+            and measured["overload"]["completed"] == 2,
+            "Native workspace qualification requires the exact completed measurement pair.")
+    resources = measured["resources"]
+    require(sum(row["phase"] == "turn-complete" for row in resources) == 17
+            and all(row[group]["memoryEvents"]["oom"] == row[group]["memoryEvents"]["oom_kill"] == 0
+                    for row in resources for group in ("session", "aggregate")),
+            "Native workspace qualification requires complete measurements without an OOM.")
+    peak = max(row["session"]["peakBytes"] for row in resources)
+    require(type(peak) is int and 64 * 1024**2 <= peak <= int(LEAF_LIMITS["memory.max"]),
+            "Native workspace qualification peak is outside the worker memory bounds.")
+    image = plan["sourceImageDigest"]
+    _, config = inspect_service_oci(MEDIA / "inputs.tar", image)
+    payload = runtime_payload(config, "")
+    import_oci(MEDIA / "inputs.tar", QUALIFICATION_IMAGE_NAME)
+    ref = QUALIFICATION_IMAGE_NAME + "@" + image
+    execute(ctr("images", "tag", ref, QUALIFICATION_IMAGE_NAME + ":latest"))
+    (context / "Dockerfile").write_text(
+        f'FROM {ref} AS runtime\nLABEL {WORKSPACE_PEAK_LABEL}="{peak}"\n')
+    EVIDENCE["nativeWorkspaceQualification"] = {**plan, "peakBytes": peak}
+    return str(peak), payload
+
+
+def prepare_runtime_base(context, recipe_files):
+    require(recipe_files == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256",
         "browser-process.mjs", "browser-process.test.mjs", "copilot-control-proof.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
@@ -559,8 +608,6 @@ def build():
         "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
         "requirements.txt", "smoke.mjs", "smoke.py", "ubuntu.sources"
     }, "The reviewed recipe has unknown or missing files.")
-    EVIDENCE["recipeArchiveSHA256"] = sha(MEDIA / "recipe.tar")
-    EVIDENCE["inputArchiveSHA256"] = sha(MEDIA / "inputs.tar")
     inputs = context / "artifacts"
     extract(MEDIA / "inputs.tar", inputs)
     require({p.name for p in inputs.iterdir()} == {"apt-repo", "base-oci", "binaries", "npm-cache", "wheels"},
@@ -578,6 +625,20 @@ def build():
     execute(ctr("images", "tag", BASE_REF, "docker.io/library/ubuntu:latest"))
     base_archive.unlink()
     EVIDENCE["base"] = BASE_REF
+
+
+def build():
+    context = ROOT / "context"
+    extract(MEDIA / "recipe.tar", context, limit=2 * 1024**2)
+    recipe_files = {p.name for p in context.iterdir()}
+    EVIDENCE["recipeArchiveSHA256"] = sha(MEDIA / "recipe.tar")
+    inputs_sha = sha(MEDIA / "inputs.tar")
+    EVIDENCE["inputArchiveSHA256"] = inputs_sha
+    workspace_peak, source_payload = "", None
+    if recipe_files == {"qualification.json", "native-measurement.json"}:
+        workspace_peak, source_payload = prepare_qualification(context, inputs_sha)
+    else:
+        prepare_runtime_base(context, recipe_files)
     target = "apt-plan" if OPERATION == "apt-plan" else "runtime"
     output = ROOT / ("plan" if target == "apt-plan" else "runtime.oci.tar")
     exporter = f"type=local,dest={output}" if target == "apt-plan" else f"type=oci,dest={output}"
@@ -598,7 +659,10 @@ def build():
     require(output.stat().st_size <= ARTIFACT_LIMIT, "Runtime export exceeds 2 GiB.")
     layout = ROOT / "runtime-layout"
     extract(output, layout)
-    image_digest = inspect_oci(layout)
+    image_digest, config = inspect_oci(layout)
+    payload = runtime_payload(config, workspace_peak)
+    require(source_payload is None or payload == source_payload,
+            "Runtime qualification changed the measured runtime payload.")
     shutil.rmtree(layout)
     EVIDENCE["imageDigest"] = image_digest
     EVIDENCE["artifactSHA256"] = sha(output)
@@ -1303,7 +1367,7 @@ def main():
                 elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof"):
                     layout = ROOT / "proof-layout"
                     extract(MEDIA / "inputs.tar", layout)
-                    EVIDENCE["imageDigest"] = inspect_oci(layout, IMAGE_DIGEST)
+                    EVIDENCE["imageDigest"], _ = inspect_oci(layout, IMAGE_DIGEST)
                     EVIDENCE["inputArchiveSHA256"] = sha(MEDIA / "inputs.tar")
                     image_ref = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST)
                     if OPERATION == "relay-proof":

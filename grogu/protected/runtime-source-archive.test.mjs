@@ -11,13 +11,26 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 test("the release preload preserves native module paths and falls back to tsx", async (t) => {
   const dirs = createTempDirTracker();
   t.after(() => dirs.cleanup());
-  for (const mode of ["compiled", "corrupt", "changed-source", "missing", "other-release"]) {
+  for (const mode of [
+    "compiled",
+    "corrupt",
+    "changed-source",
+    "missing",
+    "other-release",
+    "release-check",
+    "other-maintenance",
+  ]) {
     await t.test(mode, async () => {
       const root = dirs.make("protected-runtime-archive-");
       const commit = "a".repeat(40);
       const archive = path.join(root, "dist", "protected-runtime-source");
       const main = "grogu/protected/main.ts";
       const dep = "grogu/protected/dep.ts";
+      const maintenance = mode === "release-check" || mode === "other-maintenance";
+      const entry = path.join(root, maintenance ? "grogu/protected/maintain.ts" : main);
+      const args = maintenance
+        ? [mode === "release-check" ? "release-check" : "candidate-check"]
+        : [];
       const preload = path.join(root, "scripts", "tsx.mjs");
       const inputs = {
         "package.json": '{"type":"module"}',
@@ -49,7 +62,7 @@ test("the release preload preserves native module paths and falls back to tsx", 
           path.join(root, "grogu-release.json"),
           JSON.stringify({ kind: "backend", sourceCommit: commit }),
         ),
-        writeFile(path.join(root, main), source[main]),
+        writeFile(entry, source[main]),
         writeFile(
           path.join(root, dep),
           mode === "changed-source"
@@ -101,9 +114,9 @@ test("the release preload preserves native module paths and falls back to tsx", 
           ),
         ]);
       }
-      const result = spawnSync(process.execPath, ["--import", preload, path.join(root, main)], {
+      const result = spawnSync(process.execPath, ["--import", preload, entry, ...args], {
         cwd: root,
-        env: { ...process.env, OPENCLAW_PROTECTED_RELEASE_ENTRY: "1" },
+        env: { ...process.env, OPENCLAW_PROTECTED_RELEASE_ENTRY: maintenance ? "" : "1" },
         encoding: "utf8",
       });
       assert.equal(result.status, 0, result.stderr);
@@ -111,10 +124,14 @@ test("the release preload preserves native module paths and falls back to tsx", 
         assert.match(result.stderr, /using tsx for affected modules/u);
       }
       const observed = JSON.parse(result.stdout);
-      assert.equal(fileURLToPath(observed.url), path.join(root, main));
+      assert.equal(fileURLToPath(observed.url), entry);
       assert.equal(
         observed.value,
-        mode === "compiled" ? "compiled" : mode === "changed-source" ? "updated source" : "source",
+        mode === "compiled" || mode === "release-check"
+          ? "compiled"
+          : mode === "changed-source"
+            ? "updated source"
+            : "source",
       );
     });
   }

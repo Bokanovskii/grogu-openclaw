@@ -39,6 +39,7 @@ export const protectedTurnMarks = [
   "nativeWorkspaceReady",
   "nativeStartAccepted",
   "nativeWorkerReady",
+  "nativeGithubToolsUnavailable",
   "nativeSdkReady",
   "nativeHotClaimed",
   "executionQueued",

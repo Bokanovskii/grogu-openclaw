@@ -400,7 +400,11 @@ export function createProtectedScriptBroker(options: {
     );
   }
 
-  async function open(scope: Scope, onOpenDispatch?: () => void, scriptDeadline?: AbortSignal) {
+  async function open(
+    scope: Scope,
+    timing?: { beforeExchange(): void; dispatched(): void },
+    scriptDeadline?: AbortSignal,
+  ) {
     await check(scope);
     // Script tools defer admission to the worker, including its legacy limits.
     const useHostLimit = !scriptDeadline && !scope.memoryAdmission;
@@ -444,6 +448,7 @@ export function createProtectedScriptBroker(options: {
         scope.opening = (async () => {
           let dispatched = false;
           try {
+            timing?.beforeExchange();
             await command(
               scope,
               {
@@ -461,7 +466,7 @@ export function createProtectedScriptBroker(options: {
               () => {
                 scriptDeadline?.throwIfAborted();
                 dispatched = true;
-                onOpenDispatch?.();
+                timing?.dispatched();
               },
             );
             scope.opened = true;
@@ -499,14 +504,15 @@ export function createProtectedScriptBroker(options: {
       markSetup?.("nativeWorkspaceDequeued");
       let refused = false;
       await retryNativeWorkerCapacity(async () => {
+        let exchangeAt: number | undefined;
         let dispatchedAt: number | undefined;
         try {
           await open(
             scope,
-            markSetup &&
-              (() => {
-                dispatchedAt = performance.now();
-              }),
+            markSetup && {
+              beforeExchange: () => (exchangeAt = performance.now()),
+              dispatched: () => (dispatchedAt = performance.now()),
+            },
           );
         } catch (error) {
           if (!refused && error instanceof MemberWorkerFailure && error.reason === "capacity") {
@@ -515,7 +521,8 @@ export function createProtectedScriptBroker(options: {
           }
           throw error;
         }
-        if (dispatchedAt !== undefined) {
+        if (exchangeAt !== undefined && dispatchedAt !== undefined) {
+          markSetup?.("nativeWorkspaceOpenExchangeStarted", exchangeAt);
           markSetup?.("nativeWorkspaceOpenDispatched", dispatchedAt);
         }
       }, signal);

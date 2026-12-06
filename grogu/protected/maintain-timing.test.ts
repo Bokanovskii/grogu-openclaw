@@ -193,6 +193,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
               modelResolved: -1,
               runnerStarting: 40,
               nativeHotMissPending: 41,
+              nativeWorkspaceOpenExchangeStarted: 41,
               nativeWorkspaceOpenDispatched: 42,
             },
           }
@@ -273,6 +274,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
       identityVerified: 3,
       runnerStarting: 40,
       nativeHotMissPending: 41,
+      nativeWorkspaceOpenExchangeStarted: 41,
       nativeWorkspaceOpenDispatched: 42,
     },
     scripts: {

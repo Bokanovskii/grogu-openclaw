@@ -479,6 +479,14 @@ class Relay:
             LOG.error("Workspace cleanup did not settle")
             self.engine.available = False
 
+    def prepare_memory_budget(self, budget, total):
+        with self.lock:
+            if self.stopping or not self.engine.available or self.memory_admission is None:
+                return False
+            return self.memory_admission.prepare_budget(
+                budget, total, idle=not self.workspaces and not self.opening,
+            )
+
     def expire(self, now):
         if self.sdk_idle is not None:
             self.sdk_idle.schedule_expiry(now)

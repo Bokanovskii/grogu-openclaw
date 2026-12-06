@@ -108,6 +108,31 @@ class FramingTest(unittest.TestCase):
             counters[features] = "0" * 64 + "\n"
             self.assertEqual(engine.guest_memory(), (4096 * mib, 1024 * mib))
 
+    def test_balloon_budget_refuses_active_shrink_and_credits_only_measured_growth(self):
+        resources = sys.modules["member_worker_relay_engine"]
+        gib = 1024**3
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.object(resources, "CGROUP", Path(temp)),
+              patch.object(resources, "guest_memory", return_value=(4 * gib, 3 * gib)),
+              patch.object(resources, "memory_stalled", return_value=False)):
+            (Path(temp) / "memory.high").write_text("max")
+            (Path(temp) / "memory.current").write_text("0")
+            controller = Path(temp) / "memory.max"
+            policy = resources.MemoryAdmission(gib // 2, 0)
+            relay = relay_module.Relay(SimpleNamespace(available=True), memory_admission=policy)
+            initial = controller.read_text()
+            relay.opening.add(WORKSPACE_ID)
+            self.assertFalse(relay.prepare_memory_budget(3 * gib, 4 * gib))
+            self.assertEqual(controller.read_text(), initial)
+            relay.opening.clear()
+            self.assertTrue(relay.prepare_memory_budget(3 * gib, 4 * gib))
+            shrunk = str(3 * gib - policy.reserve_bytes)
+            self.assertEqual(controller.read_text(), shrunk)
+            self.assertTrue(relay.prepare_memory_budget(4 * gib, 3 * gib))
+            self.assertEqual(controller.read_text(), shrunk)
+            self.assertTrue(relay.prepare_memory_budget(4 * gib, 4 * gib))
+            self.assertEqual(controller.read_text(), initial)
+
     def test_dynamic_admission_reserves_growth_and_recovers_only_above_high_water(self):
         resources = sys.modules["member_worker_relay_engine"]
         mib = 1024**2
@@ -153,6 +178,7 @@ class FramingTest(unittest.TestCase):
                 self.assertTrue(open_workspace(index)["opened"])
             self.assertTrue(open_workspace(6)["opened"])
             self.assertEqual(open_workspace(7)["error"], "capacity")
+            self.assertTrue(policy.growth_requested())
             completed = next(iter(relay.workspaces.values()))
             groups_removed.add(completed.group)
             self.assertEqual(open_workspace(7)["error"], "not-ready")
@@ -528,6 +554,15 @@ class FramingTest(unittest.TestCase):
         with self.assertRaises(protocol.Refused):
             protocol.validate_boot_response(legacy, {**legacy, "ready": True,
                 "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2, "memory": sample})
+        budget = {**request, "memoryBudgetBytes": sample["totalBytes"]}
+        self.assertEqual(protocol.validate_boot_request(budget), budget)
+        ack = {**response, "memoryBudgetBytes": budget["memoryBudgetBytes"],
+               "memory": {**sample, "budgetReady": True}}
+        self.assertEqual(protocol.validate_boot_response(budget, ack), ack)
+        for bad in ({"memoryBudgetBytes": 1}, {"memory": sample},
+                    {"memory": {**sample, "budgetReady": 1}}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_boot_response(budget, {**ack, **bad})
 
     def test_pending_response_data_cannot_cross_the_continuation_boundary(self):
         adapter = sys.modules["member_worker_owner_inference"]

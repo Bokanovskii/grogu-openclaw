@@ -16,19 +16,25 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The owner Copilot image, service relay, and native worker use
-`21a9e2854a73ed9e2ac8cb6d39177e5c0e11e579`. The worker can report SDK
-timing for a selected owner test turn without sending trace content to the
-host. The prior installation uses the worker and media pinned at
+The replacement seed and control use
+`3afad6710b7f44f94563b1fd5f7e4d4fe31962f0`. They clean up interrupted work
+before checking space for image import. They reuse the signed SDK timing worker
+from `21a9e2854a73ed9e2ac8cb6d39177e5c0e11e579`.
+The earlier timing proof used OCI image `sha256:a7990118c8227f2d97f01abb40e2a7ddf6966a00a8eb2cf749a940d6edb150e7`.
+Its archive SHA-256 was `ebc6994d7c3a915d2ecdc132ffe200395692e17572c1e44fa1dd87231bea6065`.
+Use these exact bytes from the composition receipt, not the older pins in the
+timing worker's source revision.
+The installed predecessor uses the worker and media pinned at
 `d69ac5069af0ebed9bab0e0538b54eee30c89931`.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
-`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The exact
-replacement passed one traced and one untraced synthetic turn on the
-retained disposable disk. Only the selected turn returned timing spans.
-This does not qualify live provider traffic. Activation needs separate
+`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The earlier
+timing media passed one traced and one untraced synthetic turn. Only the
+selected turn returned timing spans. That proof did not cover low guest disk
+space or qualify live provider traffic. Before activation, qualify the new
+media on a near-full disposable disk. Activation needs separate
 authorization. Verify one native turn, then two overlapping turns for the
 same member. If that fails, restore the prior media before retrying. The
 transition replaces only the worker, seed, and control. The kernel, initrd,

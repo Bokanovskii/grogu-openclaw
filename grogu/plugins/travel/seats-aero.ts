@@ -49,6 +49,7 @@ function isCatalogError(text: string): boolean {
 
 export function createSeatsAeroTool(options: {
   credential: "anonymous" | ((signal: AbortSignal) => Promise<string>);
+  onCredentialRejected?(token: string, invocation: Invocation): Promise<void>;
   reserve(operation: string | undefined, invocation: Invocation): Promise<Quota>;
   onSource(): Promise<void>;
   fetch?: FetchLike;
@@ -120,6 +121,7 @@ export function createSeatsAeroTool(options: {
         import("@modelcontextprotocol/sdk/types.js"),
       ]);
       let token: string | undefined;
+      let rejected = false;
       if (options.credential !== "anonymous") {
         try {
           token = await options.credential(signal);
@@ -155,6 +157,13 @@ export function createSeatsAeroTool(options: {
             signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
           });
           if (!response.ok) {
+            if (
+              response.status === 401 ||
+              (response.status === 403 &&
+                /\binsufficient_scope\b/u.test(response.headers.get("www-authenticate") ?? ""))
+            ) {
+              rejected = true;
+            }
             await response.body?.cancel();
             return new Response(null, { status: response.status });
           }
@@ -280,6 +289,14 @@ export function createSeatsAeroTool(options: {
         invocation.assertCurrent();
         if (signal.aborted) {
           return reply(fail("Seats.aero did not respond in time."));
+        }
+        if (rejected) {
+          if (token) {
+            await options.onCredentialRejected?.(token, invocation);
+          }
+          return reply(
+            fail("Seats.aero refused the connection. Ask the owner to reconnect in Settings."),
+          );
         }
         const status = error instanceof http.StreamableHTTPError ? error.code : undefined;
         return reply(

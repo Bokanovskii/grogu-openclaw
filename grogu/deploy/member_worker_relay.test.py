@@ -46,7 +46,7 @@ class FramingTest(unittest.TestCase):
         resources = sys.modules["member_worker_relay_engine"]
         mib = 1024**2
         total = 4 * 1024 * mib
-        engine = SimpleNamespace(available=True)
+        engine = SimpleNamespace(available=True, native_network="fixture")
         available = 3900 * mib
         stalled = False
         io_failed = False
@@ -67,10 +67,10 @@ class FramingTest(unittest.TestCase):
                 raise FileNotFoundError(group)
             return 0
 
-        def open_workspace(index):
+        def open_workspace(index, **options):
             identity = f"00000000-0000-4000-8000-{index:012x}"
             return relay.dispatch(request("workspace.open", workspaceId=identity,
-                                          memberKey=REQUEST_ID))
+                                          memberKey=REQUEST_ID, **options))
 
         with (tempfile.TemporaryDirectory() as temp,
               patch.object(resources, "CGROUP", Path(temp)),
@@ -81,8 +81,11 @@ class FramingTest(unittest.TestCase):
               patch.object(relay_module, "Workspace", side_effect=workspace)):
             policy = resources.MemoryAdmission(512 * mib, 256 * mib)
             relay = relay_module.Relay(engine, memory_admission=policy)
-            for index in range(1, 7):
+            # At this budget, five foreground workspaces leave room for another Send, not a warm open.
+            for index in range(1, 6):
                 self.assertTrue(open_workspace(index)["opened"])
+            self.assertEqual(open_workspace(6, priority="warm")["error"], "capacity")
+            self.assertTrue(open_workspace(6)["opened"])
             self.assertEqual(open_workspace(7)["error"], "capacity")
             completed = next(iter(relay.workspaces.values()))
             groups_removed.add(completed.group)
@@ -101,6 +104,82 @@ class FramingTest(unittest.TestCase):
             self.assertTrue(engine.available)
             io_failed = False
             self.assertTrue(open_workspace(8)["opened"])
+    def test_warm_job_requires_observed_sdk_readiness_and_exact_single_claim(self):
+        engine = SimpleNamespace(available=True, native_network="fixture")
+        relay = relay_module.Relay(engine, memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
+        workspace = SimpleNamespace(
+            identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None, closing=False,
+            settled=False, file_busy=False, used_jobs=set(),
+        )
+        start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID)
+        claim = {**start, "op": "native.claim"}
+
+        def exchange(frame):
+            return relay.dispatch({**start, "op": "native.exchange", "frame": frame})
+
+        with patch.object(relay_module, "Workspace", return_value=workspace):
+            self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=WORKSPACE_ID,
+                                                   memberKey=REQUEST_ID, priority="warm"))["opened"])
+        self.assertFalse(relay.dispatch(claim)["claimed"])
+        self.assertEqual(relay.dispatch({**start, "sdkCache": "seed"})["error"], "not-ready")
+        with patch.object(threading.Thread, "start"):
+            self.assertTrue(relay.dispatch(start)["accepted"])
+        job = workspace.job
+        job.state = "running"
+        job.native_channel = SimpleNamespace(admitted=True, exchange=MagicMock())
+        channel = job.native_channel.exchange
+        turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "gpt-6-luna",
+                "prompt": "synthetic", "tools": []}
+        self.assertEqual(exchange(turn)["error"], "not-ready")
+        channel.assert_not_called()
+        channel.side_effect = [None, {"type": "ready", "prepareSdk": True}, None]
+        opening = {"type": "open", "sessionId": REQUEST_ID, "model": "gpt-6-luna",
+                   "github": None, "sparky": None, "prepareSdk": True}
+        self.assertIsNone(exchange(opening)["frame"])
+        self.assertFalse(relay.dispatch(claim)["claimed"])
+        self.assertEqual(exchange(None)["frame"]["type"], "ready")
+        self.assertFalse(relay.dispatch({**claim, "jobId": TRANSFER_ID})["claimed"])
+        self.assertTrue(relay.dispatch(claim)["claimed"])
+        self.assertFalse(relay.dispatch(claim)["claimed"])
+        self.assertIsNone(exchange(turn)["frame"])
+
+    def test_foreground_preempts_warm_without_spending_unsettled_capacity(self):
+        observed = MagicMock(side_effect=[True, True, False])
+        relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
+                                   memory_admission=SimpleNamespace(admit=observed))
+        warm = SimpleNamespace(identity=WORKSPACE_ID, job=None, closing=False, settled=False)
+        foreground = SimpleNamespace(identity=TRANSFER_ID, job=None, closing=False, settled=False)
+        opening = request("workspace.open", workspaceId=WORKSPACE_ID,
+                          memberKey=REQUEST_ID, priority="warm")
+        send = request("workspace.open", workspaceId=TRANSFER_ID, memberKey=REQUEST_ID)
+        with (patch.object(relay_module, "Workspace", side_effect=[warm, foreground]),
+              patch.object(threading.Thread, "start") as start_cleanup):
+            self.assertTrue(relay.dispatch(opening)["opened"])
+            self.assertTrue(relay.dispatch(send)["opened"])
+            self.assertTrue(warm.closing)
+            self.assertFalse(foreground.closing)
+            start_cleanup.assert_called_once()
+            self.assertEqual(relay.dispatch({**send, "workspaceId": REQUEST_ID})["error"], "capacity")
+            self.assertIn(warm, tuple(observed.call_args.args[0]))
+
+    def test_foreground_preemption_keeps_constructing_warm_workspace_charged(self):
+        relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
+                                   memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
+        warm = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
+                       priority="warm")
+        send = request("workspace.open", workspaceId=TRANSFER_ID, memberKey=REQUEST_ID)
+        next_warm = {**warm, "workspaceId": REQUEST_ID}
+
+        def workspace(identity, _):
+            if identity == WORKSPACE_ID:
+                self.assertTrue(relay.dispatch(send)["opened"])
+                self.assertEqual(relay.dispatch(next_warm)["error"], "capacity")
+            return SimpleNamespace(identity=identity, job=None, closing=False)
+
+        with (patch.object(relay_module, "Workspace", side_effect=workspace),
+              patch.object(threading.Thread, "start")):
+            self.assertEqual(relay.dispatch(warm)["error"], "not-ready")
+            self.assertEqual(relay.dispatch(next_warm)["error"], "capacity")
 
     def test_native_cache_miss_does_not_consume_the_workspace(self):
         engine = sys.modules["member_worker_relay_engine"]

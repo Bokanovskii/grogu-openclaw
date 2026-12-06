@@ -630,7 +630,9 @@ def probe(phase, child, owner_copilot=False, measurements=None):
     expected = {"ready": True} if phase == "next" else {"error": "not-ready"}
     if phase == "next":
         native = exchange("readiness.native")
-        require(native.pop("sdkCache", True) is True and native.get("ready") is True
+        require(all(native.pop(key, True) is True
+                    for key in ("sdkCache", "memoryAdmission", "warmAdmission"))
+                and native.get("ready") is True
                 and native == expected,
                 "The replacement boot did not admit native job networking.")
         if measurements is not None:

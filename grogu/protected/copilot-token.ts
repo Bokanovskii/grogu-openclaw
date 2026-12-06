@@ -137,18 +137,29 @@ export async function sweepCopilotTokenExpiry(params: {
     if (person.status !== "approved" || person.issuer !== params.issuer || !person.profileId) {
       continue;
     }
-    const expiry = await accounts.tokenExpiry(person.profileId);
-    const daysLeft =
-      expiry?.credential === "personal-access-token"
-        ? copilotTokenAlertDue(expiry.expiresAt, params.now, params.windowMs)
-        : undefined;
-    if (daysLeft !== undefined) {
-      await notify({
-        stateDir: params.stateDir,
-        issuer: params.issuer,
-        profileId: person.profileId,
-        daysLeft,
-      });
+    // One member's unreadable account or failed push must not skip the others.
+    try {
+      const expiry = await accounts.tokenExpiry(person.profileId);
+      const daysLeft =
+        expiry?.credential === "personal-access-token"
+          ? copilotTokenAlertDue(expiry.expiresAt, params.now, params.windowMs)
+          : undefined;
+      if (daysLeft !== undefined) {
+        await notify({
+          stateDir: params.stateDir,
+          issuer: params.issuer,
+          profileId: person.profileId,
+          daysLeft,
+        });
+      }
+    } catch (error) {
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "copilot-token-alert-failed",
+          error: error instanceof Error ? error.name : typeof error,
+          at: params.now,
+        })}\n`,
+      );
     }
   }
 }
@@ -159,11 +170,18 @@ export function startProtectedCopilotTokenAlerts(
   clock?: GatewaySchedulerClock,
 ) {
   const scheduler = new GatewayScheduler({ clock });
+  let lastNow = scheduler.now();
   scheduler.schedule({
     id: "protected-copilot-token-expiry",
     delayMs: sweepIntervalMs - (scheduler.now() % sweepIntervalMs),
     everyMs: sweepIntervalMs,
-    run: () => sweepCopilotTokenExpiry({ stateDir, issuer, now: scheduler.now() }),
+    run: async () => {
+      // Cover the whole span since the previous sweep so a late or skipped tick loses no alert.
+      const now = scheduler.now();
+      const windowMs = now - lastNow;
+      lastNow = now;
+      await sweepCopilotTokenExpiry({ stateDir, issuer, now, windowMs });
+    },
   });
   return {
     beginClose: () => scheduler.beginClose(),

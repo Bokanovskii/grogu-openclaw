@@ -84,4 +84,9 @@ void test("each expiry alert fires once in the hour it is crossed", () => {
   assert.equal(copilotTokenAlertDue(expiresAt, now + 13 * day + 30 * 60_000), 1);
   assert.equal(copilotTokenAlertDue(expiresAt, expiresAt), 0);
   assert.equal(copilotTokenAlertDue(expiresAt, now + 5 * day), undefined);
+  assert.equal(
+    copilotTokenAlertDue(expiresAt, now + 3 * 60 * 60_000, 3 * 60 * 60_000 + 1),
+    14,
+    "a late sweep covers the span since the previous one",
+  );
 });

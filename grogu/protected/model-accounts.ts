@@ -214,6 +214,9 @@ export function createProtectedModelAccounts(
             token: credential.accessToken,
             ...(credential.expiresAt === undefined ? {} : { expires: credential.expiresAt }),
           },
+          // Replacing a member's own Copilot token keeps its profile, so grants to others survive.
+          matchesCredential: (existing) =>
+            existing.type === "token" && existing.provider === "github-copilot",
           assertCurrent: authority.assertCurrent,
           authorityProfileIds: [authority.profileId],
           requireProtectedStorage: true,

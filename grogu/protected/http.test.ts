@@ -75,6 +75,7 @@ import { getCommandLaneSnapshot } from "../../src/process/command-queue.js";
 import { readActiveOpenClawAgentDatabaseLeasesReadOnly } from "../../src/state/openclaw-agent-db-lease.js";
 import { captureOpenClawStateWorkerContext } from "../../src/state/openclaw-state-worker-context.js";
 import { createProtectedAutomationWithAdmission } from "../../src/state/protected-automation-operations.js";
+import { readSelectedUserModelAccountAsync } from "../../src/state/user-model-account-operations.js";
 import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
@@ -9629,6 +9630,28 @@ async function exerciseCanonicalTurns(
       tokenLastFour: "WXYZ",
       status: "ready",
     });
+    const selectedAccountId = async () =>
+      (
+        await readSelectedUserModelAccountAsync(
+          user.id,
+          "github-copilot",
+          { context: captureProtectedStateWorkerContext(stateDir) },
+          true,
+        )
+      )?.id;
+    const patAccountId = await selectedAccountId();
+    assert.ok(patAccountId);
+    const rotated = await putToken(`github_pat_synthetic_${"c".repeat(20)}NEW4`);
+    assert.equal(rotated.status, 200, await rotated.clone().text());
+    assert.equal(
+      (await (await memberCall("/model-accounts")).json()).accounts[0].tokenLastFour,
+      "NEW4",
+    );
+    assert.equal(
+      await selectedAccountId(),
+      patAccountId,
+      "replacing a token keeps the account id its grants use",
+    );
     const alerts: Array<{ profileId: string; daysLeft: number }> = [];
     await sweepCopilotTokenExpiry({
       stateDir,
@@ -9639,6 +9662,14 @@ async function exerciseCanonicalTurns(
       },
     });
     assert.deepEqual(alerts, [{ profileId: user.id, daysLeft: 3 }]);
+    await sweepCopilotTokenExpiry({
+      stateDir,
+      issuer: "https://synthetic.example",
+      now: patExpiresAt - 24 * 60 * 60_000 + 1,
+      notify: async () => {
+        throw new Error("synthetic push failure");
+      },
+    });
     fixtureCompleted = true;
     await shutdown();
     return;

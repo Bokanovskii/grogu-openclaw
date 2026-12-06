@@ -107,9 +107,11 @@ a chat, load its transcript, send a provider turn, or start Playwright.
 A Send takes an already-ready session only after the guest
 confirms its claim for the current chat and account. If preparation is still
 running, Send waits for that attempt to finish before it claims a matching
-session or opens a fresh workspace. A lost warm connection requires a new
-readiness check before the foreground workspace opens. An uncertain claim
-stops the turn rather than trying a second session.
+session or opens a fresh workspace. Once the failed warm workspace has
+settled, the next focus or typing hint can check worker readiness and prepare
+a fresh workspace. If no hint does that, Send checks readiness before opening
+a foreground workspace. An uncertain claim stops the turn rather than trying
+a second session.
 The broker does not start new speculative preparation while a foreground
 native workspace is starting.
 The private `turn-timings` report distinguishes cold fallbacks due to a missing

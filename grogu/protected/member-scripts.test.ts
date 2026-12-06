@@ -495,6 +495,108 @@ test("a promoted native chat preserves cache retention after the completed turn 
   assert.equal(calls.at(-1)?.op, "workspace.close");
 });
 
+test("an idle native chat can send only under the next turn's current authority", async (t) => {
+  const { scope } = invocation();
+  const oldTurn = new AbortController();
+  const newTurn = new AbortController();
+  const first = {
+    ...scope,
+    signal: oldTurn.signal,
+    assertCurrent: () => oldTurn.signal.throwIfAborted(),
+    revalidate: async () => oldTurn.signal.throwIfAborted(),
+  };
+  const next = {
+    ...scope,
+    signal: newTurn.signal,
+    assertCurrent: () => newTurn.signal.throwIfAborted(),
+    revalidate: async () => newTurn.signal.throwIfAborted(),
+  };
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, sdkCache: true, memoryAdmission: true, residentAdmission: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.claim":
+        return { claimed: true };
+      case "native.exchange": {
+        const { frame } = request;
+        if (frame?.type === "open") {
+          return { admitted: true, frame: { type: "ready" } };
+        }
+        if (frame?.type === "park") {
+          assert.equal(frame.resident, true);
+          return { admitted: true, frame: { type: "parked", turnId: frame.turnId } };
+        }
+        if (frame?.type === "turn") {
+          return {
+            admitted: true,
+            frame: { type: "complete", turnId: frame.turnId, text: frame.prompt },
+          };
+        }
+        return { admitted: true, frame: null };
+      }
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  await broker.start();
+  const opening = {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github: { kind: "member-oauth", token: "gho_synthetic" },
+    sparky: null,
+  } as const;
+  const session = await broker.openNativeCopilot(first, opening);
+  assert.equal(session.park, undefined);
+  const send = (authority: typeof first, prompt: string) =>
+    session.send({
+      authority,
+      turn: { model: "fixture", prompt, tools: [] },
+      onEvent() {},
+      onTool: async () => assert.fail("No tool was requested."),
+    });
+  assert.deepEqual(await send(first, "first"), { type: "complete", text: "first" });
+  assert.equal(await session.holdResident?.(), true);
+  oldTurn.abort();
+  await assert.rejects(send(next, "not yet"), /conflict/u);
+  await assert.rejects(session.claim(first), { name: "AbortError" });
+  assert.equal(await session.claim(next), true);
+  await assert.rejects(send(first, "old authority"), /conflict/u);
+  assert.deepEqual(await send(next, "next"), { type: "complete", text: "next" });
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);
+  assert.equal(calls.filter(({ op }) => op === "native.claim").length, 1);
+  newTurn.abort();
+  await session.close();
+  assert.equal(calls.at(-1)?.op, "workspace.close");
+
+  const residentAuthority = invocation().scope;
+  const resident = await broker.openNativeCopilot(residentAuthority, {
+    ...opening,
+    sessionId: randomUUID(),
+  });
+  await resident.send({
+    authority: residentAuthority,
+    turn: { model: "fixture", prompt: "Park before a foreground script.", tools: [] },
+    onEvent() {},
+    onTool: async () => assert.fail("No tool was requested."),
+  });
+  assert.equal(await resident.holdResident?.(), true);
+  const active = await broker.openNativeCopilot(invocation().scope, {
+    ...opening,
+    sessionId: randomUUID(),
+  });
+  const script = broker.openSession(invocation().scope);
+  await script.bindings.write({ path: "script.js", text: "1" });
+  assert.deepEqual(
+    calls.slice(-3).map(({ op }) => op),
+    ["workspace.close", "workspace.open", "workspace.write"],
+  );
+  await Promise.all([script.close(), active.close()]);
+});
+
 test("native chat waits for confirmed workspace and start capacity without replaying the model", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const deniedWorkspace = Promise.withResolvers<void>();

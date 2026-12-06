@@ -42,6 +42,7 @@ export const protectedTurnMarks = [
   "nativeGithubToolsUnavailable",
   "nativeSdkReady",
   "nativeHotClaimed",
+  "nativeResidentClaimed",
   "nativeHotMissNoLease",
   "nativeHotMissNoLeaseHostBusy",
   "nativeHotMissNoLeaseUnavailable",

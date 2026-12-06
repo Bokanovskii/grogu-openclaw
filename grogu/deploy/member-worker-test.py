@@ -151,6 +151,8 @@ class BootstrapTests(unittest.TestCase):
         for native_readiness, error, last_operation in (
                 ({"ready": True}, "did not request inference", "workspace.close"),
                 ({"ready": True, "sdkCache": True}, "did not request inference", "workspace.close"),
+                ({"ready": True, "residentAdmission": True}, "did not request inference", "workspace.close"),
+                ({"ready": True, "residentAdmission": 1}, "did not admit native", "readiness.native"),
                 ({"ready": True, "sdkCache": 1}, "did not admit native", "readiness.native")):
             with self.subTest(native_readiness=native_readiness), \
                     patch.object(retained_proof, "exchange", side_effect=exchange) as control:

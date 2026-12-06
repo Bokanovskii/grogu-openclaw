@@ -412,6 +412,7 @@ class Job:
         self.warm_sdk_timing = False
         self.sdk_state = None
         self.sdk_park_turn = None
+        self.sdk_park_resident = False
         self.sdk_parked = False
         self.sdk_close_requested = False
         self.sdk_receipt = None

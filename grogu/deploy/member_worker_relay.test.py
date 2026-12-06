@@ -262,6 +262,73 @@ class FramingTest(unittest.TestCase):
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertIsNone(exchange(turn)["frame"])
 
+    def test_resident_native_job_requires_claim_and_yields_only_while_idle(self):
+        engine = SimpleNamespace(available=True, native_network="fixture")
+        policy = SimpleNamespace(admit=MagicMock(return_value=True))
+        relay = relay_module.Relay(engine, owner_turn=True, memory_admission=policy,
+                                   sdk_idle=MagicMock())
+        workspace = SimpleNamespace(identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None,
+                                    closing=False, settled=False, file_busy=False, used_jobs=set())
+        start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID)
+        claim = {**start, "op": "native.claim"}
+        turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "gpt-6-luna",
+                "prompt": "synthetic", "tools": []}
+
+        def exchange(frame):
+            return relay.dispatch({**start, "op": "native.exchange", "frame": frame})
+
+        with patch.object(relay_module, "Workspace", return_value=workspace):
+            self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=WORKSPACE_ID,
+                                                   memberKey=REQUEST_ID))["opened"])
+        with patch.object(threading.Thread, "start"):
+            self.assertTrue(relay.dispatch(start)["accepted"])
+        job = workspace.job
+        job.state = "running"
+        channel = MagicMock()
+        job.native_channel = SimpleNamespace(admitted=True, exchange=channel)
+        park = {"type": "park", "turnId": TRANSFER_ID, "resident": True}
+        receipt = {"type": "parked", "turnId": TRANSFER_ID}
+        channel.side_effect = [None, receipt, None, receipt]
+        self.assertIsNone(exchange(park)["frame"])
+        self.assertFalse(relay.dispatch(claim)["claimed"])
+        self.assertEqual(exchange(turn)["error"], "not-ready")
+        self.assertEqual(exchange(None)["frame"], receipt)
+        self.assertFalse(relay.dispatch({**claim, "jobId": TRANSFER_ID})["claimed"])
+        self.assertEqual(exchange(turn)["error"], "not-ready")
+
+        owner_workspace = SimpleNamespace(
+            identity=REQUEST_ID, member_key=REQUEST_ID, job=None, closing=False,
+            settled=False, file_busy=False, used_jobs=set(),
+        )
+        with patch.object(relay_module, "Workspace", return_value=owner_workspace), \
+                patch.object(threading.Thread, "start"):
+            self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=REQUEST_ID,
+                                                   memberKey=REQUEST_ID))["opened"])
+            self.assertTrue(relay.dispatch(request(
+                "owner.start", workspaceId=REQUEST_ID, jobId=REQUEST_ID,
+                model="fixture", prompt="Test", scriptTools=[
+                    {"name": name, "description": "", "parameters": {}}
+                    for name in ("temporary_file_write", "script_execute")
+                ],
+            ))["accepted"])
+        self.assertFalse(relay.dispatch(claim)["claimed"])
+        owner_workspace.job.settled = True
+        self.assertTrue(relay.dispatch(claim)["claimed"])
+        self.assertFalse(relay.dispatch(claim)["claimed"])
+        self.assertIsNone(exchange(turn)["frame"])
+
+        policy.admit.return_value = False
+        foreground = request("workspace.open", workspaceId=TRANSFER_ID, memberKey=REQUEST_ID)
+        with patch.object(relay, "close_workspace") as cleanup, patch.object(threading.Thread, "start"):
+            self.assertEqual(relay.dispatch(foreground)["error"], "capacity")
+            self.assertFalse(workspace.closing)
+            self.assertEqual(exchange(park)["frame"], receipt)
+            self.assertEqual(relay.dispatch(foreground)["error"], "capacity")
+            self.assertTrue(workspace.closing)
+            self.assertFalse(relay.dispatch(claim)["claimed"])
+            self.assertIs(relay.workspaces[WORKSPACE_ID], workspace)
+            cleanup.assert_not_called()
+
     def test_foreground_preempts_warm_without_spending_unsettled_capacity(self):
         observed = MagicMock(side_effect=[True, True, False])
         relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),

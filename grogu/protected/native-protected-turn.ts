@@ -58,13 +58,12 @@ type Selection = Pick<
 >;
 
 type IdleSession = {
-  receipt: string;
   sessionId: string;
   binding: string;
   history: string;
   anchor: TranscriptEntryAnchor;
   expires: number;
-};
+} & ({ receipt: string } | { resident: NativeSession; expiry: ReturnType<typeof setTimeout> });
 
 const idleSessions = new WeakMap<ProtectedScriptBroker, Map<string, IdleSession>>();
 const idleSessionSlots = 4;
@@ -174,6 +173,17 @@ export async function runNativeProtectedTurn(options: {
   }
   const previous = cache.get(cacheKey);
   cache.delete(cacheKey);
+  const previousResident = previous && "resident" in previous ? previous : undefined;
+  let previousClaimed = false;
+  const retirePrevious = () => {
+    if (previousResident && !previousClaimed) {
+      clearTimeout(previousResident.expiry);
+      previousClaimed = true;
+      void previousResident.resident.close().catch(() => {
+        turn.nativeErrorDiagnostic?.("The previous native workspace did not settle.");
+      });
+    }
+  };
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
   const definitions = [...tools.values()].map(({ name, description, parameters }) => ({
     name,
@@ -603,16 +613,28 @@ export async function runNativeProtectedTurn(options: {
         anchor.rawSeq === previous.anchor.rawSeq
       ) {
         try {
-          const session = await openSession(previous.sessionId, previous.receipt);
-          return {
-            session,
-            binding,
-            sessionId: previous.sessionId,
-            input: {
-              ...input,
-              turn: { ...input.turn, prompt: turn.input.text },
-            },
-          };
+          const session =
+            "resident" in previous
+              ? (await previous.resident.claim(attemptAuthority, sparkyRoute?.resolveCredential))
+                ? previous.resident
+                : undefined
+              : await openSession(previous.sessionId, previous.receipt);
+          if (session) {
+            if ("resident" in previous) {
+              clearTimeout(previous.expiry);
+              previousClaimed = true;
+              turn.markStep("nativeResidentClaimed");
+            }
+            return {
+              session,
+              binding,
+              sessionId: previous.sessionId,
+              input: {
+                ...input,
+                turn: { ...input.turn, prompt: turn.input.text },
+              },
+            };
+          }
         } catch (error) {
           if (!(error instanceof NativeSdkCacheMiss)) {
             throw error;
@@ -620,6 +642,7 @@ export async function runNativeProtectedTurn(options: {
         }
       }
     }
+    retirePrevious();
     const hot =
       useGithubTools && selected === selection && turn.nativeHotBinding
         ? scriptBroker.takeReadyHot(
@@ -670,6 +693,7 @@ export async function runNativeProtectedTurn(options: {
   turn.modelSelected?.(selection.provider, selection.model);
   turn.markStep("runnerStarting");
   const primary = await open(selection, undefined, true).catch((error: unknown) => {
+    retirePrevious();
     if (selection.provider !== "sparky" || !(error instanceof NativeGithubToolsUnavailable)) {
       throw error;
     }
@@ -679,6 +703,7 @@ export async function runNativeProtectedTurn(options: {
   });
   let result: Awaited<ReturnType<NativeSession["send"]>>;
   let parkPrimary = false;
+  let keptResident = false;
   try {
     await turn.saveUserMessage();
     if (selection.accountGrantId) {
@@ -729,7 +754,10 @@ export async function runNativeProtectedTurn(options: {
         : undefined,
     );
     record(result.type);
-    parkPrimary = result.type === "complete" && !reason && Boolean(primary.session.park);
+    parkPrimary =
+      result.type === "complete" &&
+      !reason &&
+      Boolean(primary.session.holdResident || primary.session.park);
   } catch (error) {
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
@@ -907,30 +935,37 @@ export async function runNativeProtectedTurn(options: {
     turn.usage(metered ? usage.totalTokens : null);
     turn.answeringModel?.(message.protectedAnsweringModel, reason);
     const anchor = exactSave?.ok ? exactSave.anchor : undefined;
-    if (
-      parkPrimary &&
-      anchor &&
-      primary.binding &&
-      primary.session.park &&
-      !retainedActivity.size
-    ) {
+    if (parkPrimary && anchor && primary.binding && !retainedActivity.size) {
       try {
-        const receipt = await primary.session.park();
+        const resident = await primary.session.holdResident?.();
+        const receipt = !resident ? await primary.session.park?.() : undefined;
         await authority.revalidate();
-        if (receipt) {
-          cache.set(cacheKey, {
-            receipt,
-            sessionId: primary.sessionId,
-            binding: primary.binding,
-            anchor,
-            history: digest([...messages, { role: "assistant", text: reply.text }]),
-            expires: performance.now() + idleSessionMaxAgeMs,
-          });
-          if (cache.size > idleSessionSlots) {
-            const oldest = cache.keys().next();
-            if (!oldest.done) {
-              cache.delete(oldest.value);
+        const entry = {
+          sessionId: primary.sessionId,
+          binding: primary.binding,
+          anchor,
+          history: digest([...messages, { role: "assistant", text: reply.text }]),
+          expires: performance.now() + idleSessionMaxAgeMs,
+        };
+        if (resident) {
+          const session = primary.session;
+          const expiry = setTimeout(() => {
+            if (cache.get(cacheKey) !== state) {
+              return;
             }
+            cache.delete(cacheKey);
+            // The native session reports post-reply settlement failures through the broker.
+            void session.close();
+          }, idleSessionMaxAgeMs);
+          expiry.unref();
+          const state = { ...entry, resident: session, expiry };
+          cache.set(cacheKey, state);
+          keptResident = true;
+        } else if (receipt) {
+          cache.set(cacheKey, { ...entry, receipt });
+          const diskKeys = [...cache].filter(([, state]) => "receipt" in state).map(([key]) => key);
+          if (diskKeys.length > idleSessionSlots) {
+            cache.delete(diskKeys[0]!);
           }
         }
       } catch {
@@ -939,7 +974,7 @@ export async function runNativeProtectedTurn(options: {
     }
     return undefined;
   } finally {
-    if (parkPrimary) {
+    if (parkPrimary && !keptResident) {
       await primary.session.close();
     }
   }

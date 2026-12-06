@@ -43,10 +43,10 @@ export const protectedCopilotTokenAlertOperations = {
     );
     return sent?.expires_at === alert.expiresAt && sent.days_left <= alert.daysLeft;
   },
-  "protectedCopilotTokenAlerts.record": (alert: Alert & { now: number }, { writeAdmitted }) => {
+  "protectedCopilotTokenAlerts.record": (alert: Alert & { now: number }, { write }) => {
     assertAlert(alert);
     const row = { expires_at: alert.expiresAt, days_left: alert.daysLeft, sent_at: alert.now };
-    writeAdmitted(
+    write(
       ({ db }) => {
         executeSqliteQuerySync(
           db,
@@ -60,8 +60,8 @@ export const protectedCopilotTokenAlertOperations = {
     );
   },
   /** Drops records once their token is a day past expiry, when no alert can be due. */
-  "protectedCopilotTokenAlerts.prune": (now: number, { writeAdmitted }) => {
-    writeAdmitted(
+  "protectedCopilotTokenAlerts.prune": (now: number, { write }) => {
+    write(
       ({ db }) => {
         executeSqliteQuerySync(
           db,

@@ -308,26 +308,20 @@ async function main() {
     }
     try {
       const { isSqliteSchemaVersionError } = await import("../../src/infra/sqlite-user-version.js");
-      const { createProtectedChats } = await import("./chats.js");
-      const { createProtectedAgentCatalog } = await import("./agents.js");
+      const { inspectTransientSessionEntries } =
+        await import("../../src/config/sessions/session-transient-recovery.js");
+      const { protectedChatSessionStore } = await import("./chat-session-store.js");
       const { withArtifactPreservingStateReads, withExistingOpenClawStateDatabaseReadOnly } =
         await import("../../src/state/openclaw-state-db-readonly.js");
-      const { inspectTransientSubagentRunInDatabase } =
-        await import("../../src/agents/subagents/registry/subagent-registry.store.worker.js");
       const encryption = requireProtectedStorageEncryption();
       encryption.dispose();
-      const chats = createProtectedChats({
-        stateDir,
-        maxChatsPerUser: 100,
-        agentCatalog: createProtectedAgentCatalog(),
-        usersRoot: await root(path.join(stateDir, "users")),
-        maxFileBytes: protectedMaxFileBytes,
-      });
+      await root(path.join(stateDir, "users"));
+      const { store, ownsTransient } = protectedChatSessionStore(stateDir);
       const result = await withArtifactPreservingStateReads(
         () => {
           // Check protected schema compatibility even when there are no transient children.
           try {
-            withExistingOpenClawStateDatabaseReadOnly(() => undefined, { env: chats.env });
+            withExistingOpenClawStateDatabaseReadOnly(() => undefined, { env: store.env });
           } catch (error) {
             if (isSqliteSchemaVersionError(error)) {
               throw new MaintenanceRefused(
@@ -336,25 +330,32 @@ async function main() {
             }
             throw error;
           }
-          return chats.inspectTransient(owner.assertCurrent, async (child) => {
-            child.assertCurrent();
-            // Offline maintenance is a one-shot reader; the recovery writer uses this same classifier.
-            const inspection = withExistingOpenClawStateDatabaseReadOnly(
-              ({ db }) =>
-                inspectTransientSubagentRunInDatabase(db, {
-                  childSessionKey: child.sessionKey,
-                  childSessionId: child.sessionId,
-                  childLifecycleRevision: child.lifecycleRevision,
-                  parentSessionKey: child.parentSessionKey,
-                }),
-              { env: chats.env },
-            );
-            if (!inspection) {
-              throw new MaintenanceRefused(
-                "Release check could not read the protected run registry. Inspect the isolated state before updating.",
+          return inspectTransientSessionEntries({
+            ...store,
+            assertCurrent: owner.assertCurrent,
+            owns: ownsTransient,
+            inspectRegistry: async (child) => {
+              const { inspectTransientSubagentRunInDatabase } =
+                await import("../../src/agents/subagents/registry/subagent-registry.store.worker.js");
+              child.assertCurrent();
+              // Offline maintenance uses the same classifier as the recovery writer.
+              const inspection = withExistingOpenClawStateDatabaseReadOnly(
+                ({ db }) =>
+                  inspectTransientSubagentRunInDatabase(db, {
+                    childSessionKey: child.sessionKey,
+                    childSessionId: child.sessionId,
+                    childLifecycleRevision: child.lifecycleRevision,
+                    parentSessionKey: child.parentSessionKey,
+                  }),
+                { env: store.env },
               );
-            }
-            return inspection.safe;
+              if (!inspection) {
+                throw new MaintenanceRefused(
+                  "Release check could not read the protected run registry. Inspect the isolated state before updating.",
+                );
+              }
+              return inspection.safe;
+            },
           });
         },
         { agentDatabases: true },

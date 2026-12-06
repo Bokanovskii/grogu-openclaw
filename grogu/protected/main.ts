@@ -346,14 +346,6 @@ async function startProtectedRuntimeWithEntries({
     models,
   );
   startupTrace.mark("protected.catalog");
-  stateOwner.assertCurrent();
-  await sharedTurnRuntime.warm("protected").catch((error: unknown) => {
-    stateOwner.assertCurrent();
-    process.stderr.write(
-      `Protected model warm-up was unavailable (${publicError(error).code}); the first matching turn will prepare it.\n`,
-    );
-  });
-  startupTrace.mark("protected.model-warmup");
   const ownerProfileId = admissions.find(
     ({ status, issuer, subject, profileId }) =>
       status === "approved" &&
@@ -518,44 +510,62 @@ async function startProtectedRuntimeWithEntries({
     }),
   });
   startupTrace.mark("protected.runtime-composition");
-  const recovered = await app.recoverTransient(stateOwner.assertCurrent);
-  if (recovered.skipped) {
-    throw new ProtectedStartupError(
-      "Child ownership is ambiguous. Inspect the isolated state before starting.",
-    );
-  }
-  await app.seedDelegatedUsage();
-  await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
-  startupTrace.mark("protected.recovery");
+  stateOwner.assertCurrent();
+  const [warmupMs, recoveryMs] = await Promise.all([
+    (async () => {
+      const started = performance.now();
+      await sharedTurnRuntime.warm("protected").catch((error: unknown) => {
+        stateOwner.assertCurrent();
+        process.stderr.write(
+          `Protected model warm-up was unavailable (${publicError(error).code}); the first matching turn will prepare it.\n`,
+        );
+      });
+      return performance.now() - started;
+    })(),
+    (async () => {
+      const started = performance.now();
+      const recovered = await app.recoverTransient(stateOwner.assertCurrent);
+      if (recovered.skipped) {
+        throw new ProtectedStartupError(
+          "Child ownership is ambiguous. Inspect the isolated state before starting.",
+        );
+      }
+      await app.seedDelegatedUsage();
+      await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
+      return performance.now() - started;
+    })(),
+  ]);
+  startupTrace.mark("protected.model-warmup-and-recovery");
+  startupTrace.detail("protected.model-warmup-and-recovery-breakdown", [
+    ["warmupMs", warmupMs],
+    ["recoveryMs", recoveryMs],
+  ]);
   const scheduler = startPhaseBreakdown();
+  const schedulerStartedAt = performance.now();
   const schedulerStart = startupHostSample("start");
   const schedulerCpu = process.cpuUsage();
   const memberSteps = new Map<string, number>();
   const recordMemberStep = (name: string, durationMs: number) => {
     memberSteps.set(name, (memberSteps.get(name) ?? 0) + durationMs);
   };
-  await app
-    .startAutomations(stateOwner.assertCurrent, scheduler.record, recordMemberStep)
+  const recoveryReady = Promise.withResolvers<void>();
+  const listenerReady = Promise.withResolvers<void>();
+  const schedulerStartup = app
+    .startAutomations(stateOwner.assertCurrent, scheduler.record, recordMemberStep, () => {
+      recoveryReady.resolve();
+      return listenerReady.promise;
+    })
     .catch((error: unknown) => {
       throw new ProtectedStartupError(
         `Protected automations could not start (${publicError(error).code}). Check owner access and protected storage recovery before restarting.`,
         { cause: error },
       );
     });
+  await Promise.race([recoveryReady.promise, schedulerStartup]);
+  startupTrace.mark("protected.scheduler-recovery");
   const retention = await startProtectedUsageRetention(stateDir);
   const tokenAlerts = startProtectedCopilotTokenAlerts(stateDir, accessIssuer);
   scheduler.record("usageRetentionMs");
-  const schedulerCpuUsed = process.cpuUsage(schedulerCpu);
-  startupTrace.mark("protected.scheduler-and-retention");
-  startupTrace.detail("protected.scheduler-breakdown", scheduler.timings);
-  startupTrace.detail("protected.member-startup-breakdown", [
-    ["schedulerCpuMs", Math.round((schedulerCpuUsed.user + schedulerCpuUsed.system) / 1000)],
-    ...schedulerStart,
-    ...startupHostSample("end"),
-    ...[...memberSteps]
-      .toSorted(([a], [b]) => a.localeCompare(b))
-      .map(([name, ms]): [string, number] => [name, Math.round(ms)]),
-  ]);
   policySync.trigger();
   const entryDisclosures = disclosureTransport?.bind(app, runtimeLifetime.signal);
   const server = createProtectedServer(origin, entryDisclosures?.fetch ?? app.fetch, staticClient);
@@ -581,13 +591,13 @@ async function startProtectedRuntimeWithEntries({
   );
   const stopKeyRefresh = verifyIdentity.startKeyRefresh();
   startupTrace.mark("protected.deployment-control");
-  server.on("error", () => {
-    startupTrace.close();
-    process.stderr.write("Protected listener failed.\n");
-    process.exitCode = 1;
-  });
-  process.once("SIGTERM", () => {
+  const stop = (exitCode: number) => {
+    if (runtimeLifetime.signal.aborted) {
+      return;
+    }
     runtimeLifetime.abort();
+    listenerReady.resolve();
+    startupTrace.close();
     stopKeyRefresh();
     scriptAcceptance.beginClose();
     const deadline = setTimeout(() => {
@@ -617,16 +627,58 @@ async function startProtectedRuntimeWithEntries({
     )
       .then(() => {
         releaseStateOwner();
-        process.exit(0);
+        process.exit(exitCode);
       })
       .catch(() => {
         process.stderr.write("Protected listener could not settle cleanly.\n");
         process.exit(1);
       })
       .finally(() => clearTimeout(deadline));
+  };
+  server.on("error", () => {
+    process.stderr.write("Protected listener failed.\n");
+    stop(1);
   });
+  process.once("SIGTERM", () => stop(0));
+  void schedulerStartup.then(
+    () => {
+      const schedulerCpuUsed = process.cpuUsage(schedulerCpu);
+      startupTrace.detail("protected.scheduler-and-retention", [
+        ["durationMs", performance.now() - schedulerStartedAt],
+      ]);
+      startupTrace.detail("protected.scheduler-breakdown", scheduler.timings);
+      startupTrace.detail("protected.member-startup-breakdown", [
+        ["schedulerCpuMs", Math.round((schedulerCpuUsed.user + schedulerCpuUsed.system) / 1000)],
+        ...schedulerStart,
+        ...startupHostSample("end"),
+        ...[...memberSteps]
+          .toSorted(([a], [b]) => a.localeCompare(b))
+          .map(([name, ms]): [string, number] => [name, Math.round(ms)]),
+      ]);
+    },
+    async (error: unknown) => {
+      if (!runtimeLifetime.signal.aborted) {
+        process.stderr.write(`${describeStartupFailure(error)}\n`);
+        scriptAcceptance.beginClose();
+        try {
+          const result = await app.drainUserRequests();
+          if (!result.drained) {
+            process.stderr.write(
+              `Protected startup failure interrupted ${result.remainingUserRequests} remaining operations after drain.\n`,
+            );
+          }
+        } catch {
+          process.stderr.write("Protected startup failure could not drain accepted work.\n");
+        } finally {
+          stop(1);
+        }
+      }
+    },
+  );
   server.listen(behindReleaseEntry ? port + 2 : port, "127.0.0.1", () => {
+    scheduler.record("listenerMs");
     startupTrace.mark("ready");
+    listenerReady.resolve();
   });
 }
 

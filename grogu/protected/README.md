@@ -108,6 +108,8 @@ A Send takes an already-ready session only after the guest
 confirms its claim for the current chat and account. Otherwise it opens normally
 without waiting for warm-up or its cleanup. An uncertain claim stops the turn
 rather than trying a second session.
+The private `turn-timings` report distinguishes cold fallbacks due to a missing
+lease, pending preparation, a binding mismatch, or a confirmed guest refusal.
 The worker prepares at most one speculative session at a time. Cleanup retries
 run outside Send. New drafts warm an ordinary SDK session without retained
 state, which first-turn admission cannot use. Existing chats can warm a
@@ -592,7 +594,9 @@ The tunnel, Access policy, hostname, and personal Grogu Gateway stay unchanged.
 `ProtectedServiceStatusSchema`, `ProtectedServiceStatus`, and
 `isProtectedServiceStatus` from its existing `protected` entry.
 
-`ready` requires successful protected scheduler startup and runtime health.
+`ready` means global recovery has finished and the runtime can accept chat.
+Each member's automations and Main inbox remain unavailable until that
+member's startup recovery finishes. Member startup does not block chat.
 `maintenance` means that the deployment owner closed admission.
 `unavailable` means that runtime readiness failed outside maintenance.
 The response contains no member identities, work identifiers, or counts.
@@ -935,6 +939,7 @@ The backend command extracts and checks the exact archive, installs frozen
 dependencies, and runs synthetic candidate tests while the installed runtime runs.
 It then starts maintenance and the bounded user drain.
 After native stop, both installed and candidate code must pass `release-check`.
+The check inspects child recovery without loading the chat runtime.
 Each check uses its release's compiled runtime source when available. Without
 a matching archive, the check runs from source.
 Only code moves between `service/` and `releases/previous/`.
@@ -3519,7 +3524,9 @@ their selected provider. It does not grant Gateway subagent binding or share a
 member's account credentials. Private turns keep their existing isolated path.
 The build uses the static catalog and does not wait for provider endpoints.
 If the shared generation is unavailable, turns prepare the selected model on demand.
-The `protected.model-warmup` startup trace measures this preparation.
+Warm-up overlaps chat recovery; the runtime waits for both before starting the
+scheduler or opening the listener. `protected.model-warmup-and-recovery` measures
+their combined wall time. Its breakdown reports overlapping durations, not a sum.
 Protected chat loads its common runner during startup so the first reply does
 not wait for it. Fallback routing, failure classification, and memory flush code
 load at their respective call sites.

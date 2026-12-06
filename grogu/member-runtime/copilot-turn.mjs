@@ -442,7 +442,7 @@ export async function createNativeCopilotSession({
   let closing;
   let active = false;
   let completed = false;
-  let selectedModel = initialModel;
+  let selectedModel;
   let browserStarting;
   const openBrowser = {
     name: "open_alcove_browser",
@@ -509,10 +509,13 @@ export async function createNativeCopilotSession({
         }
         if (
           model !== undefined &&
-          (model !== selectedModel ||
-            reasoningEffort !== undefined ||
-            reasoningSummary !== undefined ||
-            contextSize !== undefined)
+          (model !== (selectedModel?.id ?? initialModel) ||
+            ((reasoningEffort !== undefined ||
+              reasoningSummary !== undefined ||
+              contextSize !== undefined) &&
+              (reasoningEffort !== selectedModel?.reasoningEffort ||
+                reasoningSummary !== selectedModel?.reasoningSummary ||
+                contextSize !== selectedModel?.contextSize)))
         ) {
           if (sparky && model !== `sparky/${sparky.model}`) {
             throw new Error("This session cannot select a GitHub Copilot model.");
@@ -524,7 +527,7 @@ export async function createNativeCopilotSession({
               modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
             }),
           });
-          selectedModel = model;
+          selectedModel = { id: model, reasoningEffort, reasoningSummary, contextSize };
         }
         signal.throwIfAborted();
         const boundTools = [];

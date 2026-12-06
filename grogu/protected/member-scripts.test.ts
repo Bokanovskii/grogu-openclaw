@@ -311,7 +311,7 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
   }
   await setImmediate();
   assert.equal(calls.filter(({ op }) => op === "readiness.native").length, 1);
-  assert.equal(broker.takeReadyHot(scope, "binding", opening.model, github), undefined);
+  assert.equal(broker.takeReadyHot(scope, "binding", opening.model, github).outcome, "pending");
   const cold = await broker.openNativeCopilot(scope, opening);
   assert.deepEqual(await cold.send(send), { type: "complete", text: "Ready." });
   await cold.close();
@@ -321,9 +321,10 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
 
   broker.requestHot(scope, "binding", opening.model, github);
   await setImmediate();
-  const hot = broker.takeReadyHot(scope, "binding", opening.model, github);
-  assert.ok(hot);
-  assert.equal(broker.takeReadyHot(scope, "binding", opening.model, github), undefined);
+  const claimed = broker.takeReadyHot(scope, "binding", opening.model, github);
+  assert.equal(claimed.outcome, "ready");
+  const hot = claimed.session;
+  assert.equal(broker.takeReadyHot(scope, "binding", opening.model, github).outcome, "no-lease");
   await assert.rejects(hot.send(send), /conflict/u);
   assert.equal(await hot.claim(scope), true);
   assert.deepEqual(await hot.send(send), { type: "complete", text: "Ready." });
@@ -343,8 +344,9 @@ test("preparing a native chat never waits on Send, and ready sessions need a gue
     claimResult = result;
     broker.requestHot(scope, "binding", opening.model, github);
     await setImmediate();
-    const lease = broker.takeReadyHot(scope, "binding", opening.model, github);
-    assert.ok(lease);
+    const ready = broker.takeReadyHot(scope, "binding", opening.model, github);
+    assert.equal(ready.outcome, "ready");
+    const lease = ready.session;
     closeUnavailable = result === "unready";
     const settlement = lease.claim(scope);
     if (result === "unready") {
@@ -425,12 +427,16 @@ test("a promoted native chat preserves cache retention after the completed turn 
   const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
   broker.requestHot(scope, "binding", "fixture", github);
   await setImmediate();
-  assert.equal(broker.takeReadyHot(scope, "binding", "fixture", github), undefined);
+  assert.equal(
+    broker.takeReadyHot(scope, "binding", "fixture", github).outcome,
+    "binding-mismatch",
+  );
   await setImmediate();
   broker.requestHot(scope, "binding", "fixture", github);
   await setImmediate();
-  const session = broker.takeReadyHot(scope, "binding", "fixture", github, undefined, true);
-  assert.ok(session);
+  const ready = broker.takeReadyHot(scope, "binding", "fixture", github, undefined, true);
+  assert.equal(ready.outcome, "ready");
+  const { session } = ready;
   assert.equal(await session.claim(scope), true);
   assert.ok(session.park);
   await assert.rejects(session.park(), /invalid-request/u);

@@ -76,6 +76,8 @@ Ordinary opens omit the field. This prepares the SDK session and its catalog;
 it does not send an inference request, open an inference socket, or prime a
 provider prompt cache.
 A dropped socket retires the runtime, even before the first session is open.
+Successive turns on one socket reuse unchanged explicit model settings. A
+change to the model, reasoning, or context window still updates the SDK.
 
 The content smoke runs a synthetic Copilot turn against a job-local loopback fixture.
 It uses the same SDK turn adapter that accepts a caller's prompt and streams text

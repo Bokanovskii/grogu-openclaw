@@ -992,19 +992,19 @@ OPENCLAW_CONFIG_PATH=/absolute/private/config/openclaw.json \
 node --import ./scripts/tsx.mjs grogu/protected/main.ts /absolute/private/config/protected.json
 ```
 
-For production, run `pnpm build` from the exact source revision being packaged.
+For a production archive, use the [protected backend build](#prepare-exact-artifacts).
 Include the complete generated root `dist/` and workspace package build outputs
 in the runtime archive, alongside that source and the client build. The source
-entrypoint uses the production workers when `dist/` is present; an incomplete
-build stops startup. If `dist/` is absent, source-only development continues to
-use TypeScript workers. Never combine workers and source from different builds.
-The installed launcher does not need to change.
+entry point uses the production workers when `dist/` is present. An incomplete
+build stops startup. Without `dist/`, source-only development uses TypeScript
+workers. Do not combine workers and source from different builds. The installed
+launcher does not need to change.
 
-The [prepared release](#prepare-exact-artifacts) can carry precompiled runtime and
-plugin code in the same backend archive. The launcher keeps the original module
-paths, package resolution, and SDK identity. It uses tsx for older releases and
-missing, unreadable, or mismatched runtime code. The private startup log reports
-how many runtime entries the launcher admitted.
+The prepared release includes precompiled runtime and plugin code in the backend
+archive. The launcher keeps the original module paths, package resolution, and
+SDK identity. It uses tsx for older releases and for missing, unreadable, or
+mismatched runtime code. The private startup log reports how many runtime
+entries the launcher admitted.
 
 The prepared-release runtime checks the five compiled plugins against its own
 source, build inputs, Node version, platform, and compiled bytes. A missing or

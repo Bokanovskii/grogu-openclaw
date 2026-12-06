@@ -67,6 +67,7 @@ FIELDS = {
     "owner.start": {"workspaceId", "jobId", "prompt", "model"},
     "owner.inference": {"workspaceId", "jobId", "action"},
     "native.start": {"workspaceId", "jobId"},
+    "native.claim": {"workspaceId", "jobId"},
     "native.exchange": {"workspaceId", "jobId", "frame"},
     "workspace.status": {"workspaceId", "jobId"},
     "workspace.cancel": {"workspaceId", "jobId"},
@@ -161,6 +162,10 @@ def validate_request(value):
                            for tool in tools)
                 or len({tool["name"] for tool in tools}) != len(tools)):
             raise Refused("invalid-request")
+    if op == "workspace.open" and "priority" in value:
+        if value["priority"] != "warm" or "parentWorkspaceId" in value:
+            raise Refused("invalid-request")
+        optional.add("priority")
     if op == "workspace.open" and "parentWorkspaceId" in value:
         optional.add("parentWorkspaceId")
         if value["parentWorkspaceId"] == value.get("workspaceId"):

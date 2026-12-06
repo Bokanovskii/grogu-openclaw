@@ -882,7 +882,7 @@ class MemoryAdmission:
         if controller.read_text().strip() != str(self.limit):
             raise ValueError("Guest aggregate memory safeguard did not take effect.")
 
-    def admit(self, workspaces, opening):
+    def admit(self, workspaces, opening, *, reserve_foreground=False):
         total, available = guest_memory()
         if memory_stalled() or available * 100 < 10 * total:
             self.reclaiming = True
@@ -890,7 +890,8 @@ class MemoryAdmission:
             self.reclaiming = False
         if self.reclaiming or available * 100 <= 15 * total:
             return False
-        if shutil.disk_usage(GUEST_ROOT).free < self.disk_reserve + (len(opening) + 1) * SCRATCH_BYTES:
+        new = 1 + int(reserve_foreground)
+        if shutil.disk_usage(GUEST_ROOT).free < self.disk_reserve + (len(opening) + new) * SCRATCH_BYTES:
             return False
         used = cgroup_memory(CGROUP)
         # Charge growth that is not yet visible in the kernel's counters.
@@ -905,7 +906,7 @@ class MemoryAdmission:
                     raise
                 continue
             pending += max(0, self.measured_bytes - current)
-        required = pending + self.measured_bytes
+        required = pending + new * self.measured_bytes
         return (available >= self.reserve_bytes + required
                 and self.limit - used >= required)
 

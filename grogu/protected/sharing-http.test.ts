@@ -10362,7 +10362,7 @@ void test("shared recipients see which tools ran but not the owner's step detail
     ...connectorRows.map(({ id, kind, label, status }) => ({ id, kind, label, status })),
   ]);
 });
-void test("the revocable reports grant reads the configured owner's full chat, even when private", async (t) => {
+void test("the revocable reports grant reads all members' reports and the owner's private chat", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
   const reportReader = () =>
@@ -10376,6 +10376,7 @@ void test("the revocable reports grant reads the configured owner's full chat, e
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
   const chatId: string = chat.id;
   const profileId = id("admin");
+  const toolAt = Date.now() - 1_000;
   await appendTranscriptMessages(
     { ...chats.scope({ profileId, assertCurrent() {} }, chatId), sessionId: chatId },
     {
@@ -10386,9 +10387,21 @@ void test("the revocable reports grant reads the configured owner's full chat, e
             role: "assistant",
             provider: "sparky",
             model: "synthetic",
+            timestamp: toolAt,
             content: [
               { type: "thinking", thinking: "Synthetic reasoning" },
-              { type: "toolCall", id: "synthetic-call", name: "lookup", arguments: { key: "a" } },
+              {
+                type: "toolCall",
+                id: "synthetic-call",
+                name: "lookup",
+                arguments: {
+                  query: `Synthetic tool input ${token}`,
+                  headers: {
+                    Cookie: "session=synthetic-cookie-secret",
+                    Authorization: "Basic c3ludGhldGljOnZhbHVl",
+                  },
+                },
+              },
             ],
             stopReason: "toolUse",
           },
@@ -10396,9 +10409,15 @@ void test("the revocable reports grant reads the configured owner's full chat, e
         {
           message: {
             role: "toolResult",
+            timestamp: toolAt,
             toolCallId: "synthetic-call",
             toolName: "lookup",
-            content: [{ type: "text", text: "Synthetic tool result" }],
+            content: [
+              {
+                type: "text",
+                text: "Synthetic tool result\nCF-Access-Client-Secret: synthetic-fake-header-value\nCookie: id=synthetic-raw-cookie",
+              },
+            ],
           },
         },
         { message: { role: "assistant", content: "Synthetic answer", stopReason: "stop" } },
@@ -10458,8 +10477,10 @@ void test("the revocable reports grant reads the configured owner's full chat, e
     });
   await recordRun(profileId, runId, requestId);
   await recordRun(id("owner"), randomUUID(), randomUUID());
+  const orphanedRunId = randomUUID();
+  await recordRun(id("recipient"), orphanedRunId, randomUUID());
   const description = "The research result was not specific.";
-  const seed = (memberProfileId: string) =>
+  const seed = (memberProfileId: string, reportDescription = description) =>
     submitProtectedFeedbackReport(stateDir, {
       profileId: memberProfileId,
       memberLabel: "Synthetic member",
@@ -10467,12 +10488,12 @@ void test("the revocable reports grant reads the configured owner's full chat, e
       responseId,
       submissionId: randomUUID(),
       category: "other",
-      description,
+      description: reportDescription,
       now: Date.now(),
       storageOverheadBytes: 1024,
     });
   const seeded = await seed(profileId);
-  const foreign = await seed(id("owner"));
+  const foreign = await seed(id("owner"), `${"x".repeat(125)} ${token}`);
   assert.ok(seeded.kind === "created" && foreign.kind === "created");
   // The private marker can outlive an older, otherwise-retained report.
   const db = new DatabaseSync(databasePath);
@@ -10480,6 +10501,10 @@ void test("the revocable reports grant reads the configured owner's full chat, e
     db.prepare(
       "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
     ).run(profileId, chatId);
+    // Member removal keeps aggregate rows, but clears their chat association.
+    db.prepare(
+      "UPDATE protected_feedback_runs SET chat_id = NULL, response_id = NULL WHERE id = ?",
+    ).run(orphanedRunId);
   } finally {
     db.close();
   }
@@ -10502,14 +10527,18 @@ void test("the revocable reports grant reads the configured owner's full chat, e
   );
   const list = await ok(await call("development", route, { headers }));
   assert.deepEqual(
-    list.reports.map((report: { id: string }) => report.id),
-    [seeded.report.id],
+    new Set(list.reports.map((report: { id: string }) => report.id)),
+    new Set([seeded.report.id, foreign.report.id]),
   );
-  assert.equal(list.openCount, 1);
+  assert.equal(list.openCount, 2);
   assert.equal(
-    (await call("development", `${route}/${foreign.report.id}`, { headers })).status,
-    404,
+    list.reports.find((report: { id: string }) => report.id === foreign.report.id)?.excerpt,
+    `${"x".repeat(125)} ***`,
   );
+  const member = await ok(await call("development", `${route}/${foreign.report.id}`, { headers }));
+  assert.equal(member.transcript, undefined);
+  assert.equal(member.telemetry.runs.length, 1);
+  assert.notEqual(member.telemetry.runs[0].id, runId);
   const detail = await ok(await call("development", `${route}/${seeded.report.id}`, { headers }));
   assert.equal(detail.report.description, description);
   assert.equal(detail.chat.id, chatId);
@@ -10518,6 +10547,11 @@ void test("the revocable reports grant reads the configured owner's full chat, e
   assert.match(JSON.stringify(detail.transcript), /Synthetic tool result/u);
   assert.match(JSON.stringify(detail.transcript), /Synthetic answer/u);
   assert.match(JSON.stringify(detail.transcript), /"name":"lookup"/u);
+  assert.match(JSON.stringify(detail.transcript), /Synthetic tool input/u);
+  assert.doesNotMatch(JSON.stringify(detail), /synthetic-cookie-secret/u);
+  assert.doesNotMatch(JSON.stringify(detail), /c3ludGhldGljOnZhbHVl/u);
+  assert.doesNotMatch(JSON.stringify(detail), /synthetic-fake-header-value|synthetic-raw-cookie/u);
+  assert.equal(JSON.stringify(detail).includes(token), false);
   assert.deepEqual(
     detail.telemetry.runs.map(
       ({
@@ -10549,7 +10583,22 @@ void test("the revocable reports grant reads the configured owner's full chat, e
     [{ requestId, provider: "sparky", model: "synthetic", wallDurationMs: 35 }],
   );
   assert.equal(detail.report.status, "open");
-  for (let index = 0; index < 27; index++) {
+  const telemetryRoute = "/report-reader/telemetry";
+  assert.equal((await call("development", `${telemetryRoute}?chatId=${chatId}`)).status, 404);
+  const direct = await ok(
+    await call("development", `${telemetryRoute}?chatId=${chatId}`, { headers }),
+  );
+  assert.equal(direct.runs.length, 2);
+  assert.match(JSON.stringify(direct.activity), /Synthetic tool input/u);
+  assert.match(JSON.stringify(direct.activity), /Synthetic tool result/u);
+  assert.doesNotMatch(JSON.stringify(direct), /synthetic-cookie-secret|Synthetic question/u);
+  const window = await ok(
+    await call("development", `${telemetryRoute}?from=${now}&to=${now + 1}`, { headers }),
+  );
+  assert.equal(window.runs.length, 2);
+  assert.ok(window.runs.some((row: { id: string }) => row.id === runId));
+  assert.doesNotMatch(JSON.stringify(window.activity), /Synthetic tool input/u);
+  for (let index = 0; index < 25; index++) {
     assert.equal((await call("development", route, { headers })).status, 200);
   }
   assert.equal((await call("development", route, { headers })).status, 429);
@@ -10569,6 +10618,125 @@ void test("the revocable reports grant reads the configured owner's full chat, e
   );
   await restart({ reportReader: reportReader() });
   assert.equal((await call("development", route, { headers })).status, 404);
+});
+
+void test("the reports grant returns only the member chat prefix they attached", async (t) => {
+  const testClientId = "d".repeat(32) + ".access";
+  const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
+  const { call, ok, chats, id, stateDir } = await createSharingFixture(t, undefined, undefined, {
+    reportReader: createProtectedReportReader({
+      digest,
+      ownerSubject: subjects.admin,
+      testClientId,
+    }),
+  });
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const chatId: string = chat.id;
+  const scope = {
+    ...chats.scope({ profileId: id("owner"), assertCurrent() {} }, chatId),
+    sessionId: chatId,
+  };
+  await appendTranscriptMessages(scope, {
+    messages: [
+      { message: { role: "user", content: "Synthetic member question" } },
+      {
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "synthetic-member-search",
+              name: "web_search",
+              arguments: { query: "Synthetic member search argument" },
+            },
+          ],
+          stopReason: "toolUse",
+        },
+      },
+      {
+        message: {
+          role: "toolResult",
+          toolCallId: "synthetic-member-search",
+          toolName: "web_search",
+          content: [{ type: "text", text: "Synthetic member search result" }],
+        },
+      },
+      { message: { role: "assistant", content: "Synthetic member answer", stopReason: "stop" } },
+    ],
+  });
+  const saved = await ok(await call("owner", `/chats/${chatId}`));
+  const responseId: string = saved.chat.messages.at(-1).id;
+  const runId = randomUUID();
+  const profileId = id("owner");
+  const now = Date.now();
+  await recordProtectedUsage(stateDir, {
+    profileId,
+    runId,
+    chatId,
+    model: "sparky/synthetic",
+    messages: 1,
+    tokens: 1,
+    failed: false,
+    now,
+    telemetry: {
+      id: runId,
+      profileId,
+      memberLabel: "Synthetic member",
+      createdAt: now,
+      origin: "chat",
+      agentId: "grogu",
+      status: "complete",
+      chatId,
+      responseId,
+      errorCode: null,
+      reasoningSummaryChars: null,
+      admissionMs: 4,
+      providerStartMs: 8,
+      firstOutputMs: 10,
+      firstVisibleMs: 11,
+      completionMs: 12,
+      files: [],
+      requests: [],
+      storageOverheadBytes: 0,
+    },
+  });
+  const submitted = await ok(
+    await call(
+      "owner",
+      `/chats/${chatId}/responses/${responseId}/reports`,
+      {
+        method: "POST",
+        body: {
+          submissionId: randomUUID(),
+          category: "other",
+          description: "Synthetic member report",
+          includeEvidence: true,
+          includeChat: true,
+        },
+      },
+      "feedback-v1, report-chat-v1",
+    ),
+    201,
+  );
+  await appendTranscriptMessages(scope, {
+    messages: [{ message: { role: "user", content: "Synthetic later private message" } }],
+  });
+  const detail = await ok(
+    await call("development", `/report-reader/reports/${submitted.report.id}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  );
+  assert.match(JSON.stringify(detail.transcript), /Synthetic member question/u);
+  assert.match(JSON.stringify(detail.transcript), /Synthetic member answer/u);
+  assert.doesNotMatch(JSON.stringify(detail), /Synthetic later private message/u);
+  const telemetry = await ok(
+    await call("development", `/report-reader/telemetry?chatId=${chatId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  );
+  assert.equal(telemetry.runs[0].admissionMs, 4);
+  assert.match(JSON.stringify(telemetry.activity), /"name":"Web search"/u);
+  assert.doesNotMatch(JSON.stringify(telemetry), /Synthetic member (?:question|answer|search)/u);
 });
 void test("exact private markers hide retained reports and telemetry without rewriting Usage", async (t) => {
   const { token, digest } = issueProtectedReportReader(subjects.admin, "d".repeat(32) + ".access");
@@ -10722,8 +10890,18 @@ void test("exact private markers hide retained reports and telemetry without rew
     404,
   );
   const scoped = await ok(await call("development", grant, reader, ""));
-  assert.deepEqual(scoped.reports, []);
-  assert.equal(scoped.openCount, 0);
+  assert.deepEqual(
+    scoped.reports.map((report: { id: string }) => report.id),
+    [visible.report.id],
+  );
+  assert.equal(scoped.openCount, 1);
+  const grantedUsage = await ok(
+    await call("development", `/report-reader/telemetry?chatId=${chatId}`, reader, ""),
+  );
+  assert.deepEqual(
+    grantedUsage.runs.map((row: { personId: string }) => row.personId),
+    [id("recipient")],
+  );
   const replay = {
     method: "POST",
     body: {
@@ -11334,7 +11512,10 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
       headers: { Authorization: `Bearer ${token}` },
     }),
   );
-  assert.deepEqual(runChatDetail.telemetry.runs, []);
+  assert.deepEqual(
+    runChatDetail.telemetry.runs.map((run: { id: string }) => run.id),
+    [runId],
+  );
   assert.deepEqual(runChatDetail.report.automation, { automationId, runId });
   assert.equal(runChatDetail.automationRun.run.id, runId);
 });

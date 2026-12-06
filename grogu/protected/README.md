@@ -1472,20 +1472,38 @@ chat, shell history, or source. Restart the listener to apply the grant.
 
 The server stores only a digest bound to the configured owner and development
 service identity. The Cloudflare Access service credentials remain required.
-Issue a new grant if the old one could only read report summaries.
+Issue a new grant and replace the Keychain token after upgrading from an
+owner-only or summary-only reader. Those tokens do not permit this wider access.
 From the MacBook, use `node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN`.
 Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` through the operator's
-credential helper. Add `--all` to include reviewed reports. Pass a report ID to
-read the description and full saved chat, including messages, tool calls and
-results, and recorded reasoning. The response includes retained model requests,
-timing, errors, and the linked automation run when available. Deleted or expired
-evidence, and telemetry that the service never recorded, do not appear.
+credential helper. The command lists open reports from all members. Add `--all`
+to include reviewed reports. Use `--cursor` with `nextCursor` to read the next page.
 
-The grant reads only reports that the configured owner submitted. It cannot
-change a report or open an arbitrary chat. It includes retained reports on
-owner-private chats, such as chats with Messages or Gmail content. Keep command
-output private. The API allows 30 requests per minute and logs outcomes without
-the token or transcript.
+Pass a report ID to read its description and retained evidence. The owner gets
+the full saved transcript and linked automation result for their own reports.
+For other members, the response includes the transcript only if the member
+attached the chat. It stops at the saved attachment boundary, before later messages.
+Member automation results, tool arguments, and tool results are not part of telemetry.
+Available telemetry includes timing, model and provider usage, and known tool
+names and status. The reader filters credentials in supported formats from all
+responses.
+
+Use `--chat-id CHAT_ID` for telemetry without a report. Use `--from START_MS
+--to END_MS` for a time window, with inclusive start and exclusive end in Unix
+milliseconds. You can combine both filters. The matching API is
+`GET /api/protected/v1/report-reader/telemetry` with `chatId`, `from`, `to`, and
+`cursor` query parameters. Only the owner gets retained tool arguments and
+results for their own chats. Time-window queries find chats through retained
+turn rows. The reader cannot recover expired or unrecorded evidence. Provider
+request bodies are not retained in these rows. Detailed runtime timings,
+worker diagnostics, and aggregate route decisions in process logs do not have
+an exact chat or run link, so the reader does not return them.
+Time-window queries omit member rows whose chat link was removed.
+
+The grant cannot change a report or open an arbitrary member chat. It can read
+the owner's private chats, such as chats with Messages or Gmail content.
+Keep command output private. The API allows 30 requests per minute and logs
+outcomes without the token or transcript.
 
 To revoke access, stop the listener, run `report-reader revoke`, then restart
 the listener. Issuing another grant replaces the old token.

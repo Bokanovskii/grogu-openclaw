@@ -1,10 +1,73 @@
 import type { ProtectedChat } from "@openclaw/gateway-protocol/protected";
 import { safeParseJson } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { redactToolPayloadText } from "../../src/logging/redact.js";
+import {
+  redactToolPayloadText,
+  resolveFileLogRedactOptions,
+  serializeRedactedFileLogRecord,
+} from "../../src/logging/redact.js";
 import type { ProtectedReportChatReference } from "../../src/state/protected-feedback.js";
 import { ProtectedError } from "./errors.js";
+import { maskProtectedReportReaderTokens } from "./report-reader.js";
 import { digestTranscriptRecords } from "./transcript-prefix.js";
+
+export function redactReportReaderResponse(data: Record<string, unknown>) {
+  return maskProtectedReportReaderTokens(
+    serializeRedactedFileLogRecord(data, { decodedOptions: resolveFileLogRedactOptions() }),
+  );
+}
+
+export function projectReportReaderActivity(chat: ProtectedChat, responseIds: ReadonlySet<string>) {
+  return chat.messages
+    .filter(({ id }) => responseIds.has(id))
+    .map(({ id, answeringModel, fallbackReason, durationMs, activity }) => ({
+      responseId: id,
+      answeringModel: answeringModel && {
+        provider: answeringModel.provider,
+        id: answeringModel.id,
+      },
+      fallbackReason,
+      durationMs,
+      tools: activity?.map(
+        ({ tool, kind, status, durationMs: toolDurationMs, finishedAt, detail }) => ({
+          name: tool,
+          kind,
+          status,
+          durationMs: toolDurationMs,
+          finishedAt,
+          failure: detail?.failure,
+        }),
+      ),
+    }));
+}
+
+export function readReportReaderToolEvents(events: readonly unknown[], from = 0, to = Infinity) {
+  return events.flatMap<{ at: number; result?: Record<string, unknown>; calls?: unknown[] }>(
+    (event) => {
+      if (!isRecord(event) || !isRecord(event.message)) {
+        return [];
+      }
+      const message = event.message;
+      const at =
+        typeof message.timestamp === "number"
+          ? message.timestamp
+          : typeof event.timestamp === "string"
+            ? Date.parse(event.timestamp)
+            : Number.NaN;
+      if (!Number.isFinite(at) || at < from || at >= to) {
+        return [];
+      }
+      if (message.role === "toolResult") {
+        return [{ at, result: message }];
+      }
+      const calls =
+        message.role === "assistant" && Array.isArray(message.content)
+          ? message.content.filter((block) => isRecord(block) && block.type === "toolCall")
+          : [];
+      return calls.length > 0 ? [{ at, calls }] : [];
+    },
+  );
+}
 
 type Item = { id: string; at: number | null; reported: boolean } & (
   | {

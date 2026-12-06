@@ -327,7 +327,8 @@ const TELEGRAM_BOT_TOKEN_REDACT_PATTERN = String.raw`\bbot(\d{6,}:[A-Za-z0-9_-]{
 const TELEGRAM_TOKEN_REDACT_PATTERN = String.raw`\b(\d{6,}:[A-Za-z0-9_-]{20,})\b`;
 const CREDENTIAL_STYLE_HEADER_KEYS = "x-goog-api-key|api-key|apikey|x-api-token|x-access-token";
 const GATEWAY_SECURITY_HEADER_KEYS =
-  "X-OpenClaw-Token|x-pomerium-jwt-assertion|X-Api-Key|X-Auth-Token";
+  "X-OpenClaw-Token|x-pomerium-jwt-assertion|X-Api-Key|X-Auth-Token|CF-Access-Client-Secret|CF-Access-Jwt-Assertion|X-Grogu-Test-Client-Secret";
+const GATEWAY_SECURITY_HEADER_PROBE = new RegExp(GATEWAY_SECURITY_HEADER_KEYS, "i");
 // Colons identify HTTP headers. Equals assignments may be form bodies, so stop only before an
 // actual following `&key=` pair; otherwise opaque credential punctuation stays fully masked.
 const LOG_HEADER_BOUNDARY_PATTERN = String.raw`(^|[^A-Za-z0-9_?&-]|\\{1,64}[rn])`;
@@ -335,6 +336,7 @@ const CREDENTIAL_STYLE_COLON_HEADER_REDACT_PATTERN = String.raw`${LOG_HEADER_BOU
 const CREDENTIAL_STYLE_EQUALS_ASSIGNMENT_REDACT_PATTERN = String.raw`${LOG_HEADER_BOUNDARY_PATTERN}(?:${CREDENTIAL_STYLE_HEADER_KEYS})${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \t]*=${HTTP_AUTH_OPTIONAL_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}([^\s\\"',;]+)`;
 const GATEWAY_SECURITY_COLON_HEADER_REDACT_PATTERN = String.raw`${LOG_HEADER_BOUNDARY_PATTERN}(?:${GATEWAY_SECURITY_HEADER_KEYS})\s*:\s*([^\s"',;]+)`;
 const GATEWAY_SECURITY_EQUALS_ASSIGNMENT_REDACT_PATTERN = String.raw`${LOG_HEADER_BOUNDARY_PATTERN}(?:${GATEWAY_SECURITY_HEADER_KEYS})\s*=\s*([^\s"',;]+)`;
+const HTTP_COOKIE_HEADER_REDACT_PATTERN = String.raw`(?:^|[\r\n])[ \t]*(?:Set-)?Cookie[ \t]*:[ \t]*([^\r\n]+)`;
 const HTTP_AUTH_HEADER_REDACT_PATTERNS = [
   String.raw`${HTTP_AUTH_HEADER_BOUNDARY_PATTERN}Proxy-Authorization${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \t]*[:=]${HTTP_AUTH_OPTIONAL_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}${HTTP_AUTH_SCHEME_PATTERN}${HTTP_AUTH_REQUIRED_VALUE_WHITESPACE_PATTERN}(${HTTP_AUTH_OPAQUE_CREDENTIAL_PATTERN})`,
   String.raw`${HTTP_AUTH_HEADER_BOUNDARY_PATTERN}Proxy-Authorization${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \t]*[:=]${HTTP_AUTH_OPTIONAL_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}(${HTTP_AUTH_OPAQUE_CREDENTIAL_PATTERN})[ \t]*(?=${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}(?:$|[,;)}\]]|\r?\n(?![ \t])))`,
@@ -362,6 +364,7 @@ const DEFAULT_REDACT_FIELD_PATTERNS: readonly RedactPattern[] = [
   ...HTTP_AUTH_HEADER_REDACT_PATTERNS,
   GATEWAY_SECURITY_COLON_HEADER_REDACT_PATTERN,
   GATEWAY_SECURITY_EQUALS_ASSIGNMENT_REDACT_PATTERN,
+  HTTP_COOKIE_HEADER_REDACT_PATTERN,
   STANDALONE_BEARER_REDACT_PATTERN,
   String.raw`\b(?:https?|wss?|ftp):\/\/[^\/\s:@]*:([^\/\s@]+)@`,
   String.raw`\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^:\s/@]*:([^@\s]+)@`,
@@ -586,12 +589,13 @@ export function createBackendRedactPatterns() {
     [STRUCTURED_JSON_PAYMENT_REDACT_PATTERN, (text) => text.includes('"')],
     [
       GATEWAY_SECURITY_COLON_HEADER_REDACT_PATTERN,
-      (text) => /x-openclaw-token|x-pomerium-jwt-assertion|x-api-key|x-auth-token/i.test(text),
+      (text) => GATEWAY_SECURITY_HEADER_PROBE.test(text),
     ],
     [
       GATEWAY_SECURITY_EQUALS_ASSIGNMENT_REDACT_PATTERN,
-      (text) => /x-openclaw-token|x-pomerium-jwt-assertion|x-api-key|x-auth-token/i.test(text),
+      (text) => GATEWAY_SECURITY_HEADER_PROBE.test(text),
     ],
+    [HTTP_COOKIE_HEADER_REDACT_PATTERN, (text) => /cookie/i.test(text)],
   ]);
   const chunkUnsafe = new Set([
     TELEGRAM_BOT_TOKEN_REDACT_PATTERN,

@@ -210,6 +210,43 @@ class WorkerCustodyTest(unittest.TestCase):
             with self.assertRaisesRegex(worker.Refused, "lost its fixed"):
                 worker.verify_disk(handle)
 
+    def test_disk_reservation_refuses_one_byte_below_required_host_space(self):
+        content = b"synthetic root image"
+        self.file("root.img", content)
+        pin = hashlib.sha256(content).hexdigest()
+        disk_bytes = 1024**2
+        volume = SimpleNamespace(f_bavail=1024**3 + disk_bytes - 1, f_frsize=1)
+        with patch.object(worker.os, "fstatvfs", return_value=volume), \
+                patch.object(worker, "DISK_BYTES", disk_bytes):
+            with self.assertRaisesRegex(worker.Refused, "Not enough free host space"):
+                worker.reserve_disk(self.fd, self.fd, pin)
+        self.assertFalse((self.path / "disk.img").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native APFS reservation contract")
+    def test_disk_reservation_accepts_exact_and_surplus_host_space(self):
+        content = b"synthetic root image"
+        self.file("root.img", content)
+        pin = hashlib.sha256(content).hexdigest()
+        disk_bytes = 1024**2
+        for surplus in (0, 1):
+            with self.subTest(surplus=surplus), patch.object(worker, "DISK_BYTES", disk_bytes):
+                state = self.path / str(surplus)
+                state.mkdir()
+                fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    fstatvfs = os.fstatvfs
+
+                    def volume(handle):
+                        if handle == fd:
+                            return SimpleNamespace(f_bavail=1024**3 + disk_bytes + surplus, f_frsize=1)
+                        return fstatvfs(handle)
+
+                    with patch.object(worker.os, "fstatvfs", side_effect=volume):
+                        worker.reserve_disk(fd, self.fd, pin)
+                finally:
+                    os.close(fd)
+                self.assertEqual((state / "disk.img").stat().st_size, disk_bytes)
+
     def test_identity_collision_never_adopts_an_unrelated_record(self):
         for inventory in ({worker.ACCOUNT: 900}, {"unrelated": worker.IDENTITY}):
             with patch.object(worker, "identity_inventory", return_value=inventory):
@@ -453,9 +490,15 @@ class WorkerCustodyTest(unittest.TestCase):
             self.assertEqual(records, {"Users": {}, "Groups": {}})
             self.assertEqual(existing_socket.read_bytes(), b"unrelated endpoint custody")
             existing_socket.unlink()
+            installed = roots["db"] / worker.LABEL
+            with patch.object(worker.os, "fstatvfs",
+                              return_value=SimpleNamespace(f_bavail=1, f_frsize=1)):
+                with self.assertRaisesRegex(worker.Refused, "Not enough free host space"):
+                    worker.bootstrap()
+            self.assertFalse(installed.exists())
+            self.assertEqual(records, {"Users": {}, "Groups": {}})
             worker.bootstrap()
             receipt = worker.admission()
-            installed = roots["db"] / worker.LABEL
             self.assertEqual(receipt["pins"], pins)
             self.assertEqual(receipt["protectedPeer"], self.peer)
             self.assertEqual(receipt["userUUID"],

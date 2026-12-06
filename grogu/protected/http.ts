@@ -3432,9 +3432,6 @@ export function createProtectedHttp(options: {
       parentSessionId,
     } = admission;
     const privateReplay = ownerPrivate && tracksProtectedChatAdmission(sessionEntry, profile.id);
-    if (ownerPrivate) {
-      timing.suppressLog();
-    }
     timing.mark("admissionMs");
     // The run does not follow request.signal. A phone that sleeps or loses the tunnel only
     // detaches from the stream, and the reply still finishes and saves.
@@ -4731,6 +4728,8 @@ export function createProtectedHttp(options: {
                     revalidate: checkRun,
                     markTiming: timing.mark,
                     markStep: timing.at,
+                    noteNativeFirstRequestBytes: (bytes) =>
+                      timing.note("nativeFirstRequestBytes", bytes),
                     toolTiming: timing.tool,
                     scriptEvidence: timing.scripts,
                     saveUserMessage,

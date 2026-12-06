@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
@@ -31,6 +32,12 @@ export const protectedTurnMarks = [
   "keyResolved",
   "memoryOpened",
   "runnerStarting",
+  "nativeToolsStarting",
+  "nativeToolsReady",
+  "nativePromptReady",
+  "nativeWorkspaceReady",
+  "nativeWorkerReady",
+  "nativeSdkReady",
   "executionQueued",
   "executionAdmitted",
   "runnerEntered",
@@ -100,6 +107,7 @@ export const protectedTurnNotes = [
   "modelOutputTokens",
   "modelCacheReadTokens",
   "modelReasoningTokens",
+  "nativeFirstRequestBytes",
   "toolCalls",
   "toolMs",
   "searchMs",
@@ -132,6 +140,10 @@ const processLoad = () => (sharedLoad ??= createProcessLoad());
 
 /** Only elapsed times, counts and fixed outcomes leave the protected turn's timing owner. */
 export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad = processLoad()) {
+  // Emit only the fixed timing record in the admission context, not private runner diagnostics.
+  const emit = AsyncLocalStorage.bind((record: string) =>
+    console.info("[protected-turn-timing]", record),
+  );
   const phases: Record<Phase, number | null> = {
     admissionMs: null,
     providerRequestStartMs: null,
@@ -143,7 +155,6 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const admissionSteps = new Map<AdmissionStep, { start: number; end: number }>();
   const notes: Partial<Record<Extra, number>> = {};
   let admittedAt: number | undefined;
-  let log = true;
   let accessChecks = 0;
   let accessValidationMs = 0;
   let toolCalls = 0;
@@ -154,18 +165,13 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   return {
     scripts,
     elapsedMs: () => Math.round(performance.now() - startedAt),
-    suppressLog() {
-      log = false;
-    },
     mark: (phase: Phase) => {
       const now = performance.now();
       if (phase === "admissionMs") {
         if (admittedAt === undefined) {
           phases.admissionMs = Math.round(now - startedAt);
           admittedAt = now;
-          if (log) {
-            notes.turnOrdinal = ++admittedTurns;
-          }
+          notes.turnOrdinal = ++admittedTurns;
         }
       } else {
         phases[phase] ??= Math.round(now - (admittedAt ?? startedAt));
@@ -233,9 +239,6 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ...phases,
         completionMs: Math.round(performance.now() - (admittedAt ?? startedAt)),
       };
-      if (!log) {
-        return result;
-      }
       notes.finishedAtSec = Math.round(Date.now() / 1000);
       const processChange = load.since(loadAtStart);
       for (const name of processLoadNotes) {
@@ -252,8 +255,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         }
       }
       const scriptReport = scripts.report();
-      console.info(
-        "[protected-turn-timing]",
+      emit(
         JSON.stringify({
           ...result,
           accessChecks,

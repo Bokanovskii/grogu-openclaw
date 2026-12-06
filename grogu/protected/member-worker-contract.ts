@@ -126,8 +126,10 @@ const nativeEvent = Type.Union([
       outputTokens: nativeTokenCount,
       cacheReadTokens: nativeTokenCount,
       cacheWriteTokens: nativeTokenCount,
+      outputTtftMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 120_000 })),
+      requestBodyBytes: Type.Optional(Type.Integer({ minimum: 0, maximum: 32 * 1024 * 1024 })),
     },
-    { additionalProperties: false },
+    { additionalProperties: true },
   ),
   Type.Object(
     {

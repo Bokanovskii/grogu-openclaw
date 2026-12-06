@@ -75,6 +75,7 @@ export async function openMemberWorkerNativeSession(options: {
   opening: Opening;
   sparky?: NativeSparkyRoute;
   authority: Authority;
+  markSetup?: (stage: "nativeWorkspaceReady" | "nativeWorkerReady" | "nativeSdkReady") => void;
   settleWorkspace(): Promise<void>;
 }): Promise<NativeSession> {
   const { control, workspaceId, opening, authority, settleWorkspace } = options;
@@ -156,6 +157,7 @@ export async function openMemberWorkerNativeSession(options: {
       }
       await pause(50, undefined, { signal: startSignal });
     }
+    options.markSetup?.("nativeWorkerReady");
     let event = (
       await exchange(
         { ...opening, sparky: options.sparky ? { model: options.sparky.model } : null },
@@ -168,6 +170,10 @@ export async function openMemberWorkerNativeSession(options: {
       await pause(50, undefined, { signal: startSignal });
       event = (await exchange(null, authority, startSignal, null)).frame;
     }
+    if (event.type !== "ready") {
+      throw unexpected();
+    }
+    options.markSetup?.("nativeSdkReady");
   } catch (error) {
     return retireAfterError(error);
   }

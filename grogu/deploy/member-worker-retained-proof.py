@@ -405,8 +405,11 @@ def native_fixture():
                     "The disposable native reply was refused, unexpected or unbound.")
             if frame["type"] == "usage":
                 keys = set(frame) - {"type", "turnId"}
-                require(keys <= {"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"}
-                        and all(type(frame[key]) is int and 0 <= frame[key] <= 2**53 - 1 for key in keys),
+                limits = dict.fromkeys(("inputTokens", "outputTokens", "cacheReadTokens",
+                                        "cacheWriteTokens"), 2**53 - 1)
+                limits.update(outputTtftMs=120_000, requestBodyBytes=32 * 1024**2)
+                require(keys <= limits.keys()
+                        and all(type(frame[key]) is int and 0 <= frame[key] <= limits[key] for key in keys),
                         "The disposable native reply contained invalid usage.")
                 continue
             require(set(frame) == {"type", "turnId", "text"} and isinstance(frame["text"], str),

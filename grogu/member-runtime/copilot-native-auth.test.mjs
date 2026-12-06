@@ -343,6 +343,15 @@ test("native web and Playwright activity crosses the socket without host wrapper
         type: "tool.execution_complete",
         data: { toolCallId: "browser-call", success: true },
       });
+      emit({
+        type: "assistant.usage",
+        data: {
+          inputTokens: 51,
+          outputTtftMs: 71.7,
+          requestBodyBytes: 109_201,
+          providerCallId: "private",
+        },
+      });
       return { data: { content: "Public sources read." } };
     },
   }));
@@ -378,6 +387,13 @@ test("native web and Playwright activity crosses the socket without host wrapper
   const browser = { type: "activity", turnId, callId: "browser-call", name: "browser_click" };
   assert.deepEqual(await receive(), { ...browser, status: "running" });
   assert.deepEqual(await receive(), { ...browser, status: "done" });
+  assert.deepEqual(await receive(), {
+    type: "usage",
+    turnId,
+    inputTokens: 51,
+    outputTtftMs: 72,
+    requestBodyBytes: 109_201,
+  });
   assert.deepEqual(await receive(), { type: "complete", turnId, text: "Public sources read." });
   assert.deepEqual(setTools.mock.calls[0].arguments, [[]]);
   send({ type: "close" });

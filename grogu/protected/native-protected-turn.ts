@@ -181,6 +181,7 @@ export async function runNativeProtectedTurn(options: {
   let started = 0;
   let recorded = false;
   let metered = false;
+  let firstModelOutputMs: number | null = null;
   let visible = false;
   let selection: Selection = turn.input;
   let reason: string | undefined;
@@ -212,7 +213,7 @@ export async function runNativeProtectedTurn(options: {
         queueWaitMs: null,
         timeToHeadersMs: null,
         timeToFirstByteMs: null,
-        timeToFirstOutputMs: null,
+        timeToFirstOutputMs: firstModelOutputMs,
         timeToFirstTextMs: null,
         timeToFirstReasoningMs: null,
         inputTokens: metered ? usage.input : null,
@@ -304,6 +305,12 @@ export async function runNativeProtectedTurn(options: {
   const onEvent: Send["onEvent"] = async (event) => {
     turn.assertCurrent();
     if (event.type === "usage") {
+      if (!metered) {
+        firstModelOutputMs = event.outputTtftMs ?? null;
+        if (event.requestBodyBytes !== undefined) {
+          turn.noteNativeFirstRequestBytes?.(event.requestBodyBytes);
+        }
+      }
       metered = true;
       usage.input += event.inputTokens ?? 0;
       usage.output += event.outputTokens ?? 0;
@@ -446,6 +453,7 @@ export async function runNativeProtectedTurn(options: {
       // Use the prompt that fit the worker, not the model's maximum context window.
       turn.checkDelegatedModel?.(selected.accountGrantId, Math.ceil(input.turn.prompt.length / 4));
     }
+    turn.markStep("nativePromptReady");
     const session = await scriptBroker.openNativeCopilot(
       { ...attemptAuthority, memberId: turn.profileId, sessionId: turn.target.nativeSessionId },
       {
@@ -462,6 +470,7 @@ export async function runNativeProtectedTurn(options: {
             resolveCredential: options.resolveSparkyKey,
           }
         : undefined,
+      turn.markStep,
     );
     return { session, input };
   };
@@ -511,6 +520,7 @@ export async function runNativeProtectedTurn(options: {
               reason = event.reason;
               recorded = false;
               metered = false;
+              firstModelOutputMs = null;
               usage = makeZeroUsageSnapshot();
               started = performance.now();
               turn.modelSelected?.(fallback.provider, fallback.model);

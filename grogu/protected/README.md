@@ -3358,7 +3358,9 @@ reasoning, or tool input), and `childTextEnqueued` marks the first child text th
 server sends to an attached stream. It does not confirm receipt by the browser.
 Native turns mark when host tools and the prompt are ready, when the scratch
 workspace and worker socket are ready, and when the SDK session acknowledges
-open. These are host-observed steps and include control-channel polling.
+open. `nativeStartAccepted` marks the worker's acknowledgement of the start
+request, after any capacity retries. The next gap, to `nativeWorkerReady`,
+includes waiting for worker admission and polling the control channel.
 Native turns with a configured provider reuse the confined model runtime
 prepared at listener startup. Each turn still admits its own host tools and
 checks its current authority. If the shared runtime is unavailable, the turn

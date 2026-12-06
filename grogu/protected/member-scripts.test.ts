@@ -242,6 +242,7 @@ test("native chat waits for confirmed workspace and start capacity without repla
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const deniedWorkspace = Promise.withResolvers<void>();
   const deniedStart = Promise.withResolvers<void>();
+  const setupStages: string[] = [];
   let workspaceAvailable = false;
   let startAvailable = false;
   const { broker, calls } = fixture(async (request) => {
@@ -261,19 +262,25 @@ test("native chat waits for confirmed workspace and start capacity without repla
         }
         return { accepted: true };
       case "native.exchange":
+        assert.ok(setupStages.includes("nativeStartAccepted"));
         return { admitted: true, frame: request.frame ? { type: "ready" } : null };
       default:
         return undefined;
     }
   });
   t.after(() => broker.shutdown());
-  const opening = broker.openNativeCopilot(invocation().scope, {
-    type: "open",
-    sessionId: randomUUID(),
-    model: "fixture",
-    github: { kind: "member-oauth", token: "gho_synthetic" },
-    sparky: null,
-  });
+  const opening = broker.openNativeCopilot(
+    invocation().scope,
+    {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "fixture",
+      github: { kind: "member-oauth", token: "gho_synthetic" },
+      sparky: null,
+    },
+    undefined,
+    (stage) => setupStages.push(stage),
+  );
   // Observe the rejection during the pre-fix run without an unhandled promise.
   const result = opening.then(
     (session) => ({ session }),
@@ -284,10 +291,17 @@ test("native chat waits for confirmed workspace and start capacity without repla
   workspaceAvailable = true;
   t.mock.timers.tick(250);
   assert.equal(await Promise.race([deniedStart.promise, result]), undefined);
+  assert.deepEqual(setupStages, ["nativeWorkspaceReady"]);
   await setImmediate();
   startAvailable = true;
   t.mock.timers.tick(250);
   const session = await opening;
+  assert.deepEqual(setupStages, [
+    "nativeWorkspaceReady",
+    "nativeStartAccepted",
+    "nativeWorkerReady",
+    "nativeSdkReady",
+  ]);
   assert.deepEqual(
     calls.map(({ op }) => op),
     [
@@ -483,7 +497,6 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     return undefined;
   });
   t.after(() => broker.shutdown());
-  const setupStages: string[] = [];
   const session = await broker.openNativeCopilot(
     scope,
     {
@@ -498,9 +511,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
       model: "fixture",
       resolveCredential: async () => secret,
     },
-    (stage) => setupStages.push(stage),
   );
-  assert.deepEqual(setupStages, ["nativeWorkspaceReady", "nativeWorkerReady", "nativeSdkReady"]);
   let usageEvents = 0;
   const reasoning: string[] = [];
   const input: Parameters<typeof session.send>[0] = {

@@ -20,6 +20,7 @@ import {
   prepareNativeSparkyRelay,
   type NativeSparkyRoute,
 } from "./member-worker-native-sparky.js";
+import type { ProtectedTurnMark } from "./turn-timing.js";
 
 export async function retryNativeWorkerCapacity<T>(
   operation: () => Promise<T>,
@@ -93,7 +94,12 @@ export async function openMemberWorkerNativeSession(options: {
   opening: Opening;
   sparky?: NativeSparkyRoute;
   authority: Authority;
-  markSetup?: (stage: "nativeWorkspaceReady" | "nativeWorkerReady" | "nativeSdkReady") => void;
+  markSetup?: (
+    stage: Extract<
+      ProtectedTurnMark,
+      "nativeWorkspaceReady" | "nativeStartAccepted" | "nativeWorkerReady" | "nativeSdkReady"
+    >,
+  ) => void;
   settleWorkspace(): Promise<void>;
 }): Promise<NativeSession> {
   const { control, workspaceId, opening, authority, settleWorkspace } = options;
@@ -169,6 +175,7 @@ export async function openMemberWorkerNativeSession(options: {
         await control.exchange(request, authority.assertCurrent, startSignal),
       );
     }, startSignal);
+    options.markSetup?.("nativeStartAccepted");
     for (;;) {
       const { admitted, frame } = await exchange(null, authority, startSignal, null);
       if (frame) {

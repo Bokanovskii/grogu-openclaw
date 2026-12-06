@@ -18,7 +18,9 @@ function github(user: Response, models = new Response("{}")) {
 
 const expiring = (value: string, status = 200) =>
   new Response(
-    status === 200 ? '{"endpoints":{"api":"https://api.individual.githubcopilot.com"}}' : null,
+    status === 200
+      ? '{"endpoints":{"api":"https://api.individual.githubcopilot.com"},"login":"synthetic-login"}'
+      : null,
     {
       status,
       headers: { "github-authentication-token-expiration": value },
@@ -29,6 +31,7 @@ void test("a Copilot Requests PAT is verified with its GitHub expiry", async () 
   const { fetch, seen } = github(expiring("2027-01-04 23:27:40 UTC"));
   assert.deepEqual(await verifyCopilotPersonalAccessToken(token, { fetch, now }), {
     expiresAt: Date.parse("2027-01-04T23:27:40Z"),
+    login: "synthetic-login",
   });
   assert.deepEqual(seen, [
     "https://api.github.com/copilot_internal/user",

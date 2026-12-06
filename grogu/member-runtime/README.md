@@ -99,18 +99,21 @@ GROGU_NATIVE_PROOF_SEARCH_MODEL="$search_model" "$stage/member-worker" \
   "$stage" 900 --control native-copilot-proof < "$scoped_pat_file"
 ```
 
-The search model must be a signed-in catalog model with hosted search. Use only
+The search model must be a signed-in catalog model distinct from GPT-6 Luna and
+Claude Haiku 5.5. The runner tries it and GPT-6 Luna independently. Use only
 the approved fine-grained Copilot Requests token. Pass it on stdin, not in
 arguments, environment, seed, or OCI layers. Keep the token file private and do
 not copy it into the stage. The runner uses private `/work` tmpfs in the disposable
 job, launches the bundled sandboxed browser, and gets public IPv4 access from a
 dedicated guest bridge. Other proof and member modes do not select that bridge.
 
-The guest's bounded `control-report.json` records hosted search completion and a
-source, native fetch article text, browser navigation and article text, Haiku
-usage, and successful native bash output. A failure names the failed stage
-without its provider payload. The host still needs to verify the proof on the
-reviewed OCI and boot inputs before treating the result as working.
+The guest's bounded `control-report.json` records catalog membership for those
+three models and separate results for both hosted search attempts, native fetch,
+browser navigation, Haiku inference, and bash. It reports known SDK event
+statuses and numeric HTTP errors, not raw provider text, URLs, or credentials.
+`not-observed` means no call was seen; it does not prove the tool was unavailable.
+The run retains all results even on failure. To pass, it needs hosted search on
+at least one model and successful fetch, browser, Haiku, and bash checks.
 
 ## Updating pins
 

@@ -1261,25 +1261,58 @@ def prove_native_copilot(image, connection, health):
             "The disposable proof needs a catalog model and a fine-grained token.")
     result = job(image, ["node", "/opt/member-runtime/copilot-native-proof.mjs",
                          "/work", model.decode()], browser=True, proof_token=token)
-    if result["exit"] != 0 or result["reason"] is not None:
-        failure = re.search(
-            r"(?m)^Native Copilot proof failed during (sign-in|hosted search|native web fetch|guest browser|Claude and native bash)\.",
-            result["output"],
-        )
-        stage = failure.group(1) if failure else "container execution or cleanup"
-        raise ValueError(f"Native Copilot proof failed during {stage}.")
+    require(result["exit"] == 0 and result["reason"] is None,
+            "Native Copilot diagnostic container did not finish cleanly.")
     try:
         proof = json.loads(result["output"])
     except ValueError:
         raise ValueError("Native Copilot proof did not return a valid evidence record.") from None
-    require(isinstance(proof, dict) and proof.get("actualModel") == "claude-haiku-5.5"
-            and all(proof.get(key) is True for key in
-                    ("hostedSearch", "hostedResult", "nativeFetch", "browser", "shellCompleted")),
-            "Native Copilot proof returned incomplete evidence.")
-    EVIDENCE["nativeCopilot"] = {
-        key: proof[key] for key in
-        ("hostedSearch", "hostedResult", "nativeFetch", "browser", "actualModel", "shellCompleted")
+
+    def read_record(name, fields):
+        record = proof.get(name)
+        require(isinstance(record, dict) and all(
+            key in record and check(record[key]) for key, check in fields.items()
+        ), "Native Copilot proof returned invalid diagnostic evidence.")
+        return {key: record[key] for key in fields}
+
+    def http_status(value):
+        return value is None or (type(value) is int and 400 <= value <= 599)
+
+    require(isinstance(proof, dict), "Native Copilot proof returned incomplete evidence.")
+    membership = lambda value: value is None or type(value) is bool
+    evidence = {"catalog": read_record("catalog", {
+        "status": lambda value: value in ("passed", "catalog-error", "timeout", "process-error"),
+        "httpStatus": http_status,
+        "primary": membership, "luna": membership, "haiku": membership,
+    })}
+    common = {
+        "status": lambda value: value in (
+            "passed", "not-observed", "no-usable-result", "search-error",
+            "request-error", "session-error", "timeout", "process-error",
+        ),
+        "endpoint": lambda value: value in (
+            None, "/chat/completions", "/v1/messages", "/responses", "ws:/responses", "/interactions",
+        ),
+        "httpStatus": http_status,
+        "failure": lambda value: value in (None, "api", "transport"),
     }
+    for name in ("primarySearch", "lunaSearch"):
+        evidence[name] = read_record(name, {
+            **common,
+            "progress": lambda value: value in ("not-observed", "in_progress", "searching", "completed"),
+            "hostedResult": lambda value: value in (
+                "not-observed", "in_progress", "searching", "completed", "failed", "incomplete",
+            ),
+            "source": lambda value: type(value) is bool,
+        })
+    required = ("nativeFetch", "browser", "haiku", "bash")
+    for name in required:
+        evidence[name] = read_record(name, common)
+    EVIDENCE["nativeCopilot"] = evidence
+    require(all(evidence[name]["status"] == "passed" for name in required),
+            "Native Copilot did not pass every required non-search check.")
+    require(any(evidence[name]["status"] == "passed" for name in ("primarySearch", "lunaSearch")),
+            "Neither catalog model proved native hosted search.")
 
 
 def main():

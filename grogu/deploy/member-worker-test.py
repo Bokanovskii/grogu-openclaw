@@ -40,27 +40,48 @@ retained_proof = load("member-worker-retained-proof")
 
 
 class BootstrapTests(unittest.TestCase):
-    def test_native_proof_passes_token_only_to_the_fixed_job_and_filters_evidence(self):
+    def test_native_proof_keeps_independent_results_and_filters_sensitive_output(self):
         token = b"github_pat_synthetic"
         model = b"synthetic-search-model"
         payload = b"".join(struct.pack("!I", len(value)) + value for value in (model, token + b"\n"))
-        expected = {
-            "hostedSearch": True, "hostedResult": True, "nativeFetch": True,
-            "browser": True, "shellCompleted": True, "actualModel": "claude-haiku-5.5",
-        }
-        host, guest = socket.socketpair()
-        output = json.dumps({**expected, "unexpected": token.decode()})
-        with host, guest, patch.multiple(
-            control, END=time.monotonic() + 2, EVIDENCE={},
-            job=MagicMock(return_value={"exit": 0, "reason": None, "output": output}),
-        ):
-            host.sendall(payload)
-            control.prove_native_copilot("fixture-image", guest, health)
-            control.job.assert_called_once_with(
-                "fixture-image", ["node", "/opt/member-runtime/copilot-native-proof.mjs",
-                                  "/work", model.decode()], browser=True, proof_token=token,
-            )
-            self.assertEqual(control.EVIDENCE, {"nativeCopilot": expected})
+        passed = {"status": "passed", "endpoint": "/responses", "httpStatus": None, "failure": None}
+        for browser_ok, search_ok in ((True, True), (False, True), (True, False)):
+            expected = {
+                "catalog": {"status": "passed", "httpStatus": None,
+                            "primary": True, "luna": True, "haiku": True},
+                "primarySearch": {**passed, "status": "request-error", "httpStatus": 403,
+                                  "failure": "api", "progress": "not-observed",
+                                  "hostedResult": "not-observed", "source": False},
+                "lunaSearch": {**passed, "status": "passed" if search_ok else "no-usable-result",
+                               "progress": "completed", "hostedResult": "completed",
+                               "source": search_ok},
+                "nativeFetch": passed,
+                "browser": passed if browser_ok else {**passed, "status": "timeout"},
+                "haiku": passed,
+                "bash": passed,
+            }
+            host, guest = socket.socketpair()
+            output = json.dumps({
+                **expected, "unexpected": token.decode(),
+                "primarySearch": {**expected["primarySearch"], "errorMessage": token.decode()},
+            })
+            with self.subTest(browser_ok=browser_ok, search_ok=search_ok), host, guest, patch.multiple(
+                control, END=time.monotonic() + 2, EVIDENCE={},
+                job=MagicMock(return_value={"exit": 0, "reason": None, "output": output}),
+            ):
+                host.sendall(payload)
+                if browser_ok and search_ok:
+                    control.prove_native_copilot("fixture-image", guest, health)
+                else:
+                    with self.assertRaisesRegex(
+                        ValueError, "native hosted search" if browser_ok else "non-search check",
+                    ):
+                        control.prove_native_copilot("fixture-image", guest, health)
+                control.job.assert_called_once_with(
+                    "fixture-image", ["node", "/opt/member-runtime/copilot-native-proof.mjs",
+                                      "/work", model.decode()], browser=True, proof_token=token,
+                )
+                self.assertEqual(control.EVIDENCE, {"nativeCopilot": expected})
 
     def test_native_proof_seed_requests_dhcp_without_enabling_it_for_ordinary_jobs(self):
         for operation in ("native-copilot-proof", "sandbox"):

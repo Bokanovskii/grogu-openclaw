@@ -305,14 +305,18 @@ def compile_calendar(app):
     )
 
 
-def sign(path, identifier, identity, timestamp, requirement):
+def sign(path, identifier, identity, timestamp, requirement, *, designated=False):
     entitlements = (
         ["--entitlements", CALENDAR / "CalendarReader.entitlements"]
         if identifier == CALENDAR_ID else []
     )
+    # An ad-hoc signature's implicit designated requirement is its cdhash, and macOS
+    # binds the launcher's Full Disk Access grant to it, so every local rebuild would
+    # silently lose Messages access. The fixed root-owned path carries the identity.
+    stable = [f"-r=designated => {requirement}"] if designated and identity == "-" else []
     subprocess.run(
         ["/usr/bin/codesign", "--force", "--sign", identity, "--identifier", identifier,
-         "--options", "runtime", timestamp, *entitlements, path], check=True,
+         "--options", "runtime", timestamp, *entitlements, *stable, path], check=True,
     )
     path.chmod(0o755)
     if path.is_dir():
@@ -368,7 +372,8 @@ def package(stage, pins, identity=None, team=None, *, signing="developer-id", se
             }), encoding="utf-8")
         compile_launcher(output, work / "ReaderPins.swift", pins, requirement, calendar_digests,
                          seaglass=seaglass, dry=sha256(transport) if dry else None)
-        sign(output / LABEL, LABEL, identity, timestamp, requirement.replace(CALENDAR_ID, LABEL))
+        sign(output / LABEL, LABEL, identity, timestamp, requirement.replace(CALENDAR_ID, LABEL),
+             designated=True)
         (output / "launch.plist").write_bytes(plistlib.dumps({
             "Label": LABEL, "ProgramArguments": [f"/Library/PrivilegedHelperTools/{LABEL}"],
         }))

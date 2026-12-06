@@ -415,7 +415,7 @@ export type MemberWorkerControl = {
     assertCurrent: () => void,
     signal?: AbortSignal,
     onDispatch?: () => void,
-    background?: true,
+    warmLease?: { id: string; background: boolean },
   ) => Promise<unknown>;
 };
 

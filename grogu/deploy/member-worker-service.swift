@@ -244,6 +244,7 @@ struct ControlRequest {
   ]
   let object: [String: Any]
   let op: String
+  let requestId: String
   let bytes: Data
   var isOptionalReadiness: Bool {
     Self.readinessOps.contains(op) && op != "readiness"
@@ -262,7 +263,9 @@ struct ControlRequest {
       let op = object["op"] as? String
     else { throw WorkerError.refused("Invalid private worker request.") }
     var keys: Set<String> = ["version", "requestId", "op"]
-    try require(canonicalUUID(object["requestId"]), "A canonical request UUID is required.")
+    guard let requestId = object["requestId"] as? String, canonicalUUID(requestId) else {
+      throw WorkerError.refused("A canonical request UUID is required.")
+    }
     if !Self.readinessOps.contains(op) {
       keys.insert("workspaceId")
       try require(canonicalUUID(object["workspaceId"]), "A canonical workspace UUID is required.")
@@ -473,6 +476,7 @@ struct ControlRequest {
     }
     self.object = object
     self.op = op
+    self.requestId = requestId
     self.bytes = bytes
   }
 
@@ -1106,7 +1110,9 @@ final class WorkerService: VMOwner {
     var connected = false
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
       if !connected && !self.finishing {
-        self.finish(code: 124, message: "Guest connection deadline expired.")
+        self.finish(
+          code: 124,
+          message: "Guest connection deadline expired (\(request.op), request \(request.requestId)).")
       }
     }
     device.connect(toPort: guestPort) { result in

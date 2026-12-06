@@ -27,7 +27,7 @@ from member_worker_relay_protocol import handle, owner_input
 from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES, IDLE_SECONDS, unique_object
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
-    AGGREGATE_LIMITS, CGROUP, GUEST_ROOT, EXECUTION_SECONDS,
+    AGGREGATE_LIMITS, CGROUP, GUEST_ROOT, EXECUTION_SECONDS, LEAF_LIMITS,
     container_args, create_leaf, docker, verify_aggregate,
     TaskBudgetRefused, task_budget_custody, set_browser_task_budget,
 )
@@ -874,6 +874,11 @@ class MemoryAdmission:
         self.disk_reserve = disk_reserve
         self.reclaiming = False
         self.growth_deadline = 0
+        self.high = "max"
+        self.high_write = None
+        self.high_write_failed = False
+        self.high_recovery_since = None
+        self.high_psi_cooldown_until = 0
         total, _ = guest_memory()
         memory_stalled()
         self.limit = (total - self.reserve_bytes) // 4096 * 4096
@@ -883,13 +888,69 @@ class MemoryAdmission:
         controller.write_text(str(self.limit))
         if controller.read_text().strip() != str(self.limit):
             raise ValueError("Guest aggregate memory safeguard did not take effect.")
+        if (CGROUP / "memory.high").read_text().strip() != self.high:
+            raise ValueError("Guest aggregate soft memory limit is not clear.")
 
-    def admit(self, workspaces, opening, *, reserve_foreground=False):
+    def sample(self):
         total, available = guest_memory()
         if memory_stalled() or available * 100 < 10 * total:
             self.reclaiming = True
         elif available * 100 > 15 * total:
             self.reclaiming = False
+        return total, available
+
+    def refresh_high(self, now):
+        total, available = self.sample()
+        if self.high_write is not None and self.high_write.is_alive():
+            return
+        if self.high != "max" and available * 100 > 15 * total:
+            if self.high_recovery_since is None:
+                self.high_recovery_since = now
+        else:
+            self.high_recovery_since = None
+        # Reclaim caused by memory.high contributes to system PSI. It cannot veto release forever.
+        recovered = self.high_recovery_since is not None and now - self.high_recovery_since >= 3
+        if recovered:
+            self.high_psi_cooldown_until = now + 15
+        low = available * 100 < 10 * total
+        if self.reclaiming and not recovered and (low or now >= self.high_psi_cooldown_until):
+            if self.high not in (None, "max"):
+                return
+            budget = cgroup_memory(CGROUP) + available - self.reserve_bytes
+            minimum = int(LEAF_LIMITS["memory.max"])
+            desired = str(min(self.limit - 4096, max(minimum, budget // 4096 * 4096)))
+        else:
+            desired = "max"
+        if desired == self.high:
+            return
+        # The pinned Linux 6.8 kernel can reclaim synchronously despite O_NONBLOCK.
+        writer = threading.Thread(target=self.set_high, args=(desired,), daemon=True)
+        writer.start()
+        self.high_write = writer
+
+    def set_high(self, desired):
+        controller = CGROUP / "memory.high"
+        try:
+            fd = os.open(controller, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_TRUNC)
+            try:
+                data = desired.encode()
+                if os.write(fd, data) != len(data):
+                    raise ValueError("Guest soft memory limit write was incomplete.")
+            finally:
+                os.close(fd)
+            if controller.read_text().strip() != desired:
+                raise ValueError("Guest soft memory limit did not take effect.")
+        except (OSError, ValueError):
+            self.high = None
+            if not self.high_write_failed:
+                logging.getLogger(__name__).warning("Guest soft memory limit could not be written")
+            self.high_write_failed = True
+        else:
+            self.high = desired
+            self.high_write_failed = False
+
+    def admit(self, workspaces, opening, *, reserve_foreground=False):
+        total, available = self.sample()
         if self.reclaiming or available * 100 <= 15 * total:
             return False
         new = 1 + int(reserve_foreground)

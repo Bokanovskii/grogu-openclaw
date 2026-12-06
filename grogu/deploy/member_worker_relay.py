@@ -63,6 +63,8 @@ class Relay:
         self.owner_turn = owner_turn
         self.sdk_idle = sdk_idle
         self.memory_admission = memory_admission
+        self.next_memory_sample = 0
+        self.memory_sample_failed = False
         self.workspaces = {}
         self.paired = {}
         self.closed = OrderedDict()
@@ -481,6 +483,16 @@ class Relay:
         if self.sdk_idle is not None:
             self.sdk_idle.schedule_expiry(now)
         with self.lock:
+            if self.memory_admission is not None and not self.stopping and now >= self.next_memory_sample:
+                self.next_memory_sample = now + 1
+                try:
+                    self.memory_admission.refresh_high(now)
+                except (OSError, ValueError, RuntimeError):
+                    if not self.memory_sample_failed:
+                        LOG.warning("Guest soft memory limit could not be refreshed")
+                    self.memory_sample_failed = True
+                else:
+                    self.memory_sample_failed = False
             for identity, workspace in list(self.workspaces.items()):
                 parent = self.paired.get(identity)
                 if parent is not None and not self.live_parent(parent, workspace.member_key):

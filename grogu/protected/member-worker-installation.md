@@ -100,6 +100,9 @@ the host has room. A balloon target is a request, not a measurement: the
 worker waits for authenticated Linux memory counters before taking another step.
 The host needs at least 16 GiB of physical memory for this ceiling and reserve.
 Deploy the matching worker, seed, and control together; restore all three on rollback.
+Qualified guests set a soft workspace memory limit only during contention.
+The guest clears it after pressure recovers, even if no new workspace opens.
+The hard workspace limit stays in force throughout.
 
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.

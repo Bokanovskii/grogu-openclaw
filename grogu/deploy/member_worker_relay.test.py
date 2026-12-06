@@ -121,6 +121,8 @@ class FramingTest(unittest.TestCase):
               patch.object(resources, "cgroup_memory", side_effect=read_cgroup_memory),
               patch.object(resources.shutil, "disk_usage", return_value=SimpleNamespace(free=total)),
               patch.object(relay_module, "Workspace", side_effect=workspace)):
+            high = Path(temp) / "memory.high"
+            high.write_text("max")
             policy = resources.MemoryAdmission(512 * mib, 256 * mib)
             relay = relay_module.Relay(engine, memory_admission=policy)
             # At this budget, five foreground workspaces leave room for another Send, not a warm open.
@@ -138,16 +140,36 @@ class FramingTest(unittest.TestCase):
             available = 700 * mib
             self.assertEqual(open_workspace(8)["error"], "capacity")
             self.assertTrue(policy.growth_requested())
+            relay.expire(10)
+            self.assertEqual(high.read_text(), "max")
             stalled = True
             self.assertEqual(open_workspace(8)["error"], "capacity")
+            relay.expire(11)
+            policy.high_write.join(timeout=1)
+            throttle = high.read_text()
+            self.assertTrue(0 < int(throttle) < policy.limit)
             stalled = False
             available = total * 12 // 100
             self.assertEqual(open_workspace(8)["error"], "capacity")
+            relay.expire(12)
+            self.assertEqual(high.read_text(), throttle)
             available = 3900 * mib
             io_failed = True
             self.assertEqual(open_workspace(8)["error"], "not-ready")
+            relay.expire(13)
+            self.assertEqual(high.read_text(), throttle)
             self.assertTrue(engine.available)
             io_failed = False
+            stalled = True
+            relay.expire(14)
+            self.assertEqual(high.read_text(), throttle)
+            relay.expire(17)
+            policy.high_write.join(timeout=1)
+            self.assertEqual(high.read_text(), "max")
+            relay.expire(18)
+            self.assertEqual(high.read_text(), "max")
+            self.assertEqual((Path(temp) / "memory.max").read_text(), str(policy.limit))
+            stalled = False
             self.assertTrue(open_workspace(8)["opened"])
     def test_warm_job_requires_observed_sdk_readiness_and_exact_single_claim(self):
         engine = SimpleNamespace(available=True, native_network="fixture")

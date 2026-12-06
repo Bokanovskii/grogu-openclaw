@@ -151,6 +151,66 @@ class BootstrapTests(unittest.TestCase):
                 retained_proof.probe("next", child, "native")
             self.assertEqual(control.call_args.args[0], "workspace.close")
 
+    @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
+    def test_native_measurement_refuses_an_unreviewed_retained_disk_before_boot(self):
+        original = Path.cwd()
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve()
+            run = stage / "run"
+            run.mkdir(mode=0o700)
+            disk = run / "disk.img"
+            disk.touch(mode=0o600)
+            try:
+                with (patch.object(retained_proof, "admit"),
+                      patch.object(retained_proof, "run_boot") as boot):
+                    info = disk.stat()
+                    with self.assertRaisesRegex(RuntimeError, "reviewed identity"):
+                        retained_proof.native_measurement_pair(
+                            stage, stage, "unused", stage, "unused",
+                            (info.st_dev, info.st_ino + 1, info.st_size))
+                boot.assert_not_called()
+                self.assertTrue(disk.is_file())
+            finally:
+                os.chdir(original)
+
+    def test_native_measurement_refuses_missing_or_invalid_console_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console = Path(directory) / "next-console.log"
+            console.touch(mode=0o600)
+            with self.assertRaisesRegex(RuntimeError, "evidence was incomplete"):
+                retained_proof.read_native_measurements(console)
+            console.write_bytes(
+                b'GROGU_DISPOSABLE_NATIVE_MEASUREMENT {"phase":"sdk-ready","text":"unexpected"}\n')
+            with self.assertRaisesRegex(RuntimeError, "did not match the measured counters"):
+                retained_proof.read_native_measurements(console)
+            with self.assertRaisesRegex(RuntimeError, "baseline emitted instrumented"):
+                retained_proof.read_native_measurements(console, instrumented=False)
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
+    def test_native_measurement_refuses_mismatched_boot_inputs(self):
+        original = Path.cwd()
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve()
+            run = stage / "run"
+            run.mkdir(mode=0o700)
+            disk = run / "disk.img"
+            disk.touch(mode=0o600)
+            common = {"worker": "launcher", "old": {"seed.iso": "old"}}
+            next_media = dict.fromkeys(retained_proof.MEDIA, "baseline")
+            baseline = {**common, "next": next_media}
+            measured = {**common, "next": {**next_media, "seed.iso": "measured", "kernel": "changed"}}
+            try:
+                with (patch.object(retained_proof, "admit",
+                                   side_effect=[(stage, baseline), (stage, measured)]),
+                      patch.object(retained_proof, "run_boot") as boot):
+                    with self.assertRaisesRegex(RuntimeError, "differ only by its next seed"):
+                        retained_proof.native_measurement_pair(
+                            stage, stage, "baseline", stage, "measured",
+                            retained_proof.disk_identity(disk))
+                boot.assert_not_called()
+            finally:
+                os.chdir(original)
+
     def test_browser_artifact_refuses_wrong_pin_size_links_and_modes_before_fetch(self):
         payload = b"a" * 29905
         pin = hashlib.sha256(payload).hexdigest()

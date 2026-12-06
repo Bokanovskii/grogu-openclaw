@@ -1,9 +1,11 @@
 """Boot admitted old and new guest media on one disposable disk. Never run as root."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
+from math import ceil
 import os
 from pathlib import Path
 import re
@@ -14,7 +16,9 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
 import time
+from urllib.parse import quote
 import uuid
 
 
@@ -119,7 +123,7 @@ def admit(inputs, expected):
             "The proof must change both media and keep the admitted boot inputs or initrd transition.")
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(launcher)], check=True,
                    timeout=15)
-    return launcher
+    return launcher, pins
 
 
 def receive_exact(client, size):
@@ -318,14 +322,18 @@ def owner_fixture(web_search=False, member_research=False):
         close_workspace(workspace)
 
 
-def native_fixture():
+def native_fixture(*, scenario="plain", timings=None, member_key=None, before_inference=None):
+    require(scenario in ("plain", "host-tool", "browser"), "Unknown native fixture scenario.")
     workspace = {"workspaceId": str(uuid.uuid4())}
     job = {**workspace, "jobId": str(uuid.uuid4())}
     turn_id = str(uuid.uuid4())
     model = f"sparky/{OWNER_MODEL}"
     expected_text = f"{OWNER_REPLY} {uuid.uuid4()}"
-    require(exchange("workspace.open", **workspace, memberKey=str(uuid.uuid4())) == {"opened": True},
+    started = time.monotonic_ns()
+    require(exchange("workspace.open", **workspace, memberKey=member_key or str(uuid.uuid4()))
+            == {"opened": True},
             "The disposable native workspace was not admitted.")
+    opened = time.monotonic_ns()
     deadline = time.monotonic() + 120
 
     def native(frame=None):
@@ -357,54 +365,120 @@ def native_fixture():
                     {"type": "ready", "reasoningSummaries": True, "streamReasoning": True}),
                 "The disposable native SDK session did not open.")
         reasoning = {"streamReasoning": True} if ready.get("streamReasoning") is True else {}
-        request = bytearray()
-        part = event({"type": "turn", "turnId": turn_id, "model": model,
-                      "prompt": OWNER_PROMPT, "tools": [], **reasoning})
-        request_id = part.get("requestId")
-        require(isinstance(request_id, str)
-                and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", request_id),
-                "The disposable native SDK did not request inference.")
-        while True:
-            require(set(part) == {"type", "turnId", "requestId", "data", "last"}
-                    and part["type"] == "sparkyRequest" and part["turnId"] == turn_id
-                    and part["requestId"] == request_id and type(part["last"]) is bool,
-                    "The disposable native inference request changed binding.")
-            data = base64.b64decode(part["data"], validate=True)
-            require(0 < len(data) <= 48 * 1024 and len(request) + len(data) <= 4 * 1024**2,
-                    "The disposable native inference request exceeded its byte budget.")
-            request.extend(data)
-            if part["last"]:
-                break
-            part = event()
-        body = json.loads(request)
+        frames = []
+        activities = {}
+
+        def next_event():
+            return frames.pop(0) if frames else event()
+
+        def request_body(part=None):
+            if part is None:
+                part = next_event()
+            while scenario != "plain" and part.get("type") in ("activity", "usage"):
+                require(part.get("turnId") == turn_id, "Native proof activity lost turn binding.")
+                if part["type"] == "activity":
+                    activities.setdefault(part.get("callId"), []).append(
+                        (part.get("name"), part.get("status")),
+                    )
+                part = next_event()
+            request = bytearray()
+            request_id = part.get("requestId")
+            require(isinstance(request_id, str)
+                    and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", request_id),
+                    "The disposable native SDK did not request inference.")
+            while True:
+                require(set(part) == {"type", "turnId", "requestId", "data", "last"}
+                        and part["type"] == "sparkyRequest" and part["turnId"] == turn_id
+                        and part["requestId"] == request_id and type(part["last"]) is bool,
+                        "The disposable native inference request changed binding.")
+                data = base64.b64decode(part["data"], validate=True)
+                require(0 < len(data) <= 48 * 1024 and len(request) + len(data) <= 4 * 1024**2,
+                        "The disposable native inference request exceeded its byte budget.")
+                request.extend(data)
+                if part["last"]:
+                    return request_id, json.loads(request)
+                part = next_event()
+
+        def answer(request_id, delta, finish):
+            stream = "".join("data: " + json.dumps({
+                "id": "retained-native-proof", "object": "chat.completion.chunk", "created": 1,
+                "model": OWNER_MODEL, "choices": [{"index": 0, "delta": part, "finish_reason": reason}],
+            }) + "\n\n" for part, reason in ((delta, None), ({}, finish))) + "data: [DONE]\n\n"
+            binding = {"type": "sparkyResponse", "turnId": turn_id, "requestId": request_id}
+            require(native({**binding, "phase": "status", "status": 200,
+                            "contentType": "text/event-stream"})["frame"] is None,
+                    "Native output arrived before the inference body.")
+            for reply in (
+                {"phase": "data", "data": base64.b64encode(stream.encode()).decode("ascii")},
+                {"phase": "end"},
+            ):
+                frame = native({**binding, **reply})["frame"]
+                if frame is not None:
+                    frames.append(frame)
+
+        def answer_tool(request_id, body, name, call_id, args):
+            tools = [tool["function"]["name"] for tool in body.get("tools", ())
+                     if tool.get("type") == "function" and tool["function"]["name"].endswith(name)]
+            require(len(tools) == 1, "The SDK did not expose one exact proof tool.")
+            answer(request_id, {"role": "assistant", "tool_calls": [
+                {"index": 0, "id": call_id, "type": "function",
+                 "function": {"name": tools[0], "arguments": json.dumps(args)}},
+            ]}, "tool_calls")
+
+        tools = [{"name": "host_fixture_tool", "description": "Read a synthetic host value.",
+                  "parameters": {"type": "object", "additionalProperties": False}}]
+        sent = time.monotonic_ns()
+        request_id, body = request_body(event({
+            "type": "turn", "turnId": turn_id, "model": model, "prompt": OWNER_PROMPT,
+            "tools": tools if scenario == "host-tool" else [], **reasoning,
+        }))
         require(body["model"] == OWNER_MODEL and body["stream"] is True
                 and any(item["role"] == "user" and isinstance(item["content"], str)
                         and OWNER_PROMPT in item["content"] for item in body["messages"]),
                 "The disposable native SDK changed the proof model or prompt.")
 
-        stream = "".join("data: " + json.dumps({
-            "id": "retained-native-proof", "object": "chat.completion.chunk", "created": 1,
-            "model": OWNER_MODEL, "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
-        }) + "\n\n" for delta, reason in (
-            ({"role": "assistant", "content": expected_text}, None), ({}, "stop"),
-        )) + "data: [DONE]\n\n"
-        binding = {"type": "sparkyResponse", "turnId": turn_id, "requestId": request_id}
-        require(native({**binding, "phase": "status", "status": 200,
-                        "contentType": "text/event-stream"})["frame"] is None,
-                "Native output arrived before the inference body.")
-        frames = []
-        for response in (
-            {"phase": "data", "data": base64.b64encode(stream.encode()).decode("ascii")},
-            {"phase": "end"},
-        ):
-            frame = native({**binding, **response})["frame"]
-            if frame is not None:
-                frames.append(frame)
+        if scenario == "host-tool":
+            answer_tool(request_id, body, "tool_search_tool", "host-search",
+                        {"query": "host_fixture_tool", "limit": 1})
+            request_id, body = request_body()
+            answer_tool(request_id, body, "host_fixture_tool", "host-proof-call", {})
+            frame = next_event()
+            while frame.get("type") in ("activity", "usage"):
+                require(frame.get("turnId") == turn_id, "Native host-tool activity lost turn binding.")
+                frame = next_event()
+            require(frame.get("type") == "tool" and frame.get("turnId") == turn_id
+                    and frame.get("name") == "host_fixture_tool" and frame.get("arguments") == {},
+                    "The native host tool did not reach the bound proof transport.")
+            value = str(uuid.uuid4())
+            next_frame = native({"type": "toolResult", "turnId": turn_id,
+                                 "callId": frame["callId"], "text": value})["frame"]
+            request_id, body = request_body(next_frame)
+            require(any(item.get("role") == "tool" and item.get("tool_call_id") == "host-proof-call"
+                        and value in str(item.get("content"))
+                        for item in body["messages"]),
+                    "The SDK did not include the returned host value.")
+        elif scenario == "browser":
+            value = str(uuid.uuid4())
+            answer_tool(request_id, body, "browser_navigate", "browser-proof-call",
+                        {"url": "data:text/html," + quote(f"<title>{value}</title><h1>{value}</h1>")})
+            request_id, body = request_body()
+            require(activities.get("browser-proof-call") ==
+                    [("browser_navigate", "running"), ("browser_navigate", "done")],
+                    "Playwright did not report a completed navigation.")
+            require(any(item.get("role") == "tool" and item.get("tool_call_id") == "browser-proof-call"
+                        and item.get("content") for item in body["messages"]),
+                    "The next SDK request did not carry the browser result.")
+
+        if before_inference is not None:
+            before_inference()
+        answer(request_id, {"role": "assistant", "content": expected_text}, "stop")
 
         text = ""
         count = 0
+        first = None
+        sdk_first_text = None
         while True:
-            frame = frames.pop(0) if frames else event()
+            frame = next_event()
             count += 1
             require(frame.get("turnId") == turn_id and frame.get("type") in ("delta", "usage", "complete"),
                     "The disposable native reply was refused, unexpected or unbound.")
@@ -431,18 +505,113 @@ def native_fixture():
                          or type(frame["sdkFirstTextMs"]) is int and 0 <= frame["sdkFirstTextMs"] <= 120_000),
                     "The disposable native reply contained invalid text fields.")
             if frame["type"] == "delta":
+                if first is None and frame["text"]:
+                    first = time.monotonic_ns()
+                    sdk_first_text = frame.get("sdkFirstTextMs")
                 text += frame["text"]
                 require(expected_text.startswith(text), "The disposable native stream changed text.")
             if frame["type"] == "complete":
                 require(not frames and text == frame["text"] == expected_text,
                         "The disposable native SDK lost streamed text or completion.")
+                if timings is not None:
+                    require(first is not None, "The native fixture did not stream a first delta.")
+                    timings.append({
+                        "hostWorkspaceOpenMs": (opened - started) / 1_000_000,
+                        "hostSendToFirstDeltaMs": (first - sent) / 1_000_000,
+                        "guestSdkFirstTextMs": sdk_first_text,
+                    })
                 return count
     finally:
         # An active native job still owns its container and scratch when close begins.
         close_workspace(workspace, deadline=time.monotonic() + 120)
 
 
-def probe(phase, child, owner_copilot=False):
+def native_measurement_fixture(evidence):
+    count = 0
+    for scenario in ("plain", "host-tool", "browser"):
+        samples = []
+        for _ in range(5):
+            count += native_fixture(scenario=scenario, timings=samples)
+        evidence[scenario] = {"turns": len(samples)}
+        for metric in samples[0]:
+            ordered = sorted(sample[metric] for sample in samples if sample[metric] is not None)
+            if not ordered:
+                continue
+            evidence[scenario][metric] = {
+                "samples": len(ordered),
+                **{f"p{p}": round(ordered[ceil(len(ordered) * p / 100) - 1], 1)
+                   for p in (50, 95)},
+            }
+
+    primary, other = str(uuid.uuid4()), str(uuid.uuid4())
+    ready = threading.Barrier(3, timeout=35)
+    release = threading.Event()
+
+    def hold():
+        ready.wait()
+        require(release.wait(8), "The two running turns did not receive a release.")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        running = [pool.submit(native_fixture, member_key=key, before_inference=hold)
+                   for key in (primary, other)]
+        try:
+            ready.wait()
+            for _ in range(4):
+                workspace = {"workspaceId": str(uuid.uuid4())}
+                response = exchange("workspace.open", **workspace, memberKey=primary)
+                if response == {"opened": True}:
+                    close_workspace(workspace, deadline=time.monotonic() + 10)
+                require(response == {"error": "capacity"},
+                        "The fixed-slot baseline did not refuse the extra offered workspace.")
+        finally:
+            release.set()
+        count += sum(turn.result() for turn in running)
+    evidence["overload"] = {"offeredByMember": [5, 1], "completed": 2, "capacityRefusals": 4}
+    return count
+
+
+def read_native_measurements(console, *, instrumented=True):
+    prefix = b"GROGU_DISPOSABLE_NATIVE_MEASUREMENT "
+    phases = {"workspace-open": 17, "sdk-ready": 17, "turn-complete": 17,
+              "host-tool-request": 5, "browser-complete": 5}
+    group = {"currentBytes": None, "peakBytes": None,
+             "memoryBytes": dict.fromkeys(("anon", "file", "kernel")),
+             "memoryEvents": dict.fromkeys(("high", "max", "oom", "oom_kill")),
+             "cpu": dict.fromkeys(("usage_usec", "nr_throttled", "throttled_usec"))}
+    schema = {"guestMonotonicNs": None, "guestAvailableBytes": None,
+              "session": group, "aggregate": group}
+
+    def matches(value, shape):
+        if shape is None:
+            return type(value) is int and 0 <= value < 2**63
+        return (type(value) is dict and value.keys() == shape.keys()
+                and all(matches(value[key], child) for key, child in shape.items()))
+
+    rows = []
+    counts = dict.fromkeys(phases, 0)
+    private(console, stat.S_IFREG, 0o600)
+    with console.open("rb") as stream:
+        for line in stream:
+            require(b"GROGU_DISPOSABLE_NATIVE_MEASUREMENT_REFUSED " not in line,
+                    "The guest refused a required resource sample.")
+            if prefix not in line:
+                continue
+            require(instrumented, "The baseline emitted instrumented samples.")
+            encoded = line.split(prefix, 1)[1]
+            require(len(encoded) <= 1024 and len(rows) < sum(phases.values()),
+                    "The disposable resource evidence was unbounded.")
+            row = json.loads(encoded)
+            require(type(row) is dict, "The resource sample was not a record.")
+            phase = row.pop("phase", None)
+            require(isinstance(phase, str) and phase in phases and matches(row, schema),
+                    "The disposable resource evidence did not match the measured counters.")
+            counts[phase] += 1
+            rows.append({"phase": phase, **row})
+    require(not instrumented or counts == phases, "The disposable resource evidence was incomplete.")
+    return rows
+
+
+def probe(phase, child, owner_copilot=False, measurements=None):
     deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
         require(child.poll() is None, "The disposable worker exited before admission.")
@@ -457,10 +626,14 @@ def probe(phase, child, owner_copilot=False):
     if phase == "next":
         require(exchange("readiness.native") == expected,
                 "The replacement boot did not admit native job networking.")
+        if measurements is not None:
+            return native_measurement_fixture(measurements)
         if owner_copilot == "native":
             return native_fixture()
     if owner_copilot:
-        owner_ready = {"ready": True} if owner_copilot in ("search", "research", "native") else expected
+        owner_ready = {"ready": True} if owner_copilot in (
+            "search", "research", "native", "native-baseline", "native-measure",
+        ) else expected
         require(exchange("readiness.owner") == owner_ready,
                 "The boot did not advertise the expected owner capability.")
         if owner_copilot == "research":
@@ -513,14 +686,18 @@ def probe(phase, child, owner_copilot=False):
     return sequence
 
 
-def run_boot(stage, launcher, phase, owner_copilot=False):
+def run_boot(stage, launcher, phase, owner_copilot=False, measurements=None, disk_identity=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(ENDPOINT)
         listener.listen(4)
         try:
             args = [str(launcher), str(stage), str(launcher.parent), phase, str(listener.fileno())]
-            if owner_copilot in ("search", "research", "native") and phase == "old":
+            if owner_copilot in (
+                "search", "research", "native", "native-baseline", "native-measure",
+            ) and phase == "old":
                 args.append("--previous-owner-media")
+            if disk_identity is not None:
+                args.extend(["--retained-disk", *map(str, disk_identity)])
             child = subprocess.Popen(
                 args,
                 pass_fds=(listener.fileno(),), stdout=subprocess.PIPE,
@@ -530,40 +707,87 @@ def run_boot(stage, launcher, phase, owner_copilot=False):
                 require(ready and child.stdout.readline(128) ==
                         b"Disposable native control listener started.\n",
                         "The disposable control listener did not start.")
-                return probe(phase, child, owner_copilot)
+                return probe(phase, child, owner_copilot, measurements)
             finally:
                 child.stdout.close()
                 if child.poll() is None:
                     child.terminate()
-                require(child.wait(timeout=35) == 143,
+                exit_code = child.wait(timeout=35)
+                require(exit_code == 143,
                         "Native shutdown was not confirmed; retain the proof disk.")
+                if measurements is not None:
+                    measurements["shutdownExitCode"] = exit_code
         finally:
             Path(ENDPOINT).unlink()
 
 
-def main(stage, inputs, pin, owner_copilot=False):
+def admit_stage(stage):
     require(sys.platform == "darwin" and os.getuid() != 0 and os.getuid() == os.geteuid()
             and stage.is_absolute() and stage.resolve() == stage, "Use a private native proof stage.")
     private(stage, stat.S_IFDIR, 0o700)
     os.umask(0o077)
     os.chdir(stage)
-    launcher = admit(inputs, pin)
+
+
+def disk_identity(disk):
+    info = private(disk, stat.S_IFREG, 0o600)
+    return info.st_dev, info.st_ino, info.st_size
+
+
+def native_measurement_pair(stage, baseline, baseline_pin, measured, measured_pin, reviewed_disk):
+    admit_stage(stage)
+    run = Path("run")
+    disk = run / "disk.img"
+    private(run, stat.S_IFDIR, 0o700)
+    require(disk_identity(disk) == reviewed_disk,
+            "The retained disk does not match its reviewed identity.")
+    first, baseline_pins = admit(baseline, baseline_pin)
+    second, measured_pins = admit(measured, measured_pin)
+    require(baseline_pins["worker"] == measured_pins["worker"]
+            and baseline_pins["old"] == measured_pins["old"]
+            and baseline_pins["next"]["seed.iso"] != measured_pins["next"]["seed.iso"]
+            and all(baseline_pins["next"][name] == measured_pins["next"][name]
+                    for name in MEDIA if name != "seed.iso"),
+            "The measured boot must differ only by its next seed.")
+    console = Path("next-console.log")
+    require(not os.path.lexists(console) and not os.path.lexists(ENDPOINT),
+            "Keep custody until the prior proof console and socket are reconciled.")
+    evidence = {
+        "disk": dict(zip(("device", "inode", "size"), reviewed_disk)),
+        "comparison": "sequential-retained-disk-observations",
+    }
+    for phase, launcher, pin in (("baseline", first, baseline_pin), ("measure", second, measured_pin)):
+        result = {"manifestSha256": pin}
+        result["events"] = run_boot(
+            stage, launcher, "next", f"native-{phase}", result, reviewed_disk)
+        require(disk_identity(disk) == reviewed_disk,
+                "The native measurement changed its retained disk identity.")
+        samples = read_native_measurements(console, instrumented=phase == "measure")
+        if phase == "measure":
+            result["resources"] = samples
+        console.unlink()
+        evidence[phase] = result
+    print(json.dumps({"nativeMeasurement": evidence}))
+
+
+def main(stage, inputs, pin, owner_copilot=False):
+    admit_stage(stage)
+    launcher, _ = admit(inputs, pin)
     run = Path("run")
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
     old_count = run_boot(stage, launcher, "old", owner_copilot)
-    require((old_count > 0) if owner_copilot in ("search", "research", "native") else (old_count == 0),
-            "The previous guest did not prove its expected Copilot route.")
-    old = private(disk, stat.S_IFREG, 0o600)
+    require((old_count > 0) if owner_copilot in ("search", "research", "native")
+            else (old_count == 0), "The previous guest did not prove its expected Copilot route.")
+    old = disk_identity(disk)
     count = run_boot(stage, launcher, "next", owner_copilot)
-    new = private(disk, stat.S_IFREG, 0o600)
-    require((old.st_dev, old.st_ino, old.st_size) == (new.st_dev, new.st_ino, new.st_size),
+    require(disk_identity(disk) == old,
             "The replacement did not boot on the original disposable disk.")
+    receipt = {"oldBoot": True, "sameDisk": True, "events": count, "diskRemoved": True}
     disk.unlink()
     run.rmdir()
     for phase in ("old", "next"):
         Path(f"{phase}-console.log").unlink()
-    receipt = {"oldBoot": True, "sameDisk": True, "events": count, "diskRemoved": True}
     if owner_copilot:
         receipt["ownerCopilot"] = True
     if owner_copilot == "search":
@@ -590,11 +814,19 @@ if __name__ == "__main__":
             "--owner-copilot-research": "research",
             "--owner-copilot-native": "native",
         }
-        require(len(sys.argv) == 4 or (len(sys.argv) == 5 and sys.argv[4] in modes),
-                "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
-                "[--owner-copilot|--owner-copilot-search|--owner-copilot-research|--owner-copilot-native]")
-        owner_mode = modes[sys.argv[4]] if len(sys.argv) == 5 else False
-        main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], owner_mode)
+        if len(sys.argv) == 10 and sys.argv[4] == "--native-measurement-pair":
+            require(all(re.fullmatch(r"[1-9][0-9]{0,19}", part) for part in sys.argv[7:]),
+                    "Pass the reviewed device, inode and size of the retained disk.")
+            native_measurement_pair(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
+                                    Path(sys.argv[5]), sys.argv[6], tuple(map(int, sys.argv[7:])))
+        else:
+            require(len(sys.argv) == 4 or (len(sys.argv) == 5 and sys.argv[4] in modes),
+                    "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
+                    "[--owner-copilot|--owner-copilot-search|--owner-copilot-research"
+                    "|--owner-copilot-native|--native-measurement-pair /reviewed/measured PIN_SHA "
+                    "DEVICE INODE SIZE]")
+            main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
+                 modes[sys.argv[4]] if len(sys.argv) == 5 else False)
     except KeyboardInterrupt:
         sys.exit("Disposable proof interrupted; retain the run directory for reconciliation.")
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:

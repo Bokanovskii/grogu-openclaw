@@ -1,4 +1,5 @@
 import errno
+import hashlib
 import importlib.util
 import os
 import plistlib
@@ -20,7 +21,7 @@ class HostStorageCleanup(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.home = Path(directory.name)
+        self.home = Path(directory.name).resolve()
         self.now = int(time.time())
 
     def stage(self, name, *, age=2 * cleanup.DAY, settled=True):
@@ -167,6 +168,23 @@ class HostStorageCleanup(unittest.TestCase):
                 cleanup.alert(receipt, set(), [30, 20])
             dispatch.assert_not_called()
         self.assertEqual(receipt["sent"], [])
+
+    def test_cache_tool_requires_a_pinned_file_not_a_symlink(self):
+        tools = self.home / ".local/share/grogu-runtime/tools"
+        tools.mkdir(parents=True)
+        tool = tools / "pnpm"
+        tool.write_bytes(b"approved")
+        tool.chmod(0o700)
+        with patch.object(cleanup, "CACHE_TOOLS", (("pnpm", hashlib.sha256(b"approved").hexdigest()),)):
+            self.assertEqual(list(cleanup.cached_tools(self.home)), [str(tool)])
+            tool.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "hash changed"):
+                list(cleanup.cached_tools(self.home))
+            displaced = tools / "other"
+            tool.rename(displaced)
+            tool.symlink_to(displaced)
+            with self.assertRaisesRegex(ValueError, "Invalid GroguBot cache tool"):
+                list(cleanup.cached_tools(self.home))
 
 
 if __name__ == "__main__":

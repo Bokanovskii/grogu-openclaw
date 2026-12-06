@@ -2,6 +2,7 @@
 
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import pwd
@@ -31,6 +32,14 @@ ROOT_STATE = Path("/private/var/db/ai.grogu.host-storage")
 PROTECTED = Path("/Users/groguProtected")
 PINS = (PROTECTED / "service", PROTECTED / "releases/previous", PROTECTED / "releases/candidate")
 RELEASE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
+CACHE_TOOLS = (
+    ("node-v26.12.1/bin/node",
+     "06eb3f5762c2b6890e99d03f931bf01d9b20fd341dec1a8c1ef5c1809e66102b"),
+    ("node-v26.12.1/lib/node_modules/npm/bin/npm-cli.js",
+     "8e5f6f3429f8cdbe693cdc29904e9d5a7b127a494bd15c804bd54c7403bfcbe7"),
+    ("pnpm-12.15.0/node_modules/@pnpm/exe.darwin-arm64/pnpm",
+     "d9c23be5ad12e3e31faf6bdbe8c1566f642eddd03d915bfc0b9ab46120c8a521"),
+)
 
 
 @contextmanager
@@ -156,17 +165,24 @@ def save(receipt):
 def as_user(user, args, *, timeout):
     return subprocess.run(
         args, user=user.pw_uid, group=user.pw_gid, extra_groups=[], cwd=user.pw_dir,
-        env={"HOME": user.pw_dir, "PATH": f"{user.pw_dir}/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+        env={"HOME": user.pw_dir, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=timeout,
     ).stdout
 
 
-def cached_tools(home, tools):
-    for tool in tools:
-        path = home / "bin" / tool
-        if (not path.is_file() or not path.resolve().is_relative_to(home)
-                or path.stat().st_uid != home.stat().st_uid or not os.access(path, os.X_OK)):
-            raise ValueError(f"Install an operator-owned executable at ~/bin/{tool}.")
+def cached_tools(home):
+    tools = home / ".local/share/grogu-runtime/tools"
+    for relative, expected in CACHE_TOOLS:
+        path = tools / relative
+        if (not path.is_file() or path.resolve() != path
+                or path.stat().st_uid != os.getuid() or not os.access(path, os.X_OK)):
+            raise ValueError(f"Invalid GroguBot cache tool: {relative}.")
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != expected:
+            raise ValueError(f"GroguBot cache tool hash changed: {relative}.")
         yield str(path)
 
 
@@ -199,6 +215,9 @@ def driver(operator, apply):
             or home.resolve(strict=True) != home or home.stat().st_uid != user.pw_uid):
         raise ValueError("The operator must own a canonical home directory under /Users.")
     if not apply:
+        as_user(user, [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "cache-check"],
+                timeout=60)
+        print("GroguBot cache tool hashes match.", flush=True)
         scan(user, int(time.time()), False)
         return
     ROOT_STATE.mkdir(mode=0o700, exist_ok=True)
@@ -305,12 +324,14 @@ def main(args):
         home = Path(pwd.getpwuid(os.getuid()).pw_dir)
         print(sweep(home, os.getuid(), int(args[1]), [Path(pin) for pin in args[3:]],
                     args[2] == "apply"))
-    elif args == ["prune"] and os.geteuid() != 0:
+    elif args in (["prune"], ["cache-check"]) and os.geteuid() != 0:
         home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        node, npm, pnpm = cached_tools(home)
+        if args == ["cache-check"]:
+            return
         with cache_lease(home):
-            pnpm, npm = cached_tools(home, ("pnpm", "npm"))
             for command in ([pnpm, "store", "prune"], [pnpm, "cache", "prune"],
-                            [npm, "cache", "verify"]):
+                            [node, npm, "cache", "verify"]):
                 subprocess.run(command, check=True, timeout=550, stdout=subprocess.DEVNULL)
     elif len(args) > 1 and args[0] == "cache-use" and os.geteuid() != 0:
         home = Path(pwd.getpwuid(os.getuid()).pw_dir)

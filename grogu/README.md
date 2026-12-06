@@ -690,10 +690,12 @@ default package caches. The sweep runs pnpm store and cache pruning and npm
 cache verification as that same operator, with no root access to those caches.
 
 Install only from a verified release revision. Install the protected runtime
-and the compatible Alcove service worker before enabling the host job. Make
-sure that the operator's `~/bin/pnpm` and `~/bin/npm` are executable, owned by
-the operator, and resolve inside that home. If the operator differs from
-`charlieward`, set the last program argument in the plist to the approved login.
+and the compatible Alcove service worker before enabling the host job. The
+job uses the installed GroguBot Node 26.12.1 and pnpm 12.15.0 tools. Preview
+makes sure that the files match their pinned SHA-256 hashes. If a tool upgrade
+changes a path or hash, update the pin before enabling the job. If the
+operator differs from `charlieward`, set the last argument in the plist to the
+approved login.
 
 ```sh
 sudo install -o root -g wheel -m 0555 grogu/deploy/host-storage-cleanup.py \

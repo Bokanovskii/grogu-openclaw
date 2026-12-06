@@ -36,7 +36,7 @@ export async function runProtectedSharing<Key extends keyof Operations>(
         assertCurrent();
       },
       ...(type === "protectedSharing.reserveOwnerPrivateChat" ||
-      type === "protectedSharing.markExistingChatPrivate" ||
+      type === "protectedSharing.enableMainMessagesConsent" ||
       type === "protectedSharing.disableMainMessagesConsent" ||
       type === "protectedSharing.refreshPin" ||
       type === "protectedSharing.create"

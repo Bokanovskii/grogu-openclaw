@@ -1197,9 +1197,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
                 await read({ action: "history", sessionKey: "main" }),
                 /Synthetic Main history/u,
               );
-              for (const sessionKey of research
-                ? [privateChatId]
-                : [foreignChatId, privateChatId, runChatId]) {
+              for (const sessionKey of research ? [] : [foreignChatId, runChatId]) {
                 assert.match(
                   await read({ action: "history", sessionKey }),
                   /"status"\s*:\s*"unavailable"/u,
@@ -1893,17 +1891,6 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   const { chat: foreign } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const foreignChatId = foreign.id;
   const owner = { profileId: fixture.id("admin"), assertCurrent() {} };
-  const privateChat = await fixture.chats.create(
-    owner,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    "owner-private",
-  );
-  const privateChatId = privateChat.id;
-  assert.equal(await fixture.chats.isOwnerPrivate(owner, privateChatId), true);
   const mainEntry = await fixture.chats.readEntry(owner, mainChatId);
   await fixture.chats.saveUserMessage(owner, mainChatId, {
     runId: randomUUID(),

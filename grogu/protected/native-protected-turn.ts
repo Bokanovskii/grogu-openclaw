@@ -43,6 +43,7 @@ import {
   projectToolResult,
   withActivityFile,
   projectFileOutcome,
+  projectScriptActivity,
 } from "./tool-events.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
 
@@ -296,6 +297,10 @@ export async function runNativeProtectedTurn(options: {
         projectToolOutcome(event.name, result.details),
       );
       withActivityFile(activity, projectFileOutcome(event.name, result.details));
+      const script = projectScriptActivity(event.name, result.details);
+      if (script) {
+        activity.script = script;
+      }
       hostActivity.set(event.callId, activity);
     }
     return { type: "reply", text };

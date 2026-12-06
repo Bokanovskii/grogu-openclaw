@@ -2430,6 +2430,7 @@ export function createProtectedHttp(options: {
     ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
     countOwnerRoute?: true;
     interactiveOwner?: true;
+    automationOwner?: true;
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
     syntheticMainConnector?: SyntheticMainConnectorHost;
@@ -4440,6 +4441,7 @@ export function createProtectedHttp(options: {
                     ...(!ownerPrivate &&
                       !sessionEntry.protectedSideForkedAt && {
                         nativeHistory: context.automationRunId ? [] : before.messages,
+                        nativeOwner: context.interactiveOwner ?? context.automationOwner,
                         assertNativePrimaryAccount: serverAccount?.assertCurrent,
                         revalidateNativeScheduledRead: context.revalidateNativeScheduledRead,
                       }),
@@ -5383,6 +5385,10 @@ export function createProtectedHttp(options: {
       ...authority,
       timing: createProtectedTurnTiming(performance.now()),
       ownerCopilot: scheduledCopilot,
+      automationOwner:
+        member.issuer === options.accessIssuer && member.subject === options.ownerSubject
+          ? true
+          : undefined,
       countOwnerRoute:
         trigger === "scheduled" &&
         options.ownerCopilotScheduled === true &&

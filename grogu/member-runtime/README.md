@@ -60,7 +60,8 @@ report when an action fails or the tool is unavailable. A fetched page does
 not prove that a click happened. The SDK safety sections, tool schemas, and
 permission checks still apply.
 
-The admitted worker starts its SDK runtime when the native socket connects.
+The worker connects to the native socket before loading or starting the SDK.
+The relay still authenticates the exact container process at that socket.
 It creates the model session only after the host sends the bound open frame.
 A dropped socket retires the runtime, even before the first session is open.
 

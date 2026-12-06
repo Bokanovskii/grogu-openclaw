@@ -78,12 +78,14 @@ export async function publishSdkJournalSnapshot(options: {
       }
     }
     throw error;
-  }
-  if (lease.expected) {
-    try {
-      await options.retirePrevious(lease.expected);
-    } catch (error) {
-      options.retainForRecovery(lease.expected, error);
+  } finally {
+    // A lost reply does not undo an acknowledged pointer change.
+    if (committed && lease.expected) {
+      try {
+        await options.retirePrevious(lease.expected);
+      } catch (error) {
+        options.retainForRecovery(lease.expected, error);
+      }
     }
   }
   return next;

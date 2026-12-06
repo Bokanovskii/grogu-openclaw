@@ -430,23 +430,6 @@ export async function createNativeCopilotSession({
         if (!list.some((model) => model?.id === initialModel)) {
           throw new Error("The admitted model is not in the session catalog.");
         }
-        if (github && !sparky) {
-          const mcp = session.rpc.mcp;
-          const { servers } = await mcp.listConfigured();
-          sessionSignal.throwIfAborted();
-          const server = servers.find(
-            ({ name, source, enabled }) => name === "github" && source === "builtin" && enabled,
-          );
-          if (server && server.live?.status !== "connected") {
-            await mcp.startServer({ serverName: server.name });
-            sessionSignal.throwIfAborted();
-            const { running } = await mcp.isServerRunning({ serverName: server.name });
-            sessionSignal.throwIfAborted();
-            if (!running) {
-              throw new Error("The built-in GitHub MCP server did not start.");
-            }
-          }
-        }
       } finally {
         cancelPreparation[Symbol.dispose]();
       }

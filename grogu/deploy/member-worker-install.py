@@ -36,23 +36,23 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "8b733fe0ad85b4036a9dcf3477f3fb2595ab93e6ed09b72fd88c3a7f4bd39d41",
+    "worker": "d01c95a5fa2af2176d0fbf461b7d5e1bfb0cc5f5ea67153c1c72a10d0032905c",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
-    "seed.iso": "33e0b56ba08df65dedc9e07c8d77fe9d5aa135a84627139a3dab47ea5ffc5e2f",
-    "control.iso": "71dc4c22d7ad7b5efc7d4d1de35d870cffa598680b046e30454fddf8af3fff9e",
+    "seed.iso": "bd11339eb333db9c4bcf73d5b59b6021390c820b87ae8b742e1424d1473ff5ec",
+    "control.iso": "3816cda6182f17a2308686e99ba9225719a6c9c7c07a8d91339ec42a80835eaa",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "8b733fe0ad85b4036a9dcf3477f3fb2595ab93e6ed09b72fd88c3a7f4bd39d41",
+    "worker": "f2545302f3287a8d512c015dc8d0653607d4299482a69154b605d9ed474a109c",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
-    "seed.iso": "dd552815e946e245cfbdac497680db45cca4dc82e4362b46b322fbdd81af9954",
-    "control.iso": "71dc4c22d7ad7b5efc7d4d1de35d870cffa598680b046e30454fddf8af3fff9e",
+    "seed.iso": "8675b864b9069703e59f5924100042a055d351e3dc709686d0fe41500403f089",
+    "control.iso": "1cea141b345d08429445f31f0731200696696b7068d015b9d2e617051e1b1191",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
-MEDIA_ROLLBACK_INSTALLER_SHA256 = "10bc4f29018ee09e9a6d79e6a52602bfa32b79c39baad5b0267b0070175e8365"
+MEDIA_ROLLBACK_INSTALLER_SHA256 = None
 MEDIA_STAGE = ".payload-media-next"
 MEDIA_START = ".guest-media-start"
 MEDIA_METADATA_HEADROOM = 1024**2
@@ -111,6 +111,8 @@ def media_replacement_contract(reverse=False):
     if reverse:
         require(changed <= {"worker", "seed.iso", "control.iso"},
                 "Guest-media rollback cannot change the initrd.")
+        require(MEDIA_ROLLBACK_INSTALLER_SHA256 is not None,
+                "This guest-media transition is forward-only.")
         return pins, previous, changed
     return previous, pins, changed
 

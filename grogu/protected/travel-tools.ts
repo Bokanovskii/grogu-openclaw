@@ -1,12 +1,6 @@
-import {
-  createSeatsAeroTool,
-  seatsAeroEndpoint,
-  seatsAeroSource,
-} from "../plugins/travel/seats-aero.js";
+import { createSeatsAeroTool, seatsAeroSource } from "../plugins/travel/seats-aero.js";
 import { reserveSeatsAeroUsage } from "./seats-aero-usage.js";
 import type { ProtectedTurn } from "./turns.js";
-
-const serverName = "alcove-travel-seats-aero";
 
 export type ProtectedTravelTool = ReturnType<typeof createSeatsAeroTool>;
 export type ProtectedTravelTurn = Pick<
@@ -27,16 +21,29 @@ export function createProtectedTravelTools(stateDir: string) {
     }
     return createSeatsAeroTool({
       async credential(signal) {
-        const [{ operatorMcpOAuthIdentity }, { resolveMcpOAuthAccessToken }] = await Promise.all([
-          import("../../src/agents/mcp-oauth-identity.js"),
+        const [{ resolveTravelOAuthIdentity }, { resolveMcpOAuthAccessToken }] = await Promise.all([
+          import("./travel-oauth.js"),
           import("../../src/agents/mcp-oauth.js"),
         ]);
         await turn.revalidate();
         signal.throwIfAborted();
         turn.assertCurrent();
         return await resolveMcpOAuthAccessToken({
-          identity: operatorMcpOAuthIdentity(serverName, seatsAeroEndpoint),
+          identity: resolveTravelOAuthIdentity(),
           signal,
+        });
+      },
+      async onCredentialRejected(rejectedAccessToken, invocation) {
+        const [{ resolveTravelOAuthIdentity }, { recordMcpOAuthAuthorizationRequired }] =
+          await Promise.all([import("./travel-oauth.js"), import("../../src/agents/mcp-oauth.js")]);
+        await turn.revalidate();
+        invocation.signal.throwIfAborted();
+        invocation.assertCurrent();
+        turn.assertCurrent();
+        await recordMcpOAuthAuthorizationRequired({
+          identity: resolveTravelOAuthIdentity(),
+          rejectedAccessToken,
+          signal: invocation.signal,
         });
       },
       async reserve(tool, invocation) {

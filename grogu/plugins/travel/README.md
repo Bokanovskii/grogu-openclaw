@@ -32,35 +32,21 @@ The authorization does not permit sharing those exports outside the group.
 
 ## Connect the owner's account
 
-Run OpenClaw's MCP OAuth commands on the service host as the protected service
-account (`groguProtected` on Grogubot). Use the same `HOME`,
-`OPENCLAW_STATE_DIR`, and `OPENCLAW_PROTECTED_STORAGE_KEY_FILE` as the protected
-listener. Set `OPENCLAW_CONFIG_PATH` to a separate, operator-only JSON file
-with mode `0600`. Do not add this MCP entry to the listener's or chat runner's
-configuration. The host broker, not the model or guest, sends the requests.
-Check the [provider's OAuth metadata](https://seats.aero/.well-known/oauth-protected-resource/mcp)
-before enrolling. Request only the currently advertised read and award search
-scopes, not alert management or account writes. The broker uses the stored
-grant instead of prescribing scopes at runtime.
+1. In Alcove Settings, open **Personal Connections** and select **Connect
+   Seats.aero**. Keep the same Alcove session open until you finish.
+2. Open the sign-in link and approve with the owner's Seats.aero Pro account.
+   Alcove requests only currently advertised reference and award scopes, never
+   account or alert management.
+3. Seats.aero sends the browser to `http://127.0.0.1:8989/oauth/callback`. The
+   browser may say the page could not load. Copy the full callback URL from
+   its address bar, or the authorization code if shown, then paste it into
+   the Seats.aero connection form in Alcove. Do not paste it into chat.
 
-```sh
-openclaw mcp set alcove-travel-seats-aero \
-  '{"url":"https://seats.aero/mcp","transport":"streamable-http","auth":"oauth","oauth":{"scope":"seats.reference.read seats.awards.read seats.awards.live"}}'
-openclaw mcp login alcove-travel-seats-aero
-```
-
-Open the URL printed by `login`. Sign in with the owner's Seats.aero Pro
-account. Approve only if the consent page lists the requested scopes and no
-account or alert permissions. If the browser is on
-another machine, forward its loopback port `8989` to the service host before
-approving, or follow the printed `openclaw mcp login alcove-travel-seats-aero
---code <code>` instructions in the operator terminal. Do not paste the
-callback URL or code into chat.
-
-Use `openclaw mcp status --verbose` in the same service environment.
-The CLI stores the credentials in the host's MCP OAuth store. OpenClaw
-refreshes expiring tokens and saves replacements. If Seats.aero revokes the
-connection, sign in again. No Partner API key is needed.
+Settings shows whether the service is connected or needs a new sign-in.
+If it needs one, select **Reconnect** and repeat these steps. The running
+listener exchanges the code, stores the grant in its encrypted host state,
+and refreshes expiring tokens. No CLI, service restart, or Partner API key
+is needed.
 
 ## Limits and release proof
 

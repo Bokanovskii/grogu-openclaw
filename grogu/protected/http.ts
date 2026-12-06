@@ -478,6 +478,7 @@ import {
   type Widget,
 } from "./tool-events.js";
 import { getProtectedTopicOutcome, listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
+import type { createProtectedTravelOAuth } from "./travel-oauth.js";
 import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
 import type { ProtectedHostToolIntent, ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
@@ -1242,6 +1243,12 @@ export function createProtectedHttp(options: {
   const creating = new Set<string>();
   const mutations = new Set<string>();
   const shutdown = new AbortController();
+  let travelOAuth: ReturnType<typeof createProtectedTravelOAuth> | undefined;
+  const travelOAuthActions = new Set<{
+    profileId: string;
+    sessionHash: string;
+    controller: AbortController;
+  }>();
   const ownerRouteCounts = createOwnerRouteCounts();
   const { localForegroundCalendarList, syntheticForegroundCalendarList } = options;
   if (localForegroundCalendarList && syntheticForegroundCalendarList) {
@@ -1411,6 +1418,13 @@ export function createProtectedHttp(options: {
     foregroundConversation?.forgetChoices(matches);
     fixtureGmail?.abort(matches);
     ownerGmail?.abort(matches);
+    for (const action of travelOAuthActions) {
+      if (matches(action)) {
+        action.controller.abort(
+          new ProtectedError(401, "unauthorized", "Sign in again to continue."),
+        );
+      }
+    }
     for (const action of foregroundReadActions.values()) {
       if (matches(action)) {
         action.controller.abort();
@@ -8602,6 +8616,59 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(403, "profile_mismatch", message);
         }
       };
+      const seatsAeroConnection = "/personal-connections/seats-aero";
+      if (pathname === seatsAeroConnection || pathname === `${seatsAeroConnection}/complete`) {
+        const completing = pathname !== seatsAeroConnection;
+        if (
+          !isOwner ||
+          identity.kind !== "human" ||
+          identity.ownerTestLane ||
+          (method !== "POST" && (completing || method !== "GET"))
+        ) {
+          return notFound();
+        }
+        requireProfile("Reload Settings before using the Seats.aero connection.");
+        const assertOAuthCurrent = () => {
+          assertCurrent();
+          if (retiringProfiles.has(profile.id)) {
+            unauthorized();
+          }
+        };
+        const controller = new AbortController();
+        const signal = AbortSignal.any([request.signal, controller.signal]);
+        const assertActionCurrent = () => {
+          signal.throwIfAborted();
+          assertOAuthCurrent();
+        };
+        const authority = {
+          sessionHash: session.sessionHash,
+          signal,
+          assertCurrent: assertActionCurrent,
+          revalidate: () => checkGrant(assertActionCurrent),
+        };
+        const { createProtectedTravelOAuth } = await import("./travel-oauth.js");
+        travelOAuth ??= createProtectedTravelOAuth(shutdown.signal);
+        if (method === "GET") {
+          return json(await travelOAuth.status(authority));
+        }
+        const action = { ...session, controller };
+        travelOAuthActions.add(action);
+        try {
+          if (!completing) {
+            if (Object.keys(await body(request, true, 1024)).length !== 0) {
+              return invalid();
+            }
+            return json(await travelOAuth.start(authority));
+          }
+          const input = await body(request, false, 10_240);
+          if (Object.keys(input).length !== 1 || typeof input.callback !== "string") {
+            return invalid();
+          }
+          return json(await travelOAuth.complete(authority, { callback: input.callback }));
+        } finally {
+          travelOAuthActions.delete(action);
+        }
+      }
       const privacyRegister = options.proxyDisclosures;
       const canAccessPersonalConnectionsSettings =
         personalConnectionsSettingsNegotiated &&

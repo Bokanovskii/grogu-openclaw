@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createConnection, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -526,11 +526,21 @@ test("native image chunks reach the SDK as one attachment on only their bound tu
   assert.equal(sendAndWait.mock.calls[1].arguments[0].attachments, undefined);
 });
 
-test("a Sparky-only SDK turn discovers and calls a deferred browser tool through the native socket", async (t) => {
+test("the native SDK dispatches an exposed browser click and reports failures through the socket", async (t) => {
   const sdkFinished = Promise.withResolvers();
   const createSession = CopilotClient.prototype.createSession;
-  t.mock.method(CopilotClient.prototype, "createSession", async function (...args) {
-    const session = await createSession.apply(this, args);
+  const chromium = process.env.ALCOVE_TEST_CHROMIUM;
+  const browserDir = await mkdtemp("/tmp/grogu-pw-");
+  t.after(() => rm(browserDir, { recursive: true, force: true }));
+  t.mock.method(CopilotClient.prototype, "createSession", async function (options) {
+    for (const browser of Object.values(options.mcpServers)) {
+      if (chromium) {
+        browser.args[browser.args.indexOf("--executable-path") + 1] = chromium;
+      }
+      browser.args.push("--output-dir", browserDir);
+      browser.env.PWTEST_SOCKETS_DIR = browserDir;
+    }
+    const session = await createSession.call(this, options);
     const sendAndWait = session.sendAndWait.bind(session);
     session.sendAndWait = async (...input) => {
       const result = await sendAndWait(...input);
@@ -554,7 +564,7 @@ test("a Sparky-only SDK turn discovers and calls a deferred browser tool through
     type: "turn",
     turnId,
     model: `sparky/${model}`,
-    prompt: "Close the browser.",
+    prompt: "Click the Fixture link.",
     tools: [
       {
         name: "host_fixture_tool",
@@ -627,10 +637,13 @@ test("a Sparky-only SDK turn discovers and calls a deferred browser tool through
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
   const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
   assert.ok(search, "The first request must expose SDK tool discovery.");
-  assert.ok(!body.tools.some(({ function: tool }) => tool.name.endsWith("browser_close")));
+  const click = body.tools.find(({ function: tool }) => tool.name.endsWith("browser_click"));
+  assert.ok(click, "The first native request must expose the actual Playwright click tool.");
+  const navigate = body.tools.find(({ function: tool }) => tool.name.endsWith("browser_navigate"));
+  assert.ok(navigate);
   assert.ok(
     body.messages.some(
-      ({ role, content }) => role === "user" && content.includes("Close the browser."),
+      ({ role, content }) => role === "user" && content.includes("Click the Fixture link."),
     ),
   );
   callTool(requestId, "host-search", search.function.name, {
@@ -642,31 +655,60 @@ test("a Sparky-only SDK turn discovers and calls a deferred browser tool through
     hostTool.body.tools.some(({ function: tool }) => tool.name === "host_fixture_tool"),
     "SDK tool search must also load the turn-bound Grogu tool.",
   );
-  callTool(hostTool.requestId, "search-call", search.function.name, {
-    query: "browser_close",
-    limit: 1,
+  const page = `<a href="#clicked" onclick="document.querySelector('h1').textContent='Reached target';return false">Fixture link</a><h1>Before click</h1>`;
+  callTool(hostTool.requestId, "nav-call", navigate.function.name, {
+    url: `data:text/html,${encodeURIComponent(page)}`,
   })();
-  const discovered = await readRequest();
-  const browser = discovered.body.tools.find(({ function: tool }) =>
-    tool.name.endsWith("browser_close"),
-  );
-  assert.ok(browser, "SDK tool search must load the actual Playwright definition.");
-  callTool(discovered.requestId, "close-call", browser.function.name, {})();
-  const closed = await readRequest();
-  const result = closed.body.messages.find(
-    ({ role, tool_call_id }) => role === "tool" && tool_call_id === "close-call",
-  );
-  assert.ok(result, "Playwright must return a result bound to the discovered call.");
-  const browserStatuses = activities
-    .filter(({ name, callId }) => name === "browser_close" && callId === "close-call")
-    .map(({ status }) => status);
-  if (!process.env.ALCOVE_TEST_CHROMIUM && browserStatuses.at(-1) === "failed") {
-    assert.match(result.content, /Failed to launch chromium because executable doesn't exist/u);
-    assert.deepEqual(browserStatuses, ["running", "failed"]);
-  } else {
-    assert.deepEqual(browserStatuses, ["running", "done"], result.content);
+  const navigated = await readRequest();
+  const toolResult = (request, id) => {
+    const result = request.body.messages.find(
+      ({ role, tool_call_id }) => role === "tool" && tool_call_id === id,
+    );
+    assert.ok(result, "Playwright must return a result bound to the call.");
+    return result.content;
+  };
+  const statuses = (id) =>
+    activities.filter(({ callId }) => callId === id).map(({ status }) => status);
+  const navigation = toolResult(navigated, "nav-call");
+  const targetKey = Object.hasOwn(click.function.parameters.properties, "target")
+    ? "target"
+    : "ref";
+  let next = navigated;
+  if (chromium || statuses("nav-call").at(-1) === "done") {
+    assert.deepEqual(statuses("nav-call"), ["running", "done"], navigation);
+    const snapshot = (await readdir(browserDir)).find((name) => name.endsWith(".yml"));
+    assert.ok(snapshot, navigation);
+    const target = /link "Fixture link" \[ref=(e\d+)\]/u.exec(
+      await readFile(join(browserDir, snapshot), "utf8"),
+    )?.[1];
+    assert.ok(target, "The synthetic link must have a Playwright reference.");
+    callTool(next.requestId, "click-call", click.function.name, {
+      [targetKey]: target,
+      element: "Fixture link",
+    })();
+    next = await readRequest();
+    const clicked = toolResult(next, "click-call");
+    assert.deepEqual(statuses("click-call"), ["running", "done"]);
+    assert.ok(
+      activities.some(({ name, callId }) => name === "browser_click" && callId === "click-call"),
+    );
+    const after = (await readdir(browserDir)).find(
+      (name) => name.endsWith(".yml") && name !== snapshot,
+    );
+    assert.ok(after, clicked);
+    assert.match(await readFile(join(browserDir, after), "utf8"), /heading "Reached target"/u);
   }
-  const end = reply(closed.requestId, { role: "assistant", content: "Sparky replied." }, "stop");
+  callTool(next.requestId, "failed-click", click.function.name, {
+    [targetKey]: "e999999",
+    element: "Missing link",
+  })();
+  const failed = await readRequest();
+  assert.match(toolResult(failed, "failed-click"), /not found|doesn't exist|Error/u);
+  assert.deepEqual(statuses("failed-click"), ["running", "failed"]);
+  callTool(failed.requestId, "missing-tool", `${click.function.name}_fixture_missing`, {})();
+  const missing = await readRequest();
+  assert.match(toolResult(missing, "missing-tool"), /not found|unknown tool|does not exist/u);
+  const end = reply(missing.requestId, { role: "assistant", content: "Sparky replied." }, "stop");
   const { sdkFirstTextMs, ...firstDelta } = await receive();
   assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
   assert.deepEqual(firstDelta, { type: "delta", turnId, text: "Sparky replied." });

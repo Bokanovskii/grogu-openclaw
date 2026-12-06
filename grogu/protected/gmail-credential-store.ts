@@ -9,8 +9,6 @@ import {
   runOpenClawStateWorkerOperation,
 } from "../../src/state/openclaw-state-worker-store.js";
 import type {
-  ProtectedGmailOfflineOwner,
-  ProtectedGmailOfflineState,
   ProtectedGmailSlot,
   ProtectedGmailWrite,
 } from "../../src/state/protected-gmail-credentials.js";
@@ -24,13 +22,8 @@ import type { createGmailCredentialCustody } from "./gmail-credential-custody.js
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 type Store = Parameters<typeof createGmailCredentialCustody>[0]["store"];
-type OfflineWrite = {
-  slot: ProtectedGmailSlot;
-  expectedVersion: string | null;
-  state: ProtectedGmailOfflineState;
-  signal: AbortSignal;
-  assertCurrent: () => undefined;
-};
+// Refresh material never leaves this owner except to the bound refresher.
+type OfflineMaterial = { version: string; refreshToken: string };
 type Fact = { version: string | null; retiredGrantVersion: string | null; generation: string };
 type Slot = { fact?: Fact; pending?: string };
 type Member = { slots: Map<string, Slot>; removing: boolean };
@@ -73,12 +66,9 @@ export function beginProtectedGmailMemberRetirement(databasePath: string, profil
 export function createProtectedGmailCredentialStore(
   stateDir: string,
   assertOwnerCurrent: () => void,
-  offline?: {
-    owner: ProtectedGmailOfflineOwner;
-    assertContinuity: () => undefined;
-  },
+  offline?: Readonly<{ profileId: string; clientId: string }>,
 ): Store & {
-  compareAndSetOffline: (input: OfflineWrite) => Promise<string | null>;
+  refreshToken: (slot: ProtectedGmailSlot, version: string) => string | undefined;
   close: () => void;
 } {
   const context = captureProtectedStateWorkerContext(stateDir);
@@ -88,9 +78,12 @@ export function createProtectedGmailCredentialStore(
     throw new Error("Protected Gmail credential store already has an owner.");
   }
   const owner: StoreOwner = { members: new Map() };
-  const offlineOwner = offline && Object.freeze({ ...offline.owner });
-  const assertContinuity = offline?.assertContinuity;
-  let offlineVersion: string | undefined;
+  const offlineOwner = offline && Object.freeze({ ...offline });
+  const isOfflineSlot = (slot: ProtectedGmailSlot) =>
+    offlineOwner?.profileId === slot.profileId && slot.connectionId === "owner-gmail";
+  // Current material plus the last retired grant's, so disconnect can revoke it.
+  let material: OfflineMaterial | undefined;
+  let retiredMaterial: OfflineMaterial | undefined;
   const { members } = owner;
   owners.set(databasePath, owner);
 
@@ -206,7 +199,12 @@ export function createProtectedGmailCredentialStore(
               generation,
             };
             if (write.offlineOwner) {
-              offlineVersion = write.state.credential === null ? undefined : write.version;
+              if (write.state.credential === null && material) {
+                retiredMaterial = material;
+              }
+              material = write.state.offline
+                ? { version: write.version, refreshToken: write.state.offline.refreshToken }
+                : undefined;
             }
             entry.pending = undefined;
             published = true;
@@ -236,10 +234,16 @@ export function createProtectedGmailCredentialStore(
       }
       const authority = readAuthority();
       const verifiedBeforeRead = owner.verified;
-      const snapshot = await executeOpenClawStateWorker(context, {
-        type: "protectedGmailCredentials.read",
-        input: key,
-      }).catch((error: unknown) => {
+      const read = isOfflineSlot(key)
+        ? executeOpenClawStateWorker(context, {
+            type: "protectedGmailCredentials.readOwner",
+            input: { slot: key, owner: offlineOwner! },
+          })
+        : executeOpenClawStateWorker(context, {
+            type: "protectedGmailCredentials.read",
+            input: key,
+          });
+      const stored = await read.catch((error: unknown) => {
         if (
           owner.verified === verifiedBeforeRead &&
           error instanceof Error &&
@@ -257,64 +261,70 @@ export function createProtectedGmailCredentialStore(
         after.generation !== authority.generation ||
         after.head !== authority.head ||
         after.fileStamp !== authority.fileStamp ||
-        (before !== entry.fact && entry.fact?.version !== (snapshot?.version ?? null))
+        (before !== entry.fact && entry.fact?.version !== (stored?.version ?? null))
       ) {
         throw new Error("Protected Gmail credential state changed during read.");
       }
       owner.verified = after;
       entry.fact = {
-        version: snapshot?.version ?? null,
-        retiredGrantVersion: snapshot?.credential === null ? snapshot.retiredGrantVersion : null,
+        version: stored?.version ?? null,
+        retiredGrantVersion: stored?.credential === null ? stored.retiredGrantVersion : null,
         generation: after.generation,
       };
-      return snapshot;
+      if (isOfflineSlot(key)) {
+        material = stored?.offline
+          ? { version: stored.version, refreshToken: stored.offline.refreshToken }
+          : undefined;
+      }
+      if (!stored) {
+        return undefined;
+      }
+      const { googleAccountId, version } = stored;
+      return stored.credential
+        ? { googleAccountId, version, credential: stored.credential }
+        : {
+            googleAccountId,
+            version,
+            credential: null,
+            retiredGrantVersion: stored.retiredGrantVersion,
+          };
     },
     compareAndSet(input) {
+      const slot = { profileId: input.slot.profileId, connectionId: input.slot.connectionId };
+      const state = structuredClone(input.state);
+      const version = randomUUID();
+      if (!offlineOwner || !isOfflineSlot(slot)) {
+        return compareAndSet(
+          { slot, expectedVersion: input.expectedVersion, state, version },
+          input.assertCurrent,
+        );
+      }
+      // Undefined keeps the expected grant's refresh material; null writes an online grant.
+      const refreshToken =
+        input.refreshToken === undefined
+          ? material?.version === input.expectedVersion
+            ? material?.refreshToken
+            : undefined
+          : (input.refreshToken ?? undefined);
       return compareAndSet(
         {
-          slot: { profileId: input.slot.profileId, connectionId: input.slot.connectionId },
+          slot,
           expectedVersion: input.expectedVersion,
-          state: structuredClone(input.state),
-          version: randomUUID(),
+          version,
+          state:
+            state.credential && refreshToken
+              ? { ...state, offline: { clientId: offlineOwner.clientId, refreshToken } }
+              : state,
+          offlineOwner: { ...offlineOwner, googleAccountId: state.googleAccountId },
         },
         input.assertCurrent,
       );
     },
-    async compareAndSetOffline({ slot, expectedVersion, state: received, signal, assertCurrent }) {
-      if (!offlineOwner || !assertContinuity) {
-        throw new Error("Protected owner Gmail offline custody is disabled.");
+    refreshToken(slot, version) {
+      if (!isOfflineSlot(slot)) {
+        return undefined;
       }
-      const state = structuredClone(received);
-      const assertWrite = () => {
-        try {
-          signal.throwIfAborted();
-          if (
-            assertContinuity() === undefined &&
-            assertCurrent() === undefined &&
-            (!state.credential || state.credential.expiresAt > Date.now())
-          ) {
-            signal.throwIfAborted();
-            return undefined;
-          }
-        } catch {
-          // Neither an abort reason nor an authority diagnostic belongs in the worker reply.
-        }
-        throw new Error("Protected owner Gmail offline write is no longer authorized.");
-      };
-      assertWrite();
-      return compareAndSet(
-        {
-          slot: { profileId: slot.profileId, connectionId: slot.connectionId },
-          expectedVersion,
-          version: randomUUID(),
-          state,
-          offlineOwner: {
-            ...offlineOwner,
-            continuing: expectedVersion !== null && expectedVersion === offlineVersion,
-          },
-        },
-        assertWrite,
-      );
+      return [material, retiredMaterial].find((entry) => entry?.version === version)?.refreshToken;
     },
     assertCurrent(slot, version) {
       if (current(slot).version !== version) {

@@ -446,7 +446,10 @@ async function startProtectedRuntimeWithEntries({
         return createOwnerGmail({
           origin,
           operator,
-          store: createProtectedGmailCredentialStore(stateDir, stateOwner.assertCurrent),
+          store: createProtectedGmailCredentialStore(stateDir, stateOwner.assertCurrent, {
+            profileId: operator.profileId,
+            clientId: operator.clientId,
+          }),
         });
       })()
     : undefined;

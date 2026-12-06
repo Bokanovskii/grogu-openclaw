@@ -17,9 +17,10 @@ These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
 The owner Copilot image uses the runtime source from
-`d8819ea56055abbc79a0915ad0d03b6b8c4017d8`. The worker requests a clean
-guest shutdown, and the guest reports the names of native browser actions.
-The prior installation uses the worker and media pinned at `1d9163dc34ed`.
+`55ad68b6422020343d1875fae00786c562073243`. The guest exposes Playwright tools
+on the first model request. It reports time to first SDK text and the time
+spent on a WebSocket fallback when the SDK reports it.
+The prior installation uses the worker and media pinned at `d41cf2d5bbac`.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
@@ -34,6 +35,10 @@ Before starting the replacement worker, make sure that the running backend
 accepts the `target` field in native browser activity. Backend `b99a0307bcf`
 introduced this support. An older backend can reject browser activity from
 this worker. If the backend is not compatible, keep activation on hold.
+Before starting the timing-enabled worker, install backend `cb4eee716e47`
+or a later release that accepts `sdkFirstTextMs` on native text deltas.
+The new backend accepts the old worker. If you roll back the backend,
+restore compatible worker media first.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.

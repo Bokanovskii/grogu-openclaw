@@ -23,6 +23,7 @@ import {
 import {
   inspectInitialProtectedGmailState,
   inspectProtectedGmailRecovery,
+  readProtectedGmailOwnerSnapshot,
   readProtectedGmailSnapshot,
   replaceProtectedGmailSnapshot,
   type ProtectedGmailSlot,
@@ -35,6 +36,15 @@ export const protectedGmailCredentialOperations = {
     const database = open();
     return runSqliteDeferredTransactionSync(database.db, () =>
       readProtectedGmailSnapshot(database, stateOptions().env, slot),
+    );
+  },
+  "protectedGmailCredentials.readOwner": (
+    input: Parameters<typeof readProtectedGmailOwnerSnapshot>[2],
+    { open, stateOptions },
+  ) => {
+    const database = open();
+    return runSqliteDeferredTransactionSync(database.db, () =>
+      readProtectedGmailOwnerSnapshot(database, stateOptions().env, input),
     );
   },
   "protectedGmailCredentials.inspectRecovery": (generation: string, { open, stateOptions }) =>

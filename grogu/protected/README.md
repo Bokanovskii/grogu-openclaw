@@ -127,6 +127,13 @@ memory, and yield to memory pressure. The private timing report marks confirmed 
 `nativeResidentClaimed`. Workers without resident support keep the existing
 disk-retention behavior.
 
+The worker frees speculative warm sessions before it frees hot sessions left
+idle by a saved reply. It frees the least recently used hot session first.
+Status reads do not renew an idle session. Capacity stays charged until cleanup
+settles. A cold chat has no live workspace and takes the normal Send path.
+The worker uses its existing guest pressure and available-memory thresholds.
+Admission counts measured use and expected growth against a shared ceiling.
+
 An explicit owner-test sample can collect SDK timing in private, memory-backed
 worker storage. Only a matching Send can return the report after promotion.
 The report labels spans that started before Send as `warm` and later spans as

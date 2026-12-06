@@ -76,6 +76,7 @@ export type NativeSessionFrame =
       prompt: string;
       reasoningEffort?: string;
       reasoningSummary?: "concise";
+      streamReasoning?: true;
       contextSize?: number;
       imageCount?: number;
       tools: readonly { name: string; description: string; parameters: object }[];
@@ -105,7 +106,11 @@ const nativeTokenCount = Type.Optional(
 );
 const nativeEvent = Type.Union([
   Type.Object(
-    { type: Type.Literal("ready"), reasoningSummaries: Type.Optional(Type.Literal(true)) },
+    {
+      type: Type.Literal("ready"),
+      reasoningSummaries: Type.Optional(Type.Literal(true)),
+      streamReasoning: Type.Optional(Type.Literal(true)),
+    },
     { additionalProperties: false },
   ),
   Type.Object(

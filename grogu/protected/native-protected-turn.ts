@@ -375,12 +375,12 @@ export async function runNativeProtectedTurn(options: {
           selected.thinking ?? "off",
         ).effort
       : undefined;
+    const streamReasoning = selected.thinking !== undefined && selected.thinking !== "off";
     const reasoningSummary =
       github &&
-      model === "gpt-6-luna" &&
       selected.copilotModel?.definition.api === "openai-responses" &&
-      selected.thinking &&
-      selected.thinking !== "off"
+      selected.copilotModel.definition.reasoning &&
+      streamReasoning
         ? ("concise" as const)
         : undefined;
     const starts = messages.flatMap((message, index) =>
@@ -406,6 +406,7 @@ export async function runNativeProtectedTurn(options: {
         model,
         reasoningEffort,
         reasoningSummary,
+        ...(streamReasoning && { streamReasoning: true }),
         contextSize: selected.contextSize,
         prompt: `${options.systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}`,
         tools: definitions,

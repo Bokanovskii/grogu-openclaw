@@ -282,7 +282,11 @@ export async function runNativeCopilotSocket(socket) {
           signal: lifetime.signal,
           runtime,
         });
-        writeFrame(socket, { type: "ready", reasoningSummaries: true });
+        writeFrame(socket, {
+          type: "ready",
+          reasoningSummaries: true,
+          streamReasoning: true,
+        });
         continue;
       }
       if (frame.type === "close") {
@@ -349,6 +353,7 @@ export async function runNativeCopilotSocket(socket) {
         !isModel(frame.model) ||
         (frame.reasoningEffort !== undefined && !isId(frame.reasoningEffort)) ||
         (frame.reasoningSummary !== undefined && frame.reasoningSummary !== "concise") ||
+        (frame.streamReasoning !== undefined && frame.streamReasoning !== true) ||
         (frame.contextSize !== undefined &&
           (!Number.isSafeInteger(frame.contextSize) || frame.contextSize <= 0)) ||
         (frame.imageCount ?? 0) !== (pendingImages?.blobs.length ?? 0) ||
@@ -368,6 +373,7 @@ export async function runNativeCopilotSocket(socket) {
           model: frame.model,
           reasoningEffort: frame.reasoningEffort,
           reasoningSummary: frame.reasoningSummary,
+          streamReasoning: frame.streamReasoning,
           contextSize: frame.contextSize,
           prompt: frame.prompt,
           attachments,

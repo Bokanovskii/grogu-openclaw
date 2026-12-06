@@ -221,7 +221,7 @@ def validate_request(value):
                 "toolResult": {"turnId", "callId", "text"},
                 "close": set(),
             }.get(frame["type"])
-            optional = {"reasoningEffort", "reasoningSummary", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
+            optional = {"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
             if frame["type"] == "sparkyResponse":
                 phase = frame.get("phase")
                 if phase == "status":
@@ -247,6 +247,8 @@ def validate_request(value):
             if "imageCount" in frame:
                 integer(frame["imageCount"], 1, 10)
             if "reasoningSummary" in frame and frame["reasoningSummary"] != "concise":
+                raise Refused("invalid-request")
+            if "streamReasoning" in frame and frame["streamReasoning"] is not True:
                 raise Refused("invalid-request")
             if frame["type"] == "imageChunk" and (
                     frame["mimeType"] not in ("image/png", "image/jpeg", "image/webp", "image/gif")

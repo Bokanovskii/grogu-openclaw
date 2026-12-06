@@ -408,7 +408,15 @@ export async function createNativeCopilotSession({
     void close().catch(() => undefined);
   });
   return {
-    async send({ model, reasoningEffort, reasoningSummary, contextSize, tools = [], ...turn }) {
+    async send({
+      model,
+      reasoningEffort,
+      reasoningSummary,
+      streamReasoning,
+      contextSize,
+      tools = [],
+      ...turn
+    }) {
       const currentTurn = new AbortController();
       const signal = AbortSignal.any([lifetime.signal, turn.signal, currentTurn.signal]);
       signal.throwIfAborted();
@@ -417,7 +425,7 @@ export async function createNativeCopilotSession({
       }
       active = true;
       try {
-        if (reasoningSummary && (!github || model !== "gpt-6-luna")) {
+        if (reasoningSummary && !github) {
           throw new Error("This session cannot stream Copilot reasoning summaries.");
         }
         if (
@@ -463,7 +471,7 @@ export async function createNativeCopilotSession({
         );
         return await sendTurn(session, {
           ...turn,
-          onReasoning: reasoningSummary ? turn.onReasoning : undefined,
+          onReasoning: reasoningSummary || streamReasoning ? turn.onReasoning : undefined,
           signal,
           native: true,
         });

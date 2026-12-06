@@ -20,7 +20,7 @@ test("native SDK timing releases only fixed phases and removes its raw export", 
   const start = Date.now();
   const span = {
     type: "span",
-    name: "session.timing.connector_credential_resolution",
+    name: "session.timing.github_mcp_authentication",
     startTime: timestamp(start),
     endTime: timestamp(start + 23),
     traceId: "private-id",
@@ -28,7 +28,11 @@ test("native SDK timing releases only fixed phases and removes its raw export", 
   };
   await writeFile(
     timing.telemetry.filePath,
-    [span, { ...span, name: "private-phase" }, { ...span, endTime: timestamp(start - 1) }]
+    [
+      span,
+      { ...span, name: "session.timing.account_specific_phase" },
+      { ...span, endTime: timestamp(start - 1) },
+    ]
       .map((row) => JSON.stringify(row))
       .join("\n"),
   );
@@ -40,7 +44,7 @@ test("native SDK timing releases only fixed phases and removes its raw export", 
   assert.deepEqual(report, {
     status: "recorded",
     sendMs,
-    spans: [{ phase: "session.timing.connector_credential_resolution", startMs, durationMs: 23 }],
+    spans: [{ phase: "session.timing.github_mcp_authentication", startMs, durationMs: 23 }],
   });
   await writeFile(timing.telemetry.filePath, "malformed private-text");
   assert.deepEqual(await timing.report(sendMs), { status: "unavailable" });

@@ -16,15 +16,15 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The replacement control uses worker OCI image
+An earlier timing release used worker OCI image
 `sha256:dffffa0a702056f7822c75a4d7ea9684b6ec7dd75e9265da29220eed596daac7`.
 Its archive SHA-256 is `557011736ef466aba5f8f997e8f4be6955134e3376fde62a34a21b7b0204948c`.
-The image adds SDK preparation timing phases. The seed and control retain
-the existing cleanup before image import. The signed worker does not change.
-Compose these media from `330b927f6f27edddf1609094f12ec2acd6347a9e`.
-The predecessor uses the worker and media pinned at
-`eca173c622bb3068a885272ee41e7e2d2abd94db`. Use the exact installer from
-that revision for rollback.
+The image added SDK preparation timing phases. The seed and control kept
+the cleanup before image import. The signed worker did not change.
+That release used source `330b927f6f27edddf1609094f12ec2acd6347a9e`.
+Its predecessor used the worker and media from
+`eca173c622bb3068a885272ee41e7e2d2abd94db`. These are historical pins,
+not instructions for the current cutover.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
@@ -32,19 +32,12 @@ no distribution certificate identity is claimed.
 `MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The earlier
 timing media passed one traced and one untraced synthetic turn. Only the
 selected turn returned timing spans. That proof did not cover low guest disk
-space or qualify live provider traffic. Before activation, qualify the new
-media on a near-full disposable disk. Activation needs separate
-authorization. Verify one native turn, then two overlapping turns for the
-same member. If that fails, restore the prior media before retrying. The
-transition replaces only the seed and control. The signed worker, kernel,
-initrd, root image, and installed writable disk stay unchanged.
-Install backend `62b23bf47ed448ec6f3853f102b2b4084e9a8dde` or a compatible
-descendant before starting the replacement guest. The backend must accept
-the selected worker's timing acknowledgment and report. It can still use
-the older worker without tracing. Restore compatible worker media before
-rolling back the backend.
-The guest-media rollback does not certify an older backend that cannot remove
-retained failure diagnostics on deletion or expiry.
+space or qualify live provider traffic. That cutover called for a near-full
+disposable disk test and separate activation approval. Its live checks
+called for one native turn, then two overlapping turns for the same member.
+The timing transition replaced only the seed and control. It required
+backend `62b23bf47ed448ec6f3853f102b2b4084e9a8dde` or a compatible descendant to
+accept the timing acknowledgment and report.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.
@@ -101,7 +94,7 @@ worker waits for authenticated Linux memory counters before taking another step.
 When Linux includes balloon pages in `MemTotal`, the guest subtracts the pages
 the balloon driver has taken and not yet returned.
 The host needs at least 16 GiB of physical memory for this ceiling and reserve.
-Deploy the matching worker, seed, and control together; restore all three on rollback.
+Deploy the matching worker, seed, and control together.
 Qualified guests set a soft workspace memory limit only during contention.
 The guest clears it after pressure recovers, even if no new workspace opens.
 The hard workspace limit stays in force throughout.
@@ -748,19 +741,16 @@ daemon definition, and socket ownership stay unchanged.
 
 `replace-guest-media` is a separate, stopped replacement. It is disabled until
 the reviewed installer pins both the exact previous installation and its
-replacement. Before the forward swap, the release owner must verify access to
-the predecessor `worker`, `seed.iso`, and `control.iso` in the sealed predecessor
-release inputs. Check them against `MEDIA_REPLACEMENT_FROM_PINS`.
-Fetch the predecessor installer from the exact Git revision below and check
-it against `MEDIA_ROLLBACK_INSTALLER_SHA256`. Do not proceed if any reverse
-input is missing or differs. The installer discards the displaced payload
-after a successful swap; there is no backup disk to fall back to.
+replacement. Before the forward swap, check the installed `worker`, `seed.iso`,
+and `control.iso` against `MEDIA_REPLACEMENT_FROM_PINS`. Keep the predecessor
+media and installer as release evidence. The installer discards the displaced
+payload after a successful swap.
 
-For the Sparky GitHub transition, stage only the new `worker`, `seed.iso`,
-and `control.iso` in the same root-owned input directory. The kernel, initrd,
-and root image pins are unchanged. The production media owner must first
-prove that the new seed takes effect on an already booted disk. A fresh-disk
-boot is not enough.
+For the forward recovery from the GitHub warm-up media, stage only the new
+`worker`, `seed.iso`, and `control.iso` in the same root-owned input directory.
+The kernel, initrd, and root image pins are unchanged. Prove the transition
+from the installed media to the candidate on the same disposable disk before
+releasing. A fresh-disk boot alone is not enough.
 
 On boot, the guest checks the retained Docker and BuildKit cache against the
 verified read-only archives. It restores changed bytes only in known root-owned
@@ -883,35 +873,16 @@ An incomplete bootstrap does not produce a completion receipt.
 Do not delete identities or reset the disk to force a retry.
 The administrator must reconcile partial writes under a new fixed, reviewed recovery operation.
 
-`rollback-guest-media` restores the prior media and installer on the same disk.
-Use the installer that matches the currently installed media, not the
-installer packaged with the forward host release.
+### Forward recovery
 
-If the GitHub warm-up media is installed, use the installer from
-`546b3a3fc60ba2eab818b10f99caa4e1a194676d`. Stage the retained Sparky GitHub
-media and the installer from `ff7d384905be027345e4693afbdfddca2854bff3`.
-If the Sparky GitHub media is installed, its installer instead expects the
-prior media and the installer from `fb9269791eee8dd7ad4facb54f13a206ea51915f`.
+Do not run `rollback-guest-media` on the live Alcove disk. Even exact older
+media can refuse to boot after a newer worker writes to the disk. The
+directional installer contract does not prove that reverse boot works.
 
-Before stopping the worker, check the retained `worker`, `seed.iso`, and
-`control.iso` against the adopted installer's `MEDIA_REPLACEMENT_FROM_PINS`.
-Check the retained `member-worker-install.py` against its
-`MEDIA_ROLLBACK_INSTALLER_SHA256`. Stage only those four files in
-`/private/var/db/ai.grogu.member-worker-payload`, owned by root with mode `0600`.
-
-Run the adopted installer to reverse the swap. Use the restored installer to
-start and verify the worker:
-
-```sh
-sudo /usr/bin/python3 -B -I -S /private/var/db/ai.grogu.member-worker-install.py rollback-guest-media
-sudo /usr/bin/python3 -B -I -S /Library/PrivilegedHelperTools/ai.grogu.member-worker-install.py start
-sudo /usr/bin/python3 -B -I -S /Library/PrivilegedHelperTools/ai.grogu.member-worker-install.py verify
-```
-
-Stop if any command refuses. Check native readiness and one authorized turn
-after a successful restart. The reverse swap does not restore guest writes
-or remove the disk, control directory, or identities. It does not require a
-backup disk.
+If a release fails, preserve the disk and the bounded failure receipt. Fix the
+source and build new media against the installed predecessor. Prove the forward
+transition on a disposable disk before installing the new media. After the
+worker starts, check native readiness and one authorized live turn.
 
 Run the synthetic source tests without sudo:
 

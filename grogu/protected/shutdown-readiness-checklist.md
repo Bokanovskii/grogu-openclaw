@@ -15,10 +15,11 @@ Keep the personal Gateway on until the owner approves shutdown. A passing chat j
 - [ ] Make sure that `web_fetch` succeeds on Yahoo. The larger-header fix is live, but Yahoo is unverified.
 - [x] Record elastic worker memory on live backend `fb926979`.
 - [x] Record all four passing browser checks. Composer focus starts warm-up, opening a chat alone does not, and the first send in a new chat can claim a ready session.
-- [ ] Measure first-turn latency before recording a benefit from chat warm-up.
+- [x] Record current Luna new-chat timings on `ff7d3849` with frontend `b05ac097` and the qualified 512 MiB worker. The post-cutover Chromium and WebKit checks passed at both widths.
+- [ ] Use a matched comparison before attributing any first-turn speedup to warm-up.
 - [x] Record the verified Automations UI and the successful manual run. The run left the queue after 779 ms and saved a native Luna reply without fallback.
 - [ ] Make sure that Sparky replies finish and are saved when worker cleanup is pending. The fix shipped with the current backend.
-- [ ] Make sure that the current release uses the intended fallback policy.
+- [ ] Find why the Sparky GitHub turn fell back to another model. Verify GitHub tool use on Sparky without fallback.
 - [ ] Measure current latency before attributing any change to `prepareSdk`. The current backend includes the feature.
 - [x] Record the [native first-turn latency comparison](parity-matrix.md#native-first-turn-latency). Ordinary send p95 fell from 15.1 to 5.4 seconds.
 - [ ] After installing the updated Messages reader launcher, grant Full Disk Access once more. Make sure that Messages reads work.

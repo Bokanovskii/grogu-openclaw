@@ -12,7 +12,11 @@ The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokano
 
 ## Current release and recovery
 
-The live backend is `fb926979`. Native chat resumed after the guest disk filled. An earlier release confirmed the [#847](https://github.com/Bokanovskii/grogu-openclaw/pull/847) worker with SDK preparation timing.
+Backend `ff7d3849`, frontend `b05ac097`, and the qualified 512 MiB worker went live at 15:36:20 UTC on December 6. Native chat resumed after the earlier guest disk outage.
+
+All four browser checks passed after the cutover: Chromium and WebKit at 390 and 1280 pixels. On Luna, new-chat open took 39 ms at p50 and 55 ms at p95. Time to first text was 3,432 ms at p50 and 4,886 ms at p95. These figures describe this release, not a measured warm-up speedup.
+
+A Sparky turn that requested GitHub tools fell back to another model. The cause is under investigation. That turn does not verify GitHub tools on Sparky.
 
 Native scripts passed live verification. The tool row shows stdout and exit status ([#872](https://github.com/Bokanovskii/grogu-openclaw/pull/872)) and keeps them when the chat reopens ([#877](https://github.com/Bokanovskii/grogu-openclaw/pull/877)).
 

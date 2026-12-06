@@ -120,6 +120,7 @@ export async function createNativeCopilotSession({
   sessionId,
   model: initialModel,
   token,
+  mcpServers,
   signal: sessionSignal,
 }) {
   sessionSignal.throwIfAborted();
@@ -141,6 +142,7 @@ export async function createNativeCopilotSession({
       github: { token, capi: { enabled: true }, telemetryEnabled: false },
       state: { enableCrossSessionStore: false },
       events: { streaming: true },
+      ...(mcpServers ? { mcpServers } : {}),
       permissions: {
         onRequest: (request) =>
           request.managedApprovalRequired ? { kind: "denied-by-rules" } : { kind: "approve-once" },

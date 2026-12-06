@@ -438,6 +438,11 @@ class Job:
     def expired(self):
         if self.native_session and self.native_channel is not None and self.native_channel.admitted:
             return time.monotonic() >= self.workspace.last_used + IDLE_SECONDS
+        if self.owner_turn and self.inference is not None:
+            progress = self.inference.last_progress
+            if progress is not None:
+                # Backstop a wedged guest; empty host polls do not prove progress.
+                return time.monotonic() >= progress + IDLE_SECONDS
         return time.monotonic() >= self.started + EXECUTION_SECONDS
 
     def request_cancel(self):
@@ -648,7 +653,7 @@ class Job:
                 with self.lock:
                     self._require_current(self.workspace, self.identity)
                     self.inference = OwnerInference(
-                        inference_path, deadline,
+                        inference_path,
                         automation_tools=self.request.get("automationTools", ()),
                     )
                 args += ["--mount", f"type=bind,src={owner_input_path},dst=/run/grogu-copilot-input,readonly",
@@ -661,11 +666,12 @@ class Job:
                 os.fchown(event_fd, UID, GID)
                 os.fchmod(event_fd, 0o200)
                 args += ["--mount", f"type=bind,src={event_path},dst=/run/copilot-events,readonly"]
-            wall = time.time()
-            remaining = max(0, self.started + EXECUTION_SECONDS - time.monotonic())
-            deadline_ms = int((wall + remaining) * 1000)
-            args += ["--env=GROGU_JOB_DEADLINE_UNIX_MS=" + str(deadline_ms),
-                     "--label", LABEL, "--entrypoint", interpreter, self.engine.image,
+            if not self.owner_turn:
+                wall = time.time()
+                remaining = max(0, deadline - time.monotonic())
+                deadline_ms = int((wall + remaining) * 1000)
+                args.append("--env=GROGU_JOB_DEADLINE_UNIX_MS=" + str(deadline_ms))
+            args += ["--label", LABEL, "--entrypoint", interpreter, self.engine.image,
                      *flags, script]
             with self.lock:
                 self._require_current(self.workspace, self.identity)
@@ -716,6 +722,8 @@ class Job:
                                 continue
                             if self.native_session:
                                 continue
+                            if self.owner_turn:
+                                self.inference.note_progress()
                             with self.lock:
                                 space = TEXT_BYTES - len(self.text)
                                 self.text.extend(data[:space])

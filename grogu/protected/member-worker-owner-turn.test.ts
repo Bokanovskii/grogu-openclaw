@@ -2,8 +2,55 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { ProtectedError } from "./errors.js";
+import { MemberWorkerFailure } from "./member-worker-contract.js";
 import { createOwnerWorkerInference } from "./member-worker-owner-inference.js";
 import { exchangeOwnerWorkerTurn } from "./member-worker-owner-turn.js";
+
+test("a worker that cannot settle after inference fails instead of polling forever", async (t) => {
+  const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
+  let reads = 0;
+  await assert.rejects(
+    exchangeOwnerWorkerTurn({
+      jobId: "job",
+      model: "synthetic",
+      prompt: "Reply.",
+      signal: t.signal,
+      async *infer() {
+        yield Buffer.from("response");
+      },
+      onEvent() {
+        assert.fail("The failed worker delivered no events.");
+      },
+      async command(operation, fields) {
+        let payload: object = { accepted: true };
+        if (operation.op === "owner.inference") {
+          if (operation.action.phase === "poll") {
+            payload = { offset: 0, totalBytes: 1, data: "eA==" };
+          } else if (operation.action.phase === "finish") {
+            finish();
+          }
+        } else if (operation.op === "workspace.output") {
+          await finished;
+          assert.equal(++reads, 1, "The failed worker cannot finish draining.");
+          payload = { eof: false, data: "", totalBytes: 0 };
+        } else if (operation.op === "workspace.status") {
+          payload = {
+            state: "failed",
+            settled: false,
+            executionSettled: false,
+            workspaceClosed: false,
+            exitCode: 0,
+            textBytes: 0,
+            textTruncated: false,
+          };
+        }
+        return Value.Parse(Type.Object(fields), payload);
+      },
+    }),
+    new MemberWorkerFailure("execution-failed"),
+  );
+});
 
 test(
   "the owner relay reopens only after the trusted response stream explicitly continues",
@@ -90,6 +137,57 @@ test(
     );
   },
 );
+
+test("legacy SDK timeout is reported only after terminal worker settlement", async (t) => {
+  for (const executionSettled of [true, false]) {
+    const output = Buffer.from('{"type":"timeout"}\n');
+    await assert.rejects(
+      exchangeOwnerWorkerTurn({
+        jobId: "job",
+        model: "synthetic",
+        prompt: "Reply.",
+        signal: t.signal,
+        async *infer() {},
+        onEvent: () => assert.fail("A timeout is not a progress event."),
+        async command(operation, fields) {
+          let payload: object;
+          switch (operation.op) {
+            case "owner.start":
+              payload = { accepted: true };
+              break;
+            case "owner.inference":
+              payload = { pending: true };
+              break;
+            case "workspace.output":
+              payload = {
+                data: output.toString("base64"),
+                eof: true,
+                totalBytes: output.length,
+              };
+              break;
+            case "workspace.status":
+              payload = {
+                state: "exited",
+                settled: executionSettled,
+                executionSettled,
+                workspaceClosed: false,
+                exitCode: 0,
+                textBytes: output.length,
+                textTruncated: false,
+              };
+              break;
+            default:
+              assert.fail(`Unexpected operation ${operation.op}.`);
+          }
+          return Value.Parse(Type.Object(fields), payload);
+        },
+      }),
+      executionSettled
+        ? (error) => error instanceof ProtectedError && error.code === "provider_timeout"
+        : new MemberWorkerFailure("execution-failed"),
+    );
+  }
+});
 
 test("connector revocation during the status acknowledgment blocks worker delivery", async (t) => {
   const model = "synthetic";

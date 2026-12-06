@@ -851,13 +851,13 @@ class FramingTest(unittest.TestCase):
             return write(writer, data)
 
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "inference" / "sock"
+            path = Path(os.path.relpath(directory)) / "inference" / "sock"
             with patch.object(adapter.os, "chown"), \
                     patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
                     patch.object(socket.socket, "getsockopt",
                                  return_value=struct.pack("3i", 1, 10001, 10001)), \
                     patch.object(socketserver._SocketWriter, "write", block_first_chunk):
-                server = adapter.OwnerInference(path, time.monotonic() + 8)
+                server = adapter.OwnerInference(path)
                 pending = None
                 try:
                     with socket.socket(socket.AF_UNIX) as client:
@@ -908,13 +908,13 @@ class FramingTest(unittest.TestCase):
     def check_owner_inference_continuations(self, tool, limit):
         adapter = sys.modules["member_worker_owner_inference"]
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "inference" / "sock"
+            path = Path(os.path.relpath(directory)) / "inference" / "sock"
             with patch.object(adapter.os, "chown"), \
                     patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
                     patch.object(socket.socket, "getsockopt",
                                  return_value=struct.pack("3i", 1, 10001, 10001)):
                 server = adapter.OwnerInference(
-                    path, time.monotonic() + 5, automation_tools=[{"name": tool}] if tool else (),
+                    path, automation_tools=[{"name": tool}] if tool else (),
                 )
                 try:
                     for index in range(limit + 1):
@@ -1145,15 +1145,21 @@ class FramingTest(unittest.TestCase):
             with self.subTest(cancel=cancel, state=state):
                 self.exercise_local_execution(cancel, copilot=True, state=state)
 
-    def test_owner_execution_releases_scratch_before_draining_terminal_output(self):
+    def test_owner_execution_outlives_startup_budget_and_releases_scratch_before_drain(self):
         for exit_code in (0, 137):
             with self.subTest(exit_code=exit_code):
                 self.exercise_local_execution(False, owner=True, exit_code=exit_code)
+
+    def test_owner_execution_settles_when_the_guest_makes_no_progress(self):
+        self.exercise_local_execution(False, owner=True, state="stalled")
 
     def exercise_local_execution(self, cancel, copilot=False, state="exited", owner=False, exit_code=0):
         engine_module = sys.modules["member_worker_relay_engine"]
         resources = sys.modules["member_worker_resources"]
         create_entered, release_create = threading.Event(), threading.Event()
+        owner_launched, finish_owner = threading.Event(), threading.Event()
+        now = [100.0]
+        clock = SimpleNamespace(monotonic=lambda: now[0], time=lambda: 1000 + now[0])
         with tempfile.TemporaryDirectory() as directory:
             group = Path(directory) / ("grogu-relay-" + WORKSPACE_ID)
             staging = group / "staging"
@@ -1173,6 +1179,8 @@ class FramingTest(unittest.TestCase):
                     image_path=Path(directory) / "scratch.img", loop="/dev/loop0",
                 )
                 workspace.image_path.touch()
+                if owner:
+                    (Path(directory) / "channels").mkdir()
             else:
                 workspace = SimpleNamespace(**fields)
                 workspace.close = lambda: setattr(workspace, "settled", True)
@@ -1217,20 +1225,30 @@ class FramingTest(unittest.TestCase):
                 if copilot:
                     with (workspace.mount / "stage/copilot-events").open("wb") as stream:
                         stream.write(b'{"text":"Worker "}\n{"text":"complete."}\n')
+                if owner:
+                    owner_launched.set()
+                    if not finish_owner.wait(timeout=2):
+                        raise OSError("Fixture did not release owner container")
                 return process
 
             create_args = []
-            output = b"local fixture\n"
+            output = b"" if state == "stalled" else b"local fixture\n"
             read_fd, write_fd = os.pipe()
             with os.fdopen(read_fd, "rb") as stdout, os.fdopen(write_fd, "wb") as writer:
-                writer.write(output)
-                writer.close()
+                if state != "stalled":
+                    writer.write(output)
+                    writer.close()
                 process = SimpleNamespace(stdout=stdout, poll=lambda: 0, wait=lambda timeout: 0)
                 adapter = sys.modules["member_worker_owner_inference"]
-                inference_fixture = patch.object(adapter, "OwnerInference") if owner else nullcontext()
+                inference_fixture = patch.object(adapter, "time", clock) if owner else nullcontext()
                 with patch.object(resources, "GUEST_ROOT", Path(directory)), \
-                    patch.multiple(engine_module, UID=os.getuid(), GID=os.getgid()), \
+                    patch.multiple(engine_module, UID=os.getuid(), GID=os.getgid(),
+                                   ROOT=Path(os.path.relpath(directory)), time=clock), \
                     inference_fixture, \
+                    patch.object(adapter.os, "chown"), \
+                    patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
+                    patch.object(socket.socket, "getsockopt",
+                                 return_value=struct.pack("3i", 1, 10001, 10001)), \
                     patch.object(engine_module, "wait_empty"), \
                     patch.object(engine_module, "JobNetwork") as channel, \
                     patch.object(engine_module, "command", side_effect=docker_command) as command, \
@@ -1268,8 +1286,42 @@ class FramingTest(unittest.TestCase):
                             worker.call.assert_called_once_with({"op": "script-check", "path": "test.py"})
                         if cancel:
                             relay.dispatch(request("workspace.cancel", **job))
+                        if owner:
+                            release_create.set()
+                            self.assertTrue(owner_launched.wait(timeout=2))
+                            path = workspace.job.inference.path
+                            with socket.socket(socket.AF_UNIX) as guest:
+                                guest.settimeout(2)
+                                guest.connect(str(path))
+                                guest.sendall(
+                                    b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 1\r\n\r\n1"
+                                )
+
+                                def infer(phase, **fields):
+                                    return relay.dispatch(request(
+                                        "owner.inference", **job, action={"phase": phase, **fields}
+                                    ))
+
+                                self.assertEqual(infer("poll").get("data"), "MQ==")
+                                if state == "stalled":
+                                    now[0] += protocol.IDLE_SECONDS
+                                    self.assertEqual(infer("status", status=200)["error"], "not-ready")
+                                else:
+                                    now[0] += resources.EXECUTION_SECONDS + 1
+                                    self.assertTrue(infer("status", status=200).get("accepted"))
+                                    with guest.makefile("rb") as response:
+                                        for line in response:
+                                            if line == b"\r\n":
+                                                break
+                                        else:
+                                            self.fail("The active guest did not receive response headers.")
+                                        now[0] += protocol.IDLE_SECONDS - resources.EXECUTION_SECONDS
+                                        self.assertTrue(infer("data", data="b2s=").get("accepted"))
+                                        self.assertTrue(infer("finish").get("accepted"))
+                                        self.assertEqual(response.read(), b"ok")
                     finally:
                         release_create.set()
+                        finish_owner.set()
                         if workspace.job is not None:
                             workspace.job.thread.join(timeout=2)
                     self.assertFalse(workspace.job.thread.is_alive())

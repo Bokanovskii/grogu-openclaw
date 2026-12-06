@@ -18,6 +18,7 @@ import {
 import {
   appendNativeSparkyRequest,
   exchangeNativeSparkyResponse,
+  NativeSparkyIdleTimeout,
   prepareNativeSparkyRelay,
   type NativeSparkyRoute,
 } from "./member-worker-native-sparky.js";
@@ -447,12 +448,7 @@ export async function openMemberWorkerNativeSession(options: {
       if (!admitted || (!openingAuthority && current !== admitted)) {
         throw new MemberWorkerFailure("conflict");
       }
-      const signal = AbortSignal.any([
-        admitted.signal,
-        current.signal,
-        lifetime.signal,
-        AbortSignal.timeout(65_000),
-      ]);
+      const signal = AbortSignal.any([admitted.signal, current.signal, lifetime.signal]);
       signal.throwIfAborted();
       if (active || parking || !claimed) {
         throw new MemberWorkerFailure("conflict");
@@ -737,8 +733,12 @@ export async function openMemberWorkerNativeSession(options: {
           }
         }
       } catch (error) {
+        const failure =
+          !signal.aborted && error instanceof NativeSparkyIdleTimeout
+            ? new NativeWorkerRequestFailure({ reason: "timeout", status: null }, false)
+            : error;
         try {
-          return await retireAfterError(error);
+          return await retireAfterError(failure);
         } catch (settledError) {
           if (
             !fallback ||

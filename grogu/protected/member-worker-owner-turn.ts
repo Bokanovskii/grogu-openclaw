@@ -1,7 +1,7 @@
 import { setTimeout as pause } from "node:timers/promises";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
-import { ProtectedError } from "./errors.js";
+import { ProtectedError, providerTimeout } from "./errors.js";
 import {
   MEMBER_WORKER_CHUNK_BYTES as chunkBytes,
   MEMBER_WORKER_TEXT_BYTES as textBytes,
@@ -51,8 +51,10 @@ const eventSchema = Type.Union([
       additionalProperties: false,
     },
   ),
+  Type.Object({ type: Type.Literal("timeout") }, { additionalProperties: false }),
 ]);
 type OwnerEvent = Static<typeof eventSchema>;
+type OwnerTerminal = Extract<OwnerEvent, { type: "complete" | "timeout" }>;
 type InferenceAction = Extract<WorkspaceRequest, { op: "owner.inference" }>["action"];
 type OwnerInferenceStream = AsyncGenerator<Uint8Array, "continue" | void>;
 
@@ -69,7 +71,7 @@ export async function exchangeOwnerWorkerTurn(options: {
   infer: ((request: Uint8Array, signal: AbortSignal) => OwnerInferenceStream) & {
     assertReleasedConnectorsCurrent?: () => void;
   };
-  onEvent: (event: Exclude<OwnerEvent, { type: "complete" }>) => void | Promise<void>;
+  onEvent: (event: Exclude<OwnerEvent, OwnerTerminal>) => void | Promise<void>;
 }) {
   const { command, jobId, model, prompt, signal, infer, onEvent } = options;
   const maxContinuations = Math.max(7, 2 * ownerWorkerToolLimit(options.automationTools));
@@ -132,6 +134,7 @@ export async function exchangeOwnerWorkerTurn(options: {
     }
     return Buffer.concat(parts, offset);
   };
+  let inferenceFinished = false;
   const pump = async () => {
     for (let round = 0; ; round++) {
       lifetime.throwIfAborted();
@@ -163,6 +166,7 @@ export async function exchangeOwnerWorkerTurn(options: {
               acceptFields,
             );
             if (next.value !== "continue") {
+              inferenceFinished = true;
               return;
             }
             break;
@@ -191,7 +195,7 @@ export async function exchangeOwnerWorkerTurn(options: {
   const readOutput = async () => {
     let offset = 0;
     let pending = "";
-    let result: string | undefined;
+    let result: OwnerTerminal | undefined;
     const decoder = new TextDecoder("utf-8", { fatal: true });
     for (;;) {
       lifetime.throwIfAborted();
@@ -224,8 +228,8 @@ export async function exchangeOwnerWorkerTurn(options: {
         if (result !== undefined || !Value.Check(eventSchema, event)) {
           throw new MemberWorkerFailure("invalid-request");
         }
-        if (event.type === "complete") {
-          result = event.text;
+        if (event.type === "complete" || event.type === "timeout") {
+          result = event;
         } else {
           await onEvent(event);
         }
@@ -243,9 +247,24 @@ export async function exchangeOwnerWorkerTurn(options: {
         ) {
           throw new MemberWorkerFailure("execution-failed");
         }
-        return result;
+        lifetime.throwIfAborted();
+        if (result.type === "timeout") {
+          throw providerTimeout();
+        }
+        return result.text;
       }
       if (!bytes.length) {
+        if (inferenceFinished) {
+          // Failed cleanup can leave the worker terminal without an output EOF.
+          const status = await command({ op: "workspace.status", jobId }, statusFields);
+          if (
+            status.state === "failed" ||
+            status.state === "cancelled" ||
+            (status.state === "exited" && status.exitCode !== 0)
+          ) {
+            throw new MemberWorkerFailure("execution-failed");
+          }
+        }
         await pause(25, undefined, { signal: lifetime });
       }
     }
@@ -253,6 +272,7 @@ export async function exchangeOwnerWorkerTurn(options: {
   const tasks = [pump(), readOutput()] as const;
   try {
     const [, text] = await Promise.all(tasks);
+    lifetime.throwIfAborted();
     return text;
   } finally {
     abort.abort();

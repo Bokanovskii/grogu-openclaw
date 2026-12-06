@@ -1810,11 +1810,7 @@ export function createProtectedScriptBroker(options: {
       ) {
         unavailable();
       }
-      const scope = openScope({
-        ...invocation,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
-        inputs: [],
-      });
+      const scope = openScope({ ...invocation, signal, inputs: [] });
       let paired: ProtectedScriptSession | undefined;
       try {
         await open(scope);

@@ -17,7 +17,7 @@ import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
-import { ProtectedError } from "./errors.js";
+import { ProtectedError, providerTimeout } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
@@ -835,6 +835,9 @@ export async function runNativeProtectedTurn(options: {
             "provider_failed",
             "The model could not answer. Try again or choose another model.",
           );
+        }
+        if (error.failure.reason === "timeout") {
+          throw providerTimeout();
         }
         if (
           selection.provider === "sparky" &&

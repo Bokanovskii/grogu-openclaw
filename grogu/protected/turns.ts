@@ -12,6 +12,7 @@ import type {
   ProtectedAttachment,
 } from "@openclaw/gateway-protocol/protected";
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
@@ -174,7 +175,6 @@ import type { OwnerAutomationTool, OwnerImageHistory } from "./member-worker-own
 import type { ProtectedCopilotModel } from "./models.js";
 import type { OwnerRouteRule } from "./owner-route-counts.js";
 import { ownerScriptTools, SCRIPT_PLUGIN_ID, SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
-import { protectedTurnTimeoutMs } from "./settings.js";
 import {
   activityToolName,
   createToolTimer,
@@ -2732,7 +2732,7 @@ export function createCanonicalProtectedTurns(options: {
                 ? { thinkingCatalog: [{ ...accountModel.definition, provider }] }
                 : {}),
               modelSelectionLocked: true,
-              timeoutMs: protectedTurnTimeoutMs,
+              timeoutMs: MAX_TIMER_TIMEOUT_MS,
               blockReplyBreak: "text_end",
               extraSystemPrompt: systemPrompt,
               skillsSnapshot: turn.agent.skillsSnapshot,
@@ -2963,7 +2963,7 @@ export function createCanonicalProtectedTurns(options: {
                           sessionPersistence: "detached" as const,
                         }
                       : {}),
-                    timeoutMs: protectedTurnTimeoutMs,
+                    timeoutMs: MAX_TIMER_TIMEOUT_MS,
                     abortSignal: turn.signal,
                     config,
                     workspaceDir: options.workspaceDir,

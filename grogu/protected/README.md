@@ -3437,6 +3437,13 @@ Alcove does not limit concurrent model requests or hold an execution slot while
 a provider responds. The host still controls local work such as storage writes,
 and each provider controls which model requests it accepts.
 
+Chat, automation, and Research turns do not have a wall-clock limit while
+they are making progress. Native Copilot retires a turn after five minutes
+without an SDK event and records `provider_timeout` without replaying the
+turn. Stop, automation cancellation, and worker failure still end the turn.
+Setup, individual transport exchanges, and connector grants keep their own
+bounds.
+
 Sparky schedules concurrent requests and can queue them or reject them when busy.
 If Alcove and personal Grogu share a Sparky key, they also share its provider-side
 scheduling and quotas. A busy Grogu does not by itself mean that Alcove requests

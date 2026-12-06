@@ -10,6 +10,12 @@ const maxRequestBytes = 4 * 1024 * 1024;
 const maxResponseBytes = 4 * 1024 * 1024;
 type ProviderFrame = Extract<NativeSessionFrame, { type: "sparkyResponse" }>;
 
+export class NativeSparkyIdleTimeout extends Error {
+  constructor() {
+    super("The Sparky response stopped making progress.");
+  }
+}
+
 export type NativeSparkyRoute = {
   baseUrl: string;
   model: string;
@@ -68,7 +74,12 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
     if (!credential) {
       throw new ProtectedError(401, "provider_credential_required", "Connect this provider first.");
     }
-    const deadline = AbortSignal.timeout(50_000);
+    const idle = new AbortController();
+    const timer = setTimeout(() => {
+      idle.abort(new NativeSparkyIdleTimeout());
+    }, 5 * 60_000);
+    const progress = () => timer.refresh();
+    const dispose = () => clearTimeout(timer);
     try {
       const response = await fetch(destination, {
         method: "POST",
@@ -79,16 +90,23 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
         },
         redirect: "error",
         body: JSON.stringify(input),
-        signal: AbortSignal.any([signal, deadline]),
+        signal: AbortSignal.any([signal, idle.signal]),
       });
-      return { response, deadline };
+      progress();
+      return { response, idle: idle.signal, progress, dispose };
     } catch (error) {
+      dispose();
       signal.throwIfAborted();
-      if (deadline.aborted) {
-        return { response: new Response(null, { status: 504 }), deadline };
+      if (idle.signal.aborted) {
+        throw idle.signal.reason;
       }
       if (error instanceof TypeError) {
-        return { response: new Response(null, { status: 502 }), deadline };
+        return {
+          response: new Response(null, { status: 502 }),
+          idle: idle.signal,
+          progress,
+          dispose,
+        };
       }
       throw error;
     }
@@ -104,7 +122,7 @@ export async function* exchangeNativeSparkyResponse(
   requestId: string,
 ): AsyncGenerator<ProviderFrame> {
   const envelope = { type: "sparkyResponse", turnId, requestId } as const;
-  const { response, deadline } = await relay(body, authority, signal);
+  const { response, idle, progress, dispose } = await relay(body, authority, signal);
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
   const contentType = media === "text/event-stream" ? media : "application/json";
   const retryAfter = response.headers.get("retry-after");
@@ -121,10 +139,11 @@ export async function* exchangeNativeSparkyResponse(
         }
       } catch (error) {
         signal.throwIfAborted();
-        if (!deadline.aborted && !(error instanceof TypeError)) {
+        idle.throwIfAborted();
+        if (!(error instanceof TypeError)) {
           throw error;
         }
-        status = deadline.aborted ? 504 : 502;
+        status = 502;
       }
     }
     yield {
@@ -139,6 +158,9 @@ export async function* exchangeNativeSparkyResponse(
       for (let next = first; !next.done; next = await reader.read()) {
         const chunk = next.value;
         signal.throwIfAborted();
+        if (chunk.byteLength) {
+          progress();
+        }
         bytes += chunk.byteLength;
         if (bytes > maxResponseBytes) {
           throw new MemberWorkerFailure("execution-failed");
@@ -153,13 +175,19 @@ export async function* exchangeNativeSparkyResponse(
           };
         }
       }
+      idle.throwIfAborted();
     }
+  } catch (error) {
+    signal.throwIfAborted();
+    idle.throwIfAborted();
+    throw error;
   } finally {
+    dispose();
     if (reader) {
       // An errored read already released the upstream transport.
       try {
         await reader.cancel().catch((error: unknown) => {
-          if (!deadline.aborted && !signal.aborted && !(error instanceof TypeError)) {
+          if (!idle.aborted && !signal.aborted && !(error instanceof TypeError)) {
             throw error;
           }
         });

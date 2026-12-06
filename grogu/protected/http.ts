@@ -475,7 +475,7 @@ import {
   readProtectedResearchTopics,
 } from "./research-storage.js";
 import type { OnProtectedResponseSettled } from "./server.js";
-import { protectedTurnTimeoutMs, subjectPattern } from "./settings.js";
+import { protectedConnectorGrantTimeoutMs, subjectPattern } from "./settings.js";
 import {
   createMainMessagesConsent,
   projectProtectedChatShare,
@@ -3466,11 +3466,7 @@ export function createProtectedHttp(options: {
     timing.mark("admissionMs");
     // The run does not follow request.signal. A phone that sleeps or loses the tunnel only
     // detaches from the stream, and the reply still finishes and saves.
-    const signal = AbortSignal.any([
-      shutdown.signal,
-      run.controller.signal,
-      AbortSignal.timeout(protectedTurnTimeoutMs + 5000),
-    ]);
+    const signal = AbortSignal.any([shutdown.signal, run.controller.signal]);
     let activeModelAccount = serverAccount;
     const assertRun = () => {
       assertGrant();
@@ -4310,7 +4306,7 @@ export function createProtectedHttp(options: {
                           profileId: profile.id,
                           sessionHash: run.sessionHash ?? `run:${run.id}`,
                           runId: run.id,
-                          expiresAt: Date.now() + protectedTurnTimeoutMs,
+                          expiresAt: Date.now() + protectedConnectorGrantTimeoutMs,
                           signal,
                           assertCurrent: assertRun,
                           revalidate: checkRun,

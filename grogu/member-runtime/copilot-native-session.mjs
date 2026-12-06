@@ -544,7 +544,6 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           contextTier: frame.contextTier,
           prompt: frame.prompt,
           attachments,
-          timeoutMs: 60_000,
           signal: lifetime.signal,
           tools: bindTools(frame.tools, accepted, socket),
           ...(sdkTiming && { onSdkSend: () => (sdkSendMs = sdkTiming.startSend()) }),

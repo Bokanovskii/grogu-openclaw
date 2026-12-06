@@ -7,7 +7,7 @@ import { createConnection, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CopilotClient } from "@microsoft/copilot-sdk";
+import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 import { createNativeSdkTiming } from "./copilot-sdk-timing.mjs";
 
 test("native SDK timing releases only fixed phases and removes its raw export", async (t) => {
@@ -195,9 +195,36 @@ test("a timed-out native send retires the session before a second turn can insta
   });
 
   const turn = { prompt: "Reply with hello.", timeoutMs: 8_000, signal };
-  await assert.rejects(session.send(turn), { reason: "timeout", status: null, replaySafe: true });
+  await assert.rejects(session.send(turn), { reason: "timeout", status: null, replaySafe: false });
   await assert.rejects(session.send(turn), { name: "AbortError" });
   assert.equal(setTools.mock.callCount(), 1);
+  assert.equal(stop.mock.callCount(), 1);
+});
+
+test("native Copilot retires the session when tool setup stalls before a send", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  const stop = t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const setup = Promise.withResolvers();
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools() {
+      setup.resolve();
+      return Promise.withResolvers().promise;
+    },
+    sendAndWait: () => assert.fail("A turn cannot send with unsettled tool setup."),
+  }));
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const session = await createNativeCopilotSession({
+    directory: process.cwd(),
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: "claude-haiku-5.5",
+    github: { kind: "member-oauth", token: "ghu_fixture" },
+    signal: t.signal,
+  });
+  const sending = session.send({ prompt: "Reply.", signal: t.signal });
+  await setup.promise;
+  t.mock.timers.tick(30_000);
+  await assert.rejects(sending, { reason: "timeout", replaySafe: false });
   assert.equal(stop.mock.callCount(), 1);
 });
 
@@ -381,6 +408,68 @@ async function nativeSocketFixture(
   };
   return { send, receive, worker, disconnect: () => host.end() };
 }
+
+test("native Copilot streams past the old timeout and retires only after progress stalls", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  const started = [Promise.withResolvers(), Promise.withResolvers()];
+  const finish = [Promise.withResolvers(), Promise.withResolvers()];
+  let calls = 0;
+  const session = new CopilotSession("fixture", {
+    async sendRequest(method) {
+      assert.equal(method, "session.sendAndWait");
+      const attempt = calls++;
+      started[attempt].resolve();
+      return finish[attempt].promise;
+    },
+  });
+  t.mock.method(session, "setTools", async () => {});
+  const stop = t.mock.method(CopilotClient.prototype, "stop", async () => {
+    // oxlint-disable-next-line eslint/no-underscore-dangle -- Simulate the pinned SDK transport disconnect.
+    session._markDisconnected();
+  });
+  t.mock.method(CopilotClient.prototype, "createSession", async () => session);
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "member-oauth", token: "ghu_fixture" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  send({ type: "turn", turnId: "progressing", model, prompt: "Answer.", tools: [] });
+  await started[0].promise;
+  for (const text of ["First", " second", " third"]) {
+    t.mock.timers.tick(120_000);
+    // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
+    session._dispatchEvent({ type: "assistant.message_delta", data: { deltaContent: text } });
+    const frame = await receive();
+    assert.equal(frame.type, "delta");
+    assert.equal(frame.text, text);
+  }
+  finish[0].resolve({
+    response: { type: "assistant.message", data: { content: "First second third" } },
+  });
+  assert.deepEqual(await receive(), {
+    type: "complete",
+    turnId: "progressing",
+    text: "First second third",
+  });
+  send({ type: "turn", turnId: "stalled", model, prompt: "Continue.", tools: [] });
+  await started[1].promise;
+  t.mock.timers.tick(300_000);
+  const stalled = await receive();
+  assert.equal(stalled.type, "requestFailed");
+  assert.equal(stalled.reason, "timeout");
+  assert.equal(stalled.status, null);
+  assert.equal(stalled.replaySafe, false);
+  assert.equal(calls, 2);
+  assert.equal(stop.mock.callCount(), 1);
+  send({ type: "close" });
+  await worker;
+});
 
 test("a Sparky GitHub identity failure reports no readiness or private error details", async (t) => {
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => {

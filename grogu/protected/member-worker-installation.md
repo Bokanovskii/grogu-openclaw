@@ -327,6 +327,8 @@ The guest connection first carries the internal live-boot proof described above.
 A frame is a four-byte big-endian length followed by UTF-8 JSON.
 The length must be positive and at most 96 KiB before body allocation.
 At most four host requests remain active.
+The guest waits for a free handler before accepting the next socket, so a
+brief overlap while the previous handler exits does not close an admitted request.
 Each host read, guest connection, guest exchange, and host response has a five-second deadline.
 The client allows 15 seconds for the response after it finishes writing the complete request:
 five seconds for guest connection, five for the combined guest request/reply, and five for host response writing.

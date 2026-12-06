@@ -587,14 +587,26 @@ class Service:
                         relay.expire(time.monotonic())
                     if self.bootstrap is not None:
                         self.bootstrap.maintenance_tick()
+                    # A host can open its next request before the previous guest handler returns its slot.
+                    if not self.slots.acquire(timeout=1):
+                        continue
+                    handed_off = False
                     try:
-                        connection, peer = listener.accept()
-                    except socket.timeout:
-                        continue
-                    if not self.slots.acquire(blocking=False):
-                        connection.close()
-                        continue
-                    threading.Thread(target=self.connection, args=(connection, peer), daemon=True).start()
+                        if self.stop.is_set():
+                            break
+                        try:
+                            connection, peer = listener.accept()
+                        except socket.timeout:
+                            continue
+                        try:
+                            threading.Thread(target=self.connection, args=(connection, peer), daemon=True).start()
+                        except RuntimeError:
+                            connection.close()
+                            raise
+                        handed_off = True
+                    finally:
+                        if not handed_off:
+                            self.slots.release()
         finally:
             if self.bootstrap is not None and self.bootstrap.shutdown() is not True:
                 raise Refused("not-ready")

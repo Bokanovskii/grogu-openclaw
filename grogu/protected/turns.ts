@@ -337,6 +337,7 @@ export type ProtectedTurn = {
   revalidate: () => Promise<void>;
   markTiming: (phase: "providerRequestStartMs" | "firstProviderOutputMs") => void;
   markStep: (step: ProtectedTurnMark) => void;
+  noteNativeFirstRequestBytes?: (bytes: number) => void;
   /** Reports one finished tool call of the turn or of a specialist it started. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;
   scriptEvidence?: Pick<
@@ -2656,6 +2657,7 @@ export function createCanonicalProtectedTurns(options: {
           toolNames: automationTools.names,
         };
         if (native) {
+          turn.markStep("nativeToolsStarting");
           const [
             { acquireAgentRunPreparedModelRuntime },
             { createOpenClawCodingToolsInternalAsync },
@@ -2721,6 +2723,7 @@ export function createCanonicalProtectedTurns(options: {
                       names,
                       { toolMeta: getPluginToolMeta },
                     );
+                    turn.markStep("nativeToolsReady");
                     return runNativeProtectedTurn({
                       turn,
                       scriptBroker: native.scripts,

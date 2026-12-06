@@ -3498,7 +3498,7 @@ validation aborts the run; completion still requires a remote validation. Remote
 revocation is detected at the next lifecycle check, including its bounded network
 request, while locally published invalidation takes effect immediately.
 
-Each admitted turn writes one `[protected-turn-timing]` console record on
+Each admitted turn, including private Main, writes one `[protected-turn-timing]` console record on
 completion. It contains only elapsed milliseconds: `admissionMs` counts from
 request handling start; `providerRequestStartMs`, `firstProviderOutputMs`,
 `firstClientVisibleOutputMs`, and `completionMs` count from the end of admission.
@@ -3531,6 +3531,13 @@ For specialist handoffs, `childDispatchReady` marks the first child ready to
 start. `childProviderOutput` marks its first observed model output (text,
 reasoning, or tool input), and `childTextEnqueued` marks the first child text the
 server sends to an attached stream. It does not confirm receipt by the browser.
+Native turns mark when host tools and the prompt are ready, when the scratch
+workspace and worker socket are ready, and when the SDK session acknowledges
+open. These are host-observed steps and include control-channel polling.
+`modelFirstOutputMs` includes the SDK's provider-side first output when
+available; `nativeFirstRequestBytes` is the uncompressed body size from the
+first SDK usage event, when reported. Neither field logs prompt content, tool
+arguments, or request IDs.
 `modelRequests` counts the turn's finished model requests (the turn itself plus
 any specialist it started), and the other `model` fields add them up:
 `modelWallMs`; `modelFirstOutputMs`, the time from request start to the first text,

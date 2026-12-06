@@ -161,8 +161,32 @@ async function sendTurn(
       if (event.type === "assistant.message_delta") {
         onDelta?.(event.data.deltaContent);
       } else if (event.type === "assistant.usage" && onUsage) {
-        const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = event.data;
-        onUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens });
+        const {
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+          outputTtftMs,
+          requestBodyBytes,
+        } = event.data;
+        onUsage({
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+          ...(native &&
+          Number.isFinite(outputTtftMs) &&
+          outputTtftMs >= 0 &&
+          outputTtftMs <= 120_000
+            ? { outputTtftMs: Math.round(outputTtftMs) }
+            : {}),
+          ...(native &&
+          Number.isSafeInteger(requestBodyBytes) &&
+          requestBodyBytes >= 0 &&
+          requestBodyBytes <= 32 * 1024 * 1024
+            ? { requestBodyBytes }
+            : {}),
+        });
       }
     } catch (error) {
       deliveryError = { error };

@@ -1144,6 +1144,7 @@ export function createProtectedScriptBroker(options: {
       >,
       opening: Parameters<typeof openMemberWorkerNativeSession>[0]["opening"],
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
+      markSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["markSetup"],
     ) {
       const control = options.control;
       if (!control || closed || failure || testAdmission) {
@@ -1169,6 +1170,7 @@ export function createProtectedScriptBroker(options: {
       const scope = openScope({ ...invocation, runId: randomUUID(), inputs: [] });
       try {
         await open(scope);
+        markSetup?.("nativeWorkspaceReady");
       } catch (error) {
         try {
           await close(scope);
@@ -1182,6 +1184,7 @@ export function createProtectedScriptBroker(options: {
       return openMemberWorkerNativeSession({
         opening,
         sparky,
+        markSetup,
         workspaceId: scope.workspaceId,
         authority: { ...invocation, signal: scope.lifetime.signal },
         settleWorkspace: () => close(scope),

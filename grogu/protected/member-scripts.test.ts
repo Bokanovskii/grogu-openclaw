@@ -159,6 +159,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   let upstreamDisconnect = false;
   const statuses: number[] = [];
   let response = "";
+  let usageTurnId: string | undefined;
   const provider = t.mock.method(
     globalThis,
     "fetch",
@@ -212,11 +213,23 @@ test("native Sparky keeps authorization on the host and refuses a different upst
         } else if (frame.phase === "data") {
           response += Buffer.from(frame.data, "base64").toString();
         } else if (frame.phase === "end") {
+          usageTurnId = frame.turnId;
           return {
             admitted: true,
-            frame: { type: "complete", turnId: frame.turnId, text: "Relayed." },
+            frame: {
+              type: "usage",
+              turnId: frame.turnId,
+              outputTtftMs: 72,
+              requestBodyBytes: 109_201,
+              futureCounter: 4,
+            },
           };
         }
+      }
+      if (frame === null && usageTurnId) {
+        const turnId = usageTurnId;
+        usageTurnId = undefined;
+        return { admitted: true, frame: { type: "complete", turnId, text: "Relayed." } };
       }
       return { admitted: true, frame: null };
     }
@@ -226,6 +239,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     return undefined;
   });
   t.after(() => broker.shutdown());
+  const setupStages: string[] = [];
   const session = await broker.openNativeCopilot(
     scope,
     {
@@ -240,14 +254,24 @@ test("native Sparky keeps authorization on the host and refuses a different upst
       model: "fixture",
       resolveCredential: async () => secret,
     },
+    (stage) => setupStages.push(stage),
   );
-  const input = {
+  assert.deepEqual(setupStages, ["nativeWorkspaceReady", "nativeWorkerReady", "nativeSdkReady"]);
+  let usageEvents = 0;
+  const input: Parameters<typeof session.send>[0] = {
     authority: scope,
     turn: { model: "sparky/fixture", prompt: "Relay this.", tools: [] },
-    onEvent() {},
+    onEvent(event) {
+      if (event.type === "usage") {
+        usageEvents++;
+        assert.equal(event.outputTtftMs, 72);
+        assert.equal(event.requestBodyBytes, 109_201);
+      }
+    },
     onTool: async () => assert.fail("Unexpected tool call."),
   };
   assert.deepEqual(await session.send(input), { type: "complete", text: "Relayed." });
+  assert.equal(usageEvents, 1);
   assert.equal(response, "data: synthetic\n\n");
   upstreamDisconnect = true;
   await session.send(input);

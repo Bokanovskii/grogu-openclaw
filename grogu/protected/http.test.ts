@@ -10518,6 +10518,7 @@ async function exerciseCanonicalTurns(
     "sessions_search",
     "sessions_send",
     "show_widget",
+    "skills_read",
     "web_fetch",
   ];
   const mainRunTools = ["research_topics", "route_to_agent", ...sharedTools].toSorted();
@@ -10543,7 +10544,7 @@ async function exerciseCanonicalTurns(
     assert.ok(start >= 0 && end > start, "the request contains the shared Alcove section");
     return text.slice(start, end);
   };
-  assert.deepEqual(toolNames(seen[0]), [...mainRunTools, "skills_read"].toSorted());
+  assert.deepEqual(toolNames(seen[0]), mainRunTools);
   assert.match(systemText(seen[0]), /\n# Alcove\n/);
   const { call: reopened, shutdown: reopenedShutdown } = await open();
   const read = await (await reopened(`/chats/${chat.id}`)).json();
@@ -11100,6 +11101,8 @@ async function exerciseCanonicalTurns(
   assert.ok(researchRequest, "the selected research agent reaches the synthetic provider");
   assert.deepEqual(toolNames(researchRequest), mainRunTools);
   assert.match(systemText(researchRequest), /\n## Current agent: Research \(research\)\n/);
+  assert.match(systemText(researchRequest), /Travel dashboard: Plan a trip step by step/u);
+  assert.doesNotMatch(systemText(researchRequest), /Work like a careful travel planner/u);
   const selectedRead = await (await reopened(`/chats/${chat.id}`)).json();
   assert.equal(selectedRead.chat.selectedAgentId, "research");
   const deleted = await reopened(`/chats/${chat.id}`, {
@@ -11161,7 +11164,7 @@ async function exerciseCanonicalTurns(
   assert.doesNotMatch(systemText(seen[0]), /Work like a careful travel planner/);
   // Earlier child runs must not seed workspace onboarding into later member prompts.
   assert.doesNotMatch(systemText(travelRequest), /## Bootstrap Pending/);
-  assert.deepEqual(toolNames(travelRequest), [...mainRunTools, "skills_read"].toSorted());
+  assert.deepEqual(toolNames(travelRequest), mainRunTools);
   assert.equal(sharedPrefix(travelRequest), sharedPrefix(seen[0]));
 
   const { chat: routedChat } = await (
@@ -11231,11 +11234,7 @@ async function exerciseCanonicalTurns(
   const routedChild = routedRequests[1];
   assert.match(systemText(routedChild), /\n## Current agent: Travel \(travel\)\n/);
   assert.match(systemText(routedChild), /Travel dashboard: Plan a trip step by step/);
-  assert.deepEqual(
-    toolNames(routedChild),
-    [...childTools, "skills_read"].toSorted(),
-    "a routed agent cannot route again",
-  );
+  assert.deepEqual(toolNames(routedChild), childTools, "a routed agent cannot route again");
   assert.match(JSON.stringify(routedChild?.body.messages), new RegExp(routeBrief));
   const routedRead = await (
     await reopened(`/chats/${routedChat.id}`, {

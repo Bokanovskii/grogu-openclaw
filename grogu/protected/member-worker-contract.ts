@@ -272,7 +272,8 @@ export function parseNativeSessionExchange(
 }
 
 export type WorkspaceRequest =
-  | { op: "workspace.open"; memberKey: string; parentWorkspaceId?: string }
+  | { op: "workspace.open"; memberKey: string; parentWorkspaceId?: string; priority?: never }
+  | { op: "workspace.open"; memberKey: string; priority: "warm"; parentWorkspaceId?: never }
   | {
       op: "workspace.write";
       path: string;
@@ -300,6 +301,7 @@ export type WorkspaceRequest =
   | { op: "orchestration.start"; jobId: string }
   | { op: "orchestration.exchange"; jobId: string; afterSequence: number }
   | { op: "native.start"; jobId: string; traceSdk?: true; sdkCache?: string }
+  | { op: "native.claim"; jobId: string }
   | { op: "native.exchange"; jobId: string; frame: NativeSessionFrame | null }
   | {
       op: "owner.start";

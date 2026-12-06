@@ -1,7 +1,7 @@
 import { GatewayScheduler, type GatewaySchedulerClock } from "../../src/infra/gateway-scheduler.js";
 import { listProtectedAdmissions } from "./admission-store.js";
 import { ProtectedError } from "./errors.js";
-import { createProtectedModelAccounts } from "./model-accounts.js";
+import { createProtectedModelAccounts, githubLoginPattern } from "./model-accounts.js";
 import { notifyProtectedCopilotTokenExpiry } from "./push.js";
 
 const dayMs = 24 * 60 * 60_000;
@@ -81,7 +81,7 @@ export async function verifyCopilotPersonalAccessToken(
     );
   }
   const body = (await user.json().catch(() => undefined)) as
-    | { endpoints?: { api?: unknown } }
+    | { endpoints?: { api?: unknown }; login?: unknown }
     | undefined;
   const api =
     typeof body?.endpoints?.api === "string" && /^https:\/\/[^/]+$/u.test(body.endpoints.api)
@@ -110,7 +110,9 @@ export async function verifyCopilotPersonalAccessToken(
       "GitHub Copilot could not check this token. Try again.",
     );
   }
-  return { expiresAt };
+  const login =
+    typeof body?.login === "string" && githubLoginPattern.test(body.login) ? body.login : undefined;
+  return { expiresAt, ...(login ? { login } : {}) };
 }
 
 /** Days-left alert crossed in the hour ending at `now`, if any. */

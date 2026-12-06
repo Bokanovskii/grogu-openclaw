@@ -7629,7 +7629,12 @@ async function exerciseCanonicalTurns(
               return new Response(null, { status: 401 });
             }
             return Response.json(
-              { endpoints: { api: "https://api.business.githubcopilot.com" } },
+              {
+                endpoints: { api: "https://api.business.githubcopilot.com" },
+                ...(headers.get("authorization")?.endsWith("NEW4")
+                  ? { login: "synthetic-other-login" }
+                  : { login: "synthetic-login" }),
+              },
               headers.get("authorization")?.startsWith("Bearer github_pat_")
                 ? {
                     headers: {
@@ -9628,6 +9633,7 @@ async function exerciseCanonicalTurns(
       credential: "personal-access-token",
       expiresAt: patExpiresAt,
       tokenLastFour: "WXYZ",
+      githubLogin: "synthetic-login",
       status: "ready",
     });
     const selectedAccountId = async () =>
@@ -9643,10 +9649,9 @@ async function exerciseCanonicalTurns(
     assert.ok(patAccountId);
     const rotated = await putToken(`github_pat_synthetic_${"c".repeat(20)}NEW4`);
     assert.equal(rotated.status, 200, await rotated.clone().text());
-    assert.equal(
-      (await (await memberCall("/model-accounts")).json()).accounts[0].tokenLastFour,
-      "NEW4",
-    );
+    const rotatedAccount = (await (await memberCall("/model-accounts")).json()).accounts[0];
+    assert.equal(rotatedAccount.tokenLastFour, "NEW4");
+    assert.equal(rotatedAccount.githubLogin, "synthetic-other-login");
     assert.equal(
       await selectedAccountId(),
       patAccountId,

@@ -743,6 +743,20 @@ def disk_identity(disk):
     return info.st_dev, info.st_ino, info.st_size
 
 
+def native_measurement_image(control):
+    manifest = subprocess.check_output(
+        ["/usr/bin/tar", "-xOf", str(control), "manifest.json"], timeout=15,
+    )
+    require(len(manifest) <= 4096, "The measured control manifest exceeds its byte bound.")
+    record = json.loads(manifest)
+    image = record["imageDigest"]
+    archive = record["files"]["inputs.tar"]["sha256"]
+    require(record["kind"] == "member-worker-service-v1" and record["operation"] == "service"
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", image) and re.fullmatch(r"[0-9a-f]{64}", archive),
+            "The measured control does not identify an exact service OCI.")
+    return {"digest": image, "archiveSHA256": archive}
+
+
 def native_measurement_pair(stage, baseline, baseline_pin, measured, measured_pin, reviewed_disk):
     admit_stage(stage)
     run = Path("run")
@@ -764,6 +778,7 @@ def native_measurement_pair(stage, baseline, baseline_pin, measured, measured_pi
     evidence = {
         "disk": dict(zip(("device", "inode", "size"), reviewed_disk)),
         "comparison": "sequential-retained-disk-observations",
+        "image": native_measurement_image(measured / "next/control.iso"),
     }
     for phase, launcher, pin in (("baseline", first, baseline_pin), ("measure", second, measured_pin)):
         result = {"manifestSha256": pin}

@@ -45,6 +45,12 @@ the Copilot SDK, MCP/Playwright, Chromium, their runtime system dependencies and
 content checks.
 No package installation is permitted during member runs.
 
+An unmeasured build clears the inherited `ai.grogu.native-workspace-peak-bytes`
+label. The build refuses to export a runtime with a nonempty peak label.
+The guest caps unmeasured admission at two workspaces and does not offer warm
+admission. Measure the rebuilt image on a disposable worker before qualifying
+it for warm admission. A receipt for an older image cannot qualify a rebuild.
+
 On the networked native route, the SDK owns `web_fetch`. When the turn already
 has an admitted GitHub Copilot account, it also requests Copilot's web search
 toolset. Search availability depends on that account and model. When native

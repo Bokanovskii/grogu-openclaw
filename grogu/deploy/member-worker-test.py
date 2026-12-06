@@ -1161,6 +1161,33 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual((stage / "apt-plan.txt").read_text(), "bounded synthetic plan\n")
             self.assertEqual((stage / "apt-plan.txt").stat().st_mode & 0o777, 0o600)
 
+    def test_unmeasured_runtime_export_refuses_a_stale_workspace_peak_label(self):
+        with tempfile.TemporaryDirectory() as directory:
+            layout = Path(directory)
+            blobs = layout / "blobs/sha256"
+            blobs.mkdir(parents=True)
+            (layout / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
+
+            def blob(value):
+                payload = json.dumps(value).encode()
+                digest = hashlib.sha256(payload).hexdigest()
+                (blobs / digest).write_bytes(payload)
+                return {"digest": "sha256:" + digest, "size": len(payload)}
+
+            for peak in ("67108864", ""):
+                with self.subTest(peak=peak):
+                    config = blob({"architecture": "arm64", "os": "linux", "config": {
+                        "Labels": {"ai.grogu.native-workspace-peak-bytes": peak},
+                    }})
+                    manifest = blob({"config": config, "layers": []})
+                    (layout / "index.json").write_text(json.dumps({"manifests": [manifest]}))
+                    if peak:
+                        with self.assertRaisesRegex(ValueError, "unqualified native workspace peak"):
+                            control.inspect_oci(layout, unmeasured=True)
+                    else:
+                        self.assertEqual(control.inspect_oci(layout, unmeasured=True),
+                                         manifest["digest"])
+
     def test_oci_import_refuses_changed_blob_and_outside_descriptor(self):
         with tempfile.TemporaryDirectory() as directory:
             layout = Path(directory) / "layout"

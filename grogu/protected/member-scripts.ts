@@ -860,6 +860,12 @@ export function createProtectedScriptBroker(options: {
               await close(job.scope);
               continue;
             }
+            // A typed capacity refusal launched nothing; fail this job, not the broker.
+            if (error instanceof MemberWorkerFailure && error.reason === "capacity") {
+              job.networkControl?.abort(new NetworkFailure("grant_inactive"));
+              await close(job.scope);
+              continue;
+            }
             throw error;
           }
           await check(job.scope);

@@ -264,14 +264,17 @@ class FramingTest(unittest.TestCase):
                 expected = {"ready": True} if network and available else {"error": "not-ready"}
                 self.assertEqual(relay.dispatch(probe), {**probe, **expected})
 
-    def test_same_member_inference_can_fill_both_worker_slots_without_admitting_scripts(self):
+    def test_same_member_inference_can_fill_both_worker_slots_beside_one_ordinary_script(self):
         for first, second, accepted in (
             ("native.start", "native.start", True),
             ("owner.start", "native.start", True),
             ("native.start", "owner.start", True),
             ("native.start", "owner-script", False),
             ("owner-script", "native.start", False),
-            ("native.start", "workspace.execute", False),
+            ("native.start", "workspace.execute", True),
+            ("owner.start", "workspace.execute", True),
+            ("owner-script", "workspace.execute", False),
+            ("workspace.execute", "native.start", False),
         ):
             with self.subTest(first=first, second=second):
                 relay = relay_module.Relay(SimpleNamespace(

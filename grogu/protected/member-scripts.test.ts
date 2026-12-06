@@ -2022,6 +2022,33 @@ test("a native downgrade refuses a previously admitted private script without fa
   assert.deepEqual(f.errors, []);
 });
 
+test("a worker capacity refusal fails one script without disabling the broker", async (t) => {
+  let refused: string | undefined;
+  const f = fixture(async (request) => {
+    if (request.op === "workspace.execute" && !refused) {
+      refused = request.jobId;
+      return { error: "capacity" };
+    }
+    // The relay has no job for a refused execution.
+    return request.op === "network.exchange" && request.jobId === refused
+      ? { error: "not-found" }
+      : undefined;
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const first = f.broker.openSession(invocation().scope);
+  await assert.rejects(first.bindings.execute({ language: "python", path: "script.py" }));
+  assert.equal(f.broker.availability().available, true);
+  assert.deepEqual(
+    f.calls.map((call) => call.op),
+    ["readiness", "workspace.open", "workspace.execute", "workspace.close"],
+  );
+  const next = f.broker.openSession(invocation().scope);
+  await next.bindings.execute({ language: "python", path: "script.py" });
+  assert.ok(f.calls.some((call) => call.op === "network.exchange"));
+  assert.deepEqual(f.errors, []);
+});
+
 test("disabled or missing native runtime exposes no script tools or fallback", async () => {
   let calls = 0;
   const disabled = createProtectedScriptBroker({

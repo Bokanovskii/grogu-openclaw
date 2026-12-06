@@ -507,6 +507,7 @@ def build():
     require({p.name for p in context.iterdir()} == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256",
         "browser-process.mjs", "browser-process.test.mjs", "copilot-control-proof.mjs",
+        "copilot-native-auth.test.mjs", "copilot-native-proof.mjs",
         "copilot-owner-turn.mjs", "copilot-owner-turn.test.mjs",
         "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
@@ -1074,7 +1075,10 @@ class GuestBoot:
             require(image == self.pins["image"], "Imported image differs from production admission.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
             phase = "engine"
-            engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"])
+            # Only the native launcher can select the production VM network.
+            networked = "grogu.member_network=nat" in Path("/proc/cmdline").read_text().split()
+            engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"],
+                            **({"networked": True} if networked else {}))
             if not pruned:
                 prune_service_images(image)
             require_service_space()

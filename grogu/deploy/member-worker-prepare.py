@@ -318,10 +318,13 @@ def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, rel
     user_data = seed_user_data(probe, operation, manifest_sha, relay_sources, relay_revision,
                               copilot_control_proof=copilot_control_proof, owner_image=owner_image)
     (seed / "user-data").write_text(user_data)
-    instance = ("member-worker-service-" + hashlib.sha256(user_data.encode()).hexdigest()
+    network_config = ("version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"
+                      if operation == "service" else "version: 2\nethernets: {}\n")
+    instance = ("member-worker-service-" +
+                hashlib.sha256((user_data + "\0" + network_config).encode()).hexdigest()
                 if operation == "service" else "grogu-native-prototype-v1")
     (seed / "meta-data").write_text(f"instance-id: {instance}\n")
-    (seed / "network-config").write_text("version: 2\nethernets: {}\n")
+    (seed / "network-config").write_text(network_config)
     # The operator can replace only the settled stage's named seed, never a live run.
     if (stage / "run").exists():
         raise ValueError("A live run owns this seed.")

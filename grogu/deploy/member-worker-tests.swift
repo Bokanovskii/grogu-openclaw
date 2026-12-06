@@ -174,6 +174,21 @@ expectRefusal {
     production: true)
 }
 try validateIsolation(production, control: true)
+let networkedProduction = try makeConfiguration(
+  stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
+  production: true, networked: true)
+precondition(
+  (networkedProduction.bootLoader as? VZLinuxBootLoader)?.commandLine
+    .split(separator: " ").contains("grogu.member_network=nat") == true)
+try validateIsolation(networkedProduction, control: true, networked: true)
+expectRefusal { try validateIsolation(networkedProduction, control: true) }
+networkedProduction.networkDevices[0].attachment = nil
+expectRefusal { try validateIsolation(networkedProduction, control: true, networked: true) }
+expectRefusal {
+  _ = try makeConfiguration(
+    stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
+    networked: true)
+}
 let medium = production.storageDevices.removeLast()
 expectRefusal { try validateIsolation(production, control: true) }
 production.storageDevices.append(medium)

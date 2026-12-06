@@ -711,14 +711,17 @@ class BootstrapTests(unittest.TestCase):
             stage = Path(directory)
             identities = []
             bodies = []
+            network_configs = []
 
             def compose(args, **_):
                 seed = Path(args[-1])
                 identities.append((seed / "meta-data").read_text())
                 bodies.append((seed / "user-data").read_text())
+                network_configs.append((seed / "network-config").read_text())
                 Path(args[-2]).write_bytes(b"synthetic ISO")
 
             with patch.object(prepare.subprocess, "run", side_effect=compose):
+                prepare.write_seed(stage)
                 for manifest in ("a" * 64, "a" * 64, "b" * 64):
                     prepare.write_seed(stage, "service", manifest, relay_sources, "c" * 40)
                 prepare.write_seed(stage, "service", "b" * 64, relay_sources, "c" * 40,
@@ -731,6 +734,10 @@ class BootstrapTests(unittest.TestCase):
                 owner_sources = {**relay_sources, adapter: Path(__file__).with_name(adapter).read_text()}
                 prepare.write_seed(stage, "service", "b" * 64, owner_sources, "c" * 40,
                                    owner_image=owner_image)
+            self.assertEqual(network_configs[0], "version: 2\nethernets: {}\n")
+            self.assertEqual(set(network_configs[1:]), {"version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"})
+            identities.pop(0)
+            bodies.pop(0)
             self.assertEqual(identities[0], identities[1])
             self.assertNotEqual(identities[0], identities[2])
             self.assertNotEqual(identities[0], "instance-id: member-worker-service-v1\n")

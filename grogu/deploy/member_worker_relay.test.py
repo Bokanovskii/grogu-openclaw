@@ -32,6 +32,7 @@ for name in ("member_worker_resources", "member_worker_relay_network",
 protocol = sys.modules["member_worker_relay_protocol"]
 files_module = sys.modules["member_worker_relay_files"]
 relay_module = sys.modules["member_worker_relay"]
+engine_module = sys.modules["member_worker_relay_engine"]
 REQUEST_ID = "11111111-1111-4111-8111-111111111111"
 WORKSPACE_ID = "22222222-2222-4222-8222-222222222222"
 TRANSFER_ID = "33333333-3333-4333-8333-333333333333"
@@ -42,6 +43,25 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_guest_engine_requires_the_interface_layout_selected_at_boot(self):
+        image = "docker.io/library/grogu-runtime@sha256:" + "a" * 64
+        for networked, devices, accepted in (
+            (False, ["lo"], True),
+            (False, ["lo", "eth0"], False),
+            (True, ["lo", "eth0"], True),
+            (True, ["lo"], False),
+            (True, ["lo", "eth0", "eth1"], False),
+        ):
+            with self.subTest(networked=networked, devices=devices), \
+                    patch.object(engine_module.os, "geteuid", return_value=0), \
+                    patch.object(engine_module.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
+                    patch.object(Path, "iterdir", return_value=list(map(Path, devices))), \
+                    patch.object(Path, "read_text", return_value=""), \
+                    patch.object(Path, "lstat", side_effect=OSError("reached seccomp admission")) as seccomp:
+                with self.assertRaises(OSError if accepted else protocol.Refused):
+                    engine_module.Engine(image, "/seccomp.json", "b" * 64, networked=networked)
+                self.assertEqual(seccomp.called, accepted)
+
     def test_owner_automation_tools_reject_unknown_duplicate_and_capability_fields(self):
         definition = {"name": "notification_decision", "description": "Record intent.",
                       "parameters": {"type": "object"}}

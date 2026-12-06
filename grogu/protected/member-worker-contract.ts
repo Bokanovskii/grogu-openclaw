@@ -242,6 +242,7 @@ const nativeEvent = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object({ type: Type.Literal("resumeMiss") }, { additionalProperties: false }),
+  Type.Object({ type: Type.Literal("githubToolsUnavailable") }, { additionalProperties: false }),
   Type.Object(
     {
       type: Type.Literal("requestFailed"),

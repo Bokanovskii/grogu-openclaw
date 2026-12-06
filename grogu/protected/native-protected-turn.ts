@@ -26,6 +26,7 @@ import {
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
 } from "./member-worker-contract.js";
 import {
+  NativeGithubToolsUnavailable,
   NativeSdkCacheMiss,
   NativeWorkerRequestFailure,
   type NativeSession,
@@ -395,23 +396,28 @@ export async function runNativeProtectedTurn(options: {
     selected: Selection,
     assertCredentialCurrent?: () => void,
     allowCache = false,
+    useGithubTools = true,
   ) => {
-    const attemptAuthority = assertCredentialCurrent
-      ? {
-          ...authority,
-          assertCurrent() {
-            authority.assertCurrent();
-            assertCredentialCurrent();
-          },
-          async revalidate() {
-            await authority.revalidate();
-            assertCredentialCurrent();
-          },
-        }
-      : authority;
-    await attemptAuthority.revalidate();
     const sparky = selected.provider === "sparky";
-    const github = sparky ? null : nativeSessionCredential(selected.credential?.accessToken);
+    const githubTools =
+      sparky && useGithubTools ? await turn.prepareNativeGithubTools?.() : undefined;
+    const attemptAuthority = {
+      ...authority,
+      assertCurrent() {
+        authority.assertCurrent();
+        assertCredentialCurrent?.();
+        githubTools?.assertCurrent();
+      },
+      async revalidate() {
+        await authority.revalidate();
+        assertCredentialCurrent?.();
+        githubTools?.assertCurrent();
+      },
+    };
+    await attemptAuthority.revalidate();
+    const github = sparky
+      ? (githubTools?.github ?? null)
+      : nativeSessionCredential(selected.credential?.accessToken);
     const model = sparky ? `sparky/${selected.model}` : selected.model;
     if ((!sparky && !github) || (sparky && !options.sparkyBaseUrl)) {
       throw new ProtectedError(401, "provider_credential_required", "Connect this provider first.");
@@ -428,7 +434,7 @@ export async function runNativeProtectedTurn(options: {
       : undefined;
     const streamReasoning = selected.thinking !== undefined && selected.thinking !== "off";
     const reasoningSummary =
-      github &&
+      !sparky &&
       selected.copilotModel?.definition.api === "openai-responses" &&
       selected.copilotModel.definition.reasoning &&
       streamReasoning
@@ -615,7 +621,7 @@ export async function runNativeProtectedTurn(options: {
       }
     }
     const hot =
-      selected === selection && turn.nativeHotBinding
+      useGithubTools && selected === selection && turn.nativeHotBinding
         ? scriptBroker.takeReadyHot(
             invocation,
             turn.nativeHotBinding,
@@ -636,7 +642,14 @@ export async function runNativeProtectedTurn(options: {
   await turn.revalidate();
   turn.modelSelected?.(selection.provider, selection.model);
   turn.markStep("runnerStarting");
-  const primary = await open(selection, undefined, true);
+  const primary = await open(selection, undefined, true).catch((error: unknown) => {
+    if (selection.provider !== "sparky" || !(error instanceof NativeGithubToolsUnavailable)) {
+      throw error;
+    }
+    // The failed job is retired and no prompt was sent. Do not cache the reduced tool surface.
+    turn.markStep("nativeGithubToolsUnavailable");
+    return open(selection, undefined, false, false);
+  });
   let result: Awaited<ReturnType<NativeSession["send"]>>;
   let parkPrimary = false;
   try {

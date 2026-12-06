@@ -96,6 +96,12 @@ and `model` fields as Send. Send this on composer focus or typing, not on chat
 open. Use the same draft ID as the later first-turn `requestId`. Include
 `accountGrantId` for a delegated server Copilot account. Server Copilot and
 Sparky can warm. Sparky defaults to the configured model if the client omits it.
+Native Sparky chats use the member's own permitted server GitHub account for
+GitHub tools. Sparky still handles inference. Without a supported connected
+account, GitHub tools are unavailable, but Sparky can still answer. If the SDK
+cannot initialize the GitHub identity, Send retries the open once without those
+tools. No prompt goes to the failed session. Sparky automation runs do not
+inherit this chat credential.
 The server applies the same account and grant checks as Send. It does not create
 a chat, load its transcript, send a provider turn, or start Playwright.
 A Send takes an already-ready session only after the guest

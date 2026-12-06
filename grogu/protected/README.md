@@ -3167,6 +3167,19 @@ when the server still holds that exact endpoint bound to the caller. Delivery
 prunes endpoints that the push service reports as gone (404/410), so a local
 subscription with `registered: false` needs re-enabling on that device.
 Without `push-status-v1` the status routes return 404.
+
+When the signed-in owner sends `owner-push-test-v1`, `/me` reports
+`capabilities.ownerPushTest: true`. Send a bodyless `POST /admin/push/test` with
+`X-Grogu-Profile` set to the owner's profile ID. The server sends a fixed test
+to each owner device with alerts on. It uses high urgency and a 24-hour
+expiration, the same as owner alerts. Requests during a send or within one
+minute of the last send return 429.
+The response contains one `results` row per attempt. Each row contains
+`provider` (`apple`, `fcm`, or `other`), `status` (an HTTP status or `null`),
+and `outcome` (`accepted`, `expired`, or `failed`). The response contains no
+device identifier or raw provider error. Acceptance does not prove that a
+device displayed the notification.
+
 Removing a member clears their device subscriptions before profile access is
 revoked; a failed clear is logged and does not block removal.
 

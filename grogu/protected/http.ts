@@ -525,6 +525,8 @@ const commonHeaders = { "cache-control": "no-store", "x-content-type-options": "
 const maxBodyBytes = 48_000;
 const directoryPreference = "grogu.protected.directory";
 const loadProtectedPush = createLazyRuntimeModule(() => import("./push.js"));
+const ownerPushTestCapability = "owner-push-test-v1";
+const ownerPushTestCooldownMs = 60_000;
 const automationsChatCapability = "automations-chat-v1";
 const automationsAuthoringCapability = "automations-authoring-v1";
 const automationAuthoringModelsCapability = "automation-authoring-models-v1";
@@ -876,6 +878,8 @@ export function createProtectedHttp(options: {
     );
   }
   const encryption = options.encryption ?? ownedEncryption;
+  let ownerPushTestPending = false;
+  let nextOwnerPushTestAt = 0;
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
   const listAgentsV1 = () => agentCatalog.listV1(options.turns.webSearchAvailable === true);
   const fetchProtectedCopilotModels = createProtectedCopilotModelLookup();
@@ -7154,6 +7158,11 @@ export function createProtectedHttp(options: {
         identity.issuer === options.accessIssuer &&
         options.ownerSubject !== undefined &&
         identity.subject === options.ownerSubject;
+      const ownerPushTest =
+        isOwner &&
+        identity.kind === "human" &&
+        !identity.ownerTestLane &&
+        hasClientCapability(request.headers, ownerPushTestCapability);
       const feedbackCapability = hasClientCapability(request.headers, "feedback-v1");
       const ownerUsage =
         feedbackCapability && hasClientCapability(request.headers, ownerUsageCapability);
@@ -7823,6 +7832,38 @@ export function createProtectedHttp(options: {
             () => body(request),
           )) ?? notFound()
         );
+      }
+      if (pathname === "/admin/push/test" && method === "POST") {
+        if (!hasClientCapability(request.headers, ownerPushTestCapability)) {
+          return notFound();
+        }
+        if (!ownerPushTest) {
+          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+        }
+        if (request.headers.get("x-grogu-profile") !== profile.id) {
+          throw new ProtectedError(403, "profile_mismatch", "Reload before sending a test.");
+        }
+        await body(request, true, 0);
+        await revalidate();
+        if (ownerPushTestPending || performance.now() < nextOwnerPushTestAt) {
+          throw new ProtectedError(429, "rate_limit", "Wait before sending another test.");
+        }
+        ownerPushTestPending = true;
+        nextOwnerPushTestAt = performance.now() + ownerPushTestCooldownMs;
+        try {
+          const push = await loadProtectedPush();
+          return json({
+            results: await track(
+              push.sendProtectedOwnerPushTest({
+                stateDir: options.stateDir,
+                profileId: profile.id,
+                assertCurrent,
+              }),
+            ),
+          });
+        } finally {
+          ownerPushTestPending = false;
+        }
       }
       const pushRoute = /^\/(admin\/)?push\/(key|subscribe|unsubscribe|status)$/u.exec(pathname);
       if (pushRoute && method === (pushRoute[2] === "key" ? "GET" : "POST")) {
@@ -9923,6 +9964,7 @@ export function createProtectedHttp(options: {
             hasClientCapability(request.headers, PROTECTED_PUSH_STATUS_CAPABILITY)
               ? { pushStatus: true }
               : {}),
+            ...(ownerPushTest ? { ownerPushTest: true } : {}),
             ...(feedbackCapability ? { feedback: true, telemetry: isOwner } : {}),
             ...(ownerUsage
               ? { reportRecordRetention: "no_expiry", reportEvidenceRetentionDays: 90 }

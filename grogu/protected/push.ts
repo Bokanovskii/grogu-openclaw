@@ -16,6 +16,63 @@ import {
 import { listProtectedAdmissions } from "./admission-store.js";
 import { listProtectedAutomationOwnerInbox } from "./automation-lifecycle-store.js";
 
+// High urgency asks push services not to defer delivery to idle devices.
+const ownerDeliveryOptions = { TTL: 86_400, urgency: "high", timeout: 10_000 } as const;
+
+function pushProvider(endpoint: string) {
+  const host = new URL(endpoint).hostname;
+  if (host === "web.push.apple.com") return "apple";
+  if (host === "fcm.googleapis.com") return "fcm";
+  return "other";
+}
+
+export async function sendProtectedOwnerPushTest(params: {
+  stateDir: string;
+  profileId: string;
+  assertCurrent: () => void;
+}) {
+  if (!(await hasBoundWebPushSubscriptions(params.stateDir))) {
+    return [];
+  }
+  const send = await prepareWebPushNotificationSender(params.stateDir);
+  return (
+    (await withBoundWebPushSubscriptions(params.stateDir, (subscriptions, assertCurrent) => {
+      const targets = subscriptions.filter(
+        (entry) => entry.userProfileId === params.profileId && entry.devicePreferences.enabled,
+      );
+      const providers = new Map(
+        targets.map((entry) => [entry.subscriptionId, pushProvider(entry.endpoint)]),
+      );
+      return {
+        start: async () => {
+          assertCurrent();
+          params.assertCurrent();
+          const results = await send({
+            subscriptions: targets,
+            payload: { tag: "owner-push-test" },
+            deliveryOptions: ownerDeliveryOptions,
+          });
+          return results.map(({ subscriptionId, ok, statusCode }) => ({
+            provider: providers.get(subscriptionId) ?? "other",
+            status:
+              statusCode !== undefined &&
+              Number.isInteger(statusCode) &&
+              statusCode >= 100 &&
+              statusCode <= 599
+                ? statusCode
+                : null,
+            outcome: ok
+              ? "accepted"
+              : statusCode === 404 || statusCode === 410
+                ? "expired"
+                : "failed",
+          }));
+        },
+      };
+    })) ?? []
+  );
+}
+
 function deviceId(endpoint: string): string {
   return `alcove-${createHash("sha256").update(endpoint).digest("hex")}`;
 }
@@ -230,9 +287,7 @@ async function notifyProtectedOwner(params: {
             return send({
               subscriptions: targets,
               payload: params.payload,
-              // High urgency asks Apple and FCM to wake idle devices now instead of deferring;
-              // a day-long TTL keeps alerts for devices that stay offline for hours.
-              deliveryOptions: { TTL: 86_400, urgency: "high", timeout: 10_000 },
+              deliveryOptions: ownerDeliveryOptions,
             });
           },
         };

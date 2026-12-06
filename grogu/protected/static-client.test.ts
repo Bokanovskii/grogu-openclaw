@@ -11,7 +11,8 @@ void test("the protected shell allows local blob: images and nothing wider", asy
   t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(path.join(dir, "index.html"), "<h1>Alcove</h1>");
   const client = await createProtectedStaticClient(await root(dir, { symlinks: "reject" }));
-  const shell = await client(new Request("http://alcove.test/"));
+  const shell = await client(new Request("http://alcove.test/settings/notifications"));
+  assert.equal(await shell?.text(), "<h1>Alcove</h1>");
   const directives = (shell?.headers.get("content-security-policy") ?? "")
     .split(";")
     .map((directive) => directive.trim());

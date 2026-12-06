@@ -128,6 +128,9 @@ retires after its worker request settles. A successful claim requests a
 replacement in the background. Unused spares expire; automations and Research
 do not create or claim them. An uncertain claim stops the turn rather than
 trying a second session.
+After a workspace-open refusal for capacity or readiness, the broker retries
+once in the background if the spare is still pending and no foreground open
+is active.
 The broker does not start new speculative preparation while a foreground
 native workspace is starting.
 The private `turn-timings` report distinguishes cold fallbacks due to a missing

@@ -4,6 +4,7 @@ import { setImmediate as yieldControl, setTimeout as pause } from "node:timers/p
 import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
+import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
 import { wrapExternalContent } from "../../src/security/external-content.js";
@@ -139,6 +140,7 @@ type NativeInvocation = Pick<
 type NativeOpening = Parameters<typeof openMemberWorkerNativeSession>[0]["opening"];
 type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "start-failed";
 const HOT_LEASE_MS = 30_000;
+const HOT_RETRY_MS = 250;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
@@ -1064,7 +1066,7 @@ export function createProtectedScriptBroker(options: {
     }
   }
 
-  async function close(scope: Scope, cancel = false) {
+  async function close(scope: Scope, cancel = false, allowMissing = false) {
     if (scope.closing) {
       return scope.closing;
     }
@@ -1127,6 +1129,15 @@ export function createProtectedScriptBroker(options: {
               break;
             }
           } catch (error) {
+            if (
+              allowMissing &&
+              error instanceof MemberWorkerFailure &&
+              error.operation === "workspace.close" &&
+              error.reason === "not-found"
+            ) {
+              settled = true;
+              break;
+            }
             if (attempt === 2 || !(error instanceof MemberWorkerFailure)) {
               throw error;
             }
@@ -1410,8 +1421,8 @@ export function createProtectedScriptBroker(options: {
         },
       };
       hotLeases.set(target, lease);
-      warming = broker
-        .openNativeCopilot(
+      const openSpare = () =>
+        broker.openNativeCopilot(
           { ...invocation, signal: lifetime.signal },
           {
             type: "open",
@@ -1425,7 +1436,22 @@ export function createProtectedScriptBroker(options: {
           sparky,
           undefined,
           randomUUID(),
-        )
+        );
+      warming = openSpare()
+        .catch(async (error: unknown) => {
+          if (
+            !(error instanceof MemberWorkerFailure) ||
+            error.operation !== "workspace.open" ||
+            (error.reason !== "capacity" && error.reason !== "not-ready")
+          ) {
+            throw error;
+          }
+          await sleepWithAbort(HOT_RETRY_MS, undefined, { ref: false });
+          if (closed || foregroundNativeOpens || testAdmission || hotLeases.get(target) !== lease) {
+            throw error;
+          }
+          return openSpare();
+        })
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
             lease.session = session;
@@ -1580,7 +1606,16 @@ export function createProtectedScriptBroker(options: {
           markSetup?.("nativeWorkspaceReady");
         } catch (error) {
           try {
-            await close(scope);
+            await close(
+              scope,
+              false,
+              Boolean(
+                warm &&
+                error instanceof MemberWorkerFailure &&
+                error.operation === "workspace.open" &&
+                error.reason === "not-ready",
+              ),
+            );
           } catch (cleanupError) {
             throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
               cause: cleanupError,

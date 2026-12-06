@@ -57,6 +57,96 @@ export const readFields = {
   totalBytes: Type.Integer({ minimum: 0, maximum: 256 * 1024 * 1024 }),
 };
 
+export type NativeSessionCredential =
+  | { kind: "member-oauth"; token: string }
+  | { kind: "delegated-copilot"; token: string };
+
+export type NativeSessionFrame =
+  | {
+      type: "open";
+      sessionId: string;
+      model: string;
+      github: NativeSessionCredential | null;
+      sparky: { baseUrl: string; model: string; key: string } | null;
+    }
+  | {
+      type: "turn";
+      turnId: string;
+      model: string;
+      prompt: string;
+      tools: readonly { name: string; description: string; parameters: object }[];
+    }
+  | { type: "toolResult"; turnId: string; callId: string; text: string }
+  | { type: "close" };
+
+const nativeId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" });
+const nativeText = Type.String({ maxLength: OWNER_WORKER_INFERENCE_REQUEST_BYTES });
+const nativeTokenCount = Type.Optional(
+  Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+);
+const nativeEvent = Type.Union([
+  Type.Object({ type: Type.Literal("ready") }, { additionalProperties: false }),
+  Type.Object(
+    { type: Type.Literal("delta"), turnId: nativeId, text: nativeText },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("activity"),
+      turnId: nativeId,
+      callId: nativeId,
+      name: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]+$" }),
+      status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("usage"),
+      turnId: nativeId,
+      inputTokens: nativeTokenCount,
+      outputTokens: nativeTokenCount,
+      cacheReadTokens: nativeTokenCount,
+      cacheWriteTokens: nativeTokenCount,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("tool"),
+      turnId: nativeId,
+      callId: nativeId,
+      name: nativeId,
+      arguments: Type.Unknown(),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal("complete"), turnId: nativeId, text: nativeText },
+    { additionalProperties: false },
+  ),
+]);
+export type NativeSessionEvent = Static<typeof nativeEvent>;
+
+export function parseNativeSessionExchange(
+  operation: Extract<MemberWorkerRequest, { op: "native.exchange" }>,
+  value: unknown,
+  turnId: string | null,
+): { admitted: boolean; frame: NativeSessionEvent | null } {
+  const { admitted, frame } = parseMemberWorkerResponse(
+    operation,
+    { admitted: Type.Boolean(), frame: Type.Union([nativeEvent, Type.Null()]) },
+    value,
+  );
+  if (
+    (!admitted && (operation.frame !== null || frame !== null)) ||
+    (frame && (frame.type === "ready" ? turnId !== null : frame.turnId !== turnId))
+  ) {
+    throw new MemberWorkerFailure("invalid-request");
+  }
+  return { admitted, frame };
+}
+
 export type WorkspaceRequest =
   | { op: "workspace.open"; memberKey: string; parentWorkspaceId?: string }
   | {
@@ -85,6 +175,8 @@ export type WorkspaceRequest =
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
   | { op: "orchestration.start"; jobId: string }
   | { op: "orchestration.exchange"; jobId: string; afterSequence: number }
+  | { op: "native.start"; jobId: string }
+  | { op: "native.exchange"; jobId: string; frame: NativeSessionFrame | null }
   | {
       op: "owner.start";
       jobId: string;
@@ -123,7 +215,8 @@ export type MemberWorkerRequest =
         | "readiness.ownerMemberContext"
         | "readiness.ownerDocuments"
         | "readiness.ownerWeb"
-        | "readiness.ownerFetch";
+        | "readiness.ownerFetch"
+        | "readiness.native";
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;

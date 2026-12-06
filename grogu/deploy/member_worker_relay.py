@@ -75,7 +75,11 @@ class Relay:
             return self.network_exchange(request)
         if op == "owner.inference":
             return self.owner_inference(request)
+        if op == "native.exchange":
+            return self.native_exchange(request)
         with self.lock:
+            if op in ("readiness.native", "native.start") and not self.engine.native_network:
+                raise Refused("not-ready")
             orchestration = op in ("readiness.orchestration", "orchestration.start",
                                    "orchestration.exchange")
             if orchestration and not self.copilot_proof:
@@ -90,12 +94,14 @@ class Relay:
             if (self.stopping or not self.engine.available) and not cleanup_op:
                 raise Refused("not-ready")
             if op in ("readiness", "readiness.networkless", "readiness.orchestration",
+                      "readiness.native",
                       "readiness.owner", "readiness.ownerScripts", "readiness.ownerSkills",
                       "readiness.ownerScheduled", "readiness.ownerResearch", "readiness.ownerMemberContext",
-                      "readiness.ownerDocuments", "readiness.ownerWeb", "readiness.ownerFetch"):
+                      "readiness.ownerDocuments", "readiness.ownerWeb", "readiness.ownerFetch",
+                      "readiness.native"):
                 return {"ready": True}
             execution = op in ("workspace.execute", "workspace.executeLocal", "orchestration.start",
-                               "owner.start")
+                               "owner.start", "native.start")
             identity = request["workspaceId"]
             if identity in self.closed:
                 if op == "workspace.close":
@@ -170,8 +176,9 @@ class Relay:
                                 "eof": job.settled and request["offset"] + len(data) == len(job.text)}
             if job is not None and not job.status()["settled"]:
                 raise Refused("conflict")
-            if ((job is not None and job.request["op"] in ("orchestration.start", "owner.start"))
-                    or (op in ("orchestration.start", "owner.start") and workspace.used_jobs)):
+            single_use = ("orchestration.start", "owner.start", "native.start")
+            if ((job is not None and job.request["op"] in single_use)
+                    or (op in single_use and workspace.used_jobs)):
                 raise Refused("conflict")
             if workspace.file_busy:
                 raise Refused("conflict")
@@ -208,6 +215,25 @@ class Relay:
         finally:
             with self.lock:
                 workspace.file_busy = False
+
+    def native_exchange(self, request):
+        with self.lock:
+            workspace = self.workspaces.get(request["workspaceId"])
+            job = workspace.job if workspace is not None else None
+            if self.stopping or not self.engine.native_network or job is None or not job.native_session:
+                raise Refused("not-ready")
+            with job.lock:
+                job._require_current(workspace, request["jobId"])
+                channel = job.native_channel
+                if channel is None or not channel.admitted:
+                    if request["frame"] is not None:
+                        raise Refused("not-ready")
+                    return {"admitted": False, "frame": None}
+                workspace.last_used = time.monotonic()
+        frame = channel.exchange(request["frame"], time.monotonic() + FRAME_SECONDS)
+        with self.lock, job.lock:
+            job._require_current(workspace, request["jobId"])
+        return {"admitted": True, "frame": frame}
 
     def owner_inference(self, request):
         with self.lock:

@@ -33,6 +33,7 @@ import {
   type MemberWorkerRequest,
   type WorkspaceRequest,
 } from "./member-worker-contract.js";
+import { openMemberWorkerNativeSession } from "./member-worker-native-session.js";
 import {
   createOwnerWorkerInference,
   type OwnerAutomationTool,
@@ -1135,6 +1136,64 @@ export function createProtectedScriptBroker(options: {
         unavailable();
       }
       return openSession(invocation);
+    },
+    async openNativeCopilot(
+      invocation: Pick<
+        ScriptInvocation,
+        "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
+      >,
+      opening: Parameters<typeof openMemberWorkerNativeSession>[0]["opening"],
+    ) {
+      const control = options.control;
+      if (!control || closed || failure || testAdmission) {
+        unavailable();
+      }
+      const { assertCurrent, signal } = invocation;
+      if (!ready) {
+        await waitForNativeReadiness(assertCurrent, signal);
+        if (closed || failure || testAdmission) {
+          unavailable();
+        }
+        ready = true;
+      }
+      await request(
+        { version, requestId: randomUUID(), op: "readiness.native" },
+        { ready: Type.Literal(true) },
+        assertCurrent,
+        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      );
+      if (testAdmission) {
+        unavailable();
+      }
+      const scope = openScope({ ...invocation, runId: randomUUID(), inputs: [] });
+      try {
+        await open(scope);
+      } catch (error) {
+        try {
+          await close(scope);
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
+            cause: cleanupError,
+          });
+        }
+        throw error;
+      }
+      return openMemberWorkerNativeSession({
+        opening,
+        workspaceId: scope.workspaceId,
+        authority: { ...invocation, signal: scope.lifetime.signal },
+        settleWorkspace: () => close(scope),
+        control: {
+          exchange(operation, assertOperationCurrent, operationSignal) {
+            const assertOwned = () => {
+              owned(scope);
+              assertOperationCurrent();
+            };
+            assertOwned();
+            return track(scope, control.exchange(operation, assertOwned, operationSignal));
+          },
+        },
+      });
     },
     async supportsOwnerScheduled(
       assertCurrent: () => void,

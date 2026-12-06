@@ -3,19 +3,107 @@
 import json
 import os
 from pathlib import Path
+import select
 import socket
 import struct
 import threading
 import time
 
 from member_worker_relay_protocol import (
-    FRAME_BYTES, Refused, handle, integer, receive_exact, send, unique_object,
+    FRAME_BYTES, Refused, handle, integer, receive, receive_exact, send, unique_object,
 )
 from member_worker_relay_network import validate_guest_packets
 from member_worker_resources import GUEST_ROOT
 
 
 VERSION = "member-network-job-v1"
+
+
+class NativeJobChannel:
+    """One private stream admitted to the exact container entrypoint process."""
+
+    def __init__(self, job):
+        self.directory = GUEST_ROOT / "relay/channels" / handle(job.identity)
+        self.path = self.directory / "copilot.sock"
+        self.directory.mkdir(mode=0o700)
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.connection = None
+        self.pidfd = None
+        self.lock = threading.Lock()
+        self.closed = False
+        try:
+            self.listener.bind(str(self.path))
+            os.chown(self.path, 10001, 10001)
+            os.chmod(self.path, 0o600)
+            self.listener.listen(1)
+        except OSError:
+            self.settle()
+            raise
+
+    def bind(self, container_pid, deadline):
+        if not isinstance(container_pid, int) or container_pid <= 1:
+            raise Refused("not-ready")
+        pidfd = os.pidfd_open(container_pid)
+        try:
+            while (remaining := deadline - time.monotonic()) > 0:
+                readable, _, _ = select.select([self.listener, pidfd], [], [], remaining)
+                if self.listener not in readable or pidfd in readable:
+                    break
+                connection, _ = self.listener.accept()
+                try:
+                    peer = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                 struct.calcsize("3i"))
+                    if struct.unpack("3i", peer) != (container_pid, 10001, 10001):
+                        continue
+                    with self.lock:
+                        if self.closed or self.connection is not None:
+                            raise Refused("not-ready")
+                        if select.select([pidfd], [], [], 0)[0]:
+                            raise Refused("not-ready")
+                        self.connection, connection = connection, None
+                        self.pidfd, pidfd = pidfd, None
+                        self.listener.close()
+                    return
+                finally:
+                    if connection is not None:
+                        connection.close()
+        finally:
+            if pidfd is not None:
+                os.close(pidfd)
+        raise Refused("not-ready")
+
+    @property
+    def admitted(self):
+        return self.connection is not None and not self.closed
+
+    def exchange(self, outbound, deadline):
+        with self.lock:
+            if self.closed:
+                raise Refused("not-ready")
+            if self.connection is None:
+                if outbound is None:
+                    return None
+                raise Refused("not-ready")
+            if select.select([self.pidfd], [], [], 0)[0]:
+                raise Refused("not-ready")
+            if outbound is not None:
+                send(self.connection, outbound, deadline)
+            if select.select([self.connection], [], [], 0)[0]:
+                return receive(self.connection, deadline=deadline, validator=lambda frame: frame)
+            return None
+
+    def settle(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.listener.close()
+            if self.connection is not None:
+                self.connection.close()
+            if self.pidfd is not None:
+                os.close(self.pidfd)
+            self.path.unlink(missing_ok=True)
+            self.directory.rmdir()
+            self.closed = True
 
 
 class JobEndpoint:

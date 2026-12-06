@@ -1,0 +1,210 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as pause } from "node:timers/promises";
+import { Type } from "typebox";
+import {
+  MEMBER_WORKER_TOOL_RESULT_BYTES,
+  MEMBER_WORKER_VERSION,
+  MemberWorkerFailure,
+  parseMemberWorkerResponse,
+  parseNativeSessionExchange,
+  type MemberWorkerControl,
+  type NativeSessionEvent,
+  type NativeSessionFrame,
+} from "./member-worker-contract.js";
+
+type Opening = Extract<NativeSessionFrame, { type: "open" }>;
+type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
+type Tool = Extract<NativeSessionEvent, { type: "tool" }>;
+type Output = Extract<NativeSessionEvent, { type: "delta" | "usage" | "activity" }>;
+type Authority = {
+  signal: AbortSignal;
+  assertCurrent(): void;
+  revalidate(): Promise<void>;
+};
+
+const unexpected = () => new MemberWorkerFailure("invalid-request");
+
+export async function openMemberWorkerNativeSession(options: {
+  control: MemberWorkerControl;
+  workspaceId: string;
+  opening: Opening;
+  authority: Authority;
+  settleWorkspace(): Promise<void>;
+}) {
+  const { control, workspaceId, opening, authority, settleWorkspace } = options;
+  const jobId = randomUUID();
+  const lifetime = new AbortController();
+  const startSignal = AbortSignal.any([
+    authority.signal,
+    lifetime.signal,
+    AbortSignal.timeout(30_000),
+  ]);
+  let closing: Promise<void> | undefined;
+  let active = false;
+  const close = () => {
+    lifetime.abort();
+    closing ??= Promise.resolve().then(settleWorkspace);
+    return closing;
+  };
+  const retireAfterError = async (error: unknown): Promise<never> => {
+    try {
+      await close();
+    } catch (settlementError) {
+      throw new AggregateError(
+        [error, settlementError],
+        "Native session retirement was not confirmed.",
+        { cause: settlementError },
+      );
+    }
+    throw error;
+  };
+  const envelope = () =>
+    ({
+      version: MEMBER_WORKER_VERSION,
+      requestId: randomUUID(),
+      workspaceId,
+      jobId,
+    }) as const;
+  async function exchange(
+    frame: NativeSessionFrame | null,
+    current: Authority,
+    signal: AbortSignal,
+    turnId: string | null,
+  ) {
+    signal.throwIfAborted();
+    if (current !== authority) {
+      await authority.revalidate();
+    }
+    await current.revalidate();
+    const request = { ...envelope(), op: "native.exchange" as const, frame };
+    const assertCurrent = () => {
+      authority.assertCurrent();
+      current.assertCurrent();
+    };
+    const response = await control.exchange(request, assertCurrent, signal);
+    signal.throwIfAborted();
+    assertCurrent();
+    return parseNativeSessionExchange(request, response, turnId);
+  }
+  try {
+    startSignal.throwIfAborted();
+    await authority.revalidate();
+    const request = { ...envelope(), op: "native.start" as const };
+    parseMemberWorkerResponse(
+      request,
+      { accepted: Type.Literal(true) },
+      await control.exchange(request, authority.assertCurrent, startSignal),
+    );
+    for (;;) {
+      const { admitted, frame } = await exchange(null, authority, startSignal, null);
+      if (frame) {
+        throw unexpected();
+      }
+      if (admitted) {
+        break;
+      }
+      await pause(50, undefined, { signal: startSignal });
+    }
+    let event = (await exchange(opening, authority, startSignal, null)).frame;
+    while (!event) {
+      await pause(50, undefined, { signal: startSignal });
+      event = (await exchange(null, authority, startSignal, null)).frame;
+    }
+  } catch (error) {
+    return retireAfterError(error);
+  }
+  return {
+    close,
+    async send(input: {
+      turn: Omit<Turn, "type" | "turnId">;
+      authority: Authority;
+      onEvent(event: Output): void | Promise<void>;
+      onTool(
+        event: Tool,
+        signal: AbortSignal,
+        custody: Readonly<{ jobId: string; workspaceId: string }>,
+      ): Promise<{ type: "reply"; text: string } | { type: "retire" }>;
+    }) {
+      const { authority: current, onEvent, onTool } = input;
+      const signal = AbortSignal.any([
+        authority.signal,
+        current.signal,
+        lifetime.signal,
+        AbortSignal.timeout(65_000),
+      ]);
+      signal.throwIfAborted();
+      if (active) {
+        throw new MemberWorkerFailure("conflict");
+      }
+      active = true;
+      const turnId = randomUUID();
+      const tools = new Set(input.turn.tools.map(({ name }) => name));
+      const handled = new Set<string>();
+      let outbound: NativeSessionFrame | null = { ...input.turn, type: "turn", turnId };
+      try {
+        for (;;) {
+          const { admitted, frame: event } = await exchange(outbound, current, signal, turnId);
+          if (!admitted) {
+            throw unexpected();
+          }
+          outbound = null;
+          switch (event?.type) {
+            case undefined:
+              await pause(25, undefined, { signal });
+              break;
+            case "complete":
+              return { type: "complete", text: event.text } as const;
+            case "delta":
+            case "usage":
+            case "activity":
+              await onEvent(event);
+              break;
+            case "tool": {
+              if (!tools.has(event.name) || handled.size >= 32 || handled.has(event.callId)) {
+                throw unexpected();
+              }
+              handled.add(event.callId);
+              await authority.revalidate();
+              if (current !== authority) {
+                await current.revalidate();
+              }
+              signal.throwIfAborted();
+              authority.assertCurrent();
+              current.assertCurrent();
+              const result = await onTool(event, signal, Object.freeze({ jobId, workspaceId }));
+              if (result.type === "retire") {
+                // The callback remains pending in the SDK until the workspace owner settles it.
+                await close();
+                await authority.revalidate();
+                if (current !== authority) {
+                  await current.revalidate();
+                }
+                authority.assertCurrent();
+                current.signal.throwIfAborted();
+                current.assertCurrent();
+                return {
+                  type: "retired",
+                  turnId,
+                  callId: event.callId,
+                  jobId,
+                  workspaceId,
+                } as const;
+              }
+              if (Buffer.byteLength(result.text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
+                throw unexpected();
+              }
+              outbound = { type: "toolResult", turnId, callId: event.callId, text: result.text };
+              break;
+            }
+            case "ready":
+              throw unexpected();
+          }
+        }
+      } catch (error) {
+        return retireAfterError(error);
+      } finally {
+        active = false;
+      }
+    },
+  };
+}

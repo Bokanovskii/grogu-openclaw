@@ -151,6 +151,126 @@ test("the broker declines member Research when either worker capability is missi
   }
 });
 
+test("native turns relay named activity and retire before handing off a private read", async () => {
+  const { scope } = invocation();
+  const closing = Promise.withResolvers<void>();
+  const reachedClose = Promise.withResolvers<void>();
+  let turnId: string | undefined;
+  let turns = 0;
+  let activityPending = false;
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        if (request.frame?.type === "open") {
+          return { admitted: true, frame: { type: "ready" } };
+        }
+        if (request.frame?.type === "turn") {
+          turnId = request.frame.turnId;
+          if (++turns === 1) {
+            activityPending = true;
+            return {
+              admitted: true,
+              frame: {
+                type: "activity",
+                turnId,
+                callId: "search_1",
+                name: "web_search",
+                status: "running",
+              },
+            };
+          }
+          return {
+            admitted: true,
+            frame: {
+              type: "tool",
+              turnId,
+              callId: "private_1",
+              name: "recent_messages",
+              arguments: {},
+            },
+          };
+        }
+        assert.equal(request.frame, null, "No private tool result may go back to the worker.");
+        if (activityPending) {
+          activityPending = false;
+          return { admitted: true, frame: { type: "complete", turnId, text: "Public reply." } };
+        }
+        return { admitted: true, frame: null };
+      case "workspace.close":
+        reachedClose.resolve();
+        await closing.promise;
+        return { closing: true, settled: true };
+      default:
+        return undefined;
+    }
+  });
+  const session = await broker.openNativeCopilot(scope, {
+    type: "open",
+    sessionId: "fixture",
+    model: "sparky/fixture",
+    github: null,
+    sparky: { baseUrl: "https://provider.test/v1", model: "fixture", key: "synthetic" },
+  });
+  const activity: string[] = [];
+  const argumentsForTurn = {
+    authority: scope,
+    onEvent(event: { type: string; name?: string }) {
+      if (event.type === "activity" && event.name) {
+        activity.push(event.name);
+      }
+    },
+  };
+  assert.deepEqual(
+    await session.send({
+      ...argumentsForTurn,
+      turn: { model: "sparky/fixture", prompt: "Read a public page.", tools: [] },
+      onTool: async () => assert.fail("Unexpected bridge call."),
+    }),
+    { type: "complete", text: "Public reply." },
+  );
+  assert.deepEqual(activity, ["web_search"]);
+  let retired = false;
+  let custody: { jobId: string; workspaceId: string } | undefined;
+  const pending = session
+    .send({
+      ...argumentsForTurn,
+      turn: {
+        model: "sparky/fixture",
+        prompt: "Read private context.",
+        tools: [{ name: "recent_messages", description: "Read", parameters: {} }],
+      },
+      async onTool(event, _signal, expected) {
+        assert.equal(event.name, "recent_messages");
+        custody = expected;
+        return { type: "retire" };
+      },
+    })
+    .then((result) => {
+      retired = true;
+      return result;
+    });
+  await Promise.race([
+    reachedClose.promise,
+    pending.then(() => assert.fail("The native window returned without closing.")),
+  ]);
+  assert.equal(retired, false);
+  closing.resolve();
+  const result = await pending;
+  assert.ok(custody);
+  assert.deepEqual(result, {
+    type: "retired",
+    turnId,
+    callId: "private_1",
+    ...custody,
+  });
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);
+  assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
+  await broker.shutdown();
+});
 function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = []) {
   const controller = new AbortController();
   let current = true;

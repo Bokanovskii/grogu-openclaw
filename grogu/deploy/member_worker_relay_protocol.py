@@ -45,6 +45,7 @@ FIELDS = {
     "readiness.networkless": set(),
     "readiness.orchestration": set(),
     "readiness.owner": set(),
+    "readiness.native": set(),
     "workspace.open": {"workspaceId", "memberKey"},
     "workspace.write": {
         "workspaceId", "path", "transferId", "offset", "totalBytes", "sha256", "data",
@@ -65,6 +66,8 @@ FIELDS = {
     "readiness.ownerFetch": set(),
     "owner.start": {"workspaceId", "jobId", "prompt", "model"},
     "owner.inference": {"workspaceId", "jobId", "action"},
+    "native.start": {"workspaceId", "jobId"},
+    "native.exchange": {"workspaceId", "jobId", "frame"},
     "workspace.status": {"workspaceId", "jobId"},
     "workspace.cancel": {"workspaceId", "jobId"},
     "workspace.output": {"workspaceId", "jobId", "offset", "limit"},
@@ -205,6 +208,21 @@ def validate_request(value):
                 raise Refused("invalid-request")
         else:
             raise Refused("invalid-request")
+    if op == "native.exchange":
+        frame = value["frame"]
+        if frame is not None:
+            if not isinstance(frame, dict) or not isinstance(frame.get("type"), str):
+                raise Refused("invalid-request")
+            fields = {
+                "open": {"sessionId", "model", "github", "sparky"},
+                "turn": {"turnId", "model", "prompt", "tools"},
+                "toolResult": {"turnId", "callId", "text"},
+                "close": set(),
+            }.get(frame["type"])
+            if fields is None or set(frame) != {"type"} | fields:
+                raise Refused("invalid-request")
+            if frame["type"] in ("turn", "toolResult"):
+                handle(frame["turnId"])
     if op == "network.exchange":
         if value["networkVersion"] != NETWORK_VERSION:
             raise Refused("invalid-request")

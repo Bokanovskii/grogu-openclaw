@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
 test(
-  "restores SDK history across fork, compaction, and truncation",
+  "restores member-scoped SDK history, including image blobs, across journal generations",
   { timeout: 30_000 },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "alcove-sdk-restart-"));
@@ -18,6 +18,10 @@ test(
     const compacted = join(root, "compacted-side");
     const truncated = join(root, "truncated-side");
     const other = join(root, "other-member");
+    const restoredOther = join(root, "other-member-restored");
+    const otherSessionId = randomUUID();
+    const image =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=";
     const token = "synthetic-secret-that-must-not-persist";
     const initial = "Synthetic original question.";
     const otherMarker = "Synthetic separate member marker.";
@@ -39,6 +43,21 @@ test(
     const requests = [];
     const usageEvents = [];
     let toolExecutions = 0;
+    const assertImageOnOriginalMessage = (messages) => {
+      const original = messages.find(
+        (message) =>
+          message.role === "user" &&
+          Array.isArray(message.content) &&
+          message.content.some(({ type, text }) => type === "text" && text.includes(otherMarker)),
+      );
+      assert.ok(
+        original?.content.some(
+          (part) =>
+            part.type === "image_url" && part.image_url?.url === `data:image/png;base64,${image}`,
+        ),
+        "The provider must receive a structured PNG attached to the original message.",
+      );
+    };
     const server = createServer(async (request, response) => {
       const chunks = [];
       for await (const chunk of request) {
@@ -182,13 +201,13 @@ test(
         }
       }
     };
-    const send = async (session, prompt) => {
+    const send = async (session, prompt, attachments) => {
       const unsubscribe = session.on("assistant.usage", ({ data }) => {
         usageEvents.push(data.inputTokens);
       });
       try {
         return await session.sendAndWait(
-          { prompt, clientTurnId: `fixture-${requests.length}` },
+          { prompt, clientTurnId: `fixture-${requests.length}`, attachments },
           15_000,
         );
       } finally {
@@ -224,11 +243,12 @@ test(
         const session = await client.createSession({
           ...config,
           configDirectory: other,
-          sessionId: randomUUID(),
+          sessionId: otherSessionId,
         });
-        await send(session, otherMarker);
+        await send(session, otherMarker, [{ type: "blob", mimeType: "image/png", data: image }]);
         await session.disconnect();
       });
+      assertImageOnOriginalMessage(requests.at(-1));
       await copyJournal(isolated, restored, sessionId);
       await rm(isolated, { recursive: true, force: true });
       await withSdk(async (client) => {
@@ -426,6 +446,39 @@ test(
         assert.ok(!replacementWire.includes(text));
       }
       assert.equal(toolExecutions, 1, "Truncating and resending must not replay a settled tool.");
+      assert.ok(!requests.slice(3).some((request) => JSON.stringify(request).includes(image)));
+      await copyJournal(other, restoredOther, otherSessionId);
+      await rm(other, { recursive: true, force: true });
+      await withSdk(async (client) => {
+        const session = await client.resumeSession(otherSessionId, {
+          ...config,
+          configDirectory: restoredOther,
+          continuePendingWork: false,
+          allowTranscriptRecovery: false,
+        });
+        await send(session, "Synthetic image history follow-up.");
+        await session.disconnect();
+      }, restoredOther);
+      const imageFollowup = JSON.stringify(requests.at(-1));
+      assert.match(imageFollowup, /Synthetic image history follow-up/u);
+      assertImageOnOriginalMessage(requests.at(-1));
+      assert.doesNotMatch(imageFollowup, /Synthetic original question/u);
+      await withSdk(async (client) => {
+        const session = await client.resumeSession(compactedSessionId, {
+          ...config,
+          configDirectory: truncated,
+          continuePendingWork: false,
+          allowTranscriptRecovery: false,
+        });
+        await send(session, "Synthetic member isolation follow-up.");
+        await session.disconnect();
+      }, truncated);
+      const otherMemberRequest = requests.at(-1);
+      assert.ok(
+        otherMemberRequest.at(-1)?.content?.includes("Synthetic member isolation follow-up."),
+      );
+      assert.doesNotMatch(JSON.stringify(otherMemberRequest), /"image_url"/u);
+      assert.ok(!JSON.stringify(otherMemberRequest).includes(image));
       const files = (await readdir(restored, { recursive: true, withFileTypes: true })).filter(
         (entry) => entry.isFile(),
       );

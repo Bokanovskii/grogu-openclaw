@@ -5,6 +5,46 @@ import Virtualization
 let bootVersion = "member-worker-boot-v1"
 let bootFrameLimit = 1024
 
+final class GuestDeathConsole: @unchecked Sendable {
+  private let lock = NSLock()
+  private var line: [UInt8] = []
+  private var overflow = false
+  private var reportedReceipt = false
+  private var reportedPanic = false
+
+  func consume(_ bytes: Data) -> [String] {
+    lock.lock()
+    defer { lock.unlock() }
+    var reports: [String] = []
+    for byte in bytes {
+      if byte == 10 || byte == 13 {
+        let text = String(decoding: line, as: UTF8.self)
+        if !reportedPanic && text.contains("Kernel panic - not syncing:"),
+          text.range(of: #"^(?:\[\s?[0-9 ]+\.[0-9]+\]\s*)?Kernel panic - not syncing:"#,
+                     options: .regularExpression) != nil
+        {
+          reports.append("kernel-panic")
+          reportedPanic = true
+        } else if !overflow && !reportedReceipt && text.hasPrefix("GROGU_WORKER_DEATH:"),
+          text.range(
+            of: #"^GROGU_WORKER_DEATH:(exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply):(-|[0-9]{1,12}(,[0-9]{1,12}){3}(;[0-9]{1,12}(,[0-9]{1,12}){3}){0,3})$"#,
+            options: .regularExpression) != nil
+        {
+          reports.append(String(text.dropFirst("GROGU_WORKER_DEATH:".count)))
+          reportedReceipt = true
+        }
+        line.removeAll(keepingCapacity: true)
+        overflow = false
+      } else if line.count < 288 {
+        line.append(byte)
+      } else {
+        overflow = true
+      }
+    }
+    return reports
+  }
+}
+
 // The pre-mount hook emits one fixed status. Console bytes never leave the pipe reader.
 final class RootCheckConsole: @unchecked Sendable {
   enum Result: String {

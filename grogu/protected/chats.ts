@@ -844,10 +844,15 @@ export function createProtectedChats(options: {
             Value.Check(ProtectedModelFallbackReasonSchema, event.message.protectedFallbackReason))
         ) {
           reply.answeringModel = event.message.protectedAnsweringModel;
+          delete reply.fallbackReason;
+          delete reply.requestedModel;
           if (
             Value.Check(ProtectedModelFallbackReasonSchema, event.message.protectedFallbackReason)
           ) {
             reply.fallbackReason = event.message.protectedFallbackReason;
+            if (Value.Check(ProtectedAnsweringModelSchema, event.message.protectedRequestedModel)) {
+              reply.requestedModel = event.message.protectedRequestedModel;
+            }
           }
         }
         continue;
@@ -1222,7 +1227,18 @@ export function createProtectedChats(options: {
           childActivity.push(item);
         }
       }
-      const answeringModel = { provider, id: message.model };
+      const nativeReply =
+        typeof message.idempotencyKey === "string" &&
+        message.idempotencyKey.startsWith("protected-native:");
+      // Native replies keep selection on the message, not in a separate artifact.
+      const fallbackReason = nativeReply
+        ? (message.protectedFallbackReason ?? message.fallbackReason)
+        : undefined;
+      const nativeFallback = Value.Check(ProtectedModelFallbackReasonSchema, fallbackReason);
+      const answeringModel = (nativeFallback
+        ? (message.protectedAnsweringModel ?? message.answeringModel)
+        : undefined) ?? { provider, id: message.model };
+      const requestedModel = message.protectedRequestedModel;
       const timedChildActivity = applyActivityDurations(
         childActivity,
         message.protectedChildActivityDurations,
@@ -1237,6 +1253,14 @@ export function createProtectedChats(options: {
         status === "complete" &&
         Value.Check(ProtectedAnsweringModelSchema, answeringModel)
           ? { answeringModel }
+          : {}),
+        ...(message.role === "assistant" && status === "complete" && nativeFallback
+          ? {
+              fallbackReason,
+              ...(Value.Check(ProtectedAnsweringModelSchema, requestedModel)
+                ? { requestedModel }
+                : {}),
+            }
           : {}),
         ...(message.role === "user" &&
         typeof message.idempotencyKey === "string" &&

@@ -230,6 +230,7 @@ export const ProtectedTurnEventSchema = Type.Union([
 export const ProtectedMessageSchema = node({
   answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
   fallbackReason: Type.Optional(ProtectedModelFallbackReasonSchema),
+  requestedModel: Type.Optional(ProtectedAnsweringModelSchema),
   id,
   role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
   text: Type.String(),

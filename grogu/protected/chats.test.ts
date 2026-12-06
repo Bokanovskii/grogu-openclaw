@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -39,6 +39,7 @@ import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js
 import { protectedUserMessage } from "./attachments.js";
 import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
+import { chatWorkingFiles } from "./chat-files.js";
 import {
   chatTitleFromFirstInput,
   createProtectedChats,
@@ -49,6 +50,8 @@ import {
 import { ProtectedError } from "./errors.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { captureProtectedReportChatReference } from "./report-chat.js";
+import type { SdkJournalGeneration } from "./sdk-journal-snapshot.js";
+import { openCommittedSdkJournal, publishSdkJournalSnapshot } from "./sdk-journal-storage.js";
 import { sideReturnTextLimit, sideReturnTruncationMarker } from "./side-return.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { projectActivity } from "./tool-events.js";
@@ -93,6 +96,127 @@ function holdNextNativeAppendReply(t: TestContext, chatId: string) {
       command.input.options.expectedSessionId === chatId,
   );
 }
+
+test("publishes an SDK journal only under the current chat and worker lease", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: randomUUID(), assertCurrent() {} };
+  const chat = await chats.create(authority);
+  const entry = await chats.readEntry(authority, chat.id);
+  assert.ok(entry.lifecycleRevision);
+  const worker = {
+    leaseId: randomUUID(),
+    bootGeneration: randomUUID(),
+    workspaceId: randomUUID(),
+    jobId: randomUUID(),
+  };
+  const lease = {
+    ...worker,
+    profileId: authority.profileId,
+    chatId: chat.id,
+    lifecycleRevision: entry.lifecycleRevision,
+    expected: null,
+  };
+  const snapshots = {
+    "events.jsonl": Buffer.from('{"type":"synthetic"}\n'),
+    "workspace.yaml": Buffer.from("fixture: true\n"),
+  };
+  const manifest = {
+    leaseId: lease.leaseId,
+    sdkSessionId: randomUUID(),
+    files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
+      name,
+      bytes: snapshots[name].byteLength,
+      sha256: createHash("sha256").update(snapshots[name]).digest("hex"),
+    })),
+  };
+  const files = await createAuthorizedUserFiles({
+    usersRoot: chats.usersRoot,
+    ...authority,
+    maxBytes: 64_000,
+  });
+  t.after(() => files.dispose());
+  const publish = (
+    fence: typeof worker,
+    expected: SdkJournalGeneration | null = null,
+    loseAcknowledgedReply = false,
+  ) =>
+    publishSdkJournalSnapshot({
+      lease: { ...lease, expected },
+      manifest,
+      files,
+      source: {
+        assertCurrent: authority.assertCurrent,
+        async read(name, offset, limit) {
+          const bytes = snapshots[name];
+          const data = bytes.subarray(offset, offset + limit);
+          return { data, totalBytes: bytes.length, eof: offset + data.length === bytes.length };
+        },
+      },
+      async commit(journal, acknowledge) {
+        await chats.commitSdkJournal(
+          authority,
+          { ...lease, expected },
+          journal,
+          () => fence,
+          acknowledge,
+        );
+        if (loseAcknowledgedReply) {
+          throw new Error("Lost reply after commit.");
+        }
+      },
+      retainForRecovery: (generation) => {
+        assert.ok(loseAcknowledgedReply);
+        assert.notEqual(generation.generation, expected?.generation);
+      },
+      retirePrevious: ({ generation }) =>
+        files.remove(`chats/${chat.id}/sdk-journal/${generation}`),
+    });
+  await assert.rejects(
+    publish({
+      ...worker,
+      bootGeneration: randomUUID(),
+    }),
+    /no longer current/u,
+  );
+  assert.equal((await chats.readEntry(authority, chat.id)).protectedSdkJournal, undefined);
+  const next = await publish(worker);
+  const journal = (await chats.reopen().readEntry(authority, chat.id)).protectedSdkJournal;
+  assert.deepEqual(journal, {
+    ...next,
+    lifecycleRevision: entry.lifecycleRevision,
+  });
+  assert.ok(journal);
+  await assert.rejects(publish(worker), /no longer current/u);
+  assert.deepEqual(await files.list(`chats/${chat.id}/sdk-journal`), [next.generation]);
+  const working = chatWorkingFiles(files);
+  assert.ok(!(await working.list(`chats/${chat.id}`)).includes("sdk-journal"));
+  assert.throws(
+    () => working.read(`chats/${chat.id}/SDK-JOURNAL/${next.generation}/events.jsonl/0`),
+    /not working files/u,
+  );
+  const read = openCommittedSdkJournal({ chatId: chat.id, journal, files });
+  assert.deepEqual(await read("events.jsonl", 0, 64), {
+    data: snapshots["events.jsonl"],
+    totalBytes: snapshots["events.jsonl"].byteLength,
+    eof: true,
+  });
+  await assert.rejects(publish(worker, next, true), /Lost reply after commit/u);
+  const acknowledged = (await chats.readEntry(authority, chat.id)).protectedSdkJournal;
+  assert.ok(acknowledged);
+  assert.notEqual(acknowledged.generation, next.generation);
+  assert.deepEqual(
+    await openCommittedSdkJournal({ chatId: chat.id, journal: acknowledged, files })(
+      "workspace.yaml",
+      0,
+      64,
+    ),
+    {
+      data: snapshots["workspace.yaml"],
+      totalBytes: snapshots["workspace.yaml"].byteLength,
+      eof: true,
+    },
+  );
+});
 
 for (const kind of ["Main", "ordinary"] as const) {
   void test(`${kind} metadata PATCH holds the native write through settlement`, (t) =>

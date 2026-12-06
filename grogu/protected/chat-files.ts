@@ -5,6 +5,10 @@ export function chatFilesDirectory(chatId: string) {
   return `chats/${chatId}`;
 }
 
+export function chatSdkJournalDirectory(chatId: string) {
+  return `${chatFilesDirectory(chatId)}/sdk-journal`;
+}
+
 export async function removeChatFilesDirectory(files: AuthorizedUserFiles, chatId: string) {
   try {
     await files.remove(chatFilesDirectory(chatId));
@@ -47,9 +51,22 @@ export function restrictChatFiles(
 
 /** Fetched working content stays chat-owned; only requested deliverables enter the library. */
 export function chatWorkingFiles(files: AuthorizedUserFiles): AuthorizedUserFiles {
-  return mapChatFilePaths(files, (name) =>
-    name.replace(/^(chats\/[^/]+)\/web-fetch(?=\/|$)/u, "$1/working/web-fetch"),
-  );
+  const working = mapChatFilePaths(files, (name) => {
+    const [root, , directory] = name.toLowerCase().split("/");
+    if (root === "chats" && directory === "sdk-journal") {
+      throw new FsSafeError("invalid-path", "SDK journals are not working files.");
+    }
+    return name.replace(/^(chats\/[^/]+)\/web-fetch(?=\/|$)/u, "$1/working/web-fetch");
+  });
+  return {
+    ...working,
+    async list(name = "") {
+      const children = await working.list(name);
+      return /^chats\/[^/]+$/iu.test(name)
+        ? children.filter((child) => child.toLowerCase() !== "sdk-journal")
+        : children;
+    },
+  };
 }
 
 function mapChatFilePaths(

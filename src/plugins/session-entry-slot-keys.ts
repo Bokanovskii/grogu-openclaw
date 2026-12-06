@@ -123,6 +123,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "protectedAuthoringKind",
   "protectedAutomationId",
   "protectedAutomationRunId",
+  "protectedSdkJournal",
   "protectedSideParentId",
   "protectedSideForkedAt",
   "protectedSideRequestId",

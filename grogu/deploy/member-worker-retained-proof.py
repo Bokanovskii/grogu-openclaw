@@ -352,7 +352,8 @@ def native_fixture():
             time.sleep(0.05)
         require(reply["frame"] is None, "Native job sent a frame before session open.")
         require(event({"type": "open", "sessionId": str(uuid.uuid4()), "model": model,
-                       "github": None, "sparky": {"model": OWNER_MODEL}}) == {"type": "ready"},
+                       "github": None, "sparky": {"model": OWNER_MODEL}})
+                in ({"type": "ready"}, {"type": "ready", "reasoningSummaries": True}),
                 "The disposable native SDK session did not open.")
         request = bytearray()
         part = event({"type": "turn", "turnId": turn_id, "model": model,

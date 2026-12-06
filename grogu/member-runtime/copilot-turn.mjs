@@ -138,7 +138,7 @@ async function withDisposableCopilotSession({ directory, model, baseUrl, tools }
 
 async function sendTurn(
   session,
-  { prompt, attachments, timeoutMs, signal, onDelta, onUsage, onEvent, native },
+  { prompt, attachments, timeoutMs, signal, onDelta, onReasoning, onUsage, onEvent, native },
 ) {
   signal.throwIfAborted();
   let deliveryError;
@@ -186,6 +186,15 @@ async function sendTurn(
         } else {
           onDelta?.(text);
         }
+      } else if (
+        event.type === "assistant.reasoning_delta" &&
+        onReasoning &&
+        !event.checkpoint &&
+        !event.data.fusion &&
+        event.data.deltaContent
+      ) {
+        replaySafe = false;
+        onReasoning(event.data.deltaContent);
       } else if (event.type === "assistant.usage" && onUsage) {
         const {
           inputTokens,
@@ -399,7 +408,7 @@ export async function createNativeCopilotSession({
     void close().catch(() => undefined);
   });
   return {
-    async send({ model, reasoningEffort, contextSize, tools = [], ...turn }) {
+    async send({ model, reasoningEffort, reasoningSummary, contextSize, tools = [], ...turn }) {
       const currentTurn = new AbortController();
       const signal = AbortSignal.any([lifetime.signal, turn.signal, currentTurn.signal]);
       signal.throwIfAborted();
@@ -408,15 +417,22 @@ export async function createNativeCopilotSession({
       }
       active = true;
       try {
+        if (reasoningSummary && (!github || model !== "gpt-6-luna")) {
+          throw new Error("This session cannot stream Copilot reasoning summaries.");
+        }
         if (
           model !== undefined &&
-          (model !== selectedModel || reasoningEffort !== undefined || contextSize !== undefined)
+          (model !== selectedModel ||
+            reasoningEffort !== undefined ||
+            reasoningSummary !== undefined ||
+            contextSize !== undefined)
         ) {
           if (!github && model !== `sparky/${sparky.model}`) {
             throw new Error("This session cannot select a GitHub Copilot model.");
           }
           await session.setModel(model, {
             reasoningEffort,
+            ...(reasoningSummary && { reasoningSummary }),
             ...(contextSize !== undefined && {
               modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
             }),
@@ -445,7 +461,12 @@ export async function createNativeCopilotSession({
             };
           }),
         );
-        return await sendTurn(session, { ...turn, signal, native: true });
+        return await sendTurn(session, {
+          ...turn,
+          onReasoning: reasoningSummary ? turn.onReasoning : undefined,
+          signal,
+          native: true,
+        });
       } catch (error) {
         currentTurn.abort();
         // A send deadline does not stop SDK work. Retire before installing new tools.

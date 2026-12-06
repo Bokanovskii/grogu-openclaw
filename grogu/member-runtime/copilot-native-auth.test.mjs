@@ -333,8 +333,10 @@ test("native turns register the whole host catalog and can call its last tool", 
 test("native web and Playwright activity crosses the socket without host wrappers", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   let emit;
+  const setModel = t.mock.fn(async () => {});
   const setTools = t.mock.fn(async () => {});
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setModel,
     setTools,
     on: (listener) => {
       emit = listener;
@@ -385,6 +387,15 @@ test("native web and Playwright activity crosses the socket without host wrapper
           data: { toolCallId: callId, success: name !== "browser_type" },
         });
       }
+      emit({
+        type: "assistant.reasoning_delta",
+        agentId: "child",
+        data: { deltaContent: "Not the main agent's summary." },
+      });
+      emit({
+        type: "assistant.reasoning_delta",
+        data: { deltaContent: "Checking public sources." },
+      });
       emit({ type: "assistant.message_delta", data: { deltaContent: "Public sources" } });
       emit({ type: "assistant.message_delta", data: { deltaContent: " read." } });
       emit({
@@ -421,12 +432,20 @@ test("native web and Playwright activity crosses the socket without host wrapper
     github: { kind: "member-oauth", token: "gho_syntheticoauth" },
     sparky: null,
   });
-  assert.deepEqual(await receive(), { type: "ready" });
+  assert.deepEqual(await receive(), { type: "ready", reasoningSummaries: true });
   assert.deepEqual(createSession.mock.calls[0].arguments[0].github.mcp.additionalToolsets, [
     "web_search",
   ]);
   const turnId = "web-turn";
-  send({ type: "turn", model, turnId, prompt: "Search and read a public page.", tools: [] });
+  send({
+    type: "turn",
+    model,
+    turnId,
+    reasoningEffort: "medium",
+    reasoningSummary: "concise",
+    prompt: "Search and read a public page.",
+    tools: [],
+  });
   const first = await receive();
   assert.ok(first.callId);
   assert.deepEqual(first, {
@@ -455,6 +474,11 @@ test("native web and Playwright activity crosses the socket without host wrapper
       status: name === "browser_type" ? "failed" : "done",
     });
   }
+  assert.deepEqual(await receive(), {
+    type: "reasoning",
+    turnId,
+    text: "Checking public sources.",
+  });
   const { sdkFirstTextMs, ...firstDelta } = await receive();
   assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
   assert.deepEqual(firstDelta, { type: "delta", turnId, text: "Public sources" });
@@ -475,6 +499,10 @@ test("native web and Playwright activity crosses the socket without host wrapper
     websocketFallbackStartedThisCall: false,
   });
   assert.deepEqual(await receive(), { type: "complete", turnId, text: "Public sources read." });
+  assert.deepEqual(setModel.mock.calls[0].arguments, [
+    model,
+    { reasoningEffort: "medium", reasoningSummary: "concise" },
+  ]);
   assert.deepEqual(setTools.mock.calls[0].arguments, [[]]);
   send({ type: "close" });
   await worker;

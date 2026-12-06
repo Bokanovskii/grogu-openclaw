@@ -75,6 +75,7 @@ export type NativeSessionFrame =
       model: string;
       prompt: string;
       reasoningEffort?: string;
+      reasoningSummary?: "concise";
       contextSize?: number;
       imageCount?: number;
       tools: readonly { name: string; description: string; parameters: object }[];
@@ -103,7 +104,10 @@ const nativeTokenCount = Type.Optional(
   Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 );
 const nativeEvent = Type.Union([
-  Type.Object({ type: Type.Literal("ready") }, { additionalProperties: false }),
+  Type.Object(
+    { type: Type.Literal("ready"), reasoningSummaries: Type.Optional(Type.Literal(true)) },
+    { additionalProperties: false },
+  ),
   Type.Object(
     {
       type: Type.Literal("delta"),
@@ -111,6 +115,10 @@ const nativeEvent = Type.Union([
       text: nativeText,
       sdkFirstTextMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 120_000 })),
     },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal("reasoning"), turnId: nativeId, text: nativeText },
     { additionalProperties: false },
   ),
   Type.Object(

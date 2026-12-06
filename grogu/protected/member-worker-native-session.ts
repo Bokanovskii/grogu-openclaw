@@ -10,6 +10,7 @@ import {
   MemberWorkerFailure,
   parseMemberWorkerResponse,
   parseNativeSessionExchange,
+  statusFields,
   type MemberWorkerControl,
   type NativeSessionEvent,
   type NativeSessionFrame,
@@ -39,7 +40,10 @@ export async function retryNativeWorkerCapacity<T>(
   }
 }
 
-type Opening = Extract<NativeSessionFrame, { type: "open" }> & { traceSdk?: true };
+type Opening = Extract<NativeSessionFrame, { type: "open" }> & {
+  traceSdk?: true;
+  sdkCache?: string;
+};
 type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
 type Tool = Extract<NativeSessionEvent, { type: "tool" }>;
 type Output = Extract<
@@ -77,8 +81,15 @@ type Fallback = {
 };
 export type NativeSession = {
   close(): Promise<void>;
+  park?(): Promise<string | undefined>;
   send(input: TurnInput, fallback?: Fallback): Promise<TurnResult>;
 };
+
+export class NativeSdkCacheMiss extends Error {
+  constructor() {
+    super("The native SDK cache could not be resumed.");
+  }
+}
 
 export class NativeWorkerRequestFailure extends Error {
   constructor(
@@ -107,7 +118,7 @@ export async function openMemberWorkerNativeSession(options: {
   onCleanupError(error: unknown): void;
 }): Promise<NativeSession> {
   const { control, workspaceId, authority, settleWorkspace } = options;
-  const { traceSdk, ...opening } = options.opening;
+  const { traceSdk, sdkCache, ...opening } = options.opening;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
   const jobId = randomUUID();
   const lifetime = new AbortController();
@@ -119,9 +130,12 @@ export async function openMemberWorkerNativeSession(options: {
   let closing: Promise<void> | undefined;
   let completedClose: Promise<void> | undefined;
   let replyComplete = false;
+  let completedTurnId: string | undefined;
+  let parking = false;
   let active = false;
   let reasoningSummaries = false;
   let streamReasoningAvailable = false;
+  let canPark: boolean;
   const close = () => {
     lifetime.abort();
     closing ??= Promise.resolve().then(settleWorkspace);
@@ -179,12 +193,25 @@ export async function openMemberWorkerNativeSession(options: {
         ...envelope(),
         op: "native.start" as const,
         ...(traceSdk && { traceSdk }),
+        ...(sdkCache && { sdkCache }),
       };
-      parseMemberWorkerResponse(
-        request,
-        { accepted: Type.Literal(true) },
-        await control.exchange(request, authority.assertCurrent, startSignal),
-      );
+      try {
+        parseMemberWorkerResponse(
+          request,
+          { accepted: Type.Literal(true) },
+          await control.exchange(request, authority.assertCurrent, startSignal),
+        );
+      } catch (error) {
+        if (
+          sdkCache &&
+          sdkCache !== "seed" &&
+          error instanceof MemberWorkerFailure &&
+          error.reason === "not-found"
+        ) {
+          throw new NativeSdkCacheMiss();
+        }
+        throw error;
+      }
     }, startSignal);
     options.markSetup?.("nativeStartAccepted");
     for (;;) {
@@ -210,6 +237,9 @@ export async function openMemberWorkerNativeSession(options: {
       await pause(50, undefined, { signal: startSignal });
       event = (await exchange(null, authority, startSignal, null)).frame;
     }
+    if (event.type === "resumeMiss" && sdkCache && sdkCache !== "seed") {
+      throw new NativeSdkCacheMiss();
+    }
     if (
       event.type !== "ready" ||
       event.prepareSdk !== opening.prepareSdk ||
@@ -217,6 +247,10 @@ export async function openMemberWorkerNativeSession(options: {
     ) {
       throw unexpected();
     }
+    if (sdkCache && sdkCache !== "seed" && !event.retainedState) {
+      throw new NativeSdkCacheMiss();
+    }
+    canPark = Boolean(sdkCache && event.retainedState);
     reasoningSummaries = event.reasoningSummaries === true;
     streamReasoningAvailable = event.streamReasoning === true;
     options.markSetup?.("nativeSdkReady");
@@ -224,6 +258,56 @@ export async function openMemberWorkerNativeSession(options: {
     return retireAfterError(error);
   }
   return {
+    ...(canPark && {
+      async park() {
+        const turnId = completedTurnId;
+        if (!turnId || active || closing || parking) {
+          throw unexpected();
+        }
+        parking = true;
+        const signal = AbortSignal.any([
+          authority.signal,
+          lifetime.signal,
+          AbortSignal.timeout(5_000),
+        ]);
+        let event = (await exchange({ type: "park", turnId }, authority, signal, turnId)).frame;
+        while (!event) {
+          await pause(25, undefined, { signal });
+          event = (await exchange(null, authority, signal, turnId)).frame;
+        }
+        if (event.type === "parkSkipped") {
+          return;
+        }
+        if (event.type !== "parked") {
+          throw unexpected();
+        }
+        const closed = await exchange({ type: "close" }, authority, signal, null);
+        if (!closed.admitted || closed.frame) {
+          throw unexpected();
+        }
+        for (;;) {
+          await authority.revalidate();
+          signal.throwIfAborted();
+          const request = { ...envelope(), op: "workspace.status" as const };
+          const status = parseMemberWorkerResponse(
+            request,
+            {
+              ...statusFields,
+              sdkCacheReceipt: Type.Optional(Type.String({ format: "uuid" })),
+            },
+            await control.exchange(request, authority.assertCurrent, signal),
+          );
+          authority.assertCurrent();
+          if (status.settled) {
+            if (status.state !== "exited" || status.exitCode !== 0 || !status.executionSettled) {
+              throw unexpected();
+            }
+            return status.sdkCacheReceipt;
+          }
+          await pause(25, undefined, { signal });
+        }
+      },
+    }),
     close() {
       const settlement = close();
       if (!replyComplete) {
@@ -242,11 +326,12 @@ export async function openMemberWorkerNativeSession(options: {
         AbortSignal.timeout(65_000),
       ]);
       signal.throwIfAborted();
-      if (active) {
+      if (active || parking) {
         throw new MemberWorkerFailure("conflict");
       }
       active = true;
       replyComplete = false;
+      completedTurnId = undefined;
       const turnId = randomUUID();
       const tools = new Set(input.turn.tools.map(({ name }) => name));
       const handled = new Set<string>();
@@ -386,6 +471,7 @@ export async function openMemberWorkerNativeSession(options: {
                 throw unexpected();
               }
               replyComplete = true;
+              completedTurnId = turnId;
               return { type: "complete", text: event.text } as const;
             case "requestFailed":
               throw new NativeWorkerRequestFailure(
@@ -498,6 +584,9 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             }
             case "ready":
+            case "parked":
+            case "parkSkipped":
+            case "resumeMiss":
               throw unexpected();
           }
         }

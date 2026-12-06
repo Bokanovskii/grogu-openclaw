@@ -42,6 +42,21 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_native_cache_miss_does_not_consume_the_workspace(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
+                                   sdk_idle=engine.IdleSdkState(Path("/unused")))
+        workspace = SimpleNamespace(member_key=REQUEST_ID, job=None, closing=False,
+                                    file_busy=False, used_jobs=set())
+        relay.workspaces[WORKSPACE_ID] = workspace
+        start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID)
+        thread = MagicMock()
+        with patch.object(relay_module, "Job", return_value=SimpleNamespace(thread=thread)):
+            self.assertEqual(relay.dispatch({**start, "sdkCache": TRANSFER_ID})["error"], "not-found")
+            thread.start.assert_not_called()
+            self.assertTrue(relay.dispatch(start)["accepted"])
+            thread.start.assert_called_once()
+
     def test_native_sdk_timing_is_opt_in_at_launch_only(self):
         start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
                         traceSdk=True)
@@ -998,6 +1013,47 @@ class IdleLifecycleTest(unittest.TestCase):
         self.relay.expire(700)
         self.assert_cleaned()
 
+    def test_relay_shutdown_retires_unexpired_sdk_receipts(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        root = self.scratch.parent / "native-sdk"
+        root.mkdir()
+        cache = engine.IdleSdkState(root)
+        self.relay.sdk_idle = cache
+        with patch.object(engine, "command", return_value=b""):
+            identity, path = cache.create(REQUEST_ID)
+            receipt = cache.settle(identity, keep=True, now=100)
+            self.assertTrue(self.relay.shutdown())
+            self.assertFalse(path.exists())
+            self.assertIsNone(cache.take(REQUEST_ID, receipt, 101))
+
+    def test_cache_expiry_does_not_wait_for_unmount_on_the_listener(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        root = self.scratch.parent / "native-sdk"
+        root.mkdir()
+        cache = engine.IdleSdkState(root)
+        self.relay.sdk_idle = cache
+        entered, released = threading.Event(), threading.Event()
+
+        def command(args, **_):
+            if args[0] == "findmnt":
+                entered.set()
+                self.assertTrue(released.wait(timeout=2))
+            return b""
+
+        with patch.object(engine, "command", side_effect=command):
+            identity, path = cache.create(REQUEST_ID)
+            receipt = cache.settle(identity, keep=True, now=100)
+            try:
+                self.relay.expire(220)
+                self.assertTrue(entered.wait(timeout=2))
+                self.assertIsNone(cache.take(REQUEST_ID, receipt, 220))
+                self.assertTrue(path.is_dir())
+                self.assertTrue(self.relay.dispatch(request("readiness"))["ready"])
+            finally:
+                released.set()
+                self.assertTrue(self.relay.shutdown())
+            self.assertFalse(path.exists())
+
     def test_unsettled_execution_is_retained_and_settlement_restarts_idle_budget(self):
         engine_module = sys.modules["member_worker_relay_engine"]
         entered, finish = threading.Event(), threading.Event()
@@ -1061,6 +1117,53 @@ class IdleLifecycleTest(unittest.TestCase):
 
 
 class WorkspaceCustodyTest(unittest.TestCase):
+    def test_sdk_cache_mount_refusal_leaves_no_slot_in_use(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = engine.IdleSdkState(root)
+
+            def command(args, **_):
+                if args[0] == "mount":
+                    raise protocol.Refused("not-ready")
+                self.assertEqual(args[0], "findmnt")
+                return b""
+
+            with patch.object(engine, "command", side_effect=command):
+                with self.assertLogs(engine.__name__, level="WARNING"):
+                    self.assertIsNone(cache.create(REQUEST_ID))
+            self.assertEqual(list(root.iterdir()), [])
+            with patch.object(engine, "command", return_value=b""):
+                for _ in range(engine.SDK_IDLE_SLOTS):
+                    self.assertIsNotNone(cache.create(REQUEST_ID))
+
+    def test_idle_sdk_mount_is_bounded_single_use_and_member_owned(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        with tempfile.TemporaryDirectory() as directory, patch.object(engine, "command") as command:
+            command.side_effect = lambda args, **_: (
+                json.dumps({"filesystems": [{"target": args[3], "source": "grogu-native-sdk",
+                                             "fstype": "tmpfs"}]}).encode()
+                if args[0] == "findmnt" else b""
+            )
+            cache = engine.IdleSdkState(Path(directory))
+            leases = [cache.create(REQUEST_ID) for _ in range(4)]
+            identity, path = leases[0]
+            self.assertIsNone(cache.create(TRANSFER_ID))
+            self.assertIsNone(cache.take(REQUEST_ID, identity, 0))
+            receipt = cache.settle(identity, keep=True, now=0)
+            self.assertIsNone(cache.take(TRANSFER_ID, receipt, 1))
+            self.assertEqual(cache.take(REQUEST_ID, receipt, 1), path)
+            self.assertIsNone(cache.take(REQUEST_ID, receipt, 1))
+            cache.expire(120)
+            self.assertTrue(path.is_dir())
+            renewed = cache.settle(receipt, keep=True, now=120)
+            self.assertIsNone(cache.take(REQUEST_ID, receipt, 121))
+            cache.expire(240)
+            self.assertFalse(path.exists())
+            self.assertIsNone(cache.take(REQUEST_ID, renewed, 240))
+            command.assert_called_with(["umount", str(path)], seconds=30)
+            self.assertIsNotNone(cache.create(TRANSFER_ID))
+
     def test_recovery_removes_native_socket_after_its_container(self):
         engine = sys.modules["member_worker_relay_engine"]
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:

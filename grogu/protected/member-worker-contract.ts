@@ -103,6 +103,7 @@ export type NativeSessionFrame =
       | { phase: "end" }
     ))
   | { type: "toolResult"; turnId: string; callId: string; text: string }
+  | { type: "park"; turnId: string }
   | { type: "close" };
 
 const nativeId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" });
@@ -139,6 +140,7 @@ const nativeEvent = Type.Union([
   Type.Object(
     {
       type: Type.Literal("ready"),
+      retainedState: Type.Optional(Type.Literal(true)),
       reasoningSummaries: Type.Optional(Type.Literal(true)),
       streamReasoning: Type.Optional(Type.Literal(true)),
       prepareSdk: Type.Optional(Type.Literal(true)),
@@ -214,6 +216,12 @@ const nativeEvent = Type.Union([
     { type: Type.Literal("complete"), turnId: nativeId, text: nativeText },
     { additionalProperties: false },
   ),
+  Type.Object({ type: Type.Literal("parked"), turnId: nativeId }, { additionalProperties: false }),
+  Type.Object(
+    { type: Type.Literal("parkSkipped"), turnId: nativeId },
+    { additionalProperties: false },
+  ),
+  Type.Object({ type: Type.Literal("resumeMiss") }, { additionalProperties: false }),
   Type.Object(
     {
       type: Type.Literal("requestFailed"),
@@ -256,7 +264,7 @@ export function parseNativeSessionExchange(
   );
   if (
     (!admitted && (operation.frame !== null || frame !== null)) ||
-    (frame && (frame.type === "ready" ? turnId !== null : frame.turnId !== turnId))
+    (frame && ("turnId" in frame ? frame.turnId !== turnId : turnId !== null))
   ) {
     throw new MemberWorkerFailure("invalid-request");
   }
@@ -291,7 +299,7 @@ export type WorkspaceRequest =
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
   | { op: "orchestration.start"; jobId: string }
   | { op: "orchestration.exchange"; jobId: string; afterSequence: number }
-  | { op: "native.start"; jobId: string; traceSdk?: true }
+  | { op: "native.start"; jobId: string; traceSdk?: true; sdkCache?: string }
   | { op: "native.exchange"; jobId: string; frame: NativeSessionFrame | null }
   | {
       op: "owner.start";

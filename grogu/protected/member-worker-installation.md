@@ -810,6 +810,19 @@ stream and complete the fixed reply. Require positive `oldOwnerEvents` and
 `nativeSparkyExchange: true` in the same-disk receipt. This proof uses no
 provider credentials. It does not qualify a live provider, browser, or image.
 
+Native media can advertise `sdkCache: true` in `readiness.native`. Only a
+checksum-pinned runtime image with the cache support label enables it. Older
+images stay cold. The host then requests an idle cache for eligible text
+turns. The guest keeps at most four private 16 MiB memory-backed caches. Each
+idle receipt expires after two minutes and can be claimed once by its member.
+
+The host publishes a receipt only after it saves the reply and the worker
+disconnects and exits. The host matches the saved transcript and live model
+authorization before it sends only the new user message. If the cache is
+missing or unreadable before a send, the host builds a fresh turn from the
+saved transcript. Turns with tool execution or images do not leave reusable
+state. The cache is not durable history and does not survive a guest restart.
+
 The disposable launcher retains up to 128 KiB of serial output per boot in its
 private run stage on failure and names the boot handshake phase if it refused.
 Inspect only the synthetic proof logs; the installed worker still discards its

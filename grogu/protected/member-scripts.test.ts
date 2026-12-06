@@ -238,6 +238,82 @@ test("a failed native start does not disable later turns after workspace settlem
   }
 });
 
+test("native chat returns a cache receipt only after the completed turn disconnects and exits", async (t) => {
+  const { scope } = invocation();
+  const receipt = randomUUID();
+  let completedTurn: string | undefined;
+  let closed = false;
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, sdkCache: true };
+      case "native.start":
+        assert.equal(request.sdkCache, "seed");
+        return { accepted: true };
+      case "native.exchange": {
+        const { frame } = request;
+        switch (frame?.type) {
+          case "open":
+            return { admitted: true, frame: { type: "ready", retainedState: true } };
+          case "turn":
+            completedTurn = frame.turnId;
+            return {
+              admitted: true,
+              frame: { type: "complete", turnId: frame.turnId, text: "Saved." },
+            };
+          case "park":
+            assert.equal(frame.turnId, completedTurn);
+            return { admitted: true, frame: { type: "parked", turnId: frame.turnId } };
+          case "close":
+            closed = true;
+            return { admitted: true, frame: null };
+          case undefined:
+            return { admitted: true, frame: null };
+          default:
+            assert.fail(`Unexpected native frame: ${frame?.type}`);
+        }
+      }
+      case "workspace.status":
+        assert.equal(closed, true);
+        return {
+          state: "exited",
+          settled: true,
+          executionSettled: true,
+          workspaceClosed: false,
+          exitCode: 0,
+          textBytes: 0,
+          textTruncated: false,
+          sdkCacheReceipt: receipt,
+        };
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  const session = await broker.openNativeCopilot(scope, {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github: { kind: "member-oauth", token: "gho_synthetic" },
+    sparky: null,
+    sdkCache: "seed",
+  });
+  assert.ok(session.park);
+  await assert.rejects(session.park(), /invalid-request/u);
+  assert.deepEqual(
+    await session.send({
+      authority: scope,
+      turn: { model: "fixture", prompt: "Answer briefly.", tools: [] },
+      onEvent: async () => {},
+      onTool: async () => assert.fail("No tool was requested."),
+    }),
+    { type: "complete", text: "Saved." },
+  );
+  assert.equal(await session.park(), receipt);
+  await session.close();
+  assert.equal(calls.at(-1)?.op, "workspace.close");
+});
+
 test("native chat waits for confirmed workspace and start capacity without replaying the model", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const deniedWorkspace = Promise.withResolvers<void>();

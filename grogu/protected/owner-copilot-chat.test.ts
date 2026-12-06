@@ -30,7 +30,9 @@ import { ProtectedError } from "./errors.js";
 import { maintainLunaTestGrant } from "./maintain-luna-test-grant.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
+import type { MemberWorkerRequest } from "./member-worker-contract.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
+import { runNativeProtectedTurn } from "./native-protected-turn.js";
 import type {
   SyntheticForegroundCalendarList,
   SyntheticForegroundRecentMessages,
@@ -119,6 +121,208 @@ test("an ordinary Sparky turn can admit Luna from only the owner's connected acc
     assert.match(await turn.text(), /"type":"done"/u);
   }
   assert.deepEqual(admitted, [luna]);
+});
+
+test("native idle cache uses only exact saved chat history and falls back before sending", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-native-idle-${randomUUID()}`);
+  await mkdir(path.dirname(stateDir), { recursive: true });
+  const cleanup = await useTestStorageKey(t, stateDir);
+  const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  cleanup.defer(async () => env.restore());
+  const attempts: (string | undefined)[] = [];
+  const prompts: string[] = [];
+  const workspaces = new Map<string, string>();
+  const jobs = new Map<string, { resumed: boolean; memberKey: string; receipt?: string }>();
+  let parkedMemberKey: string | undefined;
+  let parkedReceipt: string | undefined;
+  let refusal: "missing" | "corrupt" | undefined;
+  let cacheCapable = true;
+  const reply = (request: MemberWorkerRequest) => {
+    switch (request.op) {
+      case "readiness":
+        return { ready: true };
+      case "readiness.native":
+        return cacheCapable ? { ready: true, sdkCache: true } : { ready: true };
+      case "workspace.open":
+        assert.equal(workspaces.size, 0);
+        workspaces.set(request.workspaceId, request.memberKey);
+        return { opened: true };
+      case "workspace.close":
+        assert.ok(workspaces.delete(request.workspaceId));
+        return { closing: true, settled: true };
+      case "native.start": {
+        attempts.push(request.sdkCache);
+        if (cacheCapable) {
+          assert.ok(request.sdkCache);
+        } else {
+          assert.equal("sdkCache" in request, false);
+        }
+        const memberKey = workspaces.get(request.workspaceId);
+        assert.ok(memberKey);
+        const resumed = request.sdkCache !== undefined && request.sdkCache !== "seed";
+        if (resumed) {
+          assert.equal(request.sdkCache, parkedReceipt);
+          assert.equal(memberKey, parkedMemberKey);
+        }
+        if (resumed && refusal === "missing") {
+          return { error: "not-found" };
+        }
+        jobs.set(request.jobId, { resumed, memberKey });
+        return { accepted: true };
+      }
+      case "native.exchange": {
+        const { frame } = request;
+        const job = jobs.get(request.jobId);
+        assert.ok(job);
+        switch (frame?.type) {
+          case "open":
+            return {
+              admitted: true,
+              frame:
+                refusal === "corrupt" && job.resumed
+                  ? { type: "resumeMiss" }
+                  : cacheCapable
+                    ? { type: "ready", retainedState: true }
+                    : { type: "ready" },
+            };
+          case "turn":
+            prompts.push(frame.prompt);
+            return {
+              admitted: true,
+              frame: { type: "complete", turnId: frame.turnId, text: "Cache fixture reply." },
+            };
+          case "park":
+            assert.ok(cacheCapable);
+            parkedReceipt = randomUUID();
+            parkedMemberKey = job.memberKey;
+            job.receipt = parkedReceipt;
+            return { admitted: true, frame: { type: "parked", turnId: frame.turnId } };
+          case "close":
+          case undefined:
+            return { admitted: true, frame: null };
+          default:
+            assert.fail(`Unexpected native cache frame: ${frame?.type}`);
+        }
+      }
+      case "workspace.status":
+        return {
+          state: "exited",
+          settled: true,
+          executionSettled: true,
+          workspaceClosed: false,
+          exitCode: 0,
+          textBytes: 0,
+          textTruncated: false,
+          sdkCacheReceipt: jobs.get(request.jobId)?.receipt,
+        };
+      default:
+        assert.fail(`Unexpected native cache operation: ${request.op}`);
+    }
+  };
+  const scripts = createProtectedScriptBroker({
+    enabled: true,
+    onCleanupError: (error) => assert.fail(String(error)),
+    control: {
+      async exchange(request, assertCurrent) {
+        assertCurrent();
+        return {
+          version: request.version,
+          requestId: request.requestId,
+          op: request.op,
+          ...("workspaceId" in request && { workspaceId: request.workspaceId }),
+          ...("jobId" in request && { jobId: request.jobId }),
+          ...reply(request),
+        };
+      },
+    },
+  });
+  cleanup.defer(() => scripts.shutdown());
+  const { call, ok, useCanonicalTurns, chats, id } = await createSharingFixture(
+    { after: (callback) => cleanup.defer(callback) },
+    undefined,
+    undefined,
+    { stateDir },
+  );
+  useCanonicalTurns({
+    models: [
+      {
+        provider: "sparky",
+        id: "synthetic",
+        label: "Synthetic",
+        thinking: { levels: ["low"], default: "low" },
+      },
+    ],
+    async run(turn) {
+      assert.ok(turn.nativeHistory);
+      return await runNativeProtectedTurn({
+        turn,
+        scriptBroker: scripts,
+        history: turn.nativeHistory,
+        tools: [],
+        systemPrompt: "Answer from the admitted chat.",
+        sparkyBaseUrl: "https://sparky.example/v1",
+        resolveSparkyKey: async () => "synthetic-only",
+      });
+    },
+    async steer() {
+      assert.fail("This fixture does not steer turns.");
+    },
+  });
+  const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const send = async (text: string, member: "admin" | "recipient" = "admin", chatId = chat.id) => {
+    const response = await call(member, `/chats/${chatId}/turns`, {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", text, requestId: randomUUID() },
+    });
+    assert.equal(response.status, 200);
+    const frames = await response.text();
+    assert.match(frames, /"type":"done"/u);
+    assert.doesNotMatch(frames, /"type":"error"/u);
+  };
+  await send("Cache fixture seed.");
+  await send("Cache fixture resume.");
+  refusal = "missing";
+  await send("Cache fixture missing.");
+  refusal = "corrupt";
+  await send("Cache fixture corrupt.");
+  refusal = undefined;
+  const authority = { profileId: id("admin"), assertCurrent() {} };
+  const entry = await chats.readEntry(authority, chat.id);
+  await chats.saveUserMessage(authority, chat.id, {
+    runId: randomUUID(),
+    text: "Saved separately after the cache was parked.",
+    timestamp: Date.now(),
+    parentLifecycleRevision: entry.lifecycleRevision ?? null,
+  });
+  await send("Cache fixture stale.");
+  const { chat: foreign } = await ok(
+    await call("recipient", "/chats", { method: "POST", body: {} }),
+  );
+  const originalMemberKey = parkedMemberKey;
+  await send("Other member's first turn.", "recipient", foreign.id);
+  assert.notEqual(parkedMemberKey, originalMemberKey);
+  cacheCapable = false;
+  await send("Old worker starts cold.");
+  assert.deepEqual(
+    attempts.map((attempt) =>
+      attempt === undefined ? "cold" : attempt === "seed" ? "seed" : "resume",
+    ),
+    ["seed", "resume", "resume", "seed", "resume", "seed", "seed", "seed", "cold"],
+  );
+  assert.equal(prompts.length, 7);
+  assert.equal(prompts[1], "Cache fixture resume.");
+  for (const prompt of prompts.slice(2, 5)) {
+    assert.equal(prompt.split("Cache fixture seed.").length - 1, 1);
+  }
+  assert.match(prompts[4] ?? "", /Saved separately after the cache was parked/u);
+  assert.doesNotMatch(prompts[5] ?? "", /Cache fixture/u);
+  assert.equal(prompts[6]?.split("Cache fixture seed.").length, 2);
+  const readback = await ok(await call("admin", `/chats/${chat.id}`));
+  assert.equal(
+    readback.chat.messages.filter(({ role }: { role: string }) => role === "assistant").length,
+    6,
+  );
 });
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {

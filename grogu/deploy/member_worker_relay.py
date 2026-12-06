@@ -47,10 +47,11 @@ def external_error(error):
 
 
 class Relay:
-    def __init__(self, engine, *, copilot_proof=False, owner_turn=False):
+    def __init__(self, engine, *, copilot_proof=False, owner_turn=False, sdk_idle=None):
         self.engine = engine
         self.copilot_proof = copilot_proof
         self.owner_turn = owner_turn
+        self.sdk_idle = sdk_idle
         self.workspaces = {}
         self.paired = {}
         self.closed = OrderedDict()
@@ -97,12 +98,12 @@ class Relay:
                                 "workspace.output", "network.exchange")
             if (self.stopping or not self.engine.available) and not cleanup_op:
                 raise Refused("not-ready")
+            if op == "readiness.native":
+                return {"ready": True, **({"sdkCache": True} if self.sdk_idle is not None else {})}
             if op in ("readiness", "readiness.networkless", "readiness.orchestration",
-                      "readiness.native",
                       "readiness.owner", "readiness.ownerScripts", "readiness.ownerSkills",
                       "readiness.ownerScheduled", "readiness.ownerResearch", "readiness.ownerMemberContext",
-                      "readiness.ownerDocuments", "readiness.ownerWeb", "readiness.ownerFetch",
-                      "readiness.native"):
+                      "readiness.ownerDocuments", "readiness.ownerWeb", "readiness.ownerFetch"):
                 return {"ready": True}
             execution = op in ("workspace.execute", "workspace.executeLocal", "orchestration.start",
                                "owner.start", "native.start")
@@ -198,9 +199,19 @@ class Relay:
                                      and independent_inference(other.job.request))
                             and not (op == "workspace.executeLocal" and other.identity == parent)):
                         raise Refused("capacity")
+                sdk_state = None
+                sdk_cache = request.get("sdkCache")
+                if sdk_cache is not None and self.sdk_idle is None:
+                    raise Refused("not-ready")
+                job = Job(self.engine, workspace, request, networkless=op != "workspace.execute")
+                if sdk_cache is not None and sdk_cache != "seed":
+                    path = self.sdk_idle.take(workspace.member_key, sdk_cache, time.monotonic())
+                    if path is None:
+                        raise Refused("not-found")
+                    sdk_state = (sdk_cache, path)
                 workspace.used_jobs.add(request["jobId"])
-                workspace.job = Job(self.engine, workspace, request,
-                                    networkless=op != "workspace.execute")
+                job.sdk_state = sdk_state
+                workspace.job = job
                 if request.get("language") == "browser":
                     try:
                         workspace.job._admit_browser()
@@ -235,10 +246,27 @@ class Relay:
                     if request["frame"] is not None:
                         raise Refused("not-ready")
                     return {"admitted": False, "frame": None}
+                outbound = request["frame"]
+                if outbound is not None and outbound["type"] == "park":
+                    if "sdkCache" not in job.request or job.sdk_park_turn is not None:
+                        raise Refused("not-ready")
+                    job.sdk_park_turn = outbound["turnId"]
+                elif outbound is not None and outbound["type"] == "close" and job.sdk_parked:
+                    job.sdk_close_requested = True
                 workspace.last_used = time.monotonic()
         frame = channel.exchange(request["frame"], time.monotonic() + FRAME_SECONDS)
         with self.lock, job.lock:
-            job._require_current(workspace, request["jobId"])
+            if outbound is not None and outbound["type"] == "close":
+                # Normal exit can settle the job immediately after the close write.
+                if self.workspaces.get(workspace.identity) is not workspace or workspace.closing:
+                    raise Refused("not-ready")
+            else:
+                job._require_current(workspace, request["jobId"])
+            if isinstance(frame, dict) and frame.get("type") in ("parked", "parkSkipped"):
+                if (job.sdk_park_turn is None or job.sdk_parked
+                        or set(frame) != {"type", "turnId"} or frame["turnId"] != job.sdk_park_turn):
+                    raise Refused("invalid-request")
+                job.sdk_parked = frame["type"] == "parked"
         return {"admitted": True, "frame": frame}
 
     def owner_inference(self, request):
@@ -358,6 +386,8 @@ class Relay:
             self.engine.available = False
 
     def expire(self, now):
+        if self.sdk_idle is not None:
+            self.sdk_idle.schedule_expiry(now)
         with self.lock:
             for identity, workspace in list(self.workspaces.items()):
                 parent = self.paired.get(identity)
@@ -391,7 +421,10 @@ class Relay:
                     workspace.job.request_cancel()
         for workspace in workspaces:
             self.close_workspace(workspace)
-        return not self.opening and all(workspace.settled for workspace in workspaces)
+        settled = not self.opening and all(workspace.settled for workspace in workspaces)
+        if settled and self.sdk_idle is not None:
+            self.sdk_idle.shutdown()
+        return settled
 
 
 class Service:

@@ -16,6 +16,7 @@ import select
 import subprocess
 import threading
 import time
+from uuid import uuid4
 
 from member_worker_relay_files import UID, GID, browser_paths
 from member_worker_relay_ipc import NativeJobChannel
@@ -32,6 +33,8 @@ from member_worker_resources import (
 ROOT = GUEST_ROOT / "relay"
 LABEL = "ai.grogu.member-relay=v1"
 WORKSPACE_UNMOUNT_SECONDS = 30
+SDK_IDLE_TTL = 120
+SDK_IDLE_SLOTS = 4
 LANGUAGES = {
     "bash": ("/bin/bash", "--noprofile", "--norc", "--"),
     "python": ("/usr/bin/python3", "-B"),
@@ -203,6 +206,119 @@ class FileWorker:
                 self.process.wait(timeout=4)
 
 
+class IdleSdkState:
+    """Own cache mounts outside workspace scratch. An entry is reusable only after its job settles."""
+
+    def __init__(self, root):
+        self.root = root
+        self.lock = threading.Lock()
+        self.entries = {}
+        self.expiry_thread = None
+        self.expiry_retry_at = 0
+
+    def recover(self):
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        private_directory(self.root)
+        targets = list(self.root.iterdir())
+        if len(targets) > SDK_IDLE_SLOTS:
+            raise Refused("not-ready")
+        for path in targets:
+            handle(path.name)
+            self.remove_mount(path)
+
+    def create(self, member):
+        with self.lock:
+            if len(self.entries) >= SDK_IDLE_SLOTS:
+                return None
+            identity = str(uuid4())
+            path = self.root / identity
+            path.mkdir(mode=0o700)
+            # Uncertain mounts retain their slot until the admission owner reconciles them.
+            self.entries[identity] = (member, path, None)
+        try:
+            command(["mount", "-t", "tmpfs", "-o",
+                     f"nodev,nosuid,noexec,size=16m,nr_inodes=1024,mode=0700,uid={UID},gid={GID}",
+                     "grogu-native-sdk", str(path)])
+        except (OSError, Refused, subprocess.SubprocessError):
+            self.remove(identity, path)
+            logging.getLogger(__name__).warning("Native SDK cache mount failed; running without it")
+            return None
+        return identity, path
+
+    def take(self, member, identity, now):
+        with self.lock:
+            entry = self.entries.get(identity)
+            if entry is None:
+                return None
+            owner, path, expires = entry
+            if owner != member or expires is None or now >= expires:
+                return None
+            self.entries[identity] = (owner, path, None)
+            return path
+
+    def settle(self, identity, *, keep, now):
+        with self.lock:
+            member, path, expires = self.entries[identity]
+            if expires is not None:
+                raise Refused("not-ready")
+            if keep:
+                receipt = str(uuid4())
+                self.entries[receipt] = (member, path, now + SDK_IDLE_TTL)
+                del self.entries[identity]
+                return receipt
+        self.remove(identity, path)
+        return None
+
+    def schedule_expiry(self, now):
+        if self.expiry_thread is not None and self.expiry_thread.is_alive():
+            return
+        with self.lock:
+            if now < self.expiry_retry_at or not any(
+                    expires is not None and now >= expires for _, _, expires in self.entries.values()):
+                return
+        self.expiry_thread = threading.Thread(target=self.retire_expired, args=(now,), daemon=True)
+        self.expiry_thread.start()
+
+    def retire_expired(self, now):
+        try:
+            self.expire(now)
+        except (OSError, ValueError, Refused, subprocess.SubprocessError):
+            logging.getLogger(__name__).exception("Native SDK cache expiry did not settle")
+            with self.lock:
+                self.expiry_retry_at = time.monotonic() + SDK_IDLE_TTL
+
+    def expire(self, now):
+        with self.lock:
+            expired = [(identity, path) for identity, (_, path, expires) in self.entries.items()
+                       if expires is not None and now >= expires]
+        for identity, path in expired:
+            self.remove(identity, path)
+
+    def shutdown(self):
+        if self.expiry_thread is not None:
+            self.expiry_thread.join(timeout=4 + WORKSPACE_UNMOUNT_SECONDS)
+            if self.expiry_thread.is_alive():
+                raise Refused("not-ready")
+        self.expire(float("inf"))
+
+    def remove(self, identity, path):
+        self.remove_mount(path)
+        with self.lock:
+            del self.entries[identity]
+
+    def remove_mount(self, path):
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            raise Refused("not-ready")
+        found = command(["findmnt", "--json", "--mountpoint", str(path),
+                         "--output", "TARGET,SOURCE,FSTYPE"], return_codes=(0, 1))
+        mounts = json.loads(found).get("filesystems") if found.strip() else None
+        if mounts:
+            if mounts != [{"target": str(path), "source": "grogu-native-sdk", "fstype": "tmpfs"}]:
+                raise Refused("not-ready")
+            command(["umount", str(path)], seconds=WORKSPACE_UNMOUNT_SECONDS)
+        path.rmdir()
+
+
 class Workspace:
     def __init__(self, identity, member_key):
         deadline = time.monotonic() + 4
@@ -286,6 +402,11 @@ class Job:
         self.owner_turn = request.get("op") == "owner.start"
         self.native_session = request.get("op") == "native.start"
         self.native_channel = None
+        self.sdk_state = None
+        self.sdk_park_turn = None
+        self.sdk_parked = False
+        self.sdk_close_requested = False
+        self.sdk_receipt = None
         self.inference = None
         self.activate = threading.Event() if self.copilot_proof else None
         self.copilot_events = []
@@ -310,7 +431,10 @@ class Job:
         return time.monotonic() >= self.started + EXECUTION_SECONDS
 
     def request_cancel(self):
-        self.cancel.set()
+        with self.lock:
+            if self.settled:
+                return
+            self.cancel.set()
         if self.activate is not None:
             self.activate.set()
         if self.network is not None:
@@ -484,6 +608,9 @@ class Job:
             args = self._container_args()
             deadline = self.started + EXECUTION_SECONDS
             if self.native_session:
+                seed = self.request.get("sdkCache") == "seed"
+                if seed:
+                    self.sdk_state = self.engine.sdk_idle.create(self.workspace.member_key)
                 with self.lock:
                     self._require_current(self.workspace, self.identity)
                     self.native_channel = NativeJobChannel(self)
@@ -491,6 +618,10 @@ class Job:
                          "dst=/run/grogu-copilot-session.sock,readonly"]
                 if self.request.get("traceSdk") is True:
                     args.append("--env=GROGU_NATIVE_SDK_TIMING=1")
+                if self.sdk_state is not None:
+                    _, path = self.sdk_state
+                    args += ["--mount", f"type=bind,src={path},dst=/run/grogu-copilot-state",
+                             "--env=GROGU_NATIVE_SDK_CACHE=" + ("seed" if seed else "resume")]
             if self.owner_turn:
                 from member_worker_owner_inference import OwnerInference
 
@@ -651,11 +782,27 @@ class Job:
                     # These workspaces are single-use. Keep only bounded output in memory
                     # so the caller can finish draining it after the disk is released.
                     self.workspace.release_scratch()
+                receipt = None
+                discard = None
                 with self.lock:
-                    self.settled = True
-                    self.state = "cancelled" if self.cancel.is_set() else "failed" if failed else "exited"
+                    if self.sdk_state is not None:
+                        identity, _ = self.sdk_state
+                        if (self.sdk_parked and self.sdk_close_requested and not failed
+                                and not self.cancel.is_set() and self.exit_code == 0):
+                            receipt = self.engine.sdk_idle.settle(identity, keep=True, now=time.monotonic())
+                        else:
+                            discard = identity
+                    if discard is None:
+                        self.sdk_receipt = receipt
+                        self.settled = True
+                        self.state = "cancelled" if self.cancel.is_set() else "failed" if failed else "exited"
+                if discard is not None:
+                    self.engine.sdk_idle.settle(discard, keep=False, now=time.monotonic())
+                    with self.lock:
+                        self.settled = True
+                        self.state = "cancelled" if self.cancel.is_set() else "failed" if failed else "exited"
                 self.workspace.last_used = time.monotonic()
-            except (OSError, Refused, TaskBudgetRefused, subprocess.SubprocessError) as error:
+            except (OSError, ValueError, Refused, TaskBudgetRefused, subprocess.SubprocessError) as error:
                 logging.getLogger(__name__).error("Job cleanup did not settle: %s", error)
                 with self.lock:
                     self.state = "failed"
@@ -667,7 +814,8 @@ class Job:
     def status(self):
         with self.lock:
             return {"state": self.state, "settled": self.settled, "exitCode": self.exit_code,
-                    "textBytes": len(self.text), "textTruncated": self.truncated}
+                    "textBytes": len(self.text), "textTruncated": self.truncated,
+                    **({"sdkCacheReceipt": self.sdk_receipt} if self.sdk_receipt else {})}
 
 
 class Engine:
@@ -718,10 +866,17 @@ class Engine:
             path.mkdir(mode=0o700, exist_ok=True)
             private_directory(path)
         self.recover()
+        self.sdk_idle = None
         if prepare_image is not None:
             prepare_image()
         # Admission pins come from the trusted boot owner, never from private requests.
-        command(docker("image", "inspect", image))
+        image_label = command(docker("image", "inspect", "--format",
+                                     '{{index .Config.Labels "ai.grogu.native-sdk-cache"}}', image))
+        if native_network:
+            idle = IdleSdkState(Path("/run/grogu/native-sdk"))
+            idle.recover()
+            if image_label.strip() == b"1":
+                self.sdk_idle = idle
         self.available = True
 
     def release(self):

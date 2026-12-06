@@ -167,6 +167,7 @@ import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   OWNER_WORKER_EXTENDED_PROMPT,
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
+  type NativeSessionCredential,
 } from "./member-worker-contract.js";
 import type { OwnerAutomationTool, OwnerImageHistory } from "./member-worker-owner-inference.js";
 import type { ProtectedCopilotModel } from "./models.js";
@@ -258,6 +259,13 @@ export type ProtectedTurn = {
   nativeHistory?: readonly ProtectedMessage[];
   nativeOwner?: true;
   nativeHotBinding?: string;
+  prepareNativeGithubTools?: () => Promise<
+    | {
+        github: NativeSessionCredential;
+        assertCurrent(): void;
+      }
+    | undefined
+  >;
   traceNativeSdk?: true;
   assertNativePrimaryAccount?: () => void;
   prepareNativeFallback?: (signal: AbortSignal) => Promise<TurnInput["fallback"]>;
@@ -2138,12 +2146,13 @@ export function createCanonicalProtectedTurns(options: {
             binding: string,
             model: string,
             github: Parameters<typeof warmBroker.requestHot>[3],
-            traceSdk?: true,
+            traceSdk: true | undefined,
+            provider: "github-copilot" | "sparky",
           ) {
-            if (github) {
+            if (provider === "github-copilot" && github) {
               warmBroker.requestHot(invocation, binding, model, github, traceSdk);
-            } else if (sparkyBaseUrl) {
-              warmBroker.requestHot(invocation, binding, `sparky/${model}`, null, traceSdk, {
+            } else if (provider === "sparky" && sparkyBaseUrl) {
+              warmBroker.requestHot(invocation, binding, `sparky/${model}`, github, traceSdk, {
                 model,
                 baseUrl: sparkyBaseUrl,
                 resolveCredential: options.resolveSparkyKey,

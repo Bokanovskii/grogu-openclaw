@@ -52,6 +52,7 @@ async function serverAccountFixture(
               await authority.revalidate();
               assertCurrent();
             };
+            assertCurrent();
             return {
               requestProfileId: authority.profileId,
               authProfileId: "synthetic-server-account",
@@ -146,7 +147,12 @@ async function serverAccountFixture(
   const { user, capabilities } = await me.json();
   const memberRequest = (route: string, init?: RequestInit) =>
     call(route, { ...init, headers: { "x-grogu-profile": user.id } });
-  const firstTurn = (text: string, signal?: AbortSignal, requestId = randomUUID()) => {
+  const firstTurn = (
+    text: string,
+    signal?: AbortSignal,
+    requestId = randomUUID(),
+    provider: "github-copilot" | "sparky" = "github-copilot",
+  ) => {
     return {
       id: chatStorage.firstTurnChatId(authorizedUserFilesDirectory(user.id), requestId),
       response: call("/first-turns", {
@@ -155,9 +161,8 @@ async function serverAccountFixture(
         ...(signal ? { signal } : {}),
         body: JSON.stringify({
           requestId,
-          provider: "github-copilot",
-          model: modelId,
-          account: "server",
+          provider,
+          ...(provider === "github-copilot" && { model: modelId, account: "server" }),
           text,
         }),
       }),
@@ -190,6 +195,13 @@ void test("server-account turns outlive the request that admitted them", async (
         assert.equal(turn.target.nativeSessionId, warmups[0]?.[0].sessionId);
         assert.equal(turn.nativeHotBinding, warmups[0]?.[1]);
       }
+      if (turn.input.provider === "sparky") {
+        assert.equal(turn.input.credential, undefined, "Tool auth is not an inference credential");
+        const tools = await turn.prepareNativeGithubTools?.();
+        assert.deepEqual(tools?.github, warmups[1]?.[3]);
+        assert.ok(tools);
+        tools.assertCurrent();
+      }
       await turn.saveUserMessage();
       const gate = gates.get(turn.input.text);
       const answer = () =>
@@ -219,6 +231,7 @@ void test("server-account turns outlive the request that admitted them", async (
     text: string,
     beforeRelease = () => {},
     requestId?: ReturnType<typeof randomUUID>,
+    provider?: "github-copilot" | "sparky",
   ) => {
     const gate: Gate = {
       started: createDeferred<void>(),
@@ -228,7 +241,7 @@ void test("server-account turns outlive the request that admitted them", async (
     gates.set(text, gate);
     t.after(() => gate.release.resolve());
     const client = new AbortController();
-    const turn = fixture.firstTurn(text, client.signal, requestId);
+    const turn = fixture.firstTurn(text, client.signal, requestId, provider);
     const response = await turn.response;
     assert.equal(response.status, 200, response.ok ? "" : await response.text());
     await withinTest(gate.started.promise, t.signal);
@@ -258,14 +271,27 @@ void test("server-account turns outlive the request that admitted them", async (
       assert.equal(saved.title, "while away");
       assert.ok(saved.messages.some((message) => message.text === "Answer to while away"));
       assert.equal(warmups.length, 1, "Reading a chat never requests warm-up");
-      const defaultWarm = await fixture.memberRequest("/chat-warm", {
-        method: "POST",
-        body: JSON.stringify({ draftRequestId: randomUUID(), provider: "sparky" }),
-      });
-      assert.equal(defaultWarm.status, 204);
-      assert.deepEqual(warmups[1]?.slice(2, 4), ["synthetic", null]);
     },
   );
+
+  await t.test("default Sparky warms and sends with its own GitHub tool account", async () => {
+    const draftRequestId = randomUUID();
+    const defaultWarm = await fixture.memberRequest("/chat-warm", {
+      method: "POST",
+      body: JSON.stringify({ draftRequestId, provider: "sparky" }),
+    });
+    assert.equal(defaultWarm.status, 204);
+    assert.deepEqual(warmups[1]?.slice(2, 6), [
+      "synthetic",
+      { kind: "member-oauth", token: "gho_synthetic" },
+      undefined,
+      "sparky",
+    ]);
+    assert.equal(
+      (await disconnect("Sparky fixture", undefined, draftRequestId, "sparky")).outcome,
+      "saved",
+    );
+  });
 
   await t.test("account revocation still stops a detached reply", async () => {
     const revoked = await disconnect("after revocation", () => {
@@ -278,5 +304,15 @@ void test("server-account turns outlive the request that admitted them", async (
       stopped.messages.some((message) => message.text === "Answer to after revocation"),
       false,
     );
+    assert.equal(
+      (
+        await fixture.memberRequest("/chat-warm", {
+          method: "POST",
+          body: JSON.stringify({ draftRequestId: randomUUID(), provider: "sparky" }),
+        })
+      ).status,
+      204,
+    );
+    assert.equal(warmups.at(-1)?.[3], null, "A revoked tool account does not block Sparky");
   });
 });

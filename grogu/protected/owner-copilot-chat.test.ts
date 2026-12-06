@@ -139,6 +139,8 @@ test("native idle cache uses only exact saved chat history and falls back before
   let parkedReceipt: string | undefined;
   let refusal: "missing" | "corrupt" | undefined;
   let cacheCapable = true;
+  let rejectGithubTools = false;
+  const toolAdmissions: boolean[] = [];
   const reply = (request: MemberWorkerRequest) => {
     switch (request.op) {
       case "readiness":
@@ -178,6 +180,12 @@ test("native idle cache uses only exact saved chat history and falls back before
         assert.ok(job);
         switch (frame?.type) {
           case "open":
+            if (rejectGithubTools) {
+              toolAdmissions.push(Boolean(frame.github));
+              if (frame.github) {
+                return { admitted: true, frame: { type: "githubToolsUnavailable" } };
+              }
+            }
             return {
               admitted: true,
               frame:
@@ -257,7 +265,15 @@ test("native idle cache uses only exact saved chat history and falls back before
     async run(turn) {
       assert.ok(turn.nativeHistory);
       return await runNativeProtectedTurn({
-        turn,
+        turn: rejectGithubTools
+          ? {
+              ...turn,
+              prepareNativeGithubTools: async () => ({
+                github: { kind: "member-oauth", token: "gho_syntheticoauth" },
+                assertCurrent: turn.assertCurrent,
+              }),
+            }
+          : turn,
         scriptBroker: scripts,
         history: turn.nativeHistory,
         tools: [],
@@ -324,6 +340,12 @@ test("native idle cache uses only exact saved chat history and falls back before
     readback.chat.messages.filter(({ role }: { role: string }) => role === "assistant").length,
     6,
   );
+  rejectGithubTools = true;
+  const promptCount = prompts.length;
+  await send("Sparky works when GitHub identity fails.");
+  assert.deepEqual(toolAdmissions, [true, false]);
+  assert.equal(prompts.length, promptCount + 1);
+  assert.match(prompts.at(-1) ?? "", /Sparky works when GitHub identity fails/u);
 });
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {

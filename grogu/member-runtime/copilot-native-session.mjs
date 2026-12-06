@@ -280,7 +280,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
   let tracingSettled = false;
   let completedTurnId;
   let usedSdkTools = false;
-  let resumeMiss = false;
+  let admissionFailed = false;
   let parked = false;
   try {
     await once(socket, "connect");
@@ -315,8 +315,8 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
       if (frame.type === "close") {
         break;
       }
-      if (resumeMiss) {
-        throw new Error("The native session could not resume.");
+      if (admissionFailed) {
+        throw new Error("The native session could not open.");
       }
       if (!session) {
         if (
@@ -359,11 +359,25 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
         try {
           session = await admit();
         } catch (error) {
-          if (!retainedState?.resume || lifetime.signal.aborted) {
+          if (lifetime.signal.aborted) {
             throw error;
           }
-          writeFrame(socket, { type: "resumeMiss" });
-          resumeMiss = true;
+          // The pinned SDK can resolve the GitHub identity even with CAPI disabled.
+          if (
+            frame.github &&
+            sparky &&
+            error?.code === -32603 &&
+            /^Request session\.(?:create|resume) failed with message: Standalone managed telemetry preparation failed:/u.test(
+              error.message,
+            )
+          ) {
+            writeFrame(socket, { type: "githubToolsUnavailable" });
+          } else if (retainedState?.resume) {
+            writeFrame(socket, { type: "resumeMiss" });
+          } else {
+            throw error;
+          }
+          admissionFailed = true;
           continue;
         }
         writeFrame(socket, {

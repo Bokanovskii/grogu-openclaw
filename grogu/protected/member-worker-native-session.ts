@@ -96,6 +96,12 @@ export class NativeSdkCacheMiss extends Error {
   }
 }
 
+export class NativeGithubToolsUnavailable extends Error {
+  constructor() {
+    super("The native SDK could not prepare the admitted GitHub tool identity.");
+  }
+}
+
 export class NativeWorkerRequestFailure extends Error {
   constructor(
     readonly failure: RequestFailure,
@@ -257,6 +263,9 @@ export async function openMemberWorkerNativeSession(options: {
     while (!event) {
       await pause(50, undefined, { signal: startSignal });
       event = (await exchange(null, authority, startSignal, null)).frame;
+    }
+    if (event.type === "githubToolsUnavailable" && opening.github && options.sparky) {
+      throw new NativeGithubToolsUnavailable();
     }
     if (event.type === "resumeMiss" && sdkCache && sdkCache !== "seed") {
       throw new NativeSdkCacheMiss();
@@ -657,6 +666,7 @@ export async function openMemberWorkerNativeSession(options: {
             case "parked":
             case "parkSkipped":
             case "resumeMiss":
+            case "githubToolsUnavailable":
               throw unexpected();
           }
         }

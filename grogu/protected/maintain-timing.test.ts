@@ -153,6 +153,8 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   const nativeSdk = {
     status: "recorded",
     sendMs: 15,
+    sdkSendMs: 38,
+    firstPublicDeltaMs: 64,
     spans: [{ phase: "session.timing.model_websocket_connect", startMs: 40, durationMs: 8 }],
   };
   const records = Array.from({ length: 25 }, (_, accessChecks) =>

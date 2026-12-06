@@ -135,6 +135,8 @@ const nativeSdkTiming = Type.Union([
     {
       status: Type.Union([Type.Literal("recorded"), Type.Literal("truncated")]),
       sendMs: nativeSdkTimingMs,
+      sdkSendMs: Type.Optional(nativeSdkTimingMs),
+      firstPublicDeltaMs: Type.Optional(nativeSdkTimingMs),
       spans: Type.Array(
         Type.Object(
           {

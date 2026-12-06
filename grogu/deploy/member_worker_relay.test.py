@@ -90,6 +90,59 @@ class FramingTest(unittest.TestCase):
                 expected = {"ready": True} if network and available else {"error": "not-ready"}
                 self.assertEqual(relay.dispatch(probe), {**probe, **expected})
 
+    def test_same_member_inference_can_fill_both_worker_slots_without_admitting_scripts(self):
+        for first, second, accepted in (
+            ("native.start", "native.start", True),
+            ("owner.start", "native.start", True),
+            ("native.start", "owner.start", True),
+            ("native.start", "owner-script", False),
+            ("owner-script", "native.start", False),
+            ("native.start", "workspace.execute", False),
+        ):
+            with self.subTest(first=first, second=second):
+                relay = relay_module.Relay(SimpleNamespace(
+                    available=True, native_network="grogu-native-jobs"), owner_turn=True)
+
+                def workspace(identity, member_key):
+                    return SimpleNamespace(identity=identity, member_key=member_key, job=None,
+                                           closing=False, file_busy=False, used_jobs=set())
+
+                def job(_engine, _workspace, frame, **_options):
+                    return SimpleNamespace(
+                        request=frame, thread=MagicMock(), status=lambda: {"settled": False},
+                    )
+
+                def start(op, identity):
+                    if op in ("owner.start", "owner-script"):
+                        fields = {"model": "fixture", "prompt": "Test"}
+                        if op == "owner-script":
+                            fields["scriptTools"] = [
+                                {"name": name, "description": "", "parameters": {}}
+                                for name in ("temporary_file_write", "script_execute")
+                            ]
+                        return request("owner.start", workspaceId=identity, jobId=REQUEST_ID, **fields)
+                    if op == "workspace.execute":
+                        return request(op, workspaceId=identity, jobId=REQUEST_ID,
+                                       language="python", path="check.py")
+                    return request(op, workspaceId=identity, jobId=REQUEST_ID)
+
+                with patch.object(relay_module, "Workspace", side_effect=workspace), \
+                        patch.object(relay_module, "Job", side_effect=job) as launch:
+                    for identity in (WORKSPACE_ID, TRANSFER_ID):
+                        self.assertTrue(relay.dispatch(request(
+                            "workspace.open", workspaceId=identity, memberKey=REQUEST_ID,
+                        ))["opened"])
+                    self.assertTrue(relay.dispatch(start(first, WORKSPACE_ID))["accepted"])
+                    result = relay.dispatch(start(second, TRANSFER_ID))
+                    if accepted:
+                        self.assertEqual(result.get("accepted"), True, result)
+                    else:
+                        self.assertEqual(result.get("error"), "capacity", result)
+                    self.assertEqual(launch.call_count, 2 if accepted else 1)
+                    self.assertEqual(relay.dispatch(request(
+                        "workspace.open", workspaceId=REQUEST_ID, memberKey=TRANSFER_ID,
+                    ))["error"], "capacity")
+
     def test_paired_script_requires_live_same_member_owner_and_has_no_network(self):
         cancel = threading.Event()
         parent_job = SimpleNamespace(

@@ -61,6 +61,9 @@ The broker owns member/session/run authorization and rechecks live authority bef
 The guest independently limits active executions to one per key and two globally.
 Two resident workspaces can share one key so an idle parent can hand off to its specialist.
 A third resident workspace receives `capacity` immediately, without an indefinite wait.
+The two slots can serve independent native or owner inference turns for one
+member or for different members. Jobs that use scripts keep the existing
+same-member exclusion and paired-script rules.
 
 When a native chat fails to start or close, the host keeps ownership of any
 possibly open workspace until the worker confirms settlement. The next

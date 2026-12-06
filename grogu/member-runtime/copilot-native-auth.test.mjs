@@ -213,15 +213,8 @@ test("a later native provider refusal cannot switch models without visible outpu
   }
 });
 
-test("native image chunks reach the SDK as one attachment on only their bound turn", async (t) => {
+async function nativeSocketFixture(t) {
   const { runNativeCopilotSocket } = await import("./copilot-native-session.mjs");
-  const sendAndWait = t.mock.fn(async () => ({ data: { content: "Seen." } }));
-  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    setTools: async () => {},
-    on: () => () => {},
-    sendAndWait,
-  }));
-  t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const server = createSocketServer();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -249,6 +242,18 @@ test("native image chunks reach the SDK as one attachment on only their bound tu
     received = received.subarray(end);
     return frame;
   };
+  return { send, receive, worker };
+}
+
+test("native image chunks reach the SDK as one attachment on only their bound turn", async (t) => {
+  const sendAndWait = t.mock.fn(async () => ({ data: { content: "Seen." } }));
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on: () => () => {},
+    sendAndWait,
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { send, receive, worker } = await nativeSocketFixture(t);
   const model = "claude-haiku-5.5";
   send({
     type: "open",
@@ -285,60 +290,69 @@ test("native image chunks reach the SDK as one attachment on only their bound tu
   assert.equal(sendAndWait.mock.calls[1].arguments[0].attachments, undefined);
 });
 
-test("a Sparky-only session reaches the registered provider without opening Copilot access", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "native-sparky-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const calls = [];
+test("a Sparky-only SDK turn makes its provider request through the native socket without a key", async (t) => {
+  const { send, receive, worker } = await nativeSocketFixture(t);
   const model = "sparky-fixture";
-  const key = "synthetic-test-credential";
-  const server = createServer(async (request, response) => {
-    const parts = [];
-    for await (const chunk of request) {
-      parts.push(chunk);
-    }
-    const body = JSON.parse(Buffer.concat(parts));
-    calls.push([request.url, request.headers.authorization, body.model]);
-    response.writeHead(200, { "content-type": "text/event-stream" });
-    for (const [delta, finish_reason] of [
-      [{ role: "assistant", content: "Sparky replied." }, null],
-      [{}, "stop"],
-    ]) {
-      response.write(
-        `data: ${JSON.stringify({
-          id: "sparky-proof",
-          object: "chat.completion.chunk",
-          created: 1,
-          model,
-          choices: [{ index: 0, delta, finish_reason }],
-        })}\n\n`,
-      );
-    }
-    response.end("data: [DONE]\n\n");
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => {
-    server.closeAllConnections();
-    return new Promise((resolve) => {
-      server.close(resolve);
-    });
-  });
-  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
-  const signal = AbortSignal.timeout(15_000);
-  const session = await createNativeCopilotSession({
-    directory,
+  send({
+    type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
     model: `sparky/${model}`,
-    sparky: { model, key, baseUrl: `http://127.0.0.1:${server.address().port}/v1` },
-    signal,
+    github: null,
+    sparky: { model },
   });
-  try {
-    const turn = { prompt: "Reply in one line.", timeoutMs: 8_000, signal };
-    assert.equal(await session.send(turn), "Sparky replied.");
-    assert.deepEqual(calls, [["/v1/chat/completions", `Bearer ${key}`, model]]);
-    await assert.rejects(session.send({ ...turn, model: "claude-haiku-5.5" }), /cannot select/u);
-    assert.equal(calls.length, 1);
-  } finally {
-    await session.close();
+  assert.equal((await receive()).type, "ready");
+  const turnId = "sparky-turn";
+  send({ type: "turn", turnId, model: `sparky/${model}`, prompt: "Reply in one line.", tools: [] });
+  const first = await receive();
+  assert.equal(first.type, "sparkyRequest");
+  assert.equal(first.turnId, turnId);
+  const parts = [Buffer.from(first.data, "base64")];
+  for (let frame = first; !frame.last;) {
+    frame = await receive();
+    assert.equal(frame.type, "sparkyRequest");
+    assert.equal(frame.turnId, turnId);
+    assert.equal(frame.requestId, first.requestId);
+    parts.push(Buffer.from(frame.data, "base64"));
   }
+  const body = JSON.parse(Buffer.concat(parts));
+  assert.equal(body.model, model);
+  assert.ok(
+    body.messages.some(
+      ({ role, content }) => role === "user" && content.includes("Reply in one line."),
+    ),
+  );
+  const frame = { type: "sparkyResponse", turnId, requestId: first.requestId };
+  send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
+  const chunks = [];
+  for (const [delta, finish_reason] of [
+    [{ role: "assistant", content: "Sparky replied." }, null],
+    [{}, "stop"],
+  ]) {
+    chunks.push(
+      `data: ${JSON.stringify({
+        id: "sparky-proof",
+        object: "chat.completion.chunk",
+        created: 1,
+        model,
+        choices: [{ index: 0, delta, finish_reason }],
+      })}\n\n`,
+    );
+  }
+  send({
+    ...frame,
+    phase: "data",
+    data: Buffer.from(chunks.join("") + "data: [DONE]\n\n").toString("base64"),
+  });
+  send({ ...frame, phase: "end" });
+  for (;;) {
+    const response = await receive();
+    assert.equal(response.turnId, turnId);
+    if (response.type === "complete") {
+      assert.equal(response.text, "Sparky replied.");
+      break;
+    }
+    assert.ok(response.type === "delta" || response.type === "usage");
+  }
+  send({ type: "close" });
+  await worker;
 });

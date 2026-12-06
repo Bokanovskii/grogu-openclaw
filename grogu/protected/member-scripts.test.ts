@@ -151,6 +151,113 @@ test("the broker declines member Research when either worker capability is missi
   }
 });
 
+test("native Sparky keeps authorization on the host and refuses a different upstream model", async (t) => {
+  const { scope } = invocation();
+  const requestId = randomUUID();
+  const secret = "synthetic-host-credential";
+  let requestedModel = "fixture";
+  let upstreamDisconnect = false;
+  const statuses: number[] = [];
+  let response = "";
+  const provider = t.mock.method(
+    globalThis,
+    "fetch",
+    async (...[url, init]: Parameters<typeof fetch>) => {
+      assert.equal(String(url), "https://provider.test/v1/chat/completions");
+      assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${secret}`);
+      assert.equal(JSON.parse(String(init?.body)).model, "fixture");
+      const body = upstreamDisconnect
+        ? new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError("Synthetic upstream disconnect after headers."));
+            },
+          })
+        : "data: synthetic\n\n";
+      return new Response(body, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+  );
+  const { broker } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op === "native.exchange") {
+      const frame = request.frame;
+      if (frame?.type === "open") {
+        assert.deepEqual(frame.sparky, { model: "fixture" });
+        return { admitted: true, frame: { type: "ready" } };
+      }
+      if (frame?.type === "turn") {
+        return {
+          admitted: true,
+          frame: {
+            type: "sparkyRequest",
+            turnId: frame.turnId,
+            requestId,
+            data: Buffer.from(JSON.stringify({ model: requestedModel, messages: [] })).toString(
+              "base64",
+            ),
+            last: true,
+          },
+        };
+      }
+      if (frame?.type === "sparkyResponse") {
+        assert.equal(frame.requestId, requestId);
+        if (frame.phase === "status") {
+          statuses.push(frame.status);
+        } else if (frame.phase === "data") {
+          response += Buffer.from(frame.data, "base64").toString();
+        } else if (frame.phase === "end") {
+          return {
+            admitted: true,
+            frame: { type: "complete", turnId: frame.turnId, text: "Relayed." },
+          };
+        }
+      }
+      return { admitted: true, frame: null };
+    }
+    if (request.op === "workspace.close") {
+      return { closing: true, settled: true };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  const session = await broker.openNativeCopilot(
+    scope,
+    {
+      type: "open",
+      sessionId: "sparky-relay",
+      model: "sparky/fixture",
+      github: null,
+      sparky: { model: "fixture" },
+    },
+    {
+      baseUrl: "https://provider.test/v1",
+      model: "fixture",
+      resolveCredential: async () => secret,
+    },
+  );
+  const input = {
+    authority: scope,
+    turn: { model: "sparky/fixture", prompt: "Relay this.", tools: [] },
+    onEvent() {},
+    onTool: async () => assert.fail("Unexpected tool call."),
+  };
+  assert.deepEqual(await session.send(input), { type: "complete", text: "Relayed." });
+  assert.equal(response, "data: synthetic\n\n");
+  upstreamDisconnect = true;
+  await session.send(input);
+  assert.deepEqual(statuses, [200, 502]);
+  assert.equal(response, "data: synthetic\n\n");
+  requestedModel = "not-authorized";
+  await assert.rejects(session.send(input), /Invalid native Sparky request/u);
+  assert.equal(provider.mock.callCount(), 2);
+});
+
 test("native turns relay named activity and retire before handing off a private read", async () => {
   const { scope } = invocation();
   const closing = Promise.withResolvers<void>();
@@ -225,13 +332,21 @@ test("native turns relay named activity and retire before handing off a private 
         return undefined;
     }
   });
-  const session = await broker.openNativeCopilot(scope, {
-    type: "open",
-    sessionId: "fixture",
-    model: "sparky/fixture",
-    github: null,
-    sparky: { baseUrl: "https://provider.test/v1", model: "fixture", key: "synthetic" },
-  });
+  const session = await broker.openNativeCopilot(
+    scope,
+    {
+      type: "open",
+      sessionId: "fixture",
+      model: "sparky/fixture",
+      github: null,
+      sparky: { model: "fixture" },
+    },
+    {
+      baseUrl: "https://provider.test/v1",
+      model: "fixture",
+      resolveCredential: async () => "synthetic",
+    },
+  );
   const activity: string[] = [];
   const argumentsForTurn = {
     authority: scope,

@@ -1,4 +1,5 @@
 import type { ProtectedServerModelAccount } from "@openclaw/gateway-protocol/protected";
+import { parseGithubCopilotBoundToken } from "../../src/plugin-sdk/github-copilot-domain.js";
 import {
   clearUserProfileAuthLinkAsync,
   connectUserModelAccountAsync,
@@ -19,6 +20,35 @@ import {
 } from "../../src/state/user-profile-events.js";
 import { ProtectedError } from "./errors.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
+
+type StoredCredential = NonNullable<
+  Awaited<ReturnType<typeof readSelectedUserModelAccountAsync>>
+>["credential"];
+
+function describeCredential(
+  credential: StoredCredential,
+): Pick<ProtectedServerModelAccount, "credential" | "expiresAt" | "tokenLastFour"> {
+  if (credential.type !== "token" || !credential.token) {
+    return {};
+  }
+  let token = credential.token;
+  try {
+    token = parseGithubCopilotBoundToken(token)?.token ?? token;
+  } catch {
+    return {};
+  }
+  const pat = token.startsWith("github_pat_");
+  return {
+    credential: pat ? ("personal-access-token" as const) : ("github-sign-in" as const),
+    ...(credential.expires === undefined ? {} : { expiresAt: credential.expires }),
+    ...(pat ? { tokenLastFour: token.slice(-4) } : {}),
+  };
+}
+
+const expired = (credential: StoredCredential) =>
+  credential.type === "token" &&
+  credential.expires !== undefined &&
+  credential.expires <= Date.now();
 
 type Authority = { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> };
 export function createProtectedModelAccounts(
@@ -63,17 +93,14 @@ export function createProtectedModelAccounts(
         cursor = connected ? undefined : page.nextCursor;
       } while (cursor);
     }
-    const expired =
-      account?.credential.type === "token" &&
-      account.credential.expires !== undefined &&
-      account.credential.expires <= Date.now();
     return {
       provider: "github-copilot",
       storage: "server",
       connected,
       permitted: Boolean(account),
+      ...(account ? describeCredential(account.credential) : {}),
       status: account
-        ? expired
+        ? expired(account.credential)
           ? "reconnect-required"
           : "ready"
         : connected
@@ -84,6 +111,14 @@ export function createProtectedModelAccounts(
   return {
     available,
     status,
+    /** Expiry of a member's selected token, for owner-side alerts only. */
+    async tokenExpiry(profileId: string) {
+      const account = await readSelected(profileId);
+      const described = account ? describeCredential(account.credential) : undefined;
+      return described?.credential && described.expiresAt !== undefined
+        ? { credential: described.credential, expiresAt: described.expiresAt }
+        : undefined;
+    },
     async selectedAccountId(authority: Authority) {
       return (await selected(authority))?.id;
     },
@@ -213,6 +248,31 @@ export function createProtectedModelAccounts(
           "model_account_grant_unavailable",
           "This delegated model access is unavailable. Ask its grantor to restore access or choose another source.",
         );
+      const grantorExpired = (name: string) =>
+        new ProtectedError(
+          403,
+          "model_account_grant_unavailable",
+          `${name}'s GitHub Copilot access expired. Ask them to replace their token in Model accounts, or choose another model.`,
+        );
+      // A grant whose grantor's token expired reads as unavailable; name the cause.
+      const expiredGrant = async (id: string) => {
+        let cursor: string | undefined;
+        do {
+          const page = await listUserModelAccountGrantsAsync(
+            { profileId: authority.profileId, cursor },
+            { context },
+          );
+          const grant = page?.grants.find((item) => item.id === id);
+          if (grant) {
+            const account = await readSelected(grant.grantor.personId, { context });
+            return account && expired(account.credential)
+              ? grantorExpired(grant.grantor.displayName)
+              : undefined;
+          }
+          cursor = page?.nextCursor;
+        } while (cursor);
+        return undefined;
+      };
       if (grantId && !selection?.modelId) {
         throw grantUnavailable();
       }
@@ -229,7 +289,7 @@ export function createProtectedModelAccounts(
             )
           : undefined;
       if (grantId && !delegated) {
-        throw grantUnavailable();
+        throw (await expiredGrant(grantId)) ?? grantUnavailable();
       }
       const accountProfileId = delegated?.grant.grantor.personId ?? authority.profileId;
       const linksCurrent = captureUserProfileModelAccountLinksAuthority(
@@ -240,11 +300,18 @@ export function createProtectedModelAccounts(
       if (!grantId) {
         await authority.revalidate();
       }
+      if (account && !delegated && expired(account.credential)) {
+        throw new ProtectedError(
+          401,
+          "model_account_reconnect_required",
+          "Your GitHub Copilot access expired. Sign in again or replace your token in Model accounts.",
+        );
+      }
       if (
         !account ||
         account.credential.type !== "token" ||
         !account.credential.token ||
-        (account.credential.expires !== undefined && account.credential.expires <= Date.now())
+        expired(account.credential)
       ) {
         throw new ProtectedError(
           401,
@@ -258,12 +325,14 @@ export function createProtectedModelAccounts(
         assertMemberCurrent(accountProfileId);
         if (expiresAt !== undefined && expiresAt <= Date.now()) {
           if (grantCurrent) {
-            throw grantUnavailable();
+            throw delegated
+              ? grantorExpired(delegated.grant.grantor.displayName)
+              : grantUnavailable();
           }
           throw new ProtectedError(
             401,
             "model_account_reconnect_required",
-            "Your server account expired. Reconnect or choose another model.",
+            "Your GitHub Copilot access expired. Sign in again or replace your token in Model accounts.",
           );
         }
         if (grantCurrent && (!grantCurrent() || !linksCurrent())) {

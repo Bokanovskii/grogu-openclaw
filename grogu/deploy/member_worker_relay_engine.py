@@ -873,6 +873,7 @@ class MemoryAdmission:
         self.measured_bytes = measured_bytes
         self.disk_reserve = disk_reserve
         self.reclaiming = False
+        self.growth_deadline = 0
         total, _ = guest_memory()
         memory_stalled()
         self.limit = (total - self.reserve_bytes) // 4096 * 4096
@@ -908,8 +909,15 @@ class MemoryAdmission:
                 continue
             pending += max(0, self.measured_bytes - current)
         required = pending + new * self.measured_bytes
-        return (available >= self.reserve_bytes + required
-                and self.limit - used >= required)
+        if self.limit - used < required:
+            return False
+        if available < self.reserve_bytes + required:
+            self.growth_deadline = time.monotonic() + 30
+            return False
+        return True
+
+    def growth_requested(self):
+        return time.monotonic() < self.growth_deadline
 
 
 class Engine:

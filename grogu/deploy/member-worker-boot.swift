@@ -89,6 +89,26 @@ struct BootProof {
   let observedAt: UInt64
   let expiresAt: UInt64
   var maintenance: GuestMaintenance? = nil
+  var memory: GuestMemory? = nil
+}
+
+struct GuestMemory {
+  let total: UInt64
+  let available: UInt64
+  let stalled: Bool
+  let admissionPressure: Bool
+
+  init(_ value: Any) throws {
+    guard let object = value as? [String: Any],
+      Set(object.keys) == ["totalBytes", "availableBytes", "stalled", "admissionPressure"]
+    else { throw WorkerError.refused("Invalid guest memory status.") }
+    let total = try boundedInteger(
+      object["totalBytes"], maximum: Int(WorkerMemoryEnvelope.ceiling), minimum: 1)
+    self.total = UInt64(total)
+    available = UInt64(try boundedInteger(object["availableBytes"], maximum: total, minimum: 0))
+    stalled = try boolean(object["stalled"])
+    admissionPressure = try boolean(object["admissionPressure"])
+  }
 }
 
 struct GuestMaintenance {
@@ -118,12 +138,14 @@ struct BootExchange {
   let guestBootId: String?
   let clock: BootClock?
   let control: Bool
+  var sampleMemory = false
 
   func request(_ sample: HostClockSample) throws -> Data {
     var object: [String: Any] = ["version": bootVersion, "op": op, "bootId": bootId]
     if let guestBootId { object["guestBootId"] = guestBootId }
     if op == "clock" { object["sampledUnixTimeNs"] = sample.unixNs }
     if op == "ready" { object["control"] = control }
+    if sampleMemory { object["sampleMemory"] = true }
     return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
   }
 
@@ -174,6 +196,10 @@ struct BootExchange {
         "Guest clock is stale relative to the measured live host wall clock.")
       keys.formUnion(["control", "ready"])
       try require(try boolean(object["control"]) == control, "Boot proof control phase changed.")
+      if sampleMemory {
+        try require(try boolean(object["sampleMemory"]), "Boot memory request binding changed.")
+        keys.insert("sampleMemory")
+      }
     }
     try require(
       epoch == anchor.unixNs && received.monotonicNs >= sent.monotonicNs
@@ -207,6 +233,12 @@ struct BootExchange {
       keys.insert("maintenance")
       maintenance = try GuestMaintenance(value)
     }
+    var memory: GuestMemory?
+    if sampleMemory, let value = object["memory"] {
+      try require(!control && (try boolean(object["ready"])), "Memory requires guest readiness.")
+      keys.insert("memory")
+      memory = try GuestMemory(value)
+    }
     try require(Set(object.keys) == keys, "Unexpected boot proof fields.")
     if op == "clock" {
       return BootProof(
@@ -219,7 +251,8 @@ struct BootExchange {
     }
     return BootProof(
       result: .ready(try boolean(object["ready"])), observedAt: received.monotonicNs,
-      expiresAt: sent.monotonicNs + 5_000_000_000, maintenance: maintenance)
+      expiresAt: sent.monotonicNs + 5_000_000_000, maintenance: maintenance,
+      memory: memory)
   }
 }
 
@@ -250,7 +283,7 @@ struct WorkerStartup {
     if token == generation { generation += 1 }
   }
 
-  func exchange(control: Bool = false) throws -> BootExchange {
+  func exchange(control: Bool = false, sampleMemory: Bool = false) throws -> BootExchange {
     let op: String
     switch phase {
     case .hello: op = "hello"
@@ -259,8 +292,10 @@ struct WorkerStartup {
     case .closed: throw WorkerError.refused("Worker startup is closed.")
     }
     try require(!control || admitted, "Member control requires guest readiness.")
+    try require(!sampleMemory || (admitted && !control), "Memory sampling requires admitted maintenance.")
     return BootExchange(
-      op: op, bootId: bootId, guestBootId: guestBootId, clock: clock, control: control)
+      op: op, bootId: bootId, guestBootId: guestBootId, clock: clock, control: control,
+      sampleMemory: sampleMemory)
   }
 
   mutating func accept(_ proof: BootProof, token: UInt64, now: UInt64) throws -> Bool {
@@ -372,8 +407,8 @@ extension WorkerService {
       if accepted, case .hello = proof.result { _ = rootCheck.seal() }
       if starting {
         retryBoot()
-      } else if let maintenance = proof.maintenance {
-        recordMaintenance(maintenance)
+      } else {
+        if let maintenance = proof.maintenance { recordMaintenance(maintenance) }
         scheduleMaintenanceProbe()
       }
     } catch { finish(code: 70, message: "Guest boot proof changed phase or expired.") }

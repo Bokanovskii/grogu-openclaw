@@ -69,7 +69,7 @@ func reserveDisk(rootImage: URL, at url: URL) throws {
 
 enum WorkerMemoryEnvelope {
   case fixed
-  case elasticProof
+  case elastic
 
   static let floor: UInt64 = 2 * 1024 * 1024 * 1024
   static let ceiling: UInt64 = 10 * 1024 * 1024 * 1024
@@ -78,7 +78,7 @@ enum WorkerMemoryEnvelope {
   var maximum: UInt64 {
     switch self {
     case .fixed: return Self.floor
-    case .elasticProof: return Self.ceiling
+    case .elastic: return Self.ceiling
     }
   }
 
@@ -88,9 +88,9 @@ enum WorkerMemoryEnvelope {
     switch self {
     case .fixed:
       try require(devices.isEmpty, "Unexpected fixed worker balloon device.")
-    case .elasticProof:
+    case .elastic:
       try require(devices.count == 1 && devices[0] is VZVirtioTraditionalMemoryBalloonDeviceConfiguration,
-        "The elastic proof requires one Virtio memory balloon.")
+        "Elastic memory requires one Virtio memory balloon.")
     }
   }
 }
@@ -141,10 +141,10 @@ func makeConfiguration(
 {
   try require(!production || control, "Production boot requires read-only control media.")
   try require(!nativeNetwork || production, "Native job networking requires production boot.")
-  if case .elasticProof = memory {
-    try require(production && nativeNetwork, "The elastic proof requires native replacement media.")
+  if case .elastic = memory {
+    try require(production && nativeNetwork, "Elastic memory requires native replacement media.")
     try require(ProcessInfo.processInfo.physicalMemory >= memory.maximum + WorkerMemoryEnvelope.hostReserve,
-      "The host has insufficient physical memory for the elastic proof ceiling.")
+      "The host has insufficient physical memory for the elastic worker ceiling and host reserve.")
   }
   let configuration = VZVirtualMachineConfiguration()
   let boot = VZLinuxBootLoader(kernelURL: stage.appendingPathComponent("kernel"))
@@ -162,7 +162,7 @@ func makeConfiguration(
   configuration.bootLoader = boot
   configuration.cpuCount = 2
   configuration.memorySize = memory.maximum
-  if case .elasticProof = memory {
+  if case .elastic = memory {
     configuration.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
   }
   configuration.networkDevices = []

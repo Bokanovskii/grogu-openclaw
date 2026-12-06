@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createConnection, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -210,6 +211,78 @@ test("a later native provider refusal cannot switch models without visible outpu
       }
     });
   }
+});
+
+test("native image chunks reach the SDK as one attachment on only their bound turn", async (t) => {
+  const { runNativeCopilotSocket } = await import("./copilot-native-session.mjs");
+  const sendAndWait = t.mock.fn(async () => ({ data: { content: "Seen." } }));
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on: () => () => {},
+    sendAndWait,
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const server = createSocketServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const connected = once(server, "connection");
+  const worker = runNativeCopilotSocket(createConnection(server.address()));
+  const [host] = await connected;
+  t.after(() => host.destroy());
+  const incoming = host.iterator();
+  let received = Buffer.alloc(0);
+  const send = (frame) => {
+    const payload = Buffer.from(JSON.stringify(frame));
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(payload.length);
+    host.write(Buffer.concat([header, payload]));
+  };
+  const receive = async () => {
+    while (received.length < 4 || received.length < 4 + received.readUInt32BE()) {
+      const next = await incoming.next();
+      assert.equal(next.done, false);
+      received = Buffer.concat([received, next.value]);
+    }
+    const end = 4 + received.readUInt32BE();
+    const frame = JSON.parse(received.subarray(4, end).toString());
+    received = received.subarray(end);
+    return frame;
+  };
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  const image = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=",
+    "base64",
+  );
+  const halves = [image.subarray(0, 29), image.subarray(29)];
+  const turn = { type: "turn", model, prompt: "What is in the image?", tools: [] };
+  for (const [index, half] of halves.entries()) {
+    send({
+      type: "imageChunk",
+      turnId: "first",
+      mimeType: "image/png",
+      data: half.toString("base64"),
+      last: index === halves.length - 1,
+    });
+  }
+  send({ ...turn, turnId: "first", imageCount: 1 });
+  assert.equal((await receive()).type, "complete");
+  send({ ...turn, turnId: "second" });
+  assert.equal((await receive()).type, "complete");
+  send({ type: "close" });
+  await worker;
+  assert.deepEqual(sendAndWait.mock.calls[0].arguments[0].attachments, [
+    { type: "blob", mimeType: "image/png", data: image.toString("base64") },
+  ]);
+  assert.equal(sendAndWait.mock.calls[1].arguments[0].attachments, undefined);
 });
 
 test("a Sparky-only session reaches the registered provider without opening Copilot access", async (t) => {

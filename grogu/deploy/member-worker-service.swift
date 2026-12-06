@@ -318,12 +318,21 @@ struct ControlRequest {
           let fields = [
             "open": ["sessionId", "model", "github", "sparky"],
             "turn": ["turnId", "model", "prompt", "tools"],
+            "imageChunk": ["turnId", "mimeType", "data", "last"],
             "toolResult": ["turnId", "callId", "text"],
             "close": [],
           ][type],
-          Set(frame.keys).subtracting(type == "turn" ? ["reasoningEffort", "contextSize"] : [])
+          Set(frame.keys).subtracting(
+            type == "turn" ? ["reasoningEffort", "contextSize", "imageCount"] : [])
             == Set(fields + ["type"])
         else { throw WorkerError.refused("Invalid native session frame.") }
+        if type == "imageChunk" {
+          try require(try !chunk(frame["data"]).isEmpty, "Empty native image chunk.")
+          _ = try boolean(frame["last"])
+        }
+        if let count = frame["imageCount"] {
+          _ = try boundedInteger(count, maximum: 10, minimum: 1)
+        }
       }
     case "orchestration.exchange":
       keys.formUnion(["jobId", "afterSequence"])

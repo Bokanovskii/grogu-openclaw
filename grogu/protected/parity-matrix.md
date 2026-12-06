@@ -12,7 +12,13 @@ The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokano
 
 ## Current release and recovery
 
-The live backend is `e9be38b0` (schema v31) and the live frontend is `b05ac097`. Native chat resumed after the guest disk filled. The previous release confirmed the [#847](https://github.com/Bokanovskii/grogu-openclaw/pull/847) worker with SDK preparation timing.
+The live backend is `0e6f084a` and the last reported live frontend is `b05ac097`. Native chat resumed after the guest disk filled. An earlier release confirmed the [#847](https://github.com/Bokanovskii/grogu-openclaw/pull/847) worker with SDK preparation timing.
+
+Native scripts are live, but the saved view loses output. A fix is in progress. [#872](https://github.com/Bokanovskii/grogu-openclaw/pull/872) adds stdout and exit status to the live tool row.
+
+[#873](https://github.com/Bokanovskii/grogu-openclaw/pull/873) filters internal automation run details out of Main alerts. Eligible alerts from scheduled runs still need live proof.
+
+[#874](https://github.com/Bokanovskii/grogu-openclaw/pull/874) lets `web_fetch` accept larger HTTP/1 response headers. Yahoo `web_fetch` remains unverified.
 
 The frontend includes the chat warm-up client ([Bokanovskii/Alcove#456](https://github.com/Bokanovskii/Alcove/pull/456)). It stays inactive until the host warm-up endpoint ships. This release does not establish a latency improvement from chat warm-up.
 

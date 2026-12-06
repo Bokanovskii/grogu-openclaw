@@ -8,7 +8,11 @@ Keep the personal Gateway on until the owner approves shutdown. A passing chat j
 - [x] Record the [10-run latency comparison](parity-matrix.md#latency-before-and-after-the-release). Both Main send figures fell. One local warm-up stall raised ordinary chat send p95 to 20.8 seconds.
 - [x] Record six passing ordinary chat turns on backend `4c6abb6d` and frontend `53bbce24`.
 - [x] Record native chat recovery after the guest disk filled.
-- [x] Record the live release: backend `e9be38b0` (schema v31) persists Copilot token alert records, and frontend `b05ac097` includes the inactive chat warm-up client.
+- [x] Record backend `0e6f084a` as live. It includes script output in the live tool row, the Main alert filter, and support for larger `web_fetch` response headers.
+- [x] Record that backend `e9be38b0` introduced Copilot token alert persistence and frontend `b05ac097` shipped the inactive chat warm-up client.
+- [ ] Make sure that the saved script tool row keeps stdout and exit status. Scripts are live, but the saved view loses output. A fix is in progress.
+- [ ] Make sure that eligible automation alerts reach Main without internal run details.
+- [ ] Make sure that `web_fetch` succeeds on Yahoo. The larger-header fix is live, but Yahoo is unverified.
 - [ ] After the host warm-up endpoint ships, measure chat warm-up before recording a latency benefit.
 - [x] Record the verified Automations UI and the successful manual run. The run left the queue after 779 ms and saved a native Luna reply without fallback.
 - [ ] Make sure that Sparky replies finish and are saved when worker cleanup is pending. The fix shipped with the current backend.

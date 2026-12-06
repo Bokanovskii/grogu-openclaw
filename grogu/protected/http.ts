@@ -12241,6 +12241,8 @@ export function createProtectedHttp(options: {
             {
               memberId: profile.id,
               sessionId: id,
+              // First-turn admission owns the user transcript and cannot reuse SDK state.
+              sdkCacheSeed: "draftRequestId" in input ? false : undefined,
               assertCurrent: assertWarmCurrent,
               revalidate: async () => {
                 if (account?.grant) {

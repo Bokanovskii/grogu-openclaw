@@ -199,6 +199,7 @@ async function sendTurn(
   session,
   {
     prompt,
+    clientTurnId,
     attachments,
     timeoutMs,
     signal,
@@ -349,7 +350,14 @@ async function sendTurn(
   // The pinned SDK chunks long waits. Infinity leaves turn expiry to the idle watchdog.
   onSdkSend?.();
   const completion = session
-    .sendAndWait({ prompt, ...(attachments && { attachments }) }, stalled ? Infinity : timeoutMs)
+    .sendAndWait(
+      {
+        prompt,
+        ...(clientTurnId !== undefined && { clientTurnId }),
+        ...(attachments && { attachments }),
+      },
+      stalled ? Infinity : timeoutMs,
+    )
     .then(
       (message) => ({ ok: true, message }),
       (error) => ({ ok: false, error }),

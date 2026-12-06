@@ -50,14 +50,14 @@ has an admitted GitHub Copilot account, it also requests Copilot's web search
 toolset. Search availability depends on that account and model. When native
 search is unavailable, the session can search public pages through its guest
 browser. This route does not use an external search key or a host web tool.
-Every native session, including isolated automations, uses Copilot SDK tool
-search to find Playwright and Grogu tools on demand. The first model request
-doesn't include all of their schemas. Native turns use one temporary browser
+Native sessions include Playwright tools in the first model request. Grogu
+tools still use Copilot SDK tool search. Native turns use one temporary browser
 instead of opening the legacy host browser too. Playwright opens Chromium when
 a tool needs it.
 
-Native sessions replace the CLI's general tool instructions with short, fixed
-guidance for SDK tool search. The SDK safety sections, tool schemas, and
+Native sessions tell the model to use Playwright for browser actions and to
+report when an action fails or the tool is unavailable. A fetched page does
+not prove that a click happened. The SDK safety sections, tool schemas, and
 permission checks still apply.
 
 The admitted worker starts its SDK runtime when the native socket connects.

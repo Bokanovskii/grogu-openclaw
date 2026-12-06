@@ -8,6 +8,7 @@ function nativeBrowserServers(directory) {
   return {
     [nativeBrowserServer]: {
       type: "stdio",
+      deferTools: "never",
       command: process.execPath,
       args: [
         fileURLToPath(new URL("./node_modules/@playwright/mcp/cli.js", import.meta.url)),
@@ -51,8 +52,12 @@ const nativeSystemMessage = {
     ...systemMessage.sections,
     tool_instructions: {
       action: "replace",
-      content:
-        "Use the tools exposed to this session. Use tool search to load a tool that is not already in context. Follow each tool's schema and honor any approval or denial.",
+      content: [
+        "Use the tools exposed to this session. Use tool search to load a tool that is not already in context.",
+        "For a requested browser action, call the matching Playwright tool. A fetched page or an expected result does not confirm a click.",
+        "If the browser tool is unavailable, denied, or fails, tell the user that the requested action did not complete. Do not guess or report success.",
+        "Follow each tool's schema and honor any approval or denial.",
+      ].join(" "),
     },
   },
 };

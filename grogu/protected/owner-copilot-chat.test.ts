@@ -133,6 +133,7 @@ test("native idle cache uses only exact saved chat history and falls back before
   cleanup.defer(async () => env.restore());
   const attempts: (string | undefined)[] = [];
   const prompts: string[] = [];
+  let forkImageCount: number | undefined;
   const workspaces = new Map<string, string>();
   const jobs = new Map<string, { resumed: boolean; memberKey: string; receipt?: string }>();
   let parkedMemberKey: string | undefined;
@@ -202,6 +203,9 @@ test("native idle cache uses only exact saved chat history and falls back before
             };
           case "turn":
             prompts.push(frame.prompt);
+            if (frame.prompt.includes("Synthetic fork image budget.")) {
+              forkImageCount = frame.imageCount;
+            }
             return {
               admitted: true,
               frame: { type: "complete", turnId: frame.turnId, text: "Cache fixture reply." },
@@ -212,6 +216,7 @@ test("native idle cache uses only exact saved chat history and falls back before
             parkedMemberKey = job.memberKey;
             job.receipt = parkedReceipt;
             return { admitted: true, frame: { type: "parked", turnId: frame.turnId } };
+          case "imageChunk":
           case "close":
           case undefined:
             return { admitted: true, frame: null };
@@ -265,6 +270,7 @@ test("native idle cache uses only exact saved chat history and falls back before
         id: "synthetic",
         label: "Synthetic",
         thinking: { levels: ["low"], default: "low" },
+        attachments: { inputs: ["text", "image"], maxImages: 2 },
       },
     ],
     async run(turn) {
@@ -293,10 +299,15 @@ test("native idle cache uses only exact saved chat history and falls back before
   });
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
   const send = async (text: string, member: "admin" | "recipient" = "admin", chatId = chat.id) => {
-    const response = await call(member, `/chats/${chatId}/turns`, {
-      method: "POST",
-      body: { provider: "sparky", model: "synthetic", text, requestId: randomUUID() },
-    });
+    const response = await call(
+      member,
+      `/chats/${chatId}/turns`,
+      {
+        method: "POST",
+        body: { provider: "sparky", model: "synthetic", text, requestId: randomUUID() },
+      },
+      "side-chats-v1",
+    );
     assert.equal(response.status, 200);
     const frames = await response.text();
     assert.match(frames, /"type":"done"/u);
@@ -351,6 +362,75 @@ test("native idle cache uses only exact saved chat history and falls back before
   assert.deepEqual(toolAdmissions, [true, false]);
   assert.equal(prompts.length, promptCount + 1);
   assert.match(prompts.at(-1) ?? "", /Sparky works when GitHub identity fails/u);
+
+  rejectGithubTools = false;
+  const sideCreated = await call(
+    "admin",
+    `/chats/${chat.id}/side`,
+    { method: "POST", body: { requestId: randomUUID() } },
+    "side-chats-v1",
+  );
+  assert.equal(sideCreated.status, 201, await sideCreated.clone().text());
+  const { chat: side } = await sideCreated.json();
+  await send("Synthetic parent after the fork.");
+  await send("Synthetic side fork question.", "admin", side.id);
+  assert.match(prompts.at(-1) ?? "", /Cache fixture seed\./u);
+  assert.doesNotMatch(prompts.at(-1) ?? "", /Synthetic parent after the fork\./u);
+  const { chat: savedSide } = await ok(
+    await call("admin", `/chats/${side.id}`, {}, "side-chats-v1"),
+  );
+  assert.deepEqual(
+    savedSide.messages.map(({ text }: { text: string }) => text),
+    ["Synthetic side fork question.", "Cache fixture reply."],
+  );
+
+  const { chat: imageParent } = await ok(
+    await call("admin", "/chats", { method: "POST", body: {} }),
+  );
+  const sendImages = async (chatId: string, text: string, count: number) => {
+    const response = await call(
+      "admin",
+      `/chats/${chatId}/turns`,
+      {
+        method: "POST",
+        body: {
+          provider: "sparky",
+          model: "synthetic",
+          text,
+          requestId: randomUUID(),
+          attachments: Array.from({ length: count }, (_, i) => ({
+            name: `image-${i}.png`,
+            mimeType: "image/png",
+            data: INLINE_PNG_BASE64,
+          })),
+        },
+      },
+      "side-chats-v1,chat-attachments-v1",
+    );
+    assert.equal(response.status, 200, await response.clone().text());
+    const frames = await response.text();
+    assert.doesNotMatch(frames, /"type":"error"/u);
+    assert.match(frames, /Cache fixture reply\./u);
+  };
+  for (let i = 0; i < 5; i++) {
+    await sendImages(imageParent.id, `Parent images ${i}.`, 2);
+  }
+  const imageSideCreated = await call(
+    "admin",
+    `/chats/${imageParent.id}/side`,
+    {
+      method: "POST",
+      body: { requestId: randomUUID() },
+    },
+    "side-chats-v1",
+  );
+  assert.equal(imageSideCreated.status, 201, await imageSideCreated.clone().text());
+  const { chat: imageSide } = await imageSideCreated.json();
+  await sendImages(imageSide.id, "Synthetic fork image budget.", 1);
+  assert.equal(forkImageCount, 10, prompts.at(-1) ?? "The fork did not send a prompt.");
+  assert.match(prompts.at(-1) ?? "", /"text":"Parent images 0\.","images":\[0\]/u);
+  assert.match(prompts.at(-1) ?? "", /"text":"Parent images 4\.","images":\[7,8\]/u);
+  assert.match(prompts.at(-1) ?? "", /"text":"Synthetic fork image budget\.","images":\[9\]/u);
 
   nativeReady = false;
   const refused = await call(

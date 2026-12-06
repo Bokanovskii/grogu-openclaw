@@ -94,6 +94,31 @@ async function collectInput(turn: ProtectedTurn, history: readonly ProtectedMess
   const messages: { role: string; text: string; images?: number[] }[] = [];
   const images: NonNullable<Send["images"]>[number][] = [];
   const policy = protectedAttachmentPolicy(null);
+  const forkParentId = turn.sessionEntry?.protectedSideForkedAt
+    ? turn.sessionEntry.protectedSideParentId
+    : undefined;
+  const currentImages = (turn.input.attachments ?? []).filter(
+    ({ metadata }) => metadata.kind === "image",
+  );
+  const retainedImages = forkParentId
+    ? new Set(
+        history
+          .filter((message) => message.role === "user" || message.status === "complete")
+          .flatMap((message) => (message.attachments ?? []).filter(({ kind }) => kind === "image"))
+          .toReversed()
+          .slice(0, Math.max(0, policy.maxAttachments - currentImages.length)),
+      )
+    : undefined;
+  if (retainedImages) {
+    let remaining =
+      policy.maxTotalBytes - currentImages.reduce((sum, { bytes }) => sum + bytes.byteLength, 0);
+    for (const image of retainedImages) {
+      remaining -= image.size;
+      if (remaining < 0) {
+        retainedImages.delete(image);
+      }
+    }
+  }
   let imageBytes = 0;
   const reserveImage = (size: number) => {
     if (images.length >= policy.maxAttachments || imageBytes + size > policy.maxTotalBytes) {
@@ -112,25 +137,33 @@ async function collectInput(turn: ProtectedTurn, history: readonly ProtectedMess
     const indices: number[] = [];
     for (const attachment of message.attachments ?? []) {
       if (attachment.kind === "image") {
-        if (!attachment.id.startsWith(`${turn.id}~`)) {
+        if (retainedImages && !retainedImages.has(attachment)) {
+          continue;
+        }
+        if (
+          !attachment.id.startsWith(`${turn.id}~`) &&
+          !(forkParentId && attachment.id.startsWith(`${forkParentId}~`))
+        ) {
           throw new ProtectedError(
             422,
             "attachment_changed",
             "A previous image no longer belongs to this conversation.",
           );
         }
-        reserveImage(attachment.size);
         const saved = await readSavedAttachmentImage(turn.files, attachment, turn.revalidate);
         if (!saved) {
+          if (forkParentId && attachment.id.startsWith(`${forkParentId}~`)) {
+            continue;
+          }
           throw new ProtectedError(
             422,
             "attachment_changed",
             "A previous image is no longer available.",
           );
         }
-        indices.push(
-          images.push({ mimeType: saved.mimeType, bytes: Buffer.from(saved.data, "base64") }),
-        );
+        reserveImage(attachment.size);
+        indices.push(images.length);
+        images.push({ mimeType: saved.mimeType, bytes: Buffer.from(saved.data, "base64") });
       }
     }
     messages.push({
@@ -140,11 +173,10 @@ async function collectInput(turn: ProtectedTurn, history: readonly ProtectedMess
     });
   }
   const indices: number[] = [];
-  for (const { metadata, bytes } of turn.input.attachments ?? []) {
-    if (metadata.kind === "image") {
-      reserveImage(bytes.byteLength);
-      indices.push(images.push({ mimeType: metadata.mimeType, bytes }));
-    }
+  for (const { metadata, bytes } of currentImages) {
+    reserveImage(bytes.byteLength);
+    indices.push(images.length);
+    images.push({ mimeType: metadata.mimeType, bytes });
   }
   messages.push({
     role: "user",

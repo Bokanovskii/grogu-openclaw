@@ -1117,7 +1117,7 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 | `ownerSubject`          | Optional verified Access subject permitted to administer access. Admin is unavailable without it.                                                                                                                                                                                     |
 | `testClientId`          | Optional Access service-token client ID for the hidden test user.                                                                                                                                                                                                                     |
 | `memberScripts`         | Optional boolean. Only `true` enables the native member script broker for this instance at startup.                                                                                                                                                                                   |
-| `nativeDispatcher`      | Optional boolean, on by default. Uses the native worker for eligible chats and automation turns for all members. Set `false` to disable it. Requires matching worker media; forked chats, explicit specialist turns, and private connector execution are not cut over.                |
+| `nativeDispatcher`      | Optional boolean, on by default. Uses the native worker for eligible chats and automation turns for all members. Set `false` to disable it. Requires matching worker media. Explicit specialist turns and private connector execution are not cut over.                               |
 | `ownerCopilotChat`      | Optional existing chat UUID for the single-chat pilot. Requires `ownerSubject` and qualified worker media.                                                                                                                                                                            |
 | `ownerCopilotAllChats`  | Optional boolean, off by default. `true` replaces the single-chat pilot with SDK routing for eligible foreground turns from the human owner. Requires `ownerSubject` and qualified worker media. Marked private chats, delegated accounts, and scheduled runs do not use this switch. |
 | `ownerCopilotScheduled` | Optional boolean, off by default. `true` routes eligible scheduled owner automations to the SDK without a run-chat allowlist. Requires `ownerSubject` and qualified worker media.                                                                                                     |
@@ -2353,8 +2353,9 @@ if they reach the count limit, distinct from 413 `quota_exceeded` for storage.
 The side chat is a fork of the parent: its transcript starts with the parent's
 visible history up to its last completed reply, copied with the original entry
 ids so the prefix stays byte-identical and prompt-prefix caching can reuse it.
-Turns on the side chat continue that history. Only a real compaction can
-rewrite it. `GET /chats/:sideId` returns just the side chat's own messages;
+Native turns on the side chat replay the frozen prefix from its saved compaction boundary.
+They do not read later parent messages. When images exceed the replay budget, the oldest images are dropped first.
+`GET /chats/:sideId` returns just the side chat's own messages;
 the client shows the shared prefix from the parent. Feedback reports that include
 a side chat attach only its own transcript events, never the parent's. Isolated
 automation runs never carry this history, because only chats created through

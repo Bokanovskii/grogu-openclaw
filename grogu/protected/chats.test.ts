@@ -1859,6 +1859,61 @@ void test("a side chat forked over hidden retry prompts keeps its own messages",
     (await chats.read(authority, side.id)).messages.map(({ text }) => text),
     ["A side question", "A side answer"],
   );
+  await append(parent.id, [user("A later parent question"), assistant("A later parent answer")]);
+  const { messages, modelHistory } = await chats.readForTurn(authority, side.id);
+  assert.deepEqual(
+    messages.map(({ text }) => text),
+    ["A side question", "A side answer"],
+  );
+  assert.deepEqual(
+    modelHistory.map(({ text }) => text),
+    ["Not just overnight", "Updated the draft.", "A side question", "A side answer"],
+  );
+});
+
+void test("a fork replays the frozen parent compaction without exposing retired text", async (t) => {
+  const { chats, authority, parent, append, user, assistant, rawEvents } = await seedSideParent(t);
+  await append(parent.id, [
+    user("Retired raw question"),
+    assistant("Retired raw answer"),
+    user("Retained question"),
+    assistant("Retained answer"),
+  ]);
+  const events = await rawEvents(parent.id);
+  const kept = events.find(
+    (entry) =>
+      isRecord(entry) && isRecord(entry.message) && entry.message.content === "Retained question",
+  );
+  const last = events.at(-1);
+  assert.ok(isRecord(kept) && typeof kept.id === "string");
+  assert.ok(isRecord(last) && typeof last.id === "string");
+  await replaceTranscriptEvents({ ...chats.scope(authority, parent.id), sessionId: parent.id }, [
+    ...events,
+    {
+      type: "compaction",
+      id: randomUUID(),
+      parentId: last.id,
+      timestamp: new Date().toISOString(),
+      summary: "Frozen summary of earlier turns.",
+      firstKeptEntryId: kept.id,
+      tokensBefore: 100,
+    },
+  ]);
+  await append(parent.id, [user("After summary"), assistant("Parent reply before fork")]);
+  const { chat: side } = await chats.createSide(authority, parent.id, { requestId: randomUUID() });
+  await append(parent.id, [user("Later parent turn"), assistant("Later private reply")]);
+  const { messages, modelHistory } = await chats.readForTurn(authority, side.id);
+  assert.deepEqual(messages, []);
+  assert.deepEqual(
+    modelHistory.map(({ text }) => text),
+    [
+      "Summary of earlier conversation:\nFrozen summary of earlier turns.",
+      "Retained question",
+      "Retained answer",
+      "After summary",
+      "Parent reply before fork",
+    ],
+  );
 });
 
 void test("a chat with more than 2 MiB of transcript opens and starts a side chat", async (t) => {

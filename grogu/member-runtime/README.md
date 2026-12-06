@@ -56,6 +56,10 @@ doesn't include all of their schemas. Native turns use one temporary browser
 instead of opening the legacy host browser too. Playwright opens Chromium when
 a tool needs it.
 
+Native sessions replace the CLI's general tool instructions with short, fixed
+guidance for SDK tool search. The SDK safety sections, tool schemas, and
+permission checks still apply.
+
 The content smoke runs a synthetic Copilot turn against a job-local loopback fixture.
 It uses the same SDK turn adapter that accepts a caller's prompt and streams text
 deltas and a projection of the SDK's token counts. The smoke checks the counts

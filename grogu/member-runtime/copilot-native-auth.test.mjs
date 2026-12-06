@@ -539,6 +539,10 @@ test("a Sparky-only SDK turn discovers and calls a deferred browser tool through
     );
   const { body, requestId } = await readRequest();
   assert.equal(body.model, model);
+  const systemBytes = Buffer.byteLength(
+    JSON.stringify(body.messages.filter(({ role }) => role === "system")),
+  );
+  assert.ok(systemBytes < 37_000, `Native system prompt used ${systemBytes} bytes.`);
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
   const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
   assert.ok(search, "The first request must expose SDK tool discovery.");

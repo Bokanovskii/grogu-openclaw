@@ -723,6 +723,13 @@ The receipt is mode `0600` under a root-owned directory that the worker cannot m
 The native administrator grant must bind the source revision and source SHA-256 separately.
 The receipt cannot authorize new payloads or replace live authority.
 
+The native worker records the macOS boot ID on the disk while it owns the
+exclusive disk lock. It clears that record only after Virtualization confirms
+the VM has stopped. A new process can acquire the file lock after a crash, but
+it cannot boot that disk again in the same host boot if the stop was
+unconfirmed. Retain the disk for inspection. A host reboot ends the previous
+VM's ownership; the next admitted worker can then boot the same disk.
+
 Guest connection timeouts include the validated operation and opaque control request ID.
 Match that request ID to the protected runtime's `protected-worker-refusal` log
 for the warm or foreground owner and, when present, its ephemeral warm lease ID.

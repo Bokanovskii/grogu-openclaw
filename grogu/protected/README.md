@@ -3167,6 +3167,13 @@ profile; unsubscribe removes only the caller's own binding. Without the
 capability the routes return 404; development identities get 403
 `push_unavailable`. The owner's `/admin/push/*` routes share the same handler.
 The browser's `pushManager.getSubscription()` reports this device's state.
+A client that also sends `push-status-v1` sees `capabilities.pushStatus: true`
+and may call `POST /push/status` (or `/admin/push/status` for the owner) with
+`{ endpoint }` → `{ registered }`. It is read-only and reports `true` only
+when the server still holds that exact endpoint bound to the caller. Delivery
+prunes endpoints that the push service reports as gone (404/410), so a local
+subscription with `registered: false` needs re-enabling on that device.
+Without `push-status-v1` the status routes return 404.
 Removing a member clears their device subscriptions before profile access is
 revoked; a failed clear is logged and does not block removal.
 

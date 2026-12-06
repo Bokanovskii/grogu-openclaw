@@ -1954,7 +1954,7 @@ export function createProtectedChats(options: {
       const entry = await readEntry(authority, id);
       if (
         entry.protectedShareDisclosureEpoch !== reference.epoch ||
-        !isOrdinaryProtectedChat(entry)
+        (!isOrdinaryProtectedChat(entry) && !isExactProtectedMainChat(entry, authority.profileId))
       ) {
         return undefined;
       }
@@ -1995,7 +1995,11 @@ export function createProtectedChats(options: {
         run: async () => {
           const entry = await readEntry(authority, id);
           const owns = (current: InternalSessionEntry) =>
-            isExactProtectedOrdinaryChat(current, authority.profileId, id, lifecycleRevision);
+            isExactProtectedOrdinaryChat(current, authority.profileId, id, lifecycleRevision) ||
+            (current.sessionId === id &&
+              current.lifecycleRevision === lifecycleRevision &&
+              current.archivedAt === undefined &&
+              isExactProtectedMainChat(current, authority.profileId));
           if (!owns(entry)) {
             return missing();
           }

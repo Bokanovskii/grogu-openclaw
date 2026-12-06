@@ -2716,22 +2716,20 @@ that admission while the fence drains. Side forks and returns hold the parent
 through their native write. A genuinely unknown native write outcome prevents
 that target from closing admission in the current runtime generation.
 
-The configured human owner can negotiate `personal-connections-settings-v1`.
+The configured human owner can negotiate `personal-connections-settings-v2`.
 `GET /api/protected/v1/me` can return
-`capabilities.personalConnectionsSettings: { enabled, mainPrivacyConfirmationRequired }`;
-`mainPrivacyConfirmationRequired` is always `false`. Discovery does not create
+`capabilities.personalConnectionsSettings: { enabled }`. Discovery does not create
 Main, launch the reader, or contact the model provider.
 
 Send `PUT /api/protected/v1/account/personal-connections` with that capability
 and `x-grogu-profile`. Use `{ "enabled": true }` to turn Seaglass Messages
-consent on or `{ "enabled": false }` to turn it off. An older client's
-`confirmMainPrivate` field is accepted and ignored. The successful response
+consent on or `{ "enabled": false }` to turn it off. The successful response
 returns the same Settings object and is not cacheable. On requires the exact
 existing Main, current owner authority, and the installed reader's
 qualification; it refuses an active Main writer (`409 busy`) instead of
 waiting. Missing prerequisites return `503 unavailable`. Off needs current
-owner authority only. Enabling consent does not mark Main or change its
-sharing.
+owner authority only. The owner can share Main through the normal chat sharing
+controls. Enabling consent does not create or change a share.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads

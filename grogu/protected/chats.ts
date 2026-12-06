@@ -221,8 +221,29 @@ function memberFacingAlertText(text: string, allowRoutine = false): string {
   if (!notice) {
     return "";
   }
-  const internalCopy =
-    /\b(?:main (?:post|delivery) (?:was blocked|couldn['’]t be staged|could not be staged|remains pending)|no (?:authorized|host-authorized) (?:session reference|destination) was available|no source(?: or)? provider was budgeted|no research (?:sources|providers) were available|source_list|I made no fresh web checks|(?:recheck|next check) was proposed|proposed the next check|I logged the uncertainty|(?:missing|no) retirement (?:authorization|admission)|no (?:Main )?post was (?:delivered|staged|sent)|(?:notify|notification_decision)\s*:\s*(?:true|false))\b/iu;
+  // A member never needs the run's plumbing: Main delivery state, authorization, source and provider budgets, or the
+  // scheduler's next check. Each concept is matched on its own, so a reworded sentence still counts as internal.
+  const internalPatterns = [
+    /\bmain (?:posts?|delivery|deliveries)\b[^.;]{0,40}\b(?:blocked|staged|pending|delivered|sent|withheld|skipped)\b/iu,
+    /\b(?:couldn['’]t|could not|cannot|can['’]t) (?:post|deliver)\b[^.;]{0,15}\bmain\b/iu,
+    /\b(?:posting|delivery|post) to main\b[^.;]{0,20}\b(?:blocked|failed|pending|skipped)\b/iu,
+    /\b(?:host-)?authori[sz]ed (?:session )?(?:references?|destinations?)\b/iu,
+    /\bsource[ _]lists?\b/iu,
+    /\bno research (?:sources|providers) were available\b/iu,
+    /\b(?:sources?|providers?)\b[^.;]{0,30}\bbudget(?:ed|s)?\b/iu,
+    /\bbudget(?:ed)?\b[^.;]{0,30}\b(?:sources?|providers?)\b/iu,
+    /\b(?:recheck|next check)\b[^.;]{0,30}\bpropos(?:ed|e|al)\b/iu,
+    /\bpropos(?:ed|e|al)\b[^.;]{0,30}\b(?:recheck|next check)\b/iu,
+    /\bno (?:new |fresh )?(?:fetch|web check)e?s? (?:was|were) (?:possible|made)\b/iu,
+    /\bI made no fresh web checks\b/iu,
+    /\bI logged the uncertainty\b/iu,
+    /\b(?:missing|no) retirement (?:authorization|admission)\b/iu,
+    /\bno (?:Main )?post was (?:delivered|staged|sent)\b/iu,
+    /\b(?:notify|notification_decision)\s*:\s*(?:true|false)\b/iu,
+  ];
+  const internalCopy = {
+    test: (text: string) => internalPatterns.some((pattern) => pattern.test(text)),
+  };
   const body = notice
     .split(/\r?\n/u)
     .map((line) => {

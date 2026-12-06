@@ -39,7 +39,12 @@ import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js
 import { protectedUserMessage } from "./attachments.js";
 import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
-import { chatTitleFromFirstInput, createProtectedChats, protectedConversationId } from "./chats.js";
+import {
+  chatTitleFromFirstInput,
+  createProtectedChats,
+  hasMemberFacingMainAlert,
+  protectedConversationId,
+} from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { captureProtectedReportChatReference } from "./report-chat.js";
@@ -250,6 +255,31 @@ async function proveFileCustody(t: TestContext, kind: "Main" | "ordinary") {
     },
   );
 }
+
+void test("a Main alert that only reports run plumbing is not posted", () => {
+  const notice = (...lines: string[]) =>
+    ["[[GROGU_NOTIFICATION]]", ...lines, "[[/GROGU_NOTIFICATION]]"].join("\n");
+  assert.equal(
+    hasMemberFacingMainAlert(
+      notice(
+        "Posting to Main was blocked; no fetch was possible with an empty source list. Next check proposed in 30m.",
+      ),
+    ),
+    false,
+  );
+  assert.equal(
+    hasMemberFacingMainAlert(
+      notice("It's unclear what changed, since no source or provider was budgeted."),
+    ),
+    false,
+  );
+  assert.equal(hasMemberFacingMainAlert(notice("🚋 Tram 28 is running again from 7 AM.")), true);
+  // Ordinary words like a trip budget stay member-facing.
+  assert.equal(
+    hasMemberFacingMainAlert(notice("💶 Your Lisbon budget still fits two museum days.")),
+    true,
+  );
+});
 
 void test("the exact Main fence waits for a specialist reply's native writer settlement", async (t) => {
   const chats = await createChats(t);
@@ -618,6 +648,10 @@ test("automation conversations use private native Main anchors and replay-bound 
             "- I logged the uncertainty; no source provider was budgeted, and the Main post couldn’t be staged without a host-authorized session reference.",
             "- No research providers were available in `source_list`, so I made no fresh web checks.",
             "- Consolidation was blocked by missing retirement authorization.",
+            "- Couldn't post to Main: the authorized reference was missing.",
+            "- No fresh fetch was possible, as the source list had no entries.",
+            "- Next check proposed in 15m.",
+            "- Neither source nor provider budget was available this run.",
             "- No post was delivered.",
             "- Proposed the next check in 20 minutes.",
             "- Recorded the notify:true decision.",

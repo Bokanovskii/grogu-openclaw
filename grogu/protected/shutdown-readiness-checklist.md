@@ -18,7 +18,9 @@ Keep the personal Gateway on until the owner approves shutdown. A passing chat j
 - [x] Record Luna new-chat timings on the earlier `ff7d3849` release. The post-cutover Chromium and WebKit checks passed at both widths.
 - [x] Record the platform checks and Luna Medium smoke on `14b88356` with frontend `b05ac097` and worker `d45dcc00`. The reply saved, and a read after deletion confirmed the chat was gone.
 - [x] Record four passing live browser cases on `14b88356` and `b05ac097`. Saved replies and script output survived reload. The automation view used synthetic data.
-- [ ] Qualify latency on the current release. The separate run stopped at 8 of 10 samples and did not yield a valid p95.
+- [x] Record the traced recovery smoke and four passing browser cases on `e6e2f69e` with worker `4977a789` and frontend `b05ac097`. The automation view used synthetic data.
+- [x] Record disposable same-disk proof of two guest-coordinated balloon shrinks and resident readiness. The 10 live existing-chat turns saved their replies but did not claim resident sessions.
+- [ ] Qualify new-chat latency. The rerun failed before workspace or SDK readiness, with no confirmed warm claim and no p95. Existing-chat timing has no valid matched live baseline.
 - [ ] Use a matched comparison before attributing any first-turn speedup to warm-up.
 - [x] Record the verified Automations UI and the successful manual run. The run left the queue after 779 ms and saved a native Luna reply without fallback.
 - [ ] Make sure that Sparky replies finish and are saved when worker cleanup is pending. The fix shipped with the current backend.

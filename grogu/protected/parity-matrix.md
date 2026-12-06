@@ -12,11 +12,21 @@ The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokano
 
 ## Current release and recovery
 
-Backend `14b88356`, frontend `b05ac097`, and worker `d45dcc00` are live. Platform checks passed. One Luna Medium smoke test saved a complete reply. A versioned delete returned HTTP 200, and a follow-up read of the same chat returned HTTP 404. First paint took 11,098 ms in this single run. That is not a latency benchmark.
+Backend `e6e2f69e`, worker `4977a789`, and frontend `b05ac097` are live. A traced chat recovery smoke test saved its reply. The versioned delete returned HTTP 200, and the exact chat read returned HTTP 404. First paint was 10,888 ms in that single run, not a latency benchmark.
+
+In the disposable same-disk test, the guest coordinated two balloon shrinks and reached resident readiness. In a separate live test, 10 of 10 existing-chat replies saved and the test chats were cleaned up. Open p50/p95 was 110/216 ms. First-paint p50/p95 was 4,513/5,382 ms. None of the 10 turns claimed a resident session because the first-turn transcript recorder prevented parking. There is no valid matched live baseline.
+
+All four Chromium and WebKit journey cases passed on this release. The script result persisted, and both versioned deletes returned HTTP 200 with exact reads returning HTTP 404. The automation view used synthetic data, not a live scheduled run.
+
+The cause of the earlier guest death and the exact reason for the fast refusal remain unknown. In the new-chat rerun, the warm request returned HTTP 204. The first Send then failed with `operation_failed` after `nativeHotMissPending`, before workspace or SDK readiness. During that fallback, worker PID `20649` exited with status `124` at `18:04:27.220997Z`: `Guest connection deadline expired.` This identifies where the fallback failed, not why the guest stopped accepting connections.
+
+No warm session claim was confirmed, and there was no p95. The versioned fixture delete returned HTTP 200, and its exact read returned HTTP 404 (receipt `503b33d9`). An earlier launcher failure sent no request.
+
+On the earlier `14b88356` release with worker `d45dcc00`, one Luna Medium smoke test saved a complete reply. A versioned delete returned HTTP 200, and the exact read returned HTTP 404. First paint was 11,098 ms.
 
 On `14b88356` and `b05ac097`, all four Chromium and WebKit journey cases passed from 17:04:13 to 17:04:58 UTC. All four exact replies survived reload. WebKit at 390 pixels also showed script stdout and exit status 0 after reload. The automation view used synthetic data. Both versioned deletes returned HTTP 200, and exact reads returned HTTP 404. No case retried, fell back, or hit an active route failure.
 
-The separate latency run completed 8 of 10 planned samples. Seven used a prepared session. One warm request returned HTTP 204 without a worker lease ([#903](https://github.com/Bokanovskii/grogu-openclaw/pull/903)). No completed sample exceeded 5,036 ms. All eight replies saved and their test chats were cleaned up. The incomplete run does not yield a valid p95.
+The separate `14b88356` latency run completed 8 of 10 planned samples. Seven used a prepared session. One warm request returned HTTP 204 without a worker lease ([#903](https://github.com/Bokanovskii/grogu-openclaw/pull/903)). No completed sample exceeded 5,036 ms. All eight replies saved and their test chats were cleaned up. The incomplete run does not yield a valid p95.
 
 On the earlier `ff7d3849` cutover with the qualified 512 MiB worker, all four browser checks passed: Chromium and WebKit at 390 and 1280 pixels. On Luna, new-chat open took 39 ms at p50 and 55 ms at p95. Time to first text was 3,432 ms at p50 and 4,886 ms at p95. These figures do not measure a warm-up speedup or qualify the current release.
 

@@ -89,7 +89,7 @@ class WorkerCustodyTest(unittest.TestCase):
                 with self.assertRaisesRegex(worker.Refused, "change only"):
                     worker.main(["replace-guest-media"])
 
-    def test_github_warmup_media_replaces_worker_seed_and_control_without_a_new_disk(self):
+    def test_sparky_github_media_replaces_worker_seed_and_control_without_a_new_disk(self):
         previous, candidate, changed = worker.media_replacement_contract()
         self.assertEqual(changed, {"worker", "seed.iso", "control.iso"})
         for name in ("kernel", "initrd", "root.img"):

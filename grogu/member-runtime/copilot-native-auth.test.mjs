@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { registerHooks } from "node:module";
 import { createConnection, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -213,14 +214,21 @@ test("a later native provider refusal cannot switch models without visible outpu
   }
 });
 
-async function nativeSocketFixture(t) {
-  const { runNativeCopilotSocket } = await import("./copilot-native-session.mjs");
+async function nativeSocketFixture(
+  t,
+  { moduleUrl = "./copilot-native-session.mjs", onConnect } = {},
+) {
+  const { runNativeCopilotSocket } = await import(moduleUrl);
   const server = createSocketServer();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
   const connected = once(server, "connection");
-  const worker = runNativeCopilotSocket(createConnection(server.address()));
+  const socket = createConnection(server.address());
+  if (onConnect) {
+    socket.once("connect", onConnect);
+  }
+  const worker = runNativeCopilotSocket(socket);
   const [host] = await connected;
   t.after(() => host.destroy());
   const incoming = host.iterator();
@@ -258,13 +266,103 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   const admit = t.mock.method(CopilotClient.prototype, "createSession", async () => {
     assert.fail("A closed socket must not create a session.");
   });
-  const { worker, disconnect } = await nativeSocketFixture(t);
+  const moduleUrl = new URL("./copilot-native-session.mjs?connect-first", import.meta.url).href;
+  let connected = false;
+  let loaded = false;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "./copilot-turn.mjs" && context.parentURL === moduleUrl) {
+        assert.ok(connected, "The SDK must not load before the native socket connects.");
+        loaded = true;
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { worker, disconnect } = await nativeSocketFixture(t, {
+    moduleUrl,
+    onConnect: () => {
+      connected = true;
+    },
+  });
   await Promise.race([started.promise, worker]);
+  assert.ok(loaded);
   assert.equal(start.mock.callCount(), 1);
   disconnect();
   await worker;
   assert.equal(admit.mock.callCount(), 0);
   assert.equal(stop.mock.callCount(), 1);
+});
+
+test("only a prepared native open waits for its bound model catalog", async (t) => {
+  const opening = {
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: "gpt-6-luna",
+    github: { kind: "member-oauth", token: "gho_syntheticfixture" },
+    sparky: null,
+  };
+  for (const mode of ["cold", "ready", "missing", "cancelled"]) {
+    await t.test(mode, async (subtest) => {
+      const started = Promise.withResolvers();
+      const catalog = Promise.withResolvers();
+      subtest.mock.method(CopilotClient.prototype, "start", async () => {});
+      subtest.mock.method(CopilotClient.prototype, "stop", async () => {
+        catalog.resolve({ list: [{ id: opening.model }] });
+      });
+      subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
+        rpc: {
+          model: {
+            list() {
+              assert.notEqual(mode, "cold");
+              started.resolve();
+              return catalog.promise;
+            },
+          },
+        },
+        sendAndWait: () => assert.fail("SDK preparation must not send a model request."),
+      }));
+      const { send, receive, worker, disconnect } = await nativeSocketFixture(subtest);
+      if (mode === "cold") {
+        send(opening);
+        assert.equal((await receive()).prepareSdk, undefined);
+        send({ type: "close" });
+        await worker;
+        return;
+      }
+      const observed = Promise.race([
+        receive().then(
+          (frame) => ({ frame }),
+          () =>
+            worker.then(
+              () => ({}),
+              (error) => ({ error }),
+            ),
+        ),
+        worker.then(
+          () => ({}),
+          (error) => ({ error }),
+        ),
+      ]);
+      send({ ...opening, prepareSdk: true });
+      assert.equal(
+        await Promise.race([started.promise.then(() => "catalog"), observed]),
+        "catalog",
+      );
+      if (mode === "cancelled") {
+        disconnect();
+        assert.equal((await observed).frame, undefined);
+      } else if (mode === "missing") {
+        catalog.resolve({ list: [{ id: "different-model" }] });
+        assert.match((await observed).error.message, /not in the session catalog/);
+      } else {
+        catalog.resolve({ list: [{ id: opening.model }] });
+        assert.equal((await observed).frame.prepareSdk, true);
+        send({ type: "close" });
+        await worker;
+      }
+    });
+  }
 });
 
 test("native provider exceptions reach the bound turn without exposing credentials or permitting replay", async (t) => {
@@ -327,12 +425,20 @@ test("native turns register the whole host catalog and can call its last tool", 
     parameters: { type: "object", additionalProperties: false },
   }));
   let registered;
+  let emit;
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools: async (definitions) => {
       registered = definitions;
     },
-    on: () => () => {},
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
     sendAndWait: async () => {
+      emit({
+        type: "assistant.reasoning_delta",
+        data: { deltaContent: "Checking the host catalog." },
+      });
       const result = await registered.at(-1).handler({}, { toolCallId: "last-call" });
       return { data: { content: result.textResultForLlm } };
     },
@@ -359,25 +465,41 @@ test("native turns register the whole host catalog and can call its last tool", 
     sparky: null,
   });
   assert.equal((await receiveWhileRunning()).type, "ready");
-  const turnId = "catalog-turn";
-  send({ type: "turn", model, turnId, prompt: "Call the final host tool.", tools });
-  assert.deepEqual(await receiveWhileRunning(), {
-    type: "tool",
-    turnId,
-    name: tools.at(-1).name,
-    callId: "last-call",
-    arguments: {},
-  });
-  assert.deepEqual(
-    registered.map(({ name }) => name),
-    tools.map(({ name }) => name),
-  );
-  send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
-  assert.deepEqual(await receiveWhileRunning(), {
-    type: "complete",
-    turnId,
-    text: "Tool replied.",
-  });
+  for (const streamReasoning of [undefined, true]) {
+    const turnId = streamReasoning ? "catalog-thinking" : "catalog-turn";
+    send({
+      type: "turn",
+      model,
+      turnId,
+      streamReasoning,
+      prompt: "Call the final host tool.",
+      tools,
+    });
+    if (streamReasoning) {
+      assert.deepEqual(await receiveWhileRunning(), {
+        type: "reasoning",
+        turnId,
+        text: "Checking the host catalog.",
+      });
+    }
+    assert.deepEqual(await receiveWhileRunning(), {
+      type: "tool",
+      turnId,
+      name: tools.at(-1).name,
+      callId: "last-call",
+      arguments: {},
+    });
+    assert.deepEqual(
+      registered.map(({ name }) => name),
+      tools.map(({ name }) => name),
+    );
+    send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
+    assert.deepEqual(await receiveWhileRunning(), {
+      type: "complete",
+      turnId,
+      text: "Tool replied.",
+    });
+  }
   send({ type: "close" });
   await worker;
 });
@@ -476,7 +598,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   }));
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const { send, receive, worker } = await nativeSocketFixture(t);
-  const model = "gpt-6-luna";
+  const model = "gpt-5.4";
   send({
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -484,7 +606,11 @@ test("native web and Playwright activity crosses the socket without host wrapper
     github: { kind: "member-oauth", token: "gho_syntheticoauth" },
     sparky: null,
   });
-  assert.deepEqual(await receive(), { type: "ready", reasoningSummaries: true });
+  assert.deepEqual(await receive(), {
+    type: "ready",
+    reasoningSummaries: true,
+    streamReasoning: true,
+  });
   assert.deepEqual(createSession.mock.calls[0].arguments[0].github.mcp.additionalToolsets, [
     "web_search",
   ]);
@@ -644,6 +770,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     type: "turn",
     turnId,
     model: `sparky/${model}`,
+    streamReasoning: true,
     prompt: "Click the Fixture link.",
     tools: [
       {
@@ -678,7 +805,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     const frame = { type: "sparkyResponse", turnId, requestId };
     send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
     const chunks = [
-      [delta, null],
+      ...(Array.isArray(delta) ? delta : [delta]).map((part) => [part, null]),
       [{}, finishReason],
     ].map(
       ([part, finish_reason]) =>
@@ -788,7 +915,15 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   callTool(failed.requestId, "missing-tool", `${click.function.name}_fixture_missing`, {})();
   const missing = await readRequest();
   assert.match(toolResult(missing, "missing-tool"), /not found|unknown tool|does not exist/u);
-  const end = reply(missing.requestId, { role: "assistant", content: "Sparky replied." }, "stop");
+  const end = reply(
+    missing.requestId,
+    [
+      { role: "assistant", reasoning_content: "Checking the target." },
+      { content: "Sparky replied." },
+    ],
+    "stop",
+  );
+  assert.deepEqual(await receive(), { type: "reasoning", turnId, text: "Checking the target." });
   const { sdkFirstTextMs, ...firstDelta } = await receive();
   assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
   assert.deepEqual(firstDelta, { type: "delta", turnId, text: "Sparky replied." });

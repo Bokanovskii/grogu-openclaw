@@ -108,6 +108,7 @@ export async function openMemberWorkerNativeSession(options: {
   let closing: Promise<void> | undefined;
   let active = false;
   let reasoningSummaries = false;
+  let streamReasoningAvailable = false;
   const close = () => {
     lifetime.abort();
     closing ??= Promise.resolve().then(settleWorkspace);
@@ -191,10 +192,11 @@ export async function openMemberWorkerNativeSession(options: {
       await pause(50, undefined, { signal: startSignal });
       event = (await exchange(null, authority, startSignal, null)).frame;
     }
-    if (event.type !== "ready") {
+    if (event.type !== "ready" || event.prepareSdk !== opening.prepareSdk) {
       throw unexpected();
     }
     reasoningSummaries = event.reasoningSummaries === true;
+    streamReasoningAvailable = event.streamReasoning === true;
     options.markSetup?.("nativeSdkReady");
   } catch (error) {
     return retireAfterError(error);
@@ -220,11 +222,22 @@ export async function openMemberWorkerNativeSession(options: {
       const sparkyRequests = new Set<string>();
       let sparkyInput: { id: string; chunks: Uint8Array[]; bytes: number } | undefined;
       let sparkyOutput: ReturnType<typeof exchangeNativeSparkyResponse> | undefined;
+      type SparkyFrame = Awaited<ReturnType<NonNullable<typeof sparkyOutput>["next"]>>;
+      type SparkyRead = { result?: { next: SparkyFrame } | { error: unknown } };
+      let sparkyRead: SparkyRead | undefined;
+      let sparkyStreaming = false;
       let replaySafe = true;
-      const { reasoningSummary, ...turn } = input.turn;
+      const { reasoningSummary, streamReasoning: requestedReasoning, ...turn } = input.turn;
+      // Workers that only advertise summaries accept this setting for Luna alone.
+      const summary =
+        reasoningSummaries && (streamReasoningAvailable || turn.model === "gpt-6-luna")
+          ? reasoningSummary
+          : undefined;
+      const streamReasoning = streamReasoningAvailable && requestedReasoning;
       let outbound: NativeSessionFrame | null = {
         ...turn,
-        ...(reasoningSummaries && reasoningSummary && { reasoningSummary }),
+        ...(summary && { reasoningSummary: summary }),
+        ...(streamReasoning && { streamReasoning }),
         ...(images.length > 0 && { imageCount: images.length }),
         type: "turn",
         turnId,
@@ -268,35 +281,61 @@ export async function openMemberWorkerNativeSession(options: {
         }
         for (;;) {
           if (!outbound && sparkyOutput) {
-            const next = await sparkyOutput.next();
-            if (next.done) {
-              sparkyOutput = undefined;
-            } else {
-              if (next.value.phase === "status") {
-                const { status } = next.value;
-                const reason =
-                  status === 429
-                    ? "rate_limit"
-                    : status === 503
-                      ? "overloaded"
-                      : status === 530
-                        ? "server_error"
-                        : undefined;
-                if (reason) {
-                  // A refusal is not a completion. Retire before the SDK can retry it.
-                  await sparkyOutput.return(undefined);
-                  sparkyOutput = undefined;
-                  signal.throwIfAborted();
-                  throw new NativeWorkerRequestFailure(
-                    { reason, status },
-                    replaySafe && sparkyRequests.size === 1,
-                  );
-                }
+            if (!sparkyRead) {
+              // The worker can emit events while the provider waits to send its next chunk.
+              const read: SparkyRead = {};
+              sparkyRead = read;
+              const pending = sparkyOutput.next().then(
+                (next) => {
+                  read.result = { next };
+                },
+                (error: unknown) => {
+                  read.result = { error };
+                },
+              );
+              if (!sparkyStreaming) {
+                await pending;
               }
-              if (next.value.phase === "end") {
+            }
+            const result = sparkyRead.result;
+            if (result) {
+              sparkyRead = undefined;
+              if ("error" in result) {
+                throw result.error;
+              }
+              const { next } = result;
+              if (next.done) {
                 sparkyOutput = undefined;
+              } else {
+                if (next.value.phase === "status") {
+                  const { status } = next.value;
+                  const reason =
+                    status === 429
+                      ? "rate_limit"
+                      : status === 503
+                        ? "overloaded"
+                        : status === 530
+                          ? "server_error"
+                          : undefined;
+                  if (reason) {
+                    // A refusal is not a completion. Retire before the SDK can retry it.
+                    await sparkyOutput.return(undefined);
+                    sparkyOutput = undefined;
+                    signal.throwIfAborted();
+                    throw new NativeWorkerRequestFailure(
+                      { reason, status },
+                      replaySafe && sparkyRequests.size === 1,
+                    );
+                  }
+                }
+                if (next.value.phase === "end") {
+                  sparkyOutput = undefined;
+                  sparkyStreaming = false;
+                } else if (next.value.phase === "data") {
+                  sparkyStreaming = true;
+                }
+                outbound = next.value;
               }
-              outbound = next.value;
             }
           }
           const { admitted, frame: event } = await exchange(outbound, current, signal, turnId);
@@ -306,7 +345,9 @@ export async function openMemberWorkerNativeSession(options: {
           outbound = null;
           switch (event?.type) {
             case undefined:
-              await pause(25, undefined, { signal });
+              if (!sparkyRead?.result) {
+                await pause(25, undefined, { signal });
+              }
               break;
             case "complete":
               if (sparkyInput || sparkyOutput) {
@@ -328,10 +369,7 @@ export async function openMemberWorkerNativeSession(options: {
             case "reasoning":
             case "delta":
             case "activity":
-              if (
-                event.type === "reasoning" &&
-                (!reasoningSummaries || !reasoningSummary || !event.text)
-              ) {
+              if (event.type === "reasoning" && ((!summary && !streamReasoning) || !event.text)) {
                 throw unexpected();
               }
               replaySafe = false;
@@ -473,8 +511,11 @@ export async function openMemberWorkerNativeSession(options: {
           }
         }
       } finally {
-        await sparkyOutput?.return(undefined);
-        active = false;
+        try {
+          await sparkyOutput?.return(undefined);
+        } finally {
+          active = false;
+        }
       }
     },
   };

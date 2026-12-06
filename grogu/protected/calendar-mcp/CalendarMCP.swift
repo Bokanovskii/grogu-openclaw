@@ -12,7 +12,8 @@ private let listEventsSchema: JSONObject = [
       "default": CalendarReader.defaultLimit,
     ],
   ],
-  "required": ["calendarId", "start", "end"],
+  // The all-calendars launch accepts an omitted calendarId; selected launches still require it.
+  "required": ["start", "end"],
   "additionalProperties": false,
 ]
 
@@ -25,10 +26,10 @@ private enum CalendarTool: String {
   var descriptor: JSONObject {
     let description: String
     switch self {
-    case .status: description = "Report whether the selected Apple calendars can be read."
-    case .calendars: description = "List only the selected Apple calendars."
+    case .status: description = "Report whether the Apple calendars can be read."
+    case .calendars: description = "List the readable Apple calendars."
     case .events, .scheduledEvents:
-      description = "Read events from one selected Apple calendar over at most 31 days."
+      description = "Read Apple Calendar events over at most 31 days."
     }
     return [
       "name": rawValue, "description": description,

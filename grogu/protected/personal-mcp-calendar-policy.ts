@@ -17,6 +17,8 @@ export const appleCalendarEventListTool = "calendar_list_events";
 export const scheduledAppleCalendarProviderMode = "apple-calendar-scheduled-v1";
 export const scheduledAppleCalendarEventListTool = "calendar_list_scheduled_events_v1";
 export const appleCalendarReadModeEnv = "GROGU_CALENDAR_READ_MODE";
+/** CalendarMCP's sole launch argument for reads across every event calendar. */
+export const appleCalendarAllCalendarsArgument = "--all-calendars";
 const privateTextBytes = 1024;
 const unsafePrivateText =
   /[\p{Cc}\p{Bidi_Control}]|\/\/|(?:www\.|\b(?:https?|ftp|mailto|file|data|tel):)|[^\s@]+@[^\s@]+/iu;
@@ -53,9 +55,11 @@ type CalendarEvent = { title: string; start: string; end: string } & (
   | { isAllDay: true; startDate: string; endDateExclusive: string; timeZone: string }
 );
 
+type CalendarEventOperation = { calendarId?: string; start: string; end: string; limit: number };
+
 export function projectAppleCalendarEvents(
   text: string,
-  operation: { calendarId: string; start: string; end: string; limit: number },
+  operation: CalendarEventOperation,
   selectedIds: readonly string[],
 ): string {
   return JSON.stringify(validateAppleCalendarEvents(text, operation, selectedIds));
@@ -146,9 +150,20 @@ function validateScheduledFields(event: Record<string, unknown>): ScheduledCalen
   return fields;
 }
 
+// Runtime names are the owner's own labels, often an account email, so only bound them like titles.
+function isCalendarName(name: unknown): name is string {
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    toUSVString(name) === name &&
+    Buffer.byteLength(name) <= privateTextBytes &&
+    !/[\p{Cc}\p{Bidi_Control}]/u.test(name)
+  );
+}
+
 function validateAppleCalendarEvents(
   text: string,
-  operation: { calendarId: string; start: string; end: string; limit: number },
+  operation: CalendarEventOperation,
   selectedIds: readonly string[],
   withScheduledFields = false,
 ) {
@@ -170,7 +185,14 @@ function validateAppleCalendarEvents(
     throw invalid();
   }
   const projected = events.map((event: unknown): CalendarEvent & ScheduledCalendarFields => {
-    if (!isPlainObject(event) || event.calendarId !== calendarId) {
+    if (
+      !isPlainObject(event) ||
+      (calendarId === undefined
+        ? typeof event.calendarId !== "string" ||
+          !event.calendarId ||
+          !isCalendarName(event.calendarName)
+        : event.calendarId !== calendarId)
+    ) {
       throw invalid();
     }
     const { title, start, end, isAllDay } = event;
@@ -194,7 +216,15 @@ function validateAppleCalendarEvents(
     ) {
       throw invalid();
     }
-    const row = { title, start, end, ...(withScheduledFields && validateScheduledFields(event)) };
+    const row = {
+      title,
+      start,
+      end,
+      ...(withScheduledFields
+        ? validateScheduledFields(event)
+        : calendarId === undefined &&
+          isCalendarName(event.calendarName) && { calendarName: event.calendarName }),
+    };
     let projectedEvent: CalendarEvent & ScheduledCalendarFields;
     if (isAllDay) {
       const { timeZone } = event;
@@ -250,8 +280,10 @@ export function createAppleCalendarReadPolicy(
   mode?: typeof scheduledAppleCalendarProviderMode,
 ): readonly PersonalMcpReadTool[] {
   const ids = [...selectedCalendarIds];
+  // An empty foreground selection reads every calendar the owner granted to the reader.
+  const allCalendars = !ids.length && mode !== scheduledAppleCalendarProviderMode;
   if (
-    !ids.length ||
+    (!ids.length && !allCalendars) ||
     ids.some(
       (id) =>
         typeof id !== "string" || toUSVString(id) !== id || /^[\p{White_Space}\u200b]*$/u.test(id),
@@ -270,7 +302,9 @@ export function createAppleCalendarReadPolicy(
   const events = Type.Refine(
     Type.Object(
       {
-        calendarId: Type.Enum(ids),
+        calendarId: allCalendars
+          ? Type.Optional(Type.String({ minLength: 1, maxLength: 1024 }))
+          : Type.Enum(ids),
         start: startSchema,
         end: endSchema,
         limit: Type.Optional(limit),

@@ -94,12 +94,12 @@ function parseCalendarPin(value: unknown, messagesConnectionId: string) {
     !matches(connectionId, identifier) ||
     connectionId === messagesConnectionId ||
     !matches(registrationGeneration, identifier) ||
-    !Array.isArray(calendars) ||
-    !calendars.length
+    !Array.isArray(calendars)
   ) {
     throw unavailable();
   }
-  // Labels and native IDs are validated again by the Calendar reader that consumes them.
+  // An empty list reads every granted calendar. Labels and native IDs are validated again by
+  // the Calendar reader that consumes them.
   const selectedCalendars = calendars.map((entry: unknown) => {
     if (
       !isExactRecord(entry, "calendarId", "label") ||

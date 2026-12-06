@@ -8,15 +8,15 @@ The pinned [Apple-Calendar-MCP source](https://github.com/JonathanRReed/Apple-MC
 
 ## Tool contract
 
-Pass one exact EventKit calendar identifier per launch argument. The launcher owns these arguments, not the MCP caller. An empty selection or a blank argument disables all reads. Duplicate identifiers count once, but distinct calendars with the same title remain distinct. EventKit identifiers belong to the native store and can change after a sync.
+Pass one exact EventKit calendar identifier per launch argument, or the single argument `--all-calendars` to read every calendar that macOS grants. The launcher owns these arguments, not the MCP caller. An empty selection or a blank argument disables all reads. Duplicate identifiers count once, but distinct calendars with the same title remain distinct. EventKit identifiers belong to the native store and can change after a sync.
 
-| Tool                      | Arguments                                      | Successful result                                       |
-| ------------------------- | ---------------------------------------------- | ------------------------------------------------------- |
-| `calendar_status`         | `{}`                                           | `{"status":"ready"}` or a non-ready status              |
-| `calendar_list_calendars` | `{}`                                           | `{"calendars":[{"id":"example-id","title":"Example"}]}` |
-| `calendar_list_events`    | `calendarId`, `start`, `end`, optional `limit` | `{"events":[],"truncated":false}` for an empty window   |
+| Tool                      | Arguments                                         | Successful result                                       |
+| ------------------------- | ------------------------------------------------- | ------------------------------------------------------- |
+| `calendar_status`         | `{}`                                              | `{"status":"ready"}` or a non-ready status              |
+| `calendar_list_calendars` | `{}`                                              | `{"calendars":[{"id":"example-id","title":"Example"}]}` |
+| `calendar_list_events`    | `start`, `end`, optional `calendarId` and `limit` | `{"events":[],"truncated":false}` for an empty window   |
 
-`not_configured` means the launch selection is absent or invalid. `denied` means macOS does not grant full Calendar access. `unavailable` means the source cannot resolve a selected calendar or read valid native data. Status and calendar listing require every selected identifier to resolve. Event reads require only the requested identifier to resolve.
+`not_configured` means the launch selection is absent or invalid. `denied` means macOS does not grant full Calendar access. `unavailable` means the source cannot resolve a selected calendar or read valid native data. Status and calendar listing require every selected identifier to resolve. Event reads require only the requested identifier to resolve. Selected mode requires `calendarId`. In all-calendars mode, `calendar_list_calendars` lists every calendar, `calendarId` is optional, and omitting it reads all calendars; each event then also includes its calendar's runtime `calendarName`, bounded like titles, or `Calendar` when the name is empty, too long, or has control characters.
 
 Read failures return `isError: true` and a `code` field. Other read errors are `calendar_not_selected` and `invalid_arguments`. Tool results include the same JSON in `structuredContent` and in one text item.
 

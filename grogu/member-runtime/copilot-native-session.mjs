@@ -2,12 +2,6 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createConnection } from "node:net";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
-import {
-  createNativeCopilotSession,
-  nativeBrowserServer,
-  NativeCopilotRequestFailure,
-  prepareNativeCopilotRuntime,
-} from "./copilot-turn.mjs";
 
 const maxFrameBytes = 96 * 1024;
 const maxToolDefinitions = 64;
@@ -194,7 +188,7 @@ function browserActivityTarget(name, args) {
   return undefined;
 }
 
-function observeTools(turnId, publish) {
+function observeTools(turnId, nativeBrowserServer, publish) {
   const calls = new Map();
   const hostedSearches = new Map();
   return ({ type, data, agentId }) => {
@@ -273,6 +267,7 @@ export async function runNativeCopilotSocket(socket) {
   const lifetime = new AbortController();
   const cancel = () => lifetime.abort();
   socket.once("close", cancel);
+  socket.once("error", cancel);
   let runtime;
   let session;
   let sparky;
@@ -282,6 +277,19 @@ export async function runNativeCopilotSocket(socket) {
   let githubToken;
   try {
     await once(socket, "connect");
+    // The relay authenticates this process before the SDK can delay startup.
+    const {
+      createNativeCopilotSession,
+      nativeBrowserServer,
+      NativeCopilotRequestFailure,
+      prepareNativeCopilotRuntime,
+    } = await import("./copilot-turn.mjs");
+    if (socket.errored) {
+      throw socket.errored;
+    }
+    if (socket.destroyed || lifetime.signal.aborted) {
+      return;
+    }
     const directory = process.cwd();
     runtime = prepareNativeCopilotRuntime(directory);
     for await (const frame of readFrames(socket)) {
@@ -289,7 +297,12 @@ export async function runNativeCopilotSocket(socket) {
         throw new Error("Invalid native session request.");
       }
       if (!session) {
-        if (frame.type !== "open" || !isId(frame.sessionId) || !isModel(frame.model)) {
+        if (
+          frame.type !== "open" ||
+          !isId(frame.sessionId) ||
+          !isModel(frame.model) ||
+          (frame.prepareSdk !== undefined && frame.prepareSdk !== true)
+        ) {
           throw new Error("Invalid native session admission.");
         }
         githubToken = frame.github?.token;
@@ -317,8 +330,14 @@ export async function runNativeCopilotSocket(socket) {
           },
           signal: lifetime.signal,
           runtime,
+          prepareSdk: frame.prepareSdk,
         });
-        writeFrame(socket, { type: "ready", reasoningSummaries: true });
+        writeFrame(socket, {
+          type: "ready",
+          reasoningSummaries: true,
+          streamReasoning: true,
+          ...(frame.prepareSdk && { prepareSdk: true }),
+        });
         continue;
       }
       if (frame.type === "close") {
@@ -385,6 +404,7 @@ export async function runNativeCopilotSocket(socket) {
         !isModel(frame.model) ||
         (frame.reasoningEffort !== undefined && !isId(frame.reasoningEffort)) ||
         (frame.reasoningSummary !== undefined && frame.reasoningSummary !== "concise") ||
+        (frame.streamReasoning !== undefined && frame.streamReasoning !== true) ||
         (frame.contextSize !== undefined &&
           (!Number.isSafeInteger(frame.contextSize) || frame.contextSize <= 0)) ||
         (frame.imageCount ?? 0) !== (pendingImages?.blobs.length ?? 0) ||
@@ -404,6 +424,7 @@ export async function runNativeCopilotSocket(socket) {
           model: frame.model,
           reasoningEffort: frame.reasoningEffort,
           reasoningSummary: frame.reasoningSummary,
+          streamReasoning: frame.streamReasoning,
           contextSize: frame.contextSize,
           prompt: frame.prompt,
           attachments,
@@ -415,7 +436,9 @@ export async function runNativeCopilotSocket(socket) {
           onReasoning: (text) =>
             writeFrame(socket, { type: "reasoning", turnId: accepted.id, text }),
           onUsage: (usage) => writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
-          onEvent: observeTools(accepted.id, (event) => writeFrame(socket, event)),
+          onEvent: observeTools(accepted.id, nativeBrowserServer, (event) =>
+            writeFrame(socket, event),
+          ),
         })
         .then(
           async (text) => {

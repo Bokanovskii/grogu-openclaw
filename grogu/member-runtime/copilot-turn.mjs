@@ -328,6 +328,7 @@ export async function createNativeCopilotSession({
   sparky,
   signal: sessionSignal,
   runtime,
+  prepareSdk,
 }) {
   sessionSignal.throwIfAborted();
   const pattern =
@@ -355,8 +356,12 @@ export async function createNativeCopilotSession({
   ) {
     throw new Error("Native Copilot requires an admitted Sparky provider and model.");
   }
+  if (prepareSdk && (!github || initialModel.startsWith("sparky/"))) {
+    throw new Error("SDK preparation requires an admitted GitHub Copilot model.");
+  }
   const client = runtime?.client ?? nativeClient(directory);
-  const stop = () => (runtime ? runtime.stop() : client.stop());
+  let stopping;
+  const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
   let session;
   try {
     if (runtime) {
@@ -403,6 +408,21 @@ export async function createNativeCopilotSession({
       },
     });
     sessionSignal.throwIfAborted();
+    if (prepareSdk) {
+      const cancelPreparation = addAbortListener(sessionSignal, () => {
+        // Retiring an unclaimed open also settles its pending SDK RPC.
+        void stop().catch(() => undefined);
+      });
+      try {
+        const { list } = await session.rpc.model.list();
+        sessionSignal.throwIfAborted();
+        if (!list.some((model) => model?.id === initialModel)) {
+          throw new Error("The admitted GitHub Copilot model is not in the session catalog.");
+        }
+      } finally {
+        cancelPreparation[Symbol.dispose]();
+      }
+    }
   } catch (error) {
     await stop();
     throw error;
@@ -424,7 +444,15 @@ export async function createNativeCopilotSession({
     void close().catch(() => undefined);
   });
   return {
-    async send({ model, reasoningEffort, reasoningSummary, contextSize, tools = [], ...turn }) {
+    async send({
+      model,
+      reasoningEffort,
+      reasoningSummary,
+      streamReasoning,
+      contextSize,
+      tools = [],
+      ...turn
+    }) {
       const currentTurn = new AbortController();
       const signal = AbortSignal.any([lifetime.signal, turn.signal, currentTurn.signal]);
       signal.throwIfAborted();
@@ -433,7 +461,7 @@ export async function createNativeCopilotSession({
       }
       active = true;
       try {
-        if (reasoningSummary && (!github || model !== "gpt-6-luna")) {
+        if (reasoningSummary && !github) {
           throw new Error("This session cannot stream Copilot reasoning summaries.");
         }
         if (
@@ -479,7 +507,7 @@ export async function createNativeCopilotSession({
         );
         return await sendTurn(session, {
           ...turn,
-          onReasoning: reasoningSummary ? turn.onReasoning : undefined,
+          onReasoning: reasoningSummary || streamReasoning ? turn.onReasoning : undefined,
           signal,
           native: true,
         });

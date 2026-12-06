@@ -833,8 +833,11 @@ The command holds the ordinary deployment lock throughout. It rejects unexpected
 helpers, launch definitions, source banners, digests, archive entries, links,
 unsettled backend candidates, and unloaded entries before replacement. It checks
 the new modules' syntax as the service account while the installed entry runs.
-It replaces only the existing fixed release wrapper's pending-upgrade guard and
-the entry modules. No new helper or sudo permission is installed.
+It replaces the fixed release wrapper with the one generated from this
+checkout, which also publishes the pending-upgrade guard, and then the entry
+modules. Run it from the reviewed checkout whose wrapper you want installed;
+an older checkout reinstalls its older wrapper. No new helper or sudo
+permission is installed.
 
 The owner briefly unloads and reloads only the entry, using its existing native
 launch definition. Its atomic directory exchange never exposes a mixed module
@@ -3255,12 +3258,15 @@ If any observed request lacks a counter, the query total omits that counter.
 Admin usage totals do not change.
 
 Reasoning is streamed as append-only `reasoning` text events when the provider
-exposes it. Native GPT-6 Luna turns on the Copilot Responses route request a
-concise summary when thinking is on and the worker supports summary streaming.
-The host can use older worker media, but it cannot request summaries from them.
-Install the accepting host before installing worker media that advertises
-summary streaming. Tool activity uses `activity` events with a safe label and a running,
-done, or failed status, even when the provider sends no reasoning. Each call
+exposes it. With thinking on, the native worker forwards root thinking deltas
+that the Copilot SDK emits for its chat timeline. Reasoning models on the
+Copilot Responses route request a concise summary. Sparky and other routes
+use the thinking text the provider already sends, without an extra request.
+The host negotiates these capabilities with the worker. Worker media that
+supports only Luna summaries continues to stream them. Install the accepting
+host before the worker media that advertises general reasoning streaming.
+Tool activity uses `activity` events with a safe label and a running, done, or
+failed status, even when the provider sends no reasoning. Each call
 keeps the same activity ID in the stream and in the saved reply. Saved replies
 include available reasoning, tool activity, and duration. Chat summaries include
 `activeRun` only for the Access session that started the active turn.
@@ -3705,10 +3711,14 @@ Readiness does not launch a reader. A read still requires exact launch and retir
 To add Calendar, put a `calendar` object in the same pin file with exactly
 `connectionId`, `registrationGeneration`, and `calendars`. Match the first two
 to the Calendar registration in `host.json`; the connection ID must differ from
-the Messages one. `calendars` is a non-empty list of `{calendarId, label}`
-objects. Use the same reviewed EventKit calendar IDs that the Calendar provider
-receives, with unique, public-safe labels that do not contain an ID. The first
-entry is the calendar that native chats read. Calendar shares the pin file's
+the Messages one. By default, `calendars` is `[]` and the Calendar provider's
+`selectedCalendarIds` is `[]`: the reader then launches with `--all-calendars`
+and native chats read every calendar that macOS grants, with no owner
+pre-selection. Each event carries its calendar's runtime name as
+`calendarName`. To narrow reads instead, list `{calendarId, label}` objects
+with the same reviewed EventKit calendar IDs that the provider receives and
+unique, public-safe labels that do not contain an ID; native chats then read
+the first entry. Calendar shares the pin file's
 profile, session digest, and runtime TLS with Messages, because one reader
 service serves both registrations.
 
@@ -4075,8 +4085,34 @@ and would fail the reader's immutable-path check.
 
 Keep the Calendar registration disabled. Install the matching reviewed release
 helper, personal reader controller, signed launcher, and signed app before
-qualification. The existing operator release command accepts this fixed action
-with no operands:
+qualification. The release helper is the `$stage/release` script in
+`grogu/deploy/protected-release-bootstrap-macos.sh`; the next `--upgrade-entry`
+from a reviewed checkout installs it. To install only that helper outside an
+entry release, extract it from the same root-owned reviewed checkout, compare
+its digest to the release record, and replace the installed file:
+
+```sh
+/usr/bin/awk "/^cat > \"\\\$stage\/release\" <<'SCRIPT'/{f=1;next} /^SCRIPT\$/{if(f){exit}} f" \
+  grogu/deploy/protected-release-bootstrap-macos.sh > "$G_PRIVATE_STAGE/release"
+/bin/sh -n "$G_PRIVATE_STAGE/release"
+/usr/bin/shasum -a 256 "$G_PRIVATE_STAGE/release" \
+  /Library/PrivilegedHelperTools/ai.grogu.protected-release
+/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 "$G_PRIVATE_STAGE/release" \
+  /Library/PrivilegedHelperTools/ai.grogu.protected-release
+```
+
+Install the controller from the same reviewed checkout. It must be a regular
+root-owned `0755` file with one link:
+
+```sh
+/usr/bin/shasum -a 256 grogu/deploy/personal_reader_control.py
+/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 grogu/deploy/personal_reader_control.py \
+  /Library/PrivilegedHelperTools/ai.grogu.personal-reader-control
+/usr/bin/shasum -a 256 /Library/PrivilegedHelperTools/ai.grogu.personal-reader-control
+```
+
+The existing operator release command accepts this fixed action with no
+operands:
 
 ```sh
 /usr/bin/sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release calendar-authorization-status

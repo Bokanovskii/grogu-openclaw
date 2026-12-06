@@ -117,7 +117,13 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     expected: null,
   };
   const snapshots = {
-    "events.jsonl": Buffer.from('{"type":"synthetic"}\n'),
+    "events.jsonl": Buffer.from(
+      `${JSON.stringify({
+        type: "user.message",
+        id: "fixture-event",
+        data: { content: "Synthetic member question", clientTurnId: "request-1" },
+      })}\n`,
+    ),
     "workspace.yaml": Buffer.from("fixture: true\n"),
   };
   const manifest = {
@@ -195,11 +201,38 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     /not working files/u,
   );
   const read = openCommittedSdkJournal({ chatId: chat.id, journal, files });
-  assert.deepEqual(await read("events.jsonl", 0, 64), {
+  assert.deepEqual(await read("events.jsonl", 0, snapshots["events.jsonl"].byteLength), {
     data: snapshots["events.jsonl"],
     totalBytes: snapshots["events.jsonl"].byteLength,
     eof: true,
   });
+  const projected = await chats.readSdkJournalProjection(authority, chat.id, files);
+  assert.deepEqual(projected?.messages, [
+    {
+      id: "fixture-event",
+      requestId: "request-1",
+      role: "user",
+      text: "Synthetic member question",
+    },
+  ]);
+  await assert.rejects(
+    chats.readSdkJournalProjection({ ...authority, profileId: randomUUID() }, chat.id, files),
+    { code: "not_found" },
+  );
+  const corrupted = {
+    ...files,
+    async read(name: string) {
+      const bytes = await files.read(name);
+      return name.endsWith("/events.jsonl/0")
+        ? Buffer.from(bytes.toString().replace("Synthetic", "Different"))
+        : bytes;
+    },
+  };
+  chats.clearSdkJournalProjection({ profileId: authority.profileId, chatId: chat.id });
+  await assert.rejects(
+    chats.readSdkJournalProjection(authority, chat.id, corrupted),
+    /failed checksum/u,
+  );
   await assert.rejects(publish(worker, next, true), /Lost reply after commit/u);
   const acknowledged = (await chats.readEntry(authority, chat.id)).protectedSdkJournal;
   assert.ok(acknowledged);

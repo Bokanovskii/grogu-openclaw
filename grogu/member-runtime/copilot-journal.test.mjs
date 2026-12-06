@@ -20,6 +20,9 @@ test(
     const initial = "Synthetic original question.";
     const otherMarker = "Synthetic separate member marker.";
     const followup = "Synthetic follow-up after fork boundary.";
+    const failedPrompt = "Synthetic rejected request.";
+    const abortedPrompt = "Synthetic cancelled request.";
+    const enteredCancellation = Promise.withResolvers();
     const requests = [];
     const usageEvents = [];
     let toolExecutions = 0;
@@ -35,6 +38,15 @@ test(
         "Fixture bearer was not admitted.",
       );
       const isInitial = body.messages.at(-1)?.content?.includes(initial);
+      if (body.messages.at(-1)?.content?.includes(failedPrompt)) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "Synthetic provider rejection." } }));
+        return;
+      }
+      if (body.messages.at(-1)?.content?.includes(abortedPrompt)) {
+        enteredCancellation.resolve();
+        return;
+      }
       const hasResult = body.messages.some((message) => message.role === "tool");
       const deltas =
         isInitial && !hasResult
@@ -157,7 +169,10 @@ test(
         usageEvents.push(data.inputTokens);
       });
       try {
-        return await session.sendAndWait({ prompt }, 15_000);
+        return await session.sendAndWait(
+          { prompt, clientTurnId: `fixture-${requests.length}` },
+          15_000,
+        );
       } finally {
         unsubscribe();
       }
@@ -215,6 +230,14 @@ test(
           ({ type, data }) => type === "user.message" && data.content === followup,
         );
         assert.ok(boundary, "The SDK did not expose the exact user event boundary.");
+        assert.equal(boundary.data.clientTurnId, "fixture-3");
+        assert.ok(
+          events.some(
+            ({ type, data }) =>
+              type === "assistant.message" && data.originatingMessageId === boundary.data.messageId,
+          ),
+          "The SDK did not bind the reply to the submitted message.",
+        );
         const fork = await client.rpc.sessions.fork({ sessionId, toEventId: boundary.id });
         await session.disconnect();
         assert.notEqual(fork.sessionId, sessionId);
@@ -235,15 +258,37 @@ test(
           ),
         );
         await send(side, "Synthetic side chat question.");
+        await assert.rejects(
+          side.sendAndWait({ prompt: failedPrompt, clientTurnId: "fixture-error" }, 5_000),
+          /Synthetic provider rejection/u,
+        );
+        await side.send({ prompt: abortedPrompt, clientTurnId: "fixture-abort" });
+        await enteredCancellation.promise;
+        await side.abort();
+        const outcomes = await side.getEvents();
+        const rejected = outcomes.find(
+          ({ type, data }) => type === "user.message" && data.clientTurnId === "fixture-error",
+        );
+        const cancelled = outcomes.findIndex(
+          ({ type, data }) => type === "user.message" && data.clientTurnId === "fixture-abort",
+        );
+        assert.ok(rejected);
+        assert.ok(
+          outcomes.some(
+            ({ type, data }) =>
+              type === "session.error" && data.originatingMessageId === rejected.data.messageId,
+          ),
+        );
+        assert.ok(cancelled >= 0);
+        assert.ok(outcomes.slice(cancelled + 1).some(({ type }) => type === "abort"));
+        assert.ok(outcomes.slice(cancelled + 1).some(({ type }) => type === "assistant.turn_end"));
         await side.disconnect();
       }, restored);
-      assert.match(JSON.stringify(requests.at(-1)), /Synthetic original question/);
-      assert.match(JSON.stringify(requests.at(-1)), /Synthetic tool result/);
-      assert.doesNotMatch(JSON.stringify(requests.at(-1)), /Synthetic separate member marker/);
-      assert.doesNotMatch(
-        JSON.stringify(requests.at(-1)),
-        /Synthetic follow-up after fork boundary/,
-      );
+      const sideRequest = JSON.stringify(requests[4]);
+      assert.match(sideRequest, /Synthetic original question/);
+      assert.match(sideRequest, /Synthetic tool result/);
+      assert.doesNotMatch(sideRequest, /Synthetic separate member marker/);
+      assert.doesNotMatch(sideRequest, /Synthetic follow-up after fork boundary/);
       assert.equal(toolExecutions, 1, "Restore and fork must not replay a settled tool.");
       assert.deepEqual(usageEvents, [101, 102, 103, 104, 105]);
       const files = (await readdir(restored, { recursive: true, withFileTypes: true })).filter(

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { chatSdkJournalDirectory } from "./chat-files.js";
@@ -102,6 +102,7 @@ export function openCommittedSdkJournal(options: {
     if (!file || !Number.isSafeInteger(offset) || offset < 0 || offset >= file.bytes) {
       throw new Error("Invalid SDK journal snapshot offset.");
     }
+
     const chunkSize = Math.min(MEMBER_WORKER_CHUNK_BYTES, file.bytes - offset);
     if (
       offset % MEMBER_WORKER_CHUNK_BYTES !== 0 ||
@@ -120,4 +121,39 @@ export function openCommittedSdkJournal(options: {
     }
     return { data: bytes, totalBytes: file.bytes, eof: offset + chunkSize === file.bytes };
   };
+}
+
+export async function* readCommittedSdkJournalEvents(options: {
+  chatId: string;
+  journal: StoredSdkJournal;
+  files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">;
+}): AsyncGenerator<unknown> {
+  const file = options.journal.files.find(({ name }) => name === "events.jsonl");
+  if (!file) {
+    throw new Error("The committed SDK journal has no events file.");
+  }
+  const read = openCommittedSdkJournal(options);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const hash = createHash("sha256");
+  let pending = "";
+  for (let offset = 0; offset < file.bytes;) {
+    const chunk = await read(file.name, offset, MEMBER_WORKER_CHUNK_BYTES);
+    hash.update(chunk.data);
+    offset += chunk.data.byteLength;
+    const lines = (pending + decoder.decode(chunk.data, { stream: !chunk.eof })).split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line) {
+        const event: unknown = JSON.parse(line);
+        yield event;
+      }
+    }
+  }
+  if (pending) {
+    const event: unknown = JSON.parse(pending);
+    yield event;
+  }
+  if (hash.digest("hex") !== file.sha256) {
+    throw new Error("The committed SDK journal events failed checksum verification.");
+  }
 }

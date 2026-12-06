@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createSdkJournalProjectionCache, projectSdkJournal } from "./sdk-journal-projection.js";
+
+test("projects visible SDK turns and stable fork anchors without replay checkpoints", async () => {
+  const user = {
+    type: "user.message",
+    id: "root-event",
+    data: {
+      messageId: "member-message",
+      clientTurnId: "requested-turn",
+      content: "Member text",
+      transformedContent: "Do not publish the wire prompt.",
+    },
+  };
+  const result = await projectSdkJournal([
+    user,
+    {
+      ...user,
+      id: "checkpoint-event",
+      checkpoint: true,
+      data: { ...user.data, messageId: "internal" },
+    },
+    {
+      type: "assistant.reasoning",
+      id: "thought",
+      data: { turnId: "3", content: "Check the result." },
+    },
+    {
+      type: "assistant.message",
+      id: "tool-call",
+      data: { turnId: "3", originatingMessageId: "member-message", content: "" },
+    },
+    {
+      type: "assistant.message",
+      id: "answer",
+      data: { turnId: "3", originatingMessageId: "member-message", content: "It passed." },
+    },
+    {
+      type: "assistant.message",
+      id: "foreign",
+      agentId: "child",
+      data: { turnId: "3", originatingMessageId: "member-message", content: "Child work" },
+    },
+    { type: "assistant.turn_end", id: "end", data: { turnId: "3" } },
+  ]);
+  assert.deepEqual(result.messages, [
+    { id: "member-message", requestId: "requested-turn", role: "user", text: "Member text" },
+    {
+      id: "answer",
+      role: "assistant",
+      text: "It passed.",
+      reasoning: "Check the result.",
+    },
+  ]);
+  assert.deepEqual([...result.userEventByMessageId], [["member-message", "root-event"]]);
+  const failed = await projectSdkJournal([
+    user,
+    {
+      type: "assistant.message",
+      id: "partial",
+      data: { turnId: "3", originatingMessageId: "member-message", content: "Partial text" },
+    },
+    {
+      type: "session.error",
+      id: "private-error",
+      data: { originatingMessageId: "member-message", message: "Raw provider error" },
+    },
+    { type: "assistant.turn_end", id: "ended", data: { turnId: "3" } },
+  ]);
+  assert.deepEqual(failed.messages.at(-1), {
+    id: "partial",
+    role: "assistant",
+    text: "Partial text",
+    status: "failed",
+  });
+  const rejected = await projectSdkJournal([
+    user,
+    {
+      type: "session.error",
+      id: "rejected",
+      data: { originatingMessageId: "member-message", message: "Raw provider error" },
+    },
+  ]);
+  assert.deepEqual(rejected.messages.at(-1), {
+    id: "rejected",
+    role: "assistant",
+    text: "",
+    status: "failed",
+  });
+});
+
+test("chat projection reuses one committed generation without sharing it across members", async () => {
+  const cache = createSdkJournalProjectionCache();
+  const scope = { profileId: "member", chatId: "chat", lifecycleRevision: "lifecycle" };
+  const old = "first";
+  const current = "second";
+  const assertCurrent = () => {};
+  let loads = 0;
+  const load = () => [
+    {
+      type: "user.message",
+      id: `event-${++loads}`,
+      data: { content: `Load ${loads}`, clientTurnId: "submitted" },
+    },
+  ];
+  const original = await cache.read(scope, old, assertCurrent, load);
+  original.messages[0]!.text = "Mutated copy";
+  assert.equal((await cache.read(scope, old, assertCurrent, load)).messages[0]?.text, "Load 1");
+  assert.equal((await cache.read(scope, current, assertCurrent, load)).messages[0]?.text, "Load 2");
+  assert.equal(
+    (await cache.read({ ...scope, profileId: "other" }, old, assertCurrent, load)).messages[0]
+      ?.text,
+    "Load 3",
+  );
+  await assert.rejects(
+    cache.read(scope, old, () => assert.fail("revoked"), load),
+    /revoked/u,
+  );
+  assert.equal(loads, 3);
+});

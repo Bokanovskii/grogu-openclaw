@@ -318,6 +318,76 @@ test("native chat waits for confirmed workspace and start capacity without repla
   await session.close();
 });
 
+test("native timing is bound to a selected worker and its foreground turn", async (t) => {
+  const report = {
+    status: "recorded",
+    sendMs: 20,
+    spans: [{ phase: "session.timing.context_assembly", startMs: 30, durationMs: 10 }],
+  };
+  for (const traceSdk of [undefined, true] as const) {
+    await t.test(traceSdk ? "selected" : "unselected", async (child) => {
+      let pendingCompletion: { type: "complete"; turnId: string; text: string } | undefined;
+      let opened = false;
+      const { broker } = fixture(async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            return { ready: true };
+          case "workspace.open":
+            return { opened: true };
+          case "native.start":
+            assert.equal(request.traceSdk, traceSdk);
+            return { accepted: true };
+          case "native.exchange":
+            if (request.frame?.type === "open") {
+              assert.ok(!("traceSdk" in request.frame));
+              opened = true;
+              return { admitted: true, frame: { type: "ready", traceSdk } };
+            }
+            if (request.frame?.type === "turn") {
+              const { turnId } = request.frame;
+              pendingCompletion = { type: "complete", turnId, text: "Done." };
+              return { admitted: true, frame: { type: "sdkTiming", turnId, report } };
+            }
+            return { admitted: true, frame: opened ? pendingCompletion : null };
+          default:
+            return undefined;
+        }
+      });
+      child.after(() => broker.shutdown());
+      const { scope } = invocation();
+      const session = await broker.openNativeCopilot(scope, {
+        type: "open",
+        sessionId: randomUUID(),
+        model: "fixture",
+        github: { kind: "member-oauth", token: "gho_synthetic" },
+        sparky: null,
+        traceSdk,
+      });
+      const received: unknown[] = [];
+      const turn = session.send({
+        turn: { model: "fixture", prompt: "Hello.", tools: [] },
+        authority: scope,
+        onEvent(event) {
+          if (event.type === "sdkTiming") {
+            received.push(event.report);
+          }
+        },
+        onTool() {
+          assert.fail("No tool was requested.");
+        },
+      });
+      if (traceSdk) {
+        assert.deepEqual(await turn, { type: "complete", text: "Done." });
+        assert.deepEqual(received, [report]);
+        await session.close();
+      } else {
+        await assert.rejects(turn, { reason: "invalid-request" });
+        assert.deepEqual(received, []);
+      }
+    });
+  }
+});
+
 test("cancelling the first native workspace waiter releases the next waiter", async (t) => {
   for (const phase of ["backoff", "before dispatch"] as const) {
     await t.test(phase, (child) => testCanceledWorkspaceWaiter(child, phase));

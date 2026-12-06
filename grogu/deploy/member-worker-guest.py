@@ -553,7 +553,7 @@ def build():
         "browser-process.mjs", "browser-process.test.mjs", "copilot-control-proof.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
         "copilot-owner-turn.mjs", "copilot-owner-turn.test.mjs",
-        "copilot-turn.mjs", "copilot-turn-proof.mjs",
+        "copilot-sdk-timing.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
         "requirements.txt", "smoke.mjs", "smoke.py", "ubuntu.sources"
     }, "The reviewed recipe has unknown or missing files.")

@@ -2518,6 +2518,7 @@ export function createProtectedHttp(options: {
     ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
     countOwnerRoute?: true;
     interactiveOwner?: true;
+    traceNativeSdk?: true;
     automationOwner?: true;
     personalMcpEligible?: boolean;
     closeScheduledPersonalRead?: () => void;
@@ -4198,6 +4199,7 @@ export function createProtectedHttp(options: {
                     ...(!sessionEntry.protectedSideForkedAt && {
                       nativeHistory: context.automationRunId ? [] : before.messages,
                       nativeOwner: context.interactiveOwner ?? context.automationOwner,
+                      traceNativeSdk: context.traceNativeSdk,
                       ...((context.interactiveOwner || context.automationOwner) &&
                         context.automationContextAccess !== "isolated" && {
                           nativeConnectors: bindNativeOwnerConnectors({
@@ -4435,6 +4437,7 @@ export function createProtectedHttp(options: {
                     markTiming: timing.mark,
                     markStep: timing.at,
                     noteTiming: timing.note,
+                    noteNativeSdkTiming: timing.nativeSdk,
                     toolTiming: timing.tool,
                     scriptEvidence: timing.scripts,
                     saveUserMessage,
@@ -12050,6 +12053,11 @@ export function createProtectedHttp(options: {
           first,
           profile,
           ...(isOwner && identity.kind === "human" ? { interactiveOwner: true as const } : {}),
+          ...(isOwner &&
+            identity.ownerTestLane &&
+            request.headers.get("x-alcove-native-sdk-timing") === "1" && {
+              traceNativeSdk: true as const,
+            }),
           ...(isOwner &&
           identity.kind === "human" &&
           (options.ownerCopilotAllChats || options.ownerCopilotChat === id)

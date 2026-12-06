@@ -11,6 +11,7 @@ import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
 import { measureStorageLimits } from "./capacity.js";
 import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
+import { isNativeSdkTiming } from "./member-worker-contract.js";
 import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
 import { readScriptTurnEvidence } from "./script-turn-evidence.js";
 import {
@@ -487,6 +488,9 @@ async function main() {
           if (scripts) {
             printed.scripts = scripts;
           }
+        }
+        if (isNativeSdkTiming(record.nativeSdk)) {
+          printed.nativeSdk = record.nativeSdk;
         }
         records.push(JSON.stringify(printed));
       }

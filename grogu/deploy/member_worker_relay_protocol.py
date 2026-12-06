@@ -130,6 +130,8 @@ def validate_request(value):
     if not isinstance(op, str) or op not in FIELDS:
         raise Refused("unknown_operation")
     optional = {key for key in ("webSearch", "skillsRead") if value.get(key) is True} if op == "owner.start" else set()
+    if op == "native.start" and value.get("traceSdk") is True:
+        optional.add("traceSdk")
     if op == "owner.start" and "scriptTools" in value:
         optional.add("scriptTools")
         tools = value["scriptTools"]

@@ -310,6 +310,10 @@ struct ControlRequest {
         "Execution requires a fixed guest language.")
     case "workspace.status", "workspace.cancel", "orchestration.start", "native.start":
       keys.insert("jobId")
+      if op == "native.start", let trace = object["traceSdk"] {
+        keys.insert("traceSdk")
+        try require(try boolean(trace), "Invalid native SDK timing flag.")
+      }
     case "native.exchange":
       keys.formUnion(["jobId", "frame"])
       if !(object["frame"] is NSNull) {
@@ -531,7 +535,7 @@ struct ControlRequest {
           guard admitted, let frame = result["frame"] as? [String: Any],
             let type = frame["type"] as? String,
             ["ready", "delta", "reasoning", "usage", "activity", "tool", "complete",
-              "requestFailed", "sparkyRequest"].contains(type)
+              "requestFailed", "sparkyRequest", "sdkTiming"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
         }
       case "orchestration.exchange":

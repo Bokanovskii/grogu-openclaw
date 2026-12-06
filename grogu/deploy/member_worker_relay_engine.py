@@ -489,6 +489,8 @@ class Job:
                     self.native_channel = NativeJobChannel(self)
                 args += ["--mount", f"type=bind,src={self.native_channel.path},"
                          "dst=/run/grogu-copilot-session.sock,readonly"]
+                if self.request.get("traceSdk") is True:
+                    args.append("--env=GROGU_NATIVE_SDK_TIMING=1")
             if self.owner_turn:
                 from member_worker_owner_inference import OwnerInference
 

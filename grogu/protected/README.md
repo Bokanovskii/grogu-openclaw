@@ -600,6 +600,13 @@ member's startup recovery finishes. Member startup does not block chat.
 `maintenance` means that the deployment owner closed admission.
 `unavailable` means that runtime readiness failed outside maintenance.
 The response contains no member identities, work identifiers, or counts.
+
+The runtime emits `protected.scheduler-workload` after scheduler startup. The
+receipt gives the number of admitted members and an anonymous workload for each
+member who completed startup. Each workload counts automations, enabled
+automations, publication rows from the first recovery read in each lane, and
+Main inbox items. A `null` Main count means that storage limits prevented the
+read. The receipt does not contain names, identifiers, or content.
 Poll every three seconds while the app is visible, with one request in flight.
 Only verified `ready` clears a maintenance banner. A network or sign-in error
 does not establish or clear maintenance.

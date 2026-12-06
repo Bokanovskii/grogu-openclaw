@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { createCloudflareAccessVerifier, protectedAccessProofPath } from "./identity.js";
+import {
+  createCloudflareAccessVerifier,
+  protectedAccessProofPath,
+  protectedTestClientSubject,
+} from "./identity.js";
+import {
+  createProtectedOwnerTestGrant,
+  issueProtectedOwnerTestGrant,
+  protectedOwnerTestHeader,
+} from "./owner-test-grant.js";
 
 const issuer = "https://team.cloudflareaccess.com";
 const origin = "https://chat.example";
@@ -43,6 +52,10 @@ function verifier(
   configured: string | undefined,
   edge: Edge = forwardValid({ secret }),
   now: () => number = () => Date.now(),
+  settings: Pick<
+    Parameters<typeof createCloudflareAccessVerifier>[0],
+    "ownerTestGrant" | "isAllowed"
+  > = { isAllowed: ({ subject }) => subject === human },
 ) {
   const proofs: Headers[] = [];
   let identityFetches = 0;
@@ -50,9 +63,9 @@ function verifier(
     issuer,
     audience,
     origin,
-    isAllowed: ({ subject }) => subject === human,
     testClientId: configured,
     now,
+    ...settings,
     fetchImpl: (async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === `${issuer}/cdn-cgi/access/certs`) {
@@ -120,6 +133,60 @@ void test("the test client proves its credential through a fresh Access request"
     serviceRequest(serviceToken(), { id: testClientId, secret: current.secret }),
   );
   assert.notEqual(rotated.sessionId, first.sessionId);
+});
+
+void test("the owner test grant requires live Access and both admissions, with a separate owner session", async () => {
+  const allowed = new Set([human, protectedTestClientSubject(testClientId)]);
+  const initialGrant = issueProtectedOwnerTestGrant(human, testClientId);
+  const settings = (digest: string) => ({
+    ownerTestGrant: createProtectedOwnerTestGrant(human, testClientId, digest),
+    isAllowed: ({ subject }: { subject: string }) => allowed.has(subject),
+  });
+  const verify = verifier(testClientId, undefined, undefined, settings(initialGrant.digest));
+  const withGrant = (request: Request, grant = initialGrant.token) => {
+    request.headers.set(protectedOwnerTestHeader, grant);
+    return request;
+  };
+  const ownerBrowser = await verify(serviceRequest(token({ sub: human })));
+  const development = await verify(serviceRequest(serviceToken()));
+  const ownerTest = await verify(withGrant(serviceRequest(serviceToken())));
+  assert.equal(ownerTest.subject, ownerBrowser.subject);
+  assert.equal(ownerTest.kind, ownerBrowser.kind);
+  assert.equal(ownerTest.ownerTestLane, true);
+  assert.equal(ownerBrowser.ownerTestLane, undefined);
+  assert.equal(development.ownerTestLane, undefined);
+  assert.notEqual(ownerTest.sessionId, ownerBrowser.sessionId);
+  assert.notEqual(ownerTest.sessionId, development.sessionId);
+  assert.equal(
+    (await verify(withGrant(serviceRequest(serviceToken())))).sessionId,
+    ownerTest.sessionId,
+  );
+  assert.equal(verify.proofs.at(-1)?.get(protectedOwnerTestHeader), null);
+  await assert.rejects(verify(withGrant(serviceRequest(token({ sub: human })))), { status: 401 });
+  await assert.rejects(
+    verify(withGrant(serviceRequest(serviceToken(), { id: testClientId, secret: "wrong" }))),
+    { status: 401 },
+  );
+  await assert.rejects(verify.verifySetupIdentity(withGrant(serviceRequest(serviceToken()))), {
+    status: 401,
+  });
+
+  allowed.delete(protectedTestClientSubject(testClientId));
+  await assert.rejects(ownerTest.revalidate(), { status: 401 });
+  allowed.add(protectedTestClientSubject(testClientId));
+  allowed.delete(human);
+  await assert.rejects(verify(withGrant(serviceRequest(serviceToken()))), { status: 401 });
+  allowed.add(human);
+
+  const revoked = verifier(testClientId);
+  await assert.rejects(revoked(withGrant(serviceRequest(serviceToken()))), { status: 401 });
+  const rotated = issueProtectedOwnerTestGrant(human, testClientId);
+  const reissued = verifier(testClientId, undefined, undefined, settings(rotated.digest));
+  await assert.rejects(reissued(withGrant(serviceRequest(serviceToken()))), { status: 401 });
+  assert.notEqual(
+    (await reissued(withGrant(serviceRequest(serviceToken()), rotated.token))).sessionId,
+    ownerTest.sessionId,
+  );
 });
 
 void test("setup verifies a new human without admitting them to member routes", async () => {

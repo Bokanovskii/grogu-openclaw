@@ -2,6 +2,10 @@ import { createHash, createPublicKey, randomBytes, verify, type webcrypto } from
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { ProtectedError } from "./errors.js";
+import {
+  protectedOwnerTestHeader,
+  type createProtectedOwnerTestGrant,
+} from "./owner-test-grant.js";
 
 type JsonWebKey = webcrypto.JsonWebKey;
 
@@ -9,6 +13,7 @@ export type VerifiedProtectedIdentity = {
   issuer: string;
   subject: string;
   kind: "human" | "development";
+  ownerTestLane?: true;
   displayName?: string;
   email?: string;
   /** Expiry of the stored session record; assertCurrent enforces the assertion's own expiry. */
@@ -81,6 +86,7 @@ export function createCloudflareAccessVerifier(options: {
     assertCurrent: () => void,
   ) => Promise<boolean>;
   testClientId?: string;
+  ownerTestGrant?: ReturnType<typeof createProtectedOwnerTestGrant>;
   origin?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -207,10 +213,20 @@ export function createCloudflareAccessVerifier(options: {
       }
       const verified = await verifyToken(token);
       const { testClient, expiresAt } = verified;
-      if (testClient && mode === "setup") {
+      const ownerTestToken = request.headers.get(protectedOwnerTestHeader);
+      const ownerTestGrant = ownerTestToken === null ? undefined : options.ownerTestGrant;
+      if (
+        (testClient && mode === "setup") ||
+        (ownerTestToken !== null &&
+          (!ownerTestGrant ||
+            !testClient ||
+            testClient !== ownerTestGrant.testClientId ||
+            !ownerTestGrant.matches(ownerTestToken)))
+      ) {
         return denied();
       }
-      const subject = testClient ? protectedTestClientSubject(testClient) : verified.subject;
+      const testSubject = testClient ? protectedTestClientSubject(testClient) : undefined;
+      const subject = ownerTestGrant?.ownerSubject ?? testSubject ?? verified.subject;
       const clientSecret = request.headers.get(testClientSecretHeader);
       if (
         testClient &&
@@ -230,8 +246,11 @@ export function createCloudflareAccessVerifier(options: {
         assertTokenCurrent();
         if (
           mode === "member" &&
-          !testClient &&
-          !options.isAllowed({ issuer: issuer.origin, subject })
+          ((!testClient && !options.isAllowed({ issuer: issuer.origin, subject })) ||
+            (ownerTestGrant &&
+              (!testSubject ||
+                !options.isAllowed({ issuer: issuer.origin, subject }) ||
+                !options.isAllowed({ issuer: issuer.origin, subject: testSubject }))))
         ) {
           denied();
         }
@@ -340,17 +359,21 @@ export function createCloudflareAccessVerifier(options: {
       return {
         issuer: issuer.origin,
         subject,
-        kind: testClient ? ("development" as const) : ("human" as const),
+        kind: testClient && !ownerTestGrant ? ("development" as const) : ("human" as const),
+        ...(ownerTestGrant ? { ownerTestLane: true as const } : {}),
         ...(mode === "setup" ? { email: lastRemoteRevalidationEmail } : {}),
         // A test client session follows its credential generation, not each short-lived assertion.
         // Its record never expires, so logout lasts until the credential rotates.
         expiresAt: testClient ? Number.MAX_SAFE_INTEGER : expiresAt,
         sessionId: testClient
           ? createHash("sha256")
-              .update("grogu-protected-test-client\0")
+              .update(
+                ownerTestGrant ? "grogu-protected-owner-test\0" : "grogu-protected-test-client\0",
+              )
               .update(testClient)
               .update("\0")
               .update(clientSecret!)
+              .update(ownerTestGrant ? `\0${ownerTestGrant.digest}` : "")
               .digest("hex")
           : createHash("sha256").update(token).digest("hex"),
         assertCurrent,

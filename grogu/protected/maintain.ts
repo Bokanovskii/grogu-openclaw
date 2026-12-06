@@ -649,34 +649,46 @@ async function main() {
         await writeJsonAtomic(runtimePath, next, { mode: 0o600, durable: true });
       }
     });
-  if (action === "report-reader" && (arg === "issue" || arg === "revoke") && !rest.length) {
-    const [{ acquireProtectedStateOwner }, { issueProtectedReportReader }] = await Promise.all([
+  if (
+    (action === "report-reader" || action === "owner-test") &&
+    (arg === "issue" || arg === "revoke") &&
+    !rest.length
+  ) {
+    const ownerTest = action === "owner-test";
+    if (ownerTest && arg === "issue" && process.stdout.isTTY) {
+      throw new MaintenanceRefused("Pipe the owner test grant directly to the Keychain helper.");
+    }
+    const digestKey = ownerTest ? "ownerTestDigest" : "reportReaderDigest";
+    const label = ownerTest ? "owner test" : "reports reader";
+    const [{ acquireProtectedStateOwner }, issueGrant] = await Promise.all([
       import("./state-owner.js"),
-      import("./report-reader.js"),
+      ownerTest
+        ? import("./owner-test-grant.js").then((module) => module.issueProtectedOwnerTestGrant)
+        : import("./report-reader.js").then((module) => module.issueProtectedReportReader),
     ]);
     const owner = await acquireProtectedStateOwner(stateDir);
     if (!owner) {
-      throw new MaintenanceRefused("Stop the listener before changing the reports reader grant.");
+      throw new MaintenanceRefused(`Stop the listener before changing the ${label} grant.`);
     }
     let token: string | undefined;
     try {
       await updateSettings((settings, original) => {
         owner.assertCurrent();
-        const { reportReaderDigest: _previous, ...rest } = original;
+        const { [digestKey]: _previous, ...remaining } = original;
         if (arg === "revoke") {
-          return rest;
+          return remaining;
         }
         if (!settings.ownerSubject || !settings.testClientId) {
           throw new MaintenanceRefused("Configure the owner and protected test client first.");
         }
-        const grant = issueProtectedReportReader(settings.ownerSubject, settings.testClientId);
+        const grant = issueGrant(settings.ownerSubject, settings.testClientId);
         token = grant.token;
-        return { ...rest, reportReaderDigest: grant.digest };
+        return { ...remaining, [digestKey]: grant.digest };
       });
     } finally {
       owner.release();
     }
-    process.stderr.write("Restart the listener to apply the reports reader change.\n");
+    process.stderr.write(`Restart the listener to apply the ${label} change.\n`);
     if (token) {
       process.stdout.write(`${token}\n`);
     }
@@ -757,14 +769,26 @@ async function main() {
     (arg === "none" || testClientIdPattern.test(arg)) &&
     rest.length === 0
   ) {
-    await updateSettings(({ testClientId: _previous, ...settings }) =>
-      arg === "none" ? settings : { ...settings, testClientId: arg },
-    );
+    await updateSettings((settings, original) => {
+      const testClientId = arg === "none" ? undefined : arg;
+      if (testClientId === settings.testClientId) {
+        return;
+      }
+      const { testClientId: _previous, ownerTestDigest: _grant, ...remaining } = original;
+      return testClientId === undefined ? remaining : { ...remaining, testClientId };
+    });
     process.stdout.write("Alcove test client updated.\n");
     return;
   }
   if (action === "set-owner" && arg && subjectPattern.test(arg) && rest.length === 0) {
-    await updateSettings((settings) => ({ ...settings, ownerSubject: arg.toLowerCase() }));
+    await updateSettings((settings, original) => {
+      const ownerSubject = arg.toLowerCase();
+      if (ownerSubject === settings.ownerSubject) {
+        return;
+      }
+      const { ownerTestDigest: _grant, ...remaining } = original;
+      return { ...remaining, ownerSubject };
+    });
     process.stdout.write("Alcove owner subject updated. Restart the listener.\n");
     return;
   }
@@ -1067,7 +1091,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, owner-route-counts, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, research-import --json, memory-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, owner-test issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, owner-route-counts, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

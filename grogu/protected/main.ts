@@ -312,6 +312,14 @@ async function startProtectedRuntimeWithEntries({
       });
     },
     testClientId: settings.testClientId,
+    ownerTestGrant:
+      settings.ownerTestDigest && settings.ownerSubject && settings.testClientId
+        ? (await import("./owner-test-grant.js")).createProtectedOwnerTestGrant(
+            settings.ownerSubject,
+            settings.testClientId,
+            settings.ownerTestDigest,
+          )
+        : undefined,
     origin,
   });
   const models = await Promise.all(

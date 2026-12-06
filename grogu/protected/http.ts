@@ -6978,6 +6978,11 @@ export function createProtectedHttp(options: {
       if (identity.issuer !== options.directory.issuer) {
         return unauthorized();
       }
+      if (identity.ownerTestLane) {
+        process.stderr.write(
+          `${JSON.stringify({ event: "protected-request", testLane: "owner", at: Date.now() })}\n`,
+        );
+      }
       const rawCurrent = () => {
         identity.assertCurrent();
         if (revokedSessions.has(identity.sessionId)) {

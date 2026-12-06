@@ -346,14 +346,6 @@ async function startProtectedRuntimeWithEntries({
     models,
   );
   startupTrace.mark("protected.catalog");
-  stateOwner.assertCurrent();
-  await sharedTurnRuntime.warm("protected").catch((error: unknown) => {
-    stateOwner.assertCurrent();
-    process.stderr.write(
-      `Protected model warm-up was unavailable (${publicError(error).code}); the first matching turn will prepare it.\n`,
-    );
-  });
-  startupTrace.mark("protected.model-warmup");
   const ownerProfileId = admissions.find(
     ({ status, issuer, subject, profileId }) =>
       status === "approved" &&
@@ -518,15 +510,36 @@ async function startProtectedRuntimeWithEntries({
     }),
   });
   startupTrace.mark("protected.runtime-composition");
-  const recovered = await app.recoverTransient(stateOwner.assertCurrent);
-  if (recovered.skipped) {
-    throw new ProtectedStartupError(
-      "Child ownership is ambiguous. Inspect the isolated state before starting.",
-    );
-  }
-  await app.seedDelegatedUsage();
-  await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
-  startupTrace.mark("protected.recovery");
+  stateOwner.assertCurrent();
+  const [warmupMs, recoveryMs] = await Promise.all([
+    (async () => {
+      const started = performance.now();
+      await sharedTurnRuntime.warm("protected").catch((error: unknown) => {
+        stateOwner.assertCurrent();
+        process.stderr.write(
+          `Protected model warm-up was unavailable (${publicError(error).code}); the first matching turn will prepare it.\n`,
+        );
+      });
+      return performance.now() - started;
+    })(),
+    (async () => {
+      const started = performance.now();
+      const recovered = await app.recoverTransient(stateOwner.assertCurrent);
+      if (recovered.skipped) {
+        throw new ProtectedStartupError(
+          "Child ownership is ambiguous. Inspect the isolated state before starting.",
+        );
+      }
+      await app.seedDelegatedUsage();
+      await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
+      return performance.now() - started;
+    })(),
+  ]);
+  startupTrace.mark("protected.model-warmup-and-recovery");
+  startupTrace.detail("protected.model-warmup-and-recovery-breakdown", [
+    ["warmupMs", warmupMs],
+    ["recoveryMs", recoveryMs],
+  ]);
   const scheduler = startPhaseBreakdown();
   const schedulerStart = startupHostSample("start");
   const schedulerCpu = process.cpuUsage();

@@ -3520,7 +3520,9 @@ their selected provider. It does not grant Gateway subagent binding or share a
 member's account credentials. Private turns keep their existing isolated path.
 The build uses the static catalog and does not wait for provider endpoints.
 If the shared generation is unavailable, turns prepare the selected model on demand.
-The `protected.model-warmup` startup trace measures this preparation.
+Warm-up overlaps chat recovery; the runtime waits for both before starting the
+scheduler or opening the listener. `protected.model-warmup-and-recovery` measures
+their combined wall time. Its breakdown reports overlapping durations, not a sum.
 Protected chat loads its common runner during startup so the first reply does
 not wait for it. Fallback routing, failure classification, and memory flush code
 load at their respective call sites.

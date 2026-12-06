@@ -10,24 +10,34 @@ This matrix records which migration checks passed and which still need proof.
 
 The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokanovskii/grogu-openclaw/pull/801) went live at 21:08 PT on December 5 (`1d9163dc`). The automatic disk check reported `REPAIRED` on its first boot.
 
-## Latest live journey
+## Current release and recovery
+
+The live backend is `068e05db` and the live frontend is `17cb57f7`. Native chat resumed after the guest disk filled. Recovery does not prove that connector reads or scheduled runs work.
+
+- [#834](https://github.com/Bokanovskii/grogu-openclaw/pull/834) preserves complete replies when worker cleanup is pending. Retest the Sparky case on this release.
+- [#836](https://github.com/Bokanovskii/grogu-openclaw/pull/836) fails runs that stall before starting. It does not prove that a manual run starts, finishes, or delivers a result.
+- [#838](https://github.com/Bokanovskii/grogu-openclaw/pull/838) logs the stage of connector read failures without logging private content. It does not restore connector access.
+
+Later changes merged after the live backend: Copilot token entry and expiry alerts ([#839](https://github.com/Bokanovskii/grogu-openclaw/pull/839)), guest disk-full recovery ([#840](https://github.com/Bokanovskii/grogu-openclaw/pull/840)), GitHub login on Copilot accounts ([#841](https://github.com/Bokanovskii/grogu-openclaw/pull/841)), and the host free-space check for fresh worker disks ([#842](https://github.com/Bokanovskii/grogu-openclaw/pull/842)). The current release does not establish live proof for those backend changes.
+
+## Earlier live journey
 
 The journey used backend `4c6abb6d` and live frontend `53bbce24` ([Bokanovskii/Alcove#441](https://github.com/Bokanovskii/Alcove/pull/441) through [Bokanovskii/Alcove#444](https://github.com/Bokanovskii/Alcove/pull/444)).
 
-| Capability    | Observed result                                        | Remaining gap                                                                                                                            |
-| ------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Ordinary chat | Six turns passed.                                      | One Sparky turn ended with `script_cleanup_pending`. The fix is in draft [#834](https://github.com/Bokanovskii/grogu-openclaw/pull/834). |
-| Messages      | The connector was unavailable on every surface tested. | Make sure that Messages reads work on the required surfaces.                                                                             |
-| Gmail         | The connection requires a new sign-in.                 | Make sure that Gmail reads work after sign-in and after a restart.                                                                       |
-| Automations   | One manual run stayed queued.                          | Make sure that manual and scheduled runs finish and deliver eligible results to Main.                                                    |
+| Capability    | Observed result                                        | Remaining gap                                                                                        |
+| ------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| Ordinary chat | Six turns passed.                                      | One Sparky turn ended with `script_cleanup_pending`. The fix shipped, but still needs a live retest. |
+| Messages      | The connector was unavailable on every surface tested. | Make sure that Messages reads work on the required surfaces.                                         |
+| Gmail         | The connection requires a new sign-in.                 | Make sure that Gmail reads work after sign-in and after a restart.                                   |
+| Automations   | One manual run stayed queued.                          | Make sure that manual and scheduled runs finish and deliver eligible results to Main.                |
 
 The backend includes support for reading all calendars that macOS grants ([#827](https://github.com/Bokanovskii/grogu-openclaw/pull/827)). Calendar access and delivery remain unverified.
 
 ## Native chat release
 
-An earlier report recorded restored native routing and automatic model fallback off. Host `4c6abb6d` does not include the later routing and worker media changes in [#828](https://github.com/Bokanovskii/grogu-openclaw/pull/828) and [#829](https://github.com/Bokanovskii/grogu-openclaw/pull/829). The latest journey does not establish the current routing or fallback state.
+The current backend includes the native routing and worker changes in [#828](https://github.com/Bokanovskii/grogu-openclaw/pull/828) and [#829](https://github.com/Bokanovskii/grogu-openclaw/pull/829). Native chat resumed after recovery. The current fallback policy remains unverified.
 
-[#830](https://github.com/Bokanovskii/grogu-openclaw/pull/830) adds `prepareSdk` to prepare the native Copilot model before send. Live deployment and latency results for this change are not confirmed here.
+The current backend includes `prepareSdk` ([#830](https://github.com/Bokanovskii/grogu-openclaw/pull/830)) and admits the worker with SDK timing ([#837](https://github.com/Bokanovskii/grogu-openclaw/pull/837)). No new timing comparison is recorded here.
 
 Main moved to the shared native chat route in [#806](https://github.com/Bokanovskii/grogu-openclaw/pull/806). Messages and Gmail tools shipped in owner chats in [#809](https://github.com/Bokanovskii/grogu-openclaw/pull/809). Tool availability does not prove that the connectors can read live data.
 

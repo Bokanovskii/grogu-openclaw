@@ -36,6 +36,12 @@ export const protectedTurnMarks = [
   "nativeToolsStarting",
   "nativeToolsReady",
   "nativePromptReady",
+  "nativeReadinessStarted",
+  "nativeReadinessReady",
+  "nativeWorkspaceQueued",
+  "nativeWorkspaceDequeued",
+  "nativeWorkspaceCapacityRefused",
+  "nativeWorkspaceOpenDispatched",
   "nativeWorkspaceReady",
   "nativeStartAccepted",
   "nativeWorkerReady",
@@ -196,8 +202,8 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         phases[phase] ??= Math.round(now - (admittedAt ?? startedAt));
       }
     },
-    at: (step: ProtectedTurnMark) => {
-      marks[step] ??= Math.round(performance.now() - startedAt);
+    at: (step: ProtectedTurnMark, observedAt = performance.now()) => {
+      marks[step] ??= Math.round(observedAt - startedAt);
     },
     async admissionStep<T>(step: AdmissionStep, run: () => Promise<T>) {
       const start = performance.now();

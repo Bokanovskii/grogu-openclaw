@@ -218,6 +218,7 @@ export async function runNativeProtectedTurn(options: {
   cache.delete(cacheKey);
   const previousResident = previous && "resident" in previous ? previous : undefined;
   let previousClaimed = false;
+  let firstOpenMark: ProtectedTurn["markStep"] | undefined = turn.markStep;
   const retirePrevious = () => {
     if (previousResident && !previousClaimed) {
       clearTimeout(previousResident.expiry);
@@ -619,8 +620,10 @@ export async function runNativeProtectedTurn(options: {
               : options.resolveSparkyKey,
           }
         : undefined;
-    const openSession = (sessionId: string, sdkCache?: string) =>
-      scriptBroker.openNativeCopilot(
+    const openSession = (sessionId: string, sdkCache?: string) => {
+      const markSetup = firstOpenMark;
+      firstOpenMark = undefined;
+      return scriptBroker.openNativeCopilot(
         invocation,
         {
           type: "open",
@@ -632,8 +635,9 @@ export async function runNativeProtectedTurn(options: {
           sdkCache,
         },
         sparkyRoute,
-        turn.markStep,
+        markSetup,
       );
+    };
     if (
       binding &&
       previous &&

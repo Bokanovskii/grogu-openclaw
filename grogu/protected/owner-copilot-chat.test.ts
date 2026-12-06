@@ -143,6 +143,7 @@ test("native idle cache uses only exact saved chat history and falls back before
   let rejectGithubTools = false;
   const toolAdmissions: boolean[] = [];
   let nativeReady = true;
+  const setupMarks: string[] = [];
   const reply = (request: MemberWorkerRequest) => {
     switch (request.op) {
       case "readiness":
@@ -243,8 +244,9 @@ test("native idle cache uses only exact saved chat history and falls back before
     enabled: true,
     onCleanupError: (error) => assert.fail(String(error)),
     control: {
-      async exchange(request, assertCurrent) {
+      async exchange(request, assertCurrent, _signal, onDispatch) {
         assertCurrent();
+        onDispatch?.();
         return {
           version: request.version,
           requestId: request.requestId,
@@ -275,6 +277,7 @@ test("native idle cache uses only exact saved chat history and falls back before
     ],
     async run(turn) {
       assert.ok(turn.nativeHistory);
+      setupMarks.length = 0;
       return await runNativeProtectedTurn({
         turn: rejectGithubTools
           ? {
@@ -284,7 +287,13 @@ test("native idle cache uses only exact saved chat history and falls back before
                 assertCurrent: turn.assertCurrent,
               }),
             }
-          : turn,
+          : {
+              ...turn,
+              markStep(step, observedAt) {
+                setupMarks.push(step);
+                turn.markStep(step, observedAt);
+              },
+            },
         scriptBroker: scripts,
         history: turn.nativeHistory,
         tools: [],
@@ -319,6 +328,8 @@ test("native idle cache uses only exact saved chat history and falls back before
   await send("Cache fixture missing.");
   refusal = "corrupt";
   await send("Cache fixture corrupt.");
+  assert.equal(setupMarks.filter((step) => step === "nativeWorkspaceOpenDispatched").length, 1);
+  assert.equal(setupMarks.filter((step) => step === "nativeWorkspaceReady").length, 1);
   refusal = undefined;
   const authority = { profileId: id("admin"), assertCurrent() {} };
   const entry = await chats.readEntry(authority, chat.id);

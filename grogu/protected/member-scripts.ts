@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { setImmediate as yieldControl, setTimeout as pause } from "node:timers/promises";
 import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
@@ -63,6 +64,7 @@ import {
   type ScriptText,
   type ScriptPublish,
 } from "./script-tools/contract.js";
+import type { ProtectedTurnTimer } from "./turn-timing.js";
 
 const maxInputsBytes = 2 * 1024 * 1024;
 export type ScriptInvocation = {
@@ -384,7 +386,7 @@ export function createProtectedScriptBroker(options: {
     return track(scope, operationPromise);
   }
 
-  async function open(scope: Scope) {
+  async function open(scope: Scope, onOpenDispatch?: () => void) {
     await check(scope);
     if (!scope.warm && !scope.opened && !scope.opening) {
       // Retry the bound close, not the uncertain open or native start.
@@ -448,6 +450,7 @@ export function createProtectedScriptBroker(options: {
               undefined,
               () => {
                 dispatched = true;
+                onOpenDispatch?.();
               },
             );
             scope.opened = true;
@@ -471,17 +474,40 @@ export function createProtectedScriptBroker(options: {
     await check(scope);
   }
 
-  async function openNativeWorkspace(scope: Scope) {
+  async function openNativeWorkspace(scope: Scope, markSetup?: ProtectedTurnTimer["at"]) {
     const turn = Promise.withResolvers<void>();
     const deadline = AbortSignal.timeout(15_000);
     const signal = AbortSignal.any([scope.lifetime.signal, deadline]);
     if (pendingNativeOpens.length === 0) {
       turn.resolve();
     }
+    markSetup?.("nativeWorkspaceQueued");
     pendingNativeOpens.push(turn);
     try {
       await racePromiseWithAbortSignal(turn.promise, signal);
-      await retryNativeWorkerCapacity(() => open(scope), signal);
+      markSetup?.("nativeWorkspaceDequeued");
+      let refused = false;
+      await retryNativeWorkerCapacity(async () => {
+        let dispatchedAt: number | undefined;
+        try {
+          await open(
+            scope,
+            markSetup &&
+              (() => {
+                dispatchedAt = performance.now();
+              }),
+          );
+        } catch (error) {
+          if (!refused && error instanceof MemberWorkerFailure && error.reason === "capacity") {
+            refused = true;
+            markSetup?.("nativeWorkspaceCapacityRefused");
+          }
+          throw error;
+        }
+        if (dispatchedAt !== undefined) {
+          markSetup?.("nativeWorkspaceOpenDispatched", dispatchedAt);
+        }
+      }, signal);
     } catch (error) {
       scope.lifetime.signal.throwIfAborted();
       if (
@@ -1458,6 +1484,7 @@ export function createProtectedScriptBroker(options: {
               unavailable();
             }
           }
+          markSetup?.("nativeReadinessStarted");
           const readinessFailure = warmReadinessFailure;
           if (!ready || readinessFailure) {
             await waitForNativeReadiness(
@@ -1503,12 +1530,15 @@ export function createProtectedScriptBroker(options: {
           warmReadinessFailure = undefined;
         }
         ready = true;
+        if (!warm) {
+          markSetup?.("nativeReadinessReady");
+        }
         const scope = openScope(
           { ...invocation, runId: randomUUID(), inputs: [] },
           { native: true, memoryAdmission: native.memoryAdmission, warm },
         );
         try {
-          await (warm ? open(scope) : openNativeWorkspace(scope));
+          await (warm ? open(scope) : openNativeWorkspace(scope, markSetup));
           markSetup?.("nativeWorkspaceReady");
         } catch (error) {
           try {

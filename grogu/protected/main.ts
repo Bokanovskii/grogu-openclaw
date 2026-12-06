@@ -531,7 +531,7 @@ async function startProtectedRuntimeWithEntries({
       memberMemory,
       ...(browser ? { browser } : {}),
       scripts,
-      nativeDispatcher: settings.nativeDispatcher ? "public" : undefined,
+      nativeDispatcher: "public",
       models,
       sharedTurnRuntime,
       copilotTestWebSearch: settings.copilotTestWebSearch,

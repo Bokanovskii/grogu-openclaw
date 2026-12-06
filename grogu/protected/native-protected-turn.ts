@@ -148,9 +148,12 @@ export async function runNativeProtectedTurn(options: {
     description,
     parameters,
   }));
-  const revalidatePrivateRead = turn.revalidateNativeScheduledRead;
-  if (revalidatePrivateRead) {
-    await revalidatePrivateRead();
+  const offerPrivateConnections = turn.nativeOwner && turn.automationContextAccess !== "isolated";
+  const revalidatePrivateRead = offerPrivateConnections
+    ? turn.revalidateNativeScheduledRead
+    : undefined;
+  if (offerPrivateConnections) {
+    await revalidatePrivateRead?.();
     for (const name of MAIN_CONNECTOR_TOOL_NAMES) {
       definitions.push({
         name,
@@ -211,8 +214,12 @@ export async function runNativeProtectedTurn(options: {
     });
   };
   const dispatch: Send["onTool"] = async (event, signal, custody) => {
-    if (revalidatePrivateRead && MAIN_CONNECTOR_TOOL_NAMES.some((name) => name === event.name)) {
-      if (!isRecord(event.arguments) || Object.keys(event.arguments).length !== 0) {
+    if (MAIN_CONNECTOR_TOOL_NAMES.some((name) => name === event.name)) {
+      if (
+        !revalidatePrivateRead ||
+        !isRecord(event.arguments) ||
+        Object.keys(event.arguments).length !== 0
+      ) {
         return { type: "reply", text: MAIN_CONNECTOR_READ_NOT_RELEASED };
       }
       await revalidatePrivateRead();

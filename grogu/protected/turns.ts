@@ -261,6 +261,7 @@ export type ProtectedTurn = {
   countOwnerRoute?: (rule: OwnerRouteRule) => void;
   ownerEmbeddedRule?: OwnerRouteRule;
   nativeHistory?: readonly ProtectedMessage[];
+  nativeOwner?: true;
   assertNativePrimaryAccount?: () => void;
   revalidateNativeScheduledRead?: () => Promise<void>;
   ownerCopilot?: {

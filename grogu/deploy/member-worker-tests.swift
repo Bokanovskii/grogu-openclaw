@@ -693,23 +693,49 @@ generationProbeObject["includeBootGeneration"] = true
 let generationProbe = try ControlRequest(json(generationProbeObject))
 precondition(generationProbe.bytes == nativeProbe.bytes)
 expectRefusal {
-  try generationProbe.forwardResponse(json(nativeProbeReply), to: other)
+  _ = try generationProbe.forwardResponse(json(nativeProbeReply), toClient: pair[1])
 }
 var forgedGeneration = nativeProbeReply
 forgedGeneration["bootGeneration"] = workspaceID
 expectRefusal {
-  try generationProbe.forwardResponse(json(forgedGeneration), to: other, bootGeneration: jobID)
+  _ = try generationProbe.forwardResponse(
+    json(forgedGeneration), toClient: pair[1], bootGeneration: jobID)
 }
-try generationProbe.forwardResponse(json(nativeProbeReply), to: other, bootGeneration: jobID)
+let generationDelivered = try generationProbe.forwardResponse(
+  json(nativeProbeReply), toClient: pair[1], bootGeneration: jobID)
+precondition(generationDelivered)
 let generationReply = try privateJSONObject(framed.readFrame())
 precondition(generationReply["bootGeneration"] as? String == jobID)
 let notReady = try generationProbe.notReady()
-try generationProbe.forwardResponse(notReady, to: other, bootGeneration: jobID)
+let refusalDelivered = try generationProbe.forwardResponse(
+  notReady, toClient: pair[1], bootGeneration: jobID)
+precondition(refusalDelivered)
 let generationRefusal = try framed.readFrame()
 precondition(generationRefusal == notReady)
 let nativeProbeBytes = try json(nativeProbeReply)
-try nativeProbe.forwardResponse(nativeProbeBytes, to: other, bootGeneration: jobID)
-let legacyReply = try framed.readFrame()
+var disconnected: [Int32] = [0, 0]
+precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &disconnected) == 0)
+defer {
+  close(disconnected[1])
+}
+let disconnectedDelivery = try generationProbe.forwardResponse(
+  nativeProbeBytes, toClient: disconnected[1], bootGeneration: jobID
+) { accepted in
+  precondition(accepted)
+  precondition(close(disconnected[0]) == 0)
+}
+precondition(!disconnectedDelivery)
+expectRefusal {
+  _ = try generationProbe.forwardResponse(
+    nativeProbeBytes, toClient: disconnected[1], bootGeneration: jobID
+  ) { _ in
+    throw WorkerError.refused("Synthetic revoked boot custody.")
+  }
+}
+let legacyDelivered = try nativeProbe.forwardResponse(
+  nativeProbeBytes, toClient: pair[1], bootGeneration: jobID)
+precondition(legacyDelivered)
+let legacyReply = try FramedSocket(pair[0], seconds: 5).readFrame()
 precondition(legacyReply == nativeProbeBytes)
 
 var boundCloseObject = closeObject
@@ -732,7 +758,7 @@ precondition(forwardedWrite["expectedBootGeneration"] == nil)
 
 var excessive: [UInt8] = [0, 1, 128, 1]
 precondition(write(pair[1], &excessive, excessive.count) == excessive.count)
-expectRefusal { _ = try framed.readFrame() }
+expectRefusal { _ = try FramedSocket(pair[0], seconds: 5).readFrame() }
 let expired = try FramedSocket(pair[0], seconds: 0)
 expectRefusal { _ = try expired.readFrame() }
 print(

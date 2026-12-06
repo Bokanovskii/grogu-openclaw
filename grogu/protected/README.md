@@ -3575,15 +3575,14 @@ With the listener stopped, change it through the maintenance helper:
 It follows the `member-scripts` setter rules and prints only the setting.
 Enabled startup requires the
 [fixed Seaglass registration pins](#stage-the-installed-seaglass-registration).
-It does not install or activate Calendar. The source `calendarReader` binding composes Calendar alone, without
-Messages, unless trusted code also supplies a separate `messagesReader`.
-Calendar requires a trusted `assertEnabled` callback that checks the durable
-owner Settings record for the exact registration and rejects stale generations.
-Status rechecks it, as do reads before dispatch and after successful retirement.
-The owner Settings writer, revocation lifecycle and production binding are not
-supplied by this bridge. The root registration's `enabled` bit is a second
-operator gate, not a substitute for the owner's Settings authority. The
-entrypoint cannot consume synthetic sources.
+An optional [`calendar` pin](#installed-calendar-registration) adds the
+installed Calendar reader beside Messages. Native owner chats then get
+`calendar_list_events`, which reads up to 10 events from the first pinned
+calendar over the next 7 days. Like Messages, its authority is the configured
+owner's current admission plus the unchanged root pin file: `assertEnabled`
+rechecks both for status, before dispatch, and after retirement, and rejects
+any other registration generation. The root registration's `enabled` bit is a
+second operator gate. The entrypoint cannot consume synthetic sources.
 
 The host must supply the exact configured Access issuer and owner subject, the
 owner's canonical protected profile ID, and the current human login's verified
@@ -3647,7 +3646,8 @@ Use an ordinary file with one link. Use root-owned ancestor directories with no 
 Do not grant extra access to `host.json`, the manifest, or the retirement ledger.
 Keep review records and login digests out of Git and shared logs.
 
-The pin file has exactly `profileId`, `sessionId`, `connectionId`, `registrationGeneration`, and `tls`.
+The pin file has exactly `profileId`, `sessionId`, `connectionId`, `registrationGeneration`, and `tls`,
+plus an optional `calendar` entry.
 Match the first four fields to the native Messages registration in `host.json`.
 Use the SHA-256 digest of the current verified Access assertion for `sessionId`, never the assertion.
 Use exactly `ca`, `cert`, and `key` in `tls`, with distinct canonical absolute paths.
@@ -3677,6 +3677,23 @@ The runtime does not rebind a login. The negotiated Settings control cannot
 install or start the native reader.
 The controller must report readiness before a Main turn receives the tool.
 Readiness does not launch a reader. A read still requires exact launch and retirement receipts.
+
+#### Installed Calendar registration
+
+To add Calendar, put a `calendar` object in the same pin file with exactly
+`connectionId`, `registrationGeneration`, and `calendars`. Match the first two
+to the Calendar registration in `host.json`; the connection ID must differ from
+the Messages one. `calendars` is a non-empty list of `{calendarId, label}`
+objects. Use the same reviewed EventKit calendar IDs that the Calendar provider
+receives, with unique, public-safe labels that do not contain an ID. The first
+entry is the calendar that native chats read. Calendar shares the pin file's
+profile, session digest, and runtime TLS with Messages, because one reader
+service serves both registrations.
+
+On the host, enable the Calendar registration in `host.json` with the signed
+Calendar Reader provider and grant it macOS Calendar access. Changing the
+calendar pin, like any pin change, invalidates the running binding until the
+next start. Rotate its registration generation when the login or TLS files change.
 
 #### Dry acceptance for disabled Seaglass
 

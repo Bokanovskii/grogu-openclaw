@@ -82,10 +82,45 @@ async function readRootFile(file: string, limit: number, mode: number, gid?: num
   }
 }
 
+function parseCalendarPin(value: unknown, messagesConnectionId: string) {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isExactRecord(value, "connectionId", "registrationGeneration", "calendars")) {
+    throw unavailable();
+  }
+  const { connectionId, registrationGeneration, calendars } = value;
+  if (
+    !matches(connectionId, identifier) ||
+    connectionId === messagesConnectionId ||
+    !matches(registrationGeneration, identifier) ||
+    !Array.isArray(calendars) ||
+    !calendars.length
+  ) {
+    throw unavailable();
+  }
+  // Labels and native IDs are validated again by the Calendar reader that consumes them.
+  const selectedCalendars = calendars.map((entry: unknown) => {
+    if (
+      !isExactRecord(entry, "calendarId", "label") ||
+      typeof entry.calendarId !== "string" ||
+      typeof entry.label !== "string"
+    ) {
+      throw unavailable();
+    }
+    return { calendarId: entry.calendarId, label: entry.label };
+  });
+  return { connectionId, registrationGeneration, selectedCalendars };
+}
+
 function parsePins(bytes: Buffer) {
   const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  const keys = ["profileId", "sessionId", "connectionId", "registrationGeneration", "tls"] as const;
   if (
-    !isExactRecord(raw, "profileId", "sessionId", "connectionId", "registrationGeneration", "tls")
+    !(
+      isExactRecord(raw, ...keys) ||
+      (isExactRecord(raw, ...keys, "calendar") && raw.calendar !== undefined)
+    )
   ) {
     throw unavailable();
   }
@@ -106,6 +141,7 @@ function parsePins(bytes: Buffer) {
   }
   return {
     binding: { profileId, sessionId, connectionId, registrationGeneration },
+    calendar: parseCalendarPin("calendar" in raw ? raw.calendar : undefined, connectionId),
     tls: { ca: tls.ca, cert: tls.cert, key: tls.key },
   };
 }
@@ -153,13 +189,22 @@ export async function loadInstalledSeaglass(
   try {
     checkCurrent(lifetime);
     const bytes = await readRootFile(pinPath, 4096, 0o644);
-    const { binding, tls } = parsePins(bytes);
+    const { binding, calendar, tls } = parsePins(bytes);
     if (binding.profileId !== admission.profileId) {
       throw unavailable();
     }
+    const calendarBinding = calendar && {
+      profileId: binding.profileId,
+      sessionId: binding.sessionId,
+      connectionId: calendar.connectionId,
+      registrationGeneration: calendar.registrationGeneration,
+    };
     const assertEnabled = async (requested: typeof binding, signal: AbortSignal) => {
       checkCurrent(signal);
-      if (!isDeepStrictEqual(requested, binding)) {
+      if (
+        !isDeepStrictEqual(requested, binding) &&
+        !(calendarBinding && isDeepStrictEqual(requested, calendarBinding))
+      ) {
         throw unavailable();
       }
       if (!(await isProtectedAdmissionCurrent(settings.stateDir, admission))) {
@@ -201,6 +246,16 @@ export async function loadInstalledSeaglass(
         mainOnly: true,
         assertEnabled,
       },
+      ...(calendar && {
+        calendarReader: {
+          id: calendar.connectionId,
+          generation: calendar.registrationGeneration,
+          selectedCalendars: calendar.selectedCalendars,
+          tls: { ca, cert, key },
+          revoked: lifetime,
+          assertEnabled,
+        },
+      }),
     });
   } catch {
     // Neither provisioned paths nor assertion hashes belong in startup diagnostics.

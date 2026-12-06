@@ -1342,6 +1342,10 @@ export function createProtectedHttp(options: {
     if (messages) {
       readers.set("recent_messages", (signal) => messages.read(signal));
     }
+    const calendar = foregroundCalendar?.prepareOwnerRead(authority);
+    if (calendar) {
+      readers.set("calendar_list_events", (signal) => calendar.read(signal));
+    }
     if (ownerGmail?.canSearch(authority.profileId)) {
       const gmail = ownerGmail;
       readers.set("gmail_search_threads", async (signal) => {

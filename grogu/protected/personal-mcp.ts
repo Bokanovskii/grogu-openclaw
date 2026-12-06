@@ -535,24 +535,26 @@ export function createForegroundCalendarList(
   return {
     available,
     status,
-    prepareMainRead(authority: RunAuthority, sessionHash: string) {
+    // Native owner chats read through the reader's pinned registration session, not a browser login.
+    prepareOwnerRead(authority: RunAuthority) {
+      const sessionHash = admission?.sessionId ?? "";
       const selected = selection[0];
-      if (
-        !selected ||
-        !status ||
-        !admission?.canPrepare() ||
-        !available(authority.profileId, sessionHash)
-      ) {
+      if (!selected || !available(authority.profileId, sessionHash)) {
         return undefined;
       }
-      return bindMainForegroundRead(authority, revoked, status, (current) => {
-        const start = Date.now();
-        return prepare(current, sessionHash, selected, {
-          start: new Date(start).toISOString(),
-          end: new Date(start + 7 * 86_400_000).toISOString(),
-          limit: 10,
-        });
-      });
+      return bindMainForegroundRead(
+        authority,
+        revoked,
+        status ?? syntheticConnectionStatus(revoked),
+        (current) => {
+          const start = Date.now();
+          return prepare(current, sessionHash, selected, {
+            start: new Date(start).toISOString(),
+            end: new Date(start + 7 * 86_400_000).toISOString(),
+            limit: 10,
+          });
+        },
+      );
     },
     forgetChoices: reviewed.forgetChoices,
     choices(member: string, sessionHash: string): ProtectedForegroundCalendarChoices {

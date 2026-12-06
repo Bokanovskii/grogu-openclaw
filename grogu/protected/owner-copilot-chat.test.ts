@@ -31,7 +31,10 @@ import { maintainLunaTestGrant } from "./maintain-luna-test-grant.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
-import type { SyntheticForegroundRecentMessages } from "./personal-mcp.js";
+import type {
+  SyntheticForegroundCalendarList,
+  SyntheticForegroundRecentMessages,
+} from "./personal-mcp.js";
 import { createProtectedResearchStorage } from "./research-storage.js";
 import { parseRuntimeSettings, protectedOpenClawConfig, sparkyRef } from "./settings.js";
 import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";
@@ -204,7 +207,37 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       },
     },
   };
-  await fixture.restart({ syntheticForegroundRecentMessages });
+  let calendarReads = 0;
+  const syntheticCalendarId = "synthetic-native-calendar";
+  const syntheticForegroundCalendarList: SyntheticForegroundCalendarList = {
+    id: "synthetic_calendar",
+    profileId: fixture.id("admin"),
+    revoked: messagesRevoked.signal,
+    selectedCalendars: [{ calendarId: syntheticCalendarId, label: "Personal" }],
+    client: {
+      async callTool(operation) {
+        calendarReads++;
+        const args = operation.arguments as { calendarId: string; start: string; end: string };
+        assert.equal(args.calendarId, syntheticCalendarId);
+        const start = Date.parse(args.start) + 3_600_000;
+        const reply = {
+          events: [
+            {
+              calendarId: syntheticCalendarId,
+              title: "Synthetic dentist visit",
+              start: new Date(start).toISOString(),
+              end: new Date(start + 1_800_000).toISOString(),
+              isAllDay: false,
+            },
+          ],
+          truncated: false,
+        };
+        return { content: [{ type: "text", text: JSON.stringify(reply) }] };
+      },
+    },
+  };
+  const connectors = { syntheticForegroundRecentMessages, syntheticForegroundCalendarList };
+  await fixture.restart(connectors);
   process.env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
   const workspaceDir = path.join(stateDir, "workspace");
   const agentDir = path.join(stateDir, "agents", "protected", "agent");
@@ -236,6 +269,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   let scheduledWorkspaceClosed = false;
   let scheduleMessagesRead = false;
   let interactiveMessagesRead = false;
+  let interactiveCalendarRead = false;
   let scheduledMessagesRead = false;
   let sawIsolatedTurn = false;
   const fallbackPrompt = "Synthetic native fallback question.";
@@ -332,7 +366,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   .map(({ name }) => name)
                   .filter((name) => connectionTools.has(name))
                   .toSorted(),
-                memberTurn || isolatedTurn ? [] : ["recent_messages"],
+                memberTurn || isolatedTurn ? [] : ["calendar_list_events", "recent_messages"],
               );
               if (memberTurn || isolatedTurn) {
                 sawIsolatedTurn ||= isolatedTurn;
@@ -405,6 +439,24 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             if (frame?.type === "toolResult" && frame.callId === "interactive-private-request") {
               assertMessagesResult(frame.text);
               interactiveMessagesRead = true;
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "tool",
+                  turnId: frame.turnId,
+                  callId: "interactive-calendar-request",
+                  name: "calendar_list_events",
+                  arguments: {},
+                },
+              };
+            }
+            if (frame?.type === "toolResult" && frame.callId === "interactive-calendar-request") {
+              const outcome = JSON.parse(frame.text);
+              assert.equal(outcome.status, "ok");
+              assert.match(outcome.result, /Synthetic dentist visit/u);
+              assert.doesNotMatch(outcome.result, /synthetic-native-calendar/u);
+              interactiveCalendarRead = true;
               return {
                 ...base,
                 admitted: true,
@@ -598,6 +650,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   }
   assert.equal(interactiveMessagesRead, true);
   assert.equal(messagesReads, 1);
+  assert.equal(interactiveCalendarRead, true);
+  assert.equal(calendarReads, 1);
   assert.equal(prompts.length, 2);
   const secondPrompt = prompts[1];
   assert.ok(secondPrompt);
@@ -713,7 +767,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       ALTER TABLE user_model_account_grants DROP COLUMN output_limit;
     `);
   }
-  await fixture.restart({ syntheticForegroundRecentMessages });
+  await fixture.restart(connectors);
   const limitRequest = (limits: { uncachedInput24h: number | null; output24h: number | null }) => ({
     method: "PUT",
     body: limits,
@@ -863,7 +917,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       },
     ],
   });
-  await fixture.restart({ syntheticForegroundRecentMessages });
+  await fixture.restart(connectors);
   assert.deepEqual(await ok(await call("admin", groupedPath, {}, delegatedCaps)), grouped);
   await ok(
     await call(

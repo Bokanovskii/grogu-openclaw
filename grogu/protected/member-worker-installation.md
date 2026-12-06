@@ -747,17 +747,18 @@ daemon definition, and socket ownership stay unchanged.
 `replace-guest-media` is a separate, stopped replacement. It is disabled until
 the reviewed installer pins both the exact previous installation and its
 replacement. Before the forward swap, the release owner must verify access to
-the predecessor `seed.iso` and `control.iso` in the sealed predecessor
+the predecessor `worker`, `seed.iso`, and `control.iso` in the sealed predecessor
 release inputs. Check them against `MEDIA_REPLACEMENT_FROM_PINS`.
 Fetch the predecessor installer from the exact Git revision below and check
 it against `MEDIA_ROLLBACK_INSTALLER_SHA256`. Do not proceed if any reverse
 input is missing or differs. The installer discards the displaced payload
 after a successful swap; there is no backup disk to fall back to.
 
-For this transition, stage only the new `seed.iso` and `control.iso` in the
-same root-owned input directory. The production media owner must first prove
-that the new seed takes effect on an already booted disk. A fresh-disk boot
-is not enough.
+For the Sparky GitHub transition, stage only the new `worker`, `seed.iso`,
+and `control.iso` in the same root-owned input directory. The kernel, initrd,
+and root image pins are unchanged. The production media owner must first
+prove that the new seed takes effect on an already booted disk. A fresh-disk
+boot is not enough.
 
 On boot, the guest checks the retained Docker and BuildKit cache against the
 verified read-only archives. It restores changed bytes only in known root-owned
@@ -880,10 +881,10 @@ An incomplete bootstrap does not produce a completion receipt.
 Do not delete identities or reset the disk to force a retry.
 The administrator must reconcile partial writes under a new fixed, reviewed recovery operation.
 
-For the exact relay transition above, `rollback-guest-media` restores the prior
+For the Sparky GitHub transition, `rollback-guest-media` restores the prior
 media and installer on the same disk. Use the fixed `stop` owner to quiesce the
-worker. Stage only the prior pinned `seed.iso` and `control.iso`, plus
-`member-worker-install.py` from `eca173c622bb3068a885272ee41e7e2d2abd94db`, in
+worker. Stage only the prior pinned `worker`, `seed.iso`, and `control.iso`, plus
+`member-worker-install.py` from `fb9269791eee8dd7ad4facb54f13a206ea51915f`, in
 `/private/var/db/ai.grogu.member-worker-payload`. The files must be owned by
 root with mode `0600`. The installer checks the prior source hash before any
 service or payload change.

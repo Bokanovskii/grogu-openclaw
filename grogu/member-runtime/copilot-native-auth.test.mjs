@@ -113,14 +113,19 @@ test("a timed-out native send retires the session before a second turn can insta
 
 test("native provider refusal emits only bounded request facts and applies model settings", async (t) => {
   const setModel = t.mock.fn(async () => {});
+  let emit;
   const error = Object.assign(new Error("Private provider response"), {
     data: { errorType: "query", statusCode: 503, turnId: "fixture-turn" },
   });
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setModel,
     setTools: async () => {},
-    on: () => () => {},
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
     sendAndWait: async () => {
+      emit({ type: "assistant.turn_start", data: { turnId: "fixture-turn" } });
       throw error;
     },
   }));
@@ -158,6 +163,53 @@ test("native provider refusal emits only bounded request facts and applies model
       modelCapabilities: { limits: { max_context_window_tokens: 32_768 } },
     },
   ]);
+});
+
+test("a later native provider refusal cannot switch models without visible output", async (t) => {
+  const firstRequest = { type: "assistant.turn_start", data: { turnId: "first" } };
+  const nextRequest = { type: "assistant.turn_start", data: { turnId: "second" } };
+  const usage = { type: "assistant.usage", data: { inputTokens: 12, outputTokens: 2 } };
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  for (const [label, progress] of [
+    ["successful request reported via usage", usage],
+    ["second agent-loop turn without usage", nextRequest],
+  ]) {
+    await t.test(label, async (caseContext) => {
+      let emit;
+      caseContext.mock.method(CopilotClient.prototype, "createSession", async () => ({
+        setTools: async () => {},
+        on: (listener) => {
+          emit = listener;
+          return () => {};
+        },
+        sendAndWait: async () => {
+          emit(firstRequest);
+          emit(progress);
+          throw Object.assign(new Error("Provider busy"), {
+            data: { errorType: "query", statusCode: 503, turnId: "second" },
+          });
+        },
+      }));
+      caseContext.mock.method(CopilotClient.prototype, "stop", async () => {});
+      const signal = new AbortController().signal;
+      const session = await createNativeCopilotSession({
+        directory: process.cwd(),
+        sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+        model: "claude-haiku-5.5",
+        github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+        signal,
+      });
+      try {
+        await assert.rejects(session.send({ prompt: "Hello.", timeoutMs: 8_000, signal }), {
+          reason: "overloaded",
+          status: 503,
+          replaySafe: false,
+        });
+      } finally {
+        await session.close();
+      }
+    });
+  }
 });
 
 test("a Sparky-only session reaches the registered provider without opening Copilot access", async (t) => {

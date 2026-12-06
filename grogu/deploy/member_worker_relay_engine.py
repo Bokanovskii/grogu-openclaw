@@ -18,9 +18,10 @@ import threading
 import time
 
 from member_worker_relay_files import UID, GID, browser_paths
+from member_worker_relay_ipc import NativeJobChannel
 from member_worker_relay_protocol import Refused, SCRATCH_BYTES, TEXT_BYTES, receive_exact
 from member_worker_relay_protocol import handle, owner_input
-from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES, unique_object
+from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES, IDLE_SECONDS, unique_object
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
     CGROUP, GUEST_ROOT, EXECUTION_SECONDS, container_args, create_leaf, docker, verify_aggregate,
@@ -283,6 +284,8 @@ class Job:
         self.cancel = threading.Event()
         self.copilot_proof = request.get("op") == "orchestration.start"
         self.owner_turn = request.get("op") == "owner.start"
+        self.native_session = request.get("op") == "native.start"
+        self.native_channel = None
         self.inference = None
         self.activate = threading.Event() if self.copilot_proof else None
         self.copilot_events = []
@@ -301,6 +304,11 @@ class Job:
         self.network = None if networkless else JobNetwork(self)
         self.thread = threading.Thread(target=self.run, daemon=True)
 
+    def expired(self):
+        if self.native_session and self.native_channel is not None and self.native_channel.admitted:
+            return time.monotonic() >= self.workspace.last_used + IDLE_SECONDS
+        return time.monotonic() >= self.started + EXECUTION_SECONDS
+
     def request_cancel(self):
         self.cancel.set()
         if self.activate is not None:
@@ -312,7 +320,7 @@ class Job:
 
     def wait_for_settlement(self):
         timeout = 10
-        if self.owner_turn or self.copilot_proof:
+        if self.owner_turn or self.copilot_proof or self.native_session:
             # Create can spend the remaining execution budget. Scratch teardown
             # also waits up to four seconds each for the file helper, cgroup and loop device.
             timeout += max(0, self.started + EXECUTION_SECONDS - time.monotonic())
@@ -325,7 +333,7 @@ class Job:
                 or identity != self.identity or identity != self.request["jobId"]
                 or workspace.closing or workspace.settled or self.cancel.is_set()
                 or self.settled or self.state != "running" or not self.engine.available
-                or time.monotonic() >= self.started + EXECUTION_SECONDS):
+                or self.expired()):
             raise Refused("not-ready")
 
     def _bind_browser_profile(self, workspace, identity):
@@ -361,6 +369,11 @@ class Job:
             if self._launch_started:
                 raise Refused("conflict")
             self._launch_started = True
+            if self.native_session:
+                if self.network is not None or not self.engine.native_network:
+                    raise Refused("not-ready")
+                self._profile_binding_attempted = True
+                self._browser_profile = self.workspace, self.identity, browser_profile_custody()
             seccomp = self.engine.seccomp
             if self._profile_binding_attempted:
                 if self._browser_profile is None:
@@ -379,6 +392,10 @@ class Job:
             args = container_args(self.name, self.workspace.name, self.engine.image,
                                   seccomp, self.workspace.mount / "work",
                                   network_socket, browser=self._browser_profile is not None)
+            if self.native_session:
+                args[args.index("--network=none")] = f"--network={self.engine.native_network}"
+                args += ["--sysctl=net.ipv6.conf.all.disable_ipv6=1",
+                         "--sysctl=net.ipv6.conf.default.disable_ipv6=1"]
             if self.request.get("language") == "browser":
                 if not self._browser_inputs or self._browser_profile is None:
                     raise Refused("not-ready")
@@ -453,18 +470,25 @@ class Job:
             elif browser:
                 if not self._browser_inputs:
                     raise Refused("not-ready")
-            elif not self.owner_turn:
+            elif not self.owner_turn and not self.native_session:
                 self.workspace.worker.call({"op": "script-check", "path": self.request["path"]})
             if self.network is not None:
                 self.network.wait_for_binding(self.started + EXECUTION_SECONDS, Refused)
                 self.network.start()
-            interpreter, *flags = LANGUAGES["node" if browser or self.copilot_proof or self.owner_turn
+            interpreter, *flags = LANGUAGES["node" if browser or self.copilot_proof or self.owner_turn or self.native_session
                                             else self.request["language"]]
             script = ("/opt/member-runtime/copilot-control-proof.mjs" if self.copilot_proof
                       else "/opt/member-runtime/copilot-owner-turn.mjs" if self.owner_turn
+                      else "/opt/member-runtime/copilot-native-session.mjs" if self.native_session
                       else "/work/" + self.request["path"])
             args = self._container_args()
             deadline = self.started + EXECUTION_SECONDS
+            if self.native_session:
+                with self.lock:
+                    self._require_current(self.workspace, self.identity)
+                    self.native_channel = NativeJobChannel(self)
+                args += ["--mount", f"type=bind,src={self.native_channel.path},"
+                         "dst=/run/grogu-copilot-session.sock,readonly"]
             if self.owner_turn:
                 from member_worker_owner_inference import OwnerInference
 
@@ -500,7 +524,7 @@ class Job:
                 self._require_current(self.workspace, self.identity)
             create_attempted = True
             phase = "container-create"
-            if self.copilot_proof or self.owner_turn:
+            if self.copilot_proof or self.owner_turn or self.native_session:
                 # Docker can still register a container after its CLI exits. Let an
                 # admitted create finish within its deadline, then check cancellation before launch.
                 command(args, seconds=EXECUTION_SECONDS, deadline=deadline,
@@ -515,12 +539,24 @@ class Job:
                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                            stderr=subprocess.STDOUT, start_new_session=True,
                                            env=ENVIRONMENT)
+                if self.native_session:
+                    while not self.cancel.is_set() and time.monotonic() < deadline:
+                        pid = int(command(docker("inspect", "--format={{.State.Pid}}", self.name),
+                                          deadline=deadline))
+                        if pid > 1:
+                            self.native_channel.bind(pid, min(deadline, time.monotonic() + 5))
+                            break
+                        if process.poll() is not None:
+                            raise Refused("execution-failed")
+                        self.cancel.wait(0.05)
+                    if not self.native_channel.admitted:
+                        raise Refused("not-ready")
                 with selectors.DefaultSelector() as selector:
                     selector.register(process.stdout, selectors.EVENT_READ)
                     if event_fd is not None:
                         selector.register(event_fd, selectors.EVENT_READ)
                     while process.stdout.fileno() in selector.get_map():
-                        if self.cancel.is_set() or time.monotonic() - self.started >= EXECUTION_SECONDS:
+                        if self.cancel.is_set() or self.expired():
                             failed = not self.cancel.is_set()
                             break
                         for key, _ in selector.select(0.05):
@@ -530,6 +566,8 @@ class Job:
                                 continue
                             if not data:
                                 selector.unregister(key.fileobj)
+                                continue
+                            if self.native_session:
                                 continue
                             with self.lock:
                                 space = TEXT_BYTES - len(self.text)
@@ -585,6 +623,8 @@ class Job:
                     os.close(fd)
                 if self.inference is not None:
                     self.inference.settle()
+                if self.native_channel is not None:
+                    self.native_channel.settle()
                 if owner_input_path is not None:
                     owner_input_path.unlink()
                 if self.network is not None:
@@ -605,7 +645,7 @@ class Job:
                         raise Refused("not-ready")
                 with self.lock:
                     self._restore_task_budget()
-                if self.owner_turn or self.copilot_proof:
+                if self.owner_turn or self.copilot_proof or self.native_session:
                     # These workspaces are single-use. Keep only bounded output in memory
                     # so the caller can finish draining it after the disk is released.
                     self.workspace.release_scratch()
@@ -629,20 +669,22 @@ class Job:
 
 
 class Engine:
-    def __init__(self, image, seccomp, seccomp_sha256):
+    def __init__(self, image, seccomp, seccomp_sha256, *, native_network=None):
         self.control_fd = None
         try:
-            self.admit(image, seccomp, seccomp_sha256)
+            self.admit(image, seccomp, seccomp_sha256, native_network=native_network)
         except (OSError, ValueError, RuntimeError, Refused):
             self.release()
             raise
 
-    def admit(self, image, seccomp, seccomp_sha256):
+    def admit(self, image, seccomp, seccomp_sha256, *, native_network=None):
         self.image = image
         self.seccomp = Path(seccomp)
         self.available = False
+        self.native_network = native_network
+        network_devices = {"lo", "eth0", "grogu-native0"} if native_network else {"lo"}
         if (os.geteuid() != 0 or os.uname().machine != "aarch64"
-                or {p.name for p in Path("/sys/class/net").iterdir()} != {"lo"}
+                or {p.name for p in Path("/sys/class/net").iterdir()} != network_devices
                 or any(" - virtiofs " in line or " - 9p " in line for line in
                        Path("/proc/self/mountinfo").read_text().splitlines())):
             raise Refused("not-ready")
@@ -698,7 +740,7 @@ class Engine:
             handle(directory.name)
             private_directory(directory)
             entries = list(directory.iterdir())
-            if len(entries) != 1 or entries[0].name not in ("network.sock", "owner.sock"):
+            if len(entries) != 1 or entries[0].name not in ("network.sock", "owner.sock", "copilot.sock"):
                 raise Refused("not-ready")
             info = entries[0].lstat()
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 10001 or info.st_nlink != 1:

@@ -979,6 +979,45 @@ class IdleLifecycleTest(unittest.TestCase):
 
 
 class WorkspaceCustodyTest(unittest.TestCase):
+    def test_recovery_removes_native_socket_after_its_container(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+            root = Path(temporary)
+            for name in ("images", "mounts", "channels", "cgroup"):
+                (root / name).mkdir()
+            channel = root / "channels" / WORKSPACE_ID
+            channel.mkdir(mode=0o700)
+            endpoint = channel / "copilot.sock"
+            container = "grogu-relay-" + WORKSPACE_ID
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(endpoint))
+            original_lstat = Path.lstat
+            removed = False
+
+            def owned_inode(path):
+                info = original_lstat(path)
+                if path == endpoint:
+                    self.assertTrue(removed)
+                return SimpleNamespace(st_mode=info.st_mode, st_nlink=info.st_nlink,
+                                       st_uid=10001 if path == endpoint else 0)
+
+            def command(args, **_):
+                nonlocal removed
+                if args[0] == "losetup":
+                    return b'{"loopdevices":[]}'
+                if container in args:
+                    self.assertTrue(endpoint.exists())
+                    removed = True
+                    return b""
+                return container.encode() + b"\n"
+
+            with patch.object(engine, "ROOT", root), patch.object(engine, "CGROUP", root / "cgroup"), \
+                    patch.object(engine, "command", side_effect=command), \
+                    patch.object(Path, "lstat", new=owned_inode):
+                engine.Engine.recover(object())
+            self.assertTrue(removed)
+            self.assertFalse(channel.exists())
+
     def test_mounted_root_satisfies_unchanged_recovery_custody_guard(self):
         engine = sys.modules["member_worker_relay_engine"]
         with tempfile.TemporaryDirectory() as temporary:

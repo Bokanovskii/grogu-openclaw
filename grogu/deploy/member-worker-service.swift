@@ -240,7 +240,7 @@ struct ControlRequest {
     "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
     "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
     "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-    "readiness.ownerFetch",
+    "readiness.ownerFetch", "readiness.native",
   ]
   let object: [String: Any]
   let op: String
@@ -271,7 +271,7 @@ struct ControlRequest {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
       "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
       "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-      "readiness.ownerFetch", "workspace.close": break
+      "readiness.ownerFetch", "readiness.native", "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
@@ -308,8 +308,22 @@ struct ControlRequest {
         ["bash", "python", "node"].contains(language)
           || (op == "workspace.execute" && language == "browser"),
         "Execution requires a fixed guest language.")
-    case "workspace.status", "workspace.cancel", "orchestration.start":
+    case "workspace.status", "workspace.cancel", "orchestration.start", "native.start":
       keys.insert("jobId")
+    case "native.exchange":
+      keys.formUnion(["jobId", "frame"])
+      if !(object["frame"] is NSNull) {
+        guard let frame = object["frame"] as? [String: Any],
+          let type = frame["type"] as? String,
+          let fields = [
+            "open": ["sessionId", "model", "github", "sparky"],
+            "turn": ["turnId", "model", "prompt", "tools"],
+            "toolResult": ["turnId", "callId", "text"],
+            "close": [],
+          ][type],
+          Set(frame.keys) == Set(fields + ["type"])
+        else { throw WorkerError.refused("Invalid native session frame.") }
+      }
     case "orchestration.exchange":
       keys.formUnion(["jobId", "afterSequence"])
       _ = try boundedInteger(object["afterSequence"], maximum: Self.copilotEventLimit)
@@ -430,7 +444,7 @@ struct ControlRequest {
       case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
         "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
         "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-        "readiness.ownerFetch":
+        "readiness.ownerFetch", "readiness.native":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":
@@ -462,9 +476,18 @@ struct ControlRequest {
       case "workspace.edit":
         keys.insert("writtenBytes")
         _ = try boundedInteger(result["writtenBytes"], maximum: 2 * 1024 * 1024 + chunkLimit)
-      case "workspace.execute", "workspace.executeLocal", "orchestration.start", "owner.start":
+      case "workspace.execute", "workspace.executeLocal", "orchestration.start", "owner.start", "native.start":
         keys.insert("accepted")
         try require(try boolean(result["accepted"]), "Guest did not accept execution.")
+      case "native.exchange":
+        keys.formUnion(["admitted", "frame"])
+        let admitted = try boolean(result["admitted"])
+        if !(result["frame"] is NSNull) {
+          guard admitted, let frame = result["frame"] as? [String: Any],
+            let type = frame["type"] as? String,
+            ["ready", "delta", "usage", "activity", "tool", "complete"].contains(type)
+          else { throw WorkerError.refused("Invalid native session reply.") }
+        }
       case "orchestration.exchange":
         if let event = result["event"] as? [String: Any] {
           keys.insert("event")

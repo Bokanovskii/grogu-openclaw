@@ -38,6 +38,7 @@ MEDIA = Path("/mnt/grogu-inputs")
 ARTIFACT_LIMIT = 2 * 1024**3
 CHUNK_LIMIT = 1024**2
 SERVICE_FREE_BYTES = 256 * 1024**2
+NATIVE_JOB_NETWORK = "grogu-native-jobs"
 SERVICE_TMPFILES = "/etc/grogu-member-worker-tmpfiles.conf"
 RUNTIME_IMAGE_NAME = "docker.io/library/grogu-runtime"
 END = 0
@@ -318,6 +319,41 @@ def ctr(*args):
     return ["ctr", "--address", "/run/grogu/containerd.sock", "--namespace", "grogu", *args]
 
 
+def native_network_requested():
+    return ("grogu.member_network=nat" in Path("/proc/cmdline").read_text().split()
+            and globals().get("OPERATION") == "service")
+
+
+def install_native_job_network():
+    bridge = "grogu-native0"
+    bridge_option = "com.docker.network.bridge.name"
+    icc_option = "com.docker.network.bridge.enable_icc"
+    inspect = docker("network", "inspect", NATIVE_JOB_NETWORK)
+    result, data = execute(inspect, check=False)
+    if result:
+        execute(docker("network", "create", "--driver=bridge", "--ipv6=false",
+                       "--opt", f"{bridge_option}={bridge}",
+                       "--opt", f"{icc_option}=false", NATIVE_JOB_NETWORK))
+        _, data = execute(inspect)
+    networks = json.loads(data)
+    require(isinstance(networks, list) and len(networks) == 1, "Unexpected native network inventory.")
+    network = networks[0]
+    require(network["Name"] == NATIVE_JOB_NETWORK and network["Driver"] == "bridge"
+            and network["EnableIPv6"] is False and network["Internal"] is False
+            and network["Options"][bridge_option] == bridge
+            and network["Options"][icc_option] == "false",
+            "The retained native network does not match its admitted isolation policy.")
+    execute(["iptables", "-I", "INPUT", "1", "-i", bridge, "-j", "DROP"])
+    for target in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+                   "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15",
+                   "224.0.0.0/3"):
+        execute(["iptables", "-I", "DOCKER-USER", "1", "-i", bridge, "-d", target, "-j", "DROP"])
+    execute(["iptables", "-I", "DOCKER-USER", "1", "-i", bridge, "!", "-o", "eth0", "-j", "DROP"])
+    execute(["iptables", "-I", "DOCKER-USER", "1", "-o", bridge, "-m", "conntrack",
+             "!", "--ctstate", "ESTABLISHED,RELATED", "-j", "DROP"])
+    return NATIVE_JOB_NETWORK
+
+
 def bootstrap():
     require(os.geteuid() == 0, "Only the trusted guest bootstrap runs as root.")
     production = globals().get("OPERATION") == "service"
@@ -366,13 +402,21 @@ def bootstrap():
     Path("/run/grogu").mkdir(mode=0o700)
     launch(["containerd", "--root", str(ROOT / "containerd"), "--state", "/run/grogu/containerd",
             "--address", "/run/grogu/containerd.sock"], ctr("version"))
+    networked = native_network_requested()
+    if networked:
+        require({p.name for p in Path("/sys/class/net").iterdir()} == {"lo", "eth0"},
+                "Native networking requires the admitted NAT device.")
+        execute(["/lib/systemd/systemd-networkd-wait-online", "--interface=eth0:routable",
+                 "--ipv4", "--timeout=30"], seconds=35)
     launch(["dockerd", "--host=unix:///run/grogu/docker.sock",
             "--data-root=" + str(ROOT / "docker-state"), "--exec-root=/run/grogu/docker",
             "--pidfile=/run/grogu/docker.pid", "--containerd=/run/grogu/containerd.sock",
             "--containerd-namespace=grogu", "--containerd-plugins-namespace=grogu-plugins",
             "--feature=containerd-snapshotter=true", "--exec-opt=native.cgroupdriver=cgroupfs",
-            "--bridge=none", "--iptables=false", "--ip6tables=false",
-            "--ip-forward=false", "--ip-masq=false", "--log-driver=none"], docker("info"))
+            "--bridge=none", "--ip6tables=false",
+            *(["--iptables=true", "--ip-forward=true", "--ip-masq=true"] if networked
+              else ["--iptables=false", "--ip-forward=false", "--ip-masq=false"]),
+            "--log-driver=none"], docker("info"))
     if not production:
         launch(["buildkitd", "--addr", "unix:///run/grogu/buildkit.sock",
                 "--root", str(ROOT / "buildkit-state"), "--oci-worker=false",
@@ -507,6 +551,7 @@ def build():
     require({p.name for p in context.iterdir()} == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256",
         "browser-process.mjs", "browser-process.test.mjs", "copilot-control-proof.mjs",
+        "copilot-native-auth.test.mjs", "copilot-native-session.mjs",
         "copilot-owner-turn.mjs", "copilot-owner-turn.test.mjs",
         "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
@@ -1074,7 +1119,9 @@ class GuestBoot:
             require(image == self.pins["image"], "Imported image differs from production admission.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
             phase = "engine"
-            engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"])
+            native_network = install_native_job_network() if native_network_requested() else None
+            engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"],
+                            **({"native_network": native_network} if native_network else {}))
             if not pruned:
                 prune_service_images(image)
             require_service_space()

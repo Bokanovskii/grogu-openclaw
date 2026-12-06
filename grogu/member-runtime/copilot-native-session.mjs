@@ -1,0 +1,232 @@
+import { once } from "node:events";
+import { createConnection } from "node:net";
+import { createNativeCopilotSession } from "./copilot-turn.mjs";
+
+const maxFrameBytes = 96 * 1024;
+const maxTools = 32;
+const maxActivity = 128;
+const idPattern = /^[a-zA-Z0-9_-]{1,128}$/u;
+const toolNamePattern = /^[a-zA-Z0-9_.:-]{1,128}$/u;
+const modelPattern = /^[a-zA-Z0-9._/-]{1,128}$/u;
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+const isId = (value) => typeof value === "string" && idPattern.test(value);
+const isModel = (value) => typeof value === "string" && modelPattern.test(value);
+
+async function* readFrames(socket) {
+  const frame = Buffer.alloc(maxFrameBytes);
+  const header = Buffer.alloc(4);
+  let target = header;
+  let received = 0;
+  for await (const chunk of socket) {
+    for (let offset = 0; offset < chunk.length;) {
+      const copied = chunk.copy(target, received, offset, offset + target.length - received);
+      offset += copied;
+      received += copied;
+      if (received < target.length) {
+        continue;
+      }
+      if (target === header) {
+        const length = header.readUInt32BE();
+        if (length === 0 || length > maxFrameBytes) {
+          throw new Error("Invalid native session frame length.");
+        }
+        target = frame.subarray(0, length);
+      } else {
+        yield JSON.parse(decoder.decode(target));
+        target = header;
+      }
+      received = 0;
+    }
+  }
+  if (target !== header || received > 0) {
+    throw new Error("Incomplete native session frame.");
+  }
+}
+
+function writeFrame(socket, frame) {
+  const value = Buffer.from(JSON.stringify(frame));
+  if (
+    value.length > maxFrameBytes ||
+    socket.destroyed ||
+    socket.writableLength + value.length + 4 > 2 * maxFrameBytes
+  ) {
+    throw new Error("Native session output unavailable.");
+  }
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(value.length);
+  socket.write(Buffer.concat([header, value]));
+}
+
+function bindTools(definitions, turn, socket) {
+  if (!Array.isArray(definitions) || definitions.length > maxTools) {
+    throw new Error("Invalid native session tool catalog.");
+  }
+  const names = new Set();
+  return definitions.map(({ name, description, parameters }) => {
+    if (
+      !isId(name) ||
+      names.has(name) ||
+      typeof description !== "string" ||
+      !parameters ||
+      typeof parameters !== "object" ||
+      Array.isArray(parameters)
+    ) {
+      throw new Error("Invalid native session tool definition.");
+    }
+    names.add(name);
+    return {
+      name,
+      description,
+      parameters,
+      handler(args, invocation) {
+        invocation.signal.throwIfAborted();
+        const callId = invocation.toolCallId;
+        if (!isId(callId) || turn.calls.has(callId) || turn.calls.size >= maxTools) {
+          throw new Error("Invalid native session tool call.");
+        }
+        let abort;
+        return new Promise((resolve, reject) => {
+          abort = () => reject(invocation.signal.reason);
+          invocation.signal.addEventListener("abort", abort, { once: true });
+          turn.calls.set(callId, resolve);
+          try {
+            writeFrame(socket, {
+              type: "tool",
+              turnId: turn.id,
+              callId,
+              name,
+              arguments: args ?? null,
+            });
+          } catch (error) {
+            socket.destroy();
+            reject(error);
+          }
+        }).finally(() => {
+          invocation.signal.removeEventListener("abort", abort);
+          turn.calls.delete(callId);
+        });
+      },
+    };
+  });
+}
+
+function observeTools(turnId, publish) {
+  const calls = new Map();
+  return ({ type, data }) => {
+    if (type === "tool.execution_start") {
+      const { toolCallId: callId } = data;
+      const name = data.mcpToolName ?? data.toolName;
+      if (
+        !isId(callId) ||
+        typeof name !== "string" ||
+        !toolNamePattern.test(name) ||
+        calls.has(callId) ||
+        calls.size >= maxActivity
+      ) {
+        return;
+      }
+      calls.set(callId, name);
+      publish({ type: "activity", turnId, callId, name, status: "running" });
+    } else if (type === "tool.execution_complete") {
+      const { toolCallId: callId, success } = data;
+      const name = calls.get(callId);
+      if (name === undefined || typeof success !== "boolean") {
+        return;
+      }
+      calls.set(callId, undefined);
+      publish({ type: "activity", turnId, callId, name, status: success ? "done" : "failed" });
+    }
+  };
+}
+
+async function run(socket) {
+  const lifetime = new AbortController();
+  const cancel = () => lifetime.abort();
+  socket.once("close", cancel);
+  let session;
+  let turn;
+  let active;
+  try {
+    await once(socket, "connect");
+    for await (const frame of readFrames(socket)) {
+      if (!frame || typeof frame !== "object") {
+        throw new Error("Invalid native session request.");
+      }
+      if (!session) {
+        if (frame.type !== "open" || !isId(frame.sessionId) || !isModel(frame.model)) {
+          throw new Error("Invalid native session admission.");
+        }
+        session = await createNativeCopilotSession({
+          directory: "/work",
+          sessionId: frame.sessionId,
+          model: frame.model,
+          github: frame.github,
+          sparky: frame.sparky,
+          browser: true,
+          signal: lifetime.signal,
+        });
+        writeFrame(socket, { type: "ready" });
+        continue;
+      }
+      if (frame.type === "close") {
+        break;
+      }
+      if (frame.type === "toolResult" && turn?.id === frame.turnId) {
+        const resolve = turn.calls.get(frame.callId);
+        if (!resolve || typeof frame.text !== "string") {
+          throw new Error("Unbound native session tool result.");
+        }
+        turn.calls.delete(frame.callId);
+        resolve({ resultType: "success", textResultForLlm: frame.text });
+        continue;
+      }
+      if (
+        frame.type !== "turn" ||
+        turn ||
+        !isId(frame.turnId) ||
+        !isModel(frame.model) ||
+        typeof frame.prompt !== "string" ||
+        !frame.prompt.trim()
+      ) {
+        throw new Error("Invalid native session turn.");
+      }
+      const accepted = { id: frame.turnId, calls: new Map() };
+      turn = accepted;
+      active = session
+        .send({
+          model: frame.model,
+          prompt: frame.prompt,
+          timeoutMs: 60_000,
+          signal: lifetime.signal,
+          tools: bindTools(frame.tools, accepted, socket),
+          onDelta: (text) => writeFrame(socket, { type: "delta", turnId: accepted.id, text }),
+          onUsage: (usage) => writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
+          onEvent: observeTools(accepted.id, (event) => writeFrame(socket, event)),
+        })
+        .then((text) => {
+          turn = undefined;
+          writeFrame(socket, { type: "complete", turnId: accepted.id, text });
+        })
+        .catch(() => {
+          socket.destroy();
+          process.exitCode = 1;
+        });
+    }
+  } finally {
+    lifetime.abort();
+    try {
+      await session?.close();
+      await active;
+    } finally {
+      socket.destroy();
+    }
+  }
+}
+
+try {
+  await run(createConnection("/run/grogu-copilot-session.sock"));
+} catch {
+  process.stderr.write("Native Copilot session did not settle normally.\n");
+  process.exitCode = 1;
+}

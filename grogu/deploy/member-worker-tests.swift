@@ -168,6 +168,16 @@ guard let operatorBoot = operatorConfiguration.bootLoader as? VZLinuxBootLoader 
   fatalError("Operator boot loader is absent.")
 }
 precondition(operatorBoot.commandLine == prototypeBoot.commandLine)
+let nativeProduction = try makeConfiguration(
+  stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
+  production: true, nativeNetwork: true)
+try validateIsolation(nativeProduction, control: true, nativeNetwork: true)
+expectRefusal { try validateIsolation(nativeProduction, control: true) }
+expectRefusal {
+  _ = try makeConfiguration(
+    stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
+    nativeNetwork: true)
+}
 expectRefusal {
   _ = try makeConfiguration(
     stage: stage, disk: stage.appendingPathComponent("root.img"), console: console,

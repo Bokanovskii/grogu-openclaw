@@ -387,6 +387,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           type: "ready",
           reasoningSummaries: true,
           streamReasoning: true,
+          contextTiers: true,
           ...(frame.prepareSdk && { prepareSdk: true }),
           ...(traceSdk && { traceSdk: true }),
           ...(retainedState && { retainedState: true }),
@@ -488,6 +489,10 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
         (frame.streamReasoning !== undefined && frame.streamReasoning !== true) ||
         (frame.contextSize !== undefined &&
           (!Number.isSafeInteger(frame.contextSize) || frame.contextSize <= 0)) ||
+        (frame.contextTier !== undefined &&
+          (!["default", "long_context"].includes(frame.contextTier) ||
+            frame.contextSize !== undefined ||
+            sparky)) ||
         (frame.imageCount ?? 0) !== (pendingImages?.blobs.length ?? 0) ||
         (pendingImages &&
           (pendingImages.turnId !== frame.turnId || pendingImages.chunks.length > 0)) ||
@@ -529,6 +534,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           reasoningSummary: frame.reasoningSummary,
           streamReasoning: frame.streamReasoning,
           contextSize: frame.contextSize,
+          contextTier: frame.contextTier,
           prompt: frame.prompt,
           attachments,
           timeoutMs: 60_000,

@@ -115,7 +115,7 @@ class Relay:
             if (self.stopping or not self.engine.available) and not cleanup_op:
                 raise Refused("not-ready")
             if op == "readiness.native":
-                return {"ready": True,
+                return {"ready": True, "contextTiers": True,
                         **({"memoryAdmission": True, "warmAdmission": True}
                            if self.memory_admission is not None else {}),
                         **({"residentAdmission": True}

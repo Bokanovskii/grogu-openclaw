@@ -409,6 +409,11 @@ struct ControlRequest {
         }
         if type == "turn" {
           keys.formUnion(["reasoningEffort", "contextSize", "imageCount"].filter { frame[$0] != nil })
+          if let tier = frame["contextTier"] {
+            keys.insert("contextTier")
+            try require(["default", "long_context"].contains(tier as? String ?? "")
+              && frame["contextSize"] == nil, "Invalid native context tier.")
+          }
           if let traceWarm = frame["traceWarmSdk"] {
             keys.insert("traceWarmSdk")
             try require(try boolean(traceWarm), "Invalid promoted native SDK timing flag.")
@@ -598,7 +603,7 @@ struct ControlRequest {
           try require(try boolean(sdkCache), "Invalid native SDK cache capability.")
         }
         if op == "readiness.native" {
-          for capability in ["memoryAdmission", "warmAdmission", "residentAdmission"]
+          for capability in ["memoryAdmission", "warmAdmission", "residentAdmission", "contextTiers"]
             where result[capability] != nil {
             keys.insert(capability)
             try require(try boolean(result[capability]), "Invalid native admission capability.")

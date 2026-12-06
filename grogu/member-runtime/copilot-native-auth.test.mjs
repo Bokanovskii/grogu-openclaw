@@ -225,7 +225,7 @@ test("native provider refusal emits only bounded request facts and applies model
     session.send({
       model,
       reasoningEffort: "low",
-      contextSize: 32_768,
+      contextTier: "default",
       prompt: "Hello.",
       timeoutMs: 8_000,
       signal,
@@ -241,7 +241,7 @@ test("native provider refusal emits only bounded request facts and applies model
     model,
     {
       reasoningEffort: "low",
-      modelCapabilities: { limits: { max_context_window_tokens: 32_768 } },
+      contextTier: "default",
     },
   ]);
 });
@@ -266,12 +266,13 @@ test("successive native sends reuse unchanged settings and apply a changed effor
     sparky: null,
   });
   assert.equal((await receive()).type, "ready");
-  for (const [turnId, reasoningEffort] of [
-    ["first", "medium"],
-    ["same", "medium"],
-    ["changed", "low"],
+  for (const [turnId, reasoningEffort, contextTier] of [
+    ["first", "medium", "long_context"],
+    ["same", "medium", "long_context"],
+    ["changed", "low", "long_context"],
+    ["back-to-default", "low", undefined],
   ]) {
-    send({ type: "turn", turnId, model, reasoningEffort, prompt: turnId, tools: [] });
+    send({ type: "turn", turnId, model, reasoningEffort, contextTier, prompt: turnId, tools: [] });
     assert.deepEqual(await receive(), { type: "complete", turnId, text: turnId });
   }
   send({ type: "close" });
@@ -279,8 +280,9 @@ test("successive native sends reuse unchanged settings and apply a changed effor
   assert.deepEqual(
     setModel.mock.calls.map(({ arguments: args }) => args),
     [
-      [model, { reasoningEffort: "medium" }],
-      [model, { reasoningEffort: "low" }],
+      [model, { reasoningEffort: "medium", contextTier: "long_context" }],
+      [model, { reasoningEffort: "low", contextTier: "long_context" }],
+      [model, { reasoningEffort: "low", contextTier: "default" }],
     ],
   );
 });
@@ -852,6 +854,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     type: "ready",
     reasoningSummaries: true,
     streamReasoning: true,
+    contextTiers: true,
   });
   assert.deepEqual(createSession.mock.calls[0].arguments[0].github.mcp.additionalToolsets, [
     "web_search",

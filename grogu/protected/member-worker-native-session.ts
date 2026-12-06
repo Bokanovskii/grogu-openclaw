@@ -121,6 +121,7 @@ export async function openMemberWorkerNativeSession(options: {
   sparky?: NativeSparkyRoute;
   warm?: true;
   residentAdmission?: true;
+  relayContextTiers?: boolean;
   authority: Authority;
   markSetup?: (
     stage: Extract<
@@ -155,6 +156,7 @@ export async function openMemberWorkerNativeSession(options: {
   let claiming = false;
   let reasoningSummaries = false;
   let streamReasoningAvailable = false;
+  let contextTiersAvailable = false;
   let canPark: boolean;
   const close = () => {
     lifetime.abort();
@@ -297,6 +299,7 @@ export async function openMemberWorkerNativeSession(options: {
     canPark = Boolean(sdkCache && event.retainedState);
     reasoningSummaries = event.reasoningSummaries === true;
     streamReasoningAvailable = event.streamReasoning === true;
+    contextTiersAvailable = options.relayContextTiers === true && event.contextTiers === true;
     options.markSetup?.("nativeSdkReady");
   } catch (error) {
     return retireAfterError(error);
@@ -441,6 +444,9 @@ export async function openMemberWorkerNativeSession(options: {
       return completedClose;
     },
     async send(input, fallback) {
+      if (input.turn.contextTier !== undefined && !contextTiersAvailable) {
+        throw new MemberWorkerFailure("not-ready", "native.exchange");
+      }
       const { authority: current, images = [], onEvent, onTool } = input;
       const admitted = openingAuthority ?? exchangeAuthority;
       if (!admitted || (!openingAuthority && current !== admitted)) {

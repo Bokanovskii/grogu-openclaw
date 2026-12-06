@@ -235,7 +235,7 @@ def validate_request(value):
                 "park": {"turnId"},
                 "close": set(),
             }.get(frame["type"])
-            optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize",
+            optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "contextTier",
                          "imageCount", "traceWarmSdk"} if frame["type"] == "turn" else set())
             if frame["type"] == "open":
                 optional = {"prepareSdk"}
@@ -265,6 +265,10 @@ def validate_request(value):
                 raise Refused("invalid-request")
             if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "park"):
                 handle(frame["turnId"])
+            if "contextTier" in frame and (
+                frame["contextTier"] not in ("default", "long_context") or "contextSize" in frame
+            ):
+                raise Refused("invalid-request")
             if "imageCount" in frame:
                 integer(frame["imageCount"], 1, 10)
             if "reasoningSummary" in frame and frame["reasoningSummary"] != "concise":

@@ -12,7 +12,7 @@ The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokano
 
 ## Current release and recovery
 
-The live backend is `beaabddc` and the last reported live frontend is `b05ac097`. Native chat resumed after the guest disk filled. An earlier release confirmed the [#847](https://github.com/Bokanovskii/grogu-openclaw/pull/847) worker with SDK preparation timing.
+The live backend is `fb926979`. Native chat resumed after the guest disk filled. An earlier release confirmed the [#847](https://github.com/Bokanovskii/grogu-openclaw/pull/847) worker with SDK preparation timing.
 
 Native scripts passed live verification. The tool row shows stdout and exit status ([#872](https://github.com/Bokanovskii/grogu-openclaw/pull/872)) and keeps them when the chat reopens ([#877](https://github.com/Bokanovskii/grogu-openclaw/pull/877)).
 
@@ -20,7 +20,11 @@ The Main alert filter passed live verification. It removes internal automation r
 
 [#874](https://github.com/Bokanovskii/grogu-openclaw/pull/874) lets `web_fetch` accept larger HTTP/1 response headers. Yahoo `web_fetch` remains unverified.
 
-The frontend includes the chat warm-up client ([Bokanovskii/Alcove#456](https://github.com/Bokanovskii/Alcove/pull/456)). It stays inactive until the host warm-up endpoint ships. This release does not establish a latency improvement from chat warm-up.
+Elastic worker memory is live. The scheduler adjusts memory in response to measured pressure and throttles only during contention ([#867](https://github.com/Bokanovskii/grogu-openclaw/pull/867), [#869](https://github.com/Bokanovskii/grogu-openclaw/pull/869), [#871](https://github.com/Bokanovskii/grogu-openclaw/pull/871)).
+
+All four live browser checks passed. Focusing the composer starts warm-up. Opening a chat alone does not. The first send in a new chat can claim a ready warm session ([#864](https://github.com/Bokanovskii/grogu-openclaw/pull/864), [#880](https://github.com/Bokanovskii/grogu-openclaw/pull/880), [#884](https://github.com/Bokanovskii/grogu-openclaw/pull/884)). This verifies the behavior, not a latency improvement.
+
+The release also waits for an available guest control handler ([#878](https://github.com/Bokanovskii/grogu-openclaw/pull/878)) and saves the reason when a worker refuses a turn ([#883](https://github.com/Bokanovskii/grogu-openclaw/pull/883)).
 
 The live Automations UI omits the “Last run” line and shows a repeat icon in the editor header. At 01:12 PT, a manual run left the queue after 779 ms and succeeded within 9.8 seconds. Native Luna saved its reply without fallback. This does not prove scheduled runs or alert delivery.
 

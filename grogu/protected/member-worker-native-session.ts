@@ -64,6 +64,7 @@ type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
   images?: readonly { mimeType: string; bytes: Uint8Array }[];
   authority: Authority;
+  onFrame?(type: NativeSessionEvent["type"], tool?: string): void;
   onEvent(event: Output): void | Promise<void>;
   onTool(
     event: Tool,
@@ -590,6 +591,12 @@ export async function openMemberWorkerNativeSession(options: {
             throw unexpected();
           }
           outbound = null;
+          if (event) {
+            // Report the last decoded frame, including one this turn rejects below.
+            const name =
+              event.type === "tool" || event.type === "activity" ? event.name : undefined;
+            input.onFrame?.(event.type, name && tools.has(name) ? name : undefined);
+          }
           switch (event?.type) {
             case undefined:
               if (!sparkyRead?.result) {

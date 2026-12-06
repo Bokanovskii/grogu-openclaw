@@ -18,13 +18,39 @@ import { createProtectedScriptBroker } from "./member-scripts.js";
 import { MemberWorkerConnectionLost } from "./member-worker-contract.js";
 import * as modelAccountStorage from "./model-accounts.js";
 import * as models from "./models.js";
-import { runNativeProtectedTurn } from "./native-protected-turn.js";
+import { nativeSendErrorDiagnostic, runNativeProtectedTurn } from "./native-protected-turn.js";
 import { protectedMaxFileBytes } from "./settings.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import type { ProtectedTurns } from "./turns.js";
 
 const modelId = "gpt-6-luna";
+
+test("native send diagnostics retain useful metadata without copying input or stack paths", () => {
+  const message = "Private prompt text.\n    at spoof (/tmp/dist/http.js:17:42)";
+  const failure = Object.assign(new TypeError(message), {
+    statusCode: 502,
+    stack: [
+      `TypeError: ${message}`,
+      "    at privateTool (/Users/private/grogu/protected/native-protected-turn.ts:380:12)",
+      "    at privateFile (/Users/private/private-file.js:1:2)",
+    ].join("\n"),
+  });
+  assert.equal(
+    nativeSendErrorDiagnostic(failure, "tool", "travel_awards"),
+    "Native send: TypeError: HTTP 502: event=tool: tool=travel_awards: " +
+      "stack=native-protected-turn.ts:380:12: Exception message withheld.",
+  );
+  Object.defineProperty(failure, "stack", {
+    get: () => {
+      throw new Error("Stack unavailable.");
+    },
+  });
+  assert.equal(
+    nativeSendErrorDiagnostic(failure, "tool", "travel_awards"),
+    "Native send: TypeError: HTTP 502: event=tool: tool=travel_awards: Exception message withheld.",
+  );
+});
 
 // Server accounts are prepared with the turn's authority; their liveness checks must outlive
 // the HTTP request that admitted the turn.

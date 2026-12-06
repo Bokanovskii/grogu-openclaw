@@ -8989,7 +8989,11 @@ export function createProtectedHttp(options: {
           return privatePersonalReadError(error);
         }
       }
-      const authority = { profileId: profile.id, assertCurrent };
+      const authority: ProtectedChatAuthority = {
+        profileId: profile.id,
+        assertCurrent,
+        isOwner: isOwner && identity.kind === "human",
+      };
       const holdOrdinaryOwnerRead = async (id: string) => {
         if (id !== protectedConversationId(profile.id, "main")) {
           await holdChatDisclosure(profile.id, id);

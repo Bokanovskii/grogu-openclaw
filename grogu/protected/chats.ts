@@ -147,7 +147,11 @@ import {
   type TranscriptPrefix,
 } from "./transcript-prefix.js";
 
-export type ProtectedChatAuthority = { profileId: string; assertCurrent: () => void };
+export type ProtectedChatAuthority = {
+  profileId: string;
+  assertCurrent: () => void;
+  isOwner?: boolean;
+};
 
 type PrivateScheduledOccurrence = NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
 type PrivateScheduledTarget = { chatId: string; sessionKey: string; lifecycleRevision: string };
@@ -694,6 +698,16 @@ export function createProtectedChats(options: {
   };
   const list = async (authority: ProtectedChatAuthority) =>
     (await ownedEntries(authority)).map(summary);
+  const assertChatCountAvailable = (authority: ProtectedChatAuthority, owned: SessionEntry[]) => {
+    const limit = options.maxChatsPerUser;
+    if (!authority.isOwner && owned.filter(chargesChatBudget).length >= limit) {
+      throw new ProtectedError(
+        422,
+        "chat_limit_reached",
+        `You have reached the maximum of ${limit} ${limit === 1 ? "chat" : "chats"}.`,
+      );
+    }
+  };
   const prepareNewEntry = async (
     authority: ProtectedChatAuthority,
     id: string,
@@ -709,12 +723,8 @@ export function createProtectedChats(options: {
         "This message was already admitted. Read its first turn.",
       );
     }
-    if (!budgetExempt && owned.filter(chargesChatBudget).length >= options.maxChatsPerUser) {
-      throw new ProtectedError(
-        413,
-        "quota_exceeded",
-        "Your chat budget is full. Export or delete a chat.",
-      );
+    if (!budgetExempt) {
+      assertChatCountAvailable(authority, owned);
     }
     const now = Date.now();
     return {
@@ -2519,13 +2529,7 @@ export function createProtectedChats(options: {
           }
           return { chat: summary(replay), created: false };
         }
-        if (owned.filter(chargesChatBudget).length >= options.maxChatsPerUser) {
-          throw new ProtectedError(
-            413,
-            "quota_exceeded",
-            "Your chat budget is full. Export or delete a chat.",
-          );
-        }
+        assertChatCountAvailable(authority, owned);
         const parentAgentId = summary(parent).selectedAgentId;
         const selectedAgentId =
           input.selectedAgentId ??

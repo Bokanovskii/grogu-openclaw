@@ -246,6 +246,45 @@ test("native provider refusal emits only bounded request facts and applies model
   ]);
 });
 
+test("successive native sends reuse unchanged settings and apply a changed effort", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const setModel = t.mock.fn(async () => {});
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setModel,
+    setTools: async () => {},
+    on: () => () => {},
+    sendAndWait: async ({ prompt }) => ({ data: { content: prompt } }),
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const model = "gpt-5.4";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "member-oauth", token: "gho_syntheticoauth" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  for (const [turnId, reasoningEffort] of [
+    ["first", "medium"],
+    ["same", "medium"],
+    ["changed", "low"],
+  ]) {
+    send({ type: "turn", turnId, model, reasoningEffort, prompt: turnId, tools: [] });
+    assert.deepEqual(await receive(), { type: "complete", turnId, text: turnId });
+  }
+  send({ type: "close" });
+  await worker;
+  assert.deepEqual(
+    setModel.mock.calls.map(({ arguments: args }) => args),
+    [
+      [model, { reasoningEffort: "medium" }],
+      [model, { reasoningEffort: "low" }],
+    ],
+  );
+});
+
 test("a later native provider refusal cannot switch models without visible output", async (t) => {
   const firstRequest = { type: "assistant.turn_start", data: { turnId: "first" } };
   const nextRequest = { type: "assistant.turn_start", data: { turnId: "second" } };

@@ -174,8 +174,6 @@ test("publishes an SDK journal only under the current chat and worker lease", as
         assert.ok(loseAcknowledgedReply);
         assert.notEqual(generation.generation, expected?.generation);
       },
-      retirePrevious: ({ generation }) =>
-        files.remove(`chats/${chat.id}/sdk-journal/${generation}`),
     });
   await assert.rejects(
     publish({
@@ -249,6 +247,42 @@ test("publishes an SDK journal only under the current chat and worker lease", as
       totalBytes: snapshots["workspace.yaml"].byteLength,
       eof: true,
     },
+  );
+  const restartedWorker = { ...worker, bootGeneration: randomUUID(), jobId: randomUUID() };
+  let currentWorker = restartedWorker;
+  const custody = await chats.prepareSdkJournal({
+    authority,
+    chatId: chat.id,
+    worker: restartedWorker,
+    readWorkerFence: () => currentWorker,
+    files,
+    retainForRecovery: () => assert.fail("The fixture write should settle."),
+  });
+  assert.equal(custody.admission.expectedGeneration, acknowledged.generation);
+  assert.equal(custody.admission.sdkSessionId, manifest.sdkSessionId);
+  assert.deepEqual(custody.snapshot, manifest.files);
+  assert.ok(custody.read);
+  currentWorker = worker;
+  await assert.rejects(custody.read("workspace.yaml", 0, 64), /no longer current/u);
+  currentWorker = restartedWorker;
+  assert.deepEqual((await custody.read("workspace.yaml", 0, 64)).data, snapshots["workspace.yaml"]);
+  const replacement = await custody.publish(
+    { ...manifest, leaseId: custody.admission.leaseId },
+    async (name, offset, limit) => {
+      const bytes = snapshots[name];
+      const data = bytes.subarray(offset, offset + limit);
+      return { data, totalBytes: bytes.length, eof: offset + data.length === bytes.length };
+    },
+  );
+  assert.equal(
+    (await chats.readEntry(authority, chat.id)).protectedSdkJournal?.generation,
+    replacement.generation,
+  );
+  assert.deepEqual(await files.list(`chats/${chat.id}/sdk-journal`), [replacement.generation]);
+  custody.settle();
+  await assert.rejects(
+    custody.publish(manifest, async () => assert.fail("Settled custody must not read.")),
+    /custody has settled/u,
   );
 });
 

@@ -31,7 +31,6 @@ export async function publishSdkJournalSnapshot(options: {
   files: Pick<AuthorizedUserFiles, "create" | "remove">;
   commit(next: StoredSdkJournal, acknowledge: () => void): Promise<void>;
   retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
-  retirePrevious(generation: SdkJournalGeneration): Promise<void>;
 }): Promise<StoredSdkJournal> {
   const { lease, source, files } = options;
   source.assertCurrent();
@@ -82,7 +81,7 @@ export async function publishSdkJournalSnapshot(options: {
     // A lost reply does not undo an acknowledged pointer change.
     if (committed && lease.expected) {
       try {
-        await options.retirePrevious(lease.expected);
+        await files.remove(journalDirectory(lease.chatId, lease.expected.generation));
       } catch (error) {
         options.retainForRecovery(lease.expected, error);
       }

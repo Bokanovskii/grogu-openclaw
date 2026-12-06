@@ -160,7 +160,8 @@ export async function runNativeProtectedTurn(options: {
   let recorded = false;
   let metered = false;
   let firstModelOutputMs: number | null = null;
-  let visible = false;
+  let emittedAnswer = false;
+  const reasoning: string[] = [];
   let selection: Selection = turn.input;
   let reason: string | undefined;
   const authority = {
@@ -287,11 +288,18 @@ export async function runNativeProtectedTurn(options: {
       if (event.sdkFirstTextMs !== undefined) {
         turn.noteTiming?.("nativeSdkFirstTextMs", event.sdkFirstTextMs);
       }
-      if (!visible) {
-        visible = true;
+      if (!emittedAnswer && !reasoning.length) {
         turn.markTiming("firstProviderOutputMs");
       }
+      emittedAnswer = true;
       await turn.delta(event.text);
+    } else if (event.type === "reasoning") {
+      if (!emittedAnswer && !reasoning.length) {
+        turn.markTiming("firstProviderOutputMs");
+      }
+      reasoning.push(event.text);
+      turn.reasoningLength(event.text.length);
+      await turn.reasoning(event.text);
     } else {
       const enriched = event.status !== "running" ? hostActivity.get(event.callId) : undefined;
       const previous = retainedActivity.get(event.callId);
@@ -367,6 +375,14 @@ export async function runNativeProtectedTurn(options: {
           selected.thinking ?? "off",
         ).effort
       : undefined;
+    const reasoningSummary =
+      github &&
+      model === "gpt-6-luna" &&
+      selected.copilotModel?.definition.api === "openai-responses" &&
+      selected.thinking &&
+      selected.thinking !== "off"
+        ? ("concise" as const)
+        : undefined;
     const starts = messages.flatMap((message, index) =>
       message.role === "user" || index === 0 ? [index] : [],
     );
@@ -389,6 +405,7 @@ export async function runNativeProtectedTurn(options: {
       const request: Send["turn"] = {
         model,
         reasoningEffort,
+        reasoningSummary,
         contextSize: selected.contextSize,
         prompt: `${options.systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}`,
         tools: definitions,
@@ -537,14 +554,19 @@ export async function runNativeProtectedTurn(options: {
     throw new Error("Unexpected native worker retirement.");
   }
   await turn.revalidate();
-  if (!visible) {
-    turn.markTiming("firstProviderOutputMs");
+  if (!emittedAnswer) {
+    if (!reasoning.length) {
+      turn.markTiming("firstProviderOutputMs");
+    }
     await turn.delta(reply.text);
   }
   usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
   const message = {
     role: "assistant",
-    content: [{ type: "text", text: reply.text }],
+    content: [
+      ...(reasoning.length ? [{ type: "thinking" as const, thinking: reasoning.join("") }] : []),
+      { type: "text", text: reply.text },
+    ],
     api: selection.provider === "sparky" ? "openai-completions" : "openai-responses",
     provider: selection.provider,
     model: selection.model,

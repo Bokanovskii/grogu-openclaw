@@ -282,7 +282,7 @@ export async function runNativeCopilotSocket(socket) {
           signal: lifetime.signal,
           runtime,
         });
-        writeFrame(socket, { type: "ready" });
+        writeFrame(socket, { type: "ready", reasoningSummaries: true });
         continue;
       }
       if (frame.type === "close") {
@@ -348,6 +348,7 @@ export async function runNativeCopilotSocket(socket) {
         !isId(frame.turnId) ||
         !isModel(frame.model) ||
         (frame.reasoningEffort !== undefined && !isId(frame.reasoningEffort)) ||
+        (frame.reasoningSummary !== undefined && frame.reasoningSummary !== "concise") ||
         (frame.contextSize !== undefined &&
           (!Number.isSafeInteger(frame.contextSize) || frame.contextSize <= 0)) ||
         (frame.imageCount ?? 0) !== (pendingImages?.blobs.length ?? 0) ||
@@ -366,6 +367,7 @@ export async function runNativeCopilotSocket(socket) {
         .send({
           model: frame.model,
           reasoningEffort: frame.reasoningEffort,
+          reasoningSummary: frame.reasoningSummary,
           contextSize: frame.contextSize,
           prompt: frame.prompt,
           attachments,
@@ -374,6 +376,8 @@ export async function runNativeCopilotSocket(socket) {
           tools: bindTools(frame.tools, accepted, socket),
           onDelta: (text, sdkFirstTextMs) =>
             writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs }),
+          onReasoning: (text) =>
+            writeFrame(socket, { type: "reasoning", turnId: accepted.id, text }),
           onUsage: (usage) => writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
           onEvent: observeTools(accepted.id, (event) => writeFrame(socket, event)),
         })

@@ -261,7 +261,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
 
   const prompts: string[] = [];
   const pending = new Map<string, { turnId: string; step: number }>();
-  const copilotPending = new Map<string, string>();
+  const copilotPending = new Map<string, { id: string; reasoning: boolean }>();
   let copilotTurns = 0;
   let copilotOpens = 0;
   let onCopilotTurn: (() => Promise<void>) | undefined;
@@ -317,13 +317,20 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               if (frame.model === copilotModel) {
                 copilotOpens++;
               }
-              return { ...base, admitted: true, frame: { type: "ready" } };
+              return {
+                ...base,
+                admitted: true,
+                frame: { type: "ready", reasoningSummaries: true },
+              };
             }
             if (frame?.type === "turn" && frame.model === copilotModel) {
               copilotTurns++;
               await onCopilotTurn?.();
               onCopilotTurn = undefined;
-              copilotPending.set(request.jobId, frame.turnId);
+              copilotPending.set(request.jobId, {
+                id: frame.turnId,
+                reasoning: frame.reasoningSummary === "concise",
+              });
               return {
                 ...base,
                 admitted: true,
@@ -338,11 +345,27 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             }
             const copilotTurn = copilotPending.get(request.jobId);
             if (copilotTurn && frame === null) {
+              if (copilotTurn.reasoning) {
+                copilotTurn.reasoning = false;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "reasoning",
+                    turnId: copilotTurn.id,
+                    text: "Checking the answer.",
+                  },
+                };
+              }
               copilotPending.delete(request.jobId);
               return {
                 ...base,
                 admitted: true,
-                frame: { type: "complete", turnId: copilotTurn, text: "Synthetic Copilot reply." },
+                frame: {
+                  type: "complete",
+                  turnId: copilotTurn.id,
+                  text: "Synthetic Copilot reply.",
+                },
               };
             }
             if (frame?.type === "turn") {
@@ -790,6 +813,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     memberName: "admin" | "recipient",
     chatId: string,
     accountGrantId?: string,
+    thinking?: "medium",
   ) =>
     call(
       memberName,
@@ -802,6 +826,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
           text: "Synthetic quota question.",
           requestId: randomUUID(),
           account: "server",
+          ...(thinking && { thinking }),
           ...(accountGrantId && { accountGrantId }),
         },
       },
@@ -842,7 +867,17 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.ok(error.resetsAt > Date.now());
   assert.equal(copilotTurns, 1);
   assert.equal(copilotOpens, 1);
-  assert.match(await (await copilotTurn("admin", chat.id)).text(), /Synthetic Copilot reply/u);
+  const thought = (await (await copilotTurn("admin", chat.id, undefined, "medium")).text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter(({ type }) => type === "reasoning" || type === "delta");
+  assert.deepEqual(thought, [
+    { type: "reasoning", text: "Checking the answer." },
+    { type: "delta", text: "Synthetic Copilot reply." },
+  ]);
+  const savedThought = await ok(await call("admin", `/chats/${chat.id}`));
+  assert.equal(savedThought.chat.messages.at(-1)?.reasoning, "Checking the answer.");
   assert.match(
     await (await copilotTurn("recipient", member.chat.id)).text(),
     /Synthetic Copilot reply/u,

@@ -221,7 +221,7 @@ def validate_request(value):
                 "toolResult": {"turnId", "callId", "text"},
                 "close": set(),
             }.get(frame["type"])
-            optional = {"reasoningEffort", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
+            optional = {"reasoningEffort", "reasoningSummary", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
             if frame["type"] == "sparkyResponse":
                 phase = frame.get("phase")
                 if phase == "status":
@@ -246,6 +246,8 @@ def validate_request(value):
                 handle(frame["turnId"])
             if "imageCount" in frame:
                 integer(frame["imageCount"], 1, 10)
+            if "reasoningSummary" in frame and frame["reasoningSummary"] != "concise":
+                raise Refused("invalid-request")
             if frame["type"] == "imageChunk" and (
                     frame["mimeType"] not in ("image/png", "image/jpeg", "image/webp", "image/gif")
                     or type(frame["last"]) is not bool or not decode_chunk(frame["data"])):

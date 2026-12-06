@@ -23,7 +23,7 @@ import {
 type Opening = Extract<NativeSessionFrame, { type: "open" }>;
 type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
 type Tool = Extract<NativeSessionEvent, { type: "tool" }>;
-type Output = Extract<NativeSessionEvent, { type: "delta" | "usage" | "activity" }>;
+type Output = Extract<NativeSessionEvent, { type: "delta" | "reasoning" | "usage" | "activity" }>;
 type Authority = {
   signal: AbortSignal;
   assertCurrent(): void;
@@ -89,6 +89,7 @@ export async function openMemberWorkerNativeSession(options: {
   ]);
   let closing: Promise<void> | undefined;
   let active = false;
+  let reasoningSummaries = false;
   const close = () => {
     lifetime.abort();
     closing ??= Promise.resolve().then(settleWorkspace);
@@ -173,6 +174,7 @@ export async function openMemberWorkerNativeSession(options: {
     if (event.type !== "ready") {
       throw unexpected();
     }
+    reasoningSummaries = event.reasoningSummaries === true;
     options.markSetup?.("nativeSdkReady");
   } catch (error) {
     return retireAfterError(error);
@@ -199,8 +201,10 @@ export async function openMemberWorkerNativeSession(options: {
       let sparkyInput: { id: string; chunks: Uint8Array[]; bytes: number } | undefined;
       let sparkyOutput: ReturnType<typeof exchangeNativeSparkyResponse> | undefined;
       let replaySafe = true;
+      const { reasoningSummary, ...turn } = input.turn;
       let outbound: NativeSessionFrame | null = {
-        ...input.turn,
+        ...turn,
+        ...(reasoningSummaries && reasoningSummary && { reasoningSummary }),
         ...(images.length > 0 && { imageCount: images.length }),
         type: "turn",
         turnId,
@@ -294,8 +298,15 @@ export async function openMemberWorkerNativeSession(options: {
                 { reason: event.reason, status: event.status },
                 replaySafe && event.replaySafe,
               );
+            case "reasoning":
             case "delta":
             case "activity":
+              if (
+                event.type === "reasoning" &&
+                (!reasoningSummaries || !reasoningSummary || !event.text)
+              ) {
+                throw unexpected();
+              }
               replaySafe = false;
               await onEvent(event);
               break;

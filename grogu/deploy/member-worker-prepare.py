@@ -319,6 +319,7 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
       x /tmp/systemd-private-*
       x /var/tmp/systemd-private-*
       R /var/log/journal - - - -
+      R /var/lib/grogu-worker/service-layout - - - -
   - path: /etc/systemd/system/grogu-member-cleanup.service
     owner: root:root
     permissions: '0644'

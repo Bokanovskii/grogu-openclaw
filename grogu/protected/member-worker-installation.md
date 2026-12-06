@@ -195,8 +195,11 @@ clock handoff is never replayed after an uncertain acknowledgement.
 Expiry interrupts I/O and settles through the shared VM stop owner.
 
 The guest journal stays in RAM, capped at 16 MiB. VM boot removes the old
-persistent journal and retires obsolete Grogu runtime images before admitting
-work. An hourly systemd timer cleans unused `/tmp` files after 7 days,
+persistent journal and the obsolete extracted OCI cache. Boot recovers owned
+containers and scratch before retiring obsolete Grogu runtime images.
+Containerd collects unreferenced layers when it removes those images.
+The host holds the pinned rollback media, not a second guest image.
+An hourly systemd timer cleans unused `/tmp` files after 7 days,
 `/var/tmp` files after 30 days, and downloaded package caches. The relay
 removes a Copilot container, its child processes, and its scratch disk as part
 of handling exit, failure, or cancellation. It keeps bounded terminal output
@@ -215,9 +218,12 @@ channel. The host checks every five minutes and keeps the results and a warning
 below 1 GiB in the host's rotated unified log. It does not collect raw guest
 journal, console, or member content. Use `log show --predicate 'subsystem ==
 "ai.grogu.member-worker" AND category == "guest-disk"'` on the host to inspect it.
-Readiness requires 256 MiB of free guest space after cleanup and image import.
-If the listener starts but this floor fails, the native worker reports
-`disk_full` and does not admit member work. Never delete member files to make room.
+If the exact image is absent, import requires room for the verified OCI archive
+plus 256 MiB. The local importer can stage layers before it deduplicates them.
+If the exact image is already registered, boot reuses it after inspection.
+Readiness requires 256 MiB free after cleanup and any import. If space is
+insufficient, the native worker reports `disk_full` and refuses member work.
+Never delete member files to make room.
 
 Only native-generated traffic uses `member-worker-boot-v1` on the existing
 private virtio port `4051`. Port `4050`, the protected host socket, and

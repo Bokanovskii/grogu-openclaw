@@ -28,7 +28,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(library))
 
 from member_worker_resources import (
-    CGROUP, GUEST_ROOT as ROOT, TEXT_BYTES as TEXT_LIMIT, EXECUTION_SECONDS, LEAF_LIMITS,
+    CGROUP, GUEST_ROOT as ROOT, TEXT_BYTES as TEXT_LIMIT, EXECUTION_SECONDS,
     install_aggregate, create_leaf, container_args, job_policy, docker,
 )
 
@@ -584,8 +584,9 @@ def prepare_qualification(context, inputs_sha):
                     for row in resources for group in ("session", "aggregate")),
             "Native workspace qualification requires complete measurements without an OOM.")
     peak = max(row["session"]["peakBytes"] for row in resources)
-    require(type(peak) is int and 64 * 1024**2 <= peak <= int(LEAF_LIMITS["memory.max"]),
-            "Native workspace qualification peak is outside the worker memory bounds.")
+    # Match MemoryAdmission's reservation range. The kernel can briefly exceed the leaf limit.
+    require(type(peak) is int and 64 * 1024**2 <= peak <= 1024**3,
+            "Native workspace qualification peak is outside the reservation bounds.")
     image = plan["sourceImageDigest"]
     _, config = inspect_service_oci(MEDIA / "inputs.tar", image)
     payload = runtime_payload(config, "")

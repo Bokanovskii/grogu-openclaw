@@ -33,6 +33,7 @@ export type FeedbackDatabase = {
     chat_id: string | null;
     response_id: string | null;
     error_code: string | null;
+    error_diagnostic: string | null;
     input_tokens: number | null;
     output_tokens: number | null;
     cache_read_tokens: number | null;
@@ -163,6 +164,7 @@ export type ProtectedTurnTelemetryInput = {
   chatId: string | null;
   responseId: string | null;
   errorCode: string | null;
+  errorDiagnostic?: string;
   reasoningSummaryChars: number | null;
   admissionMs: number | null;
   providerStartMs: number | null;
@@ -263,6 +265,7 @@ function assertTelemetry(input: ProtectedTurnTelemetryInput) {
     !nonNegativeInteger(input.firstVisibleMs) ||
     !Number.isSafeInteger(input.storageOverheadBytes) ||
     input.storageOverheadBytes < 0 ||
+    Buffer.byteLength(input.errorDiagnostic ?? "", "utf8") > 1024 ||
     input.requests.some(
       (request) =>
         !uuidPattern.test(request.requestId) ||
@@ -346,6 +349,7 @@ export function insertProtectedTurnTelemetry(
       chat_id: input.chatId,
       response_id: input.responseId,
       error_code: input.errorCode,
+      error_diagnostic: input.errorDiagnostic ?? null,
       input_tokens: inputTokens,
       output_tokens: outputTokens,
       cache_read_tokens: cacheReadTokens,
@@ -411,6 +415,7 @@ export function insertProtectedTurnTelemetry(
         input.storageOverheadBytes +
         Buffer.byteLength(filesJson, "utf8") +
         Buffer.byteLength(input.memberLabel, "utf8") +
+        Buffer.byteLength(input.errorDiagnostic ?? "", "utf8") +
         input.id.length,
     },
     ...requestEntries,

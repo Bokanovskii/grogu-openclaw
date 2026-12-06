@@ -661,17 +661,20 @@ test("native backpressure retries on an independently prepared fallback only bef
   for (const mode of [
     "recover",
     "streamed",
+    "unclassified",
     "revoked",
     "sparky-rate-limit",
     "sparky-down",
   ] as const) {
     const streamed = mode === "streamed";
+    const unclassified = mode === "unclassified";
     const sparkyStatus = mode === "sparky-rate-limit" ? 429 : mode === "sparky-down" ? 530 : null;
     const primaryModel = sparkyStatus ? "sparky/fixture" : "primary";
     await t.test(
       {
         recover: "opens the admitted fallback",
         streamed: "does not replay a streamed turn",
+        unclassified: "retains an unclassified refusal without replaying it",
         revoked: "holds original turn authority during separate fallback admission",
         "sparky-rate-limit": "switches after the first Sparky 429 without asking the SDK to retry",
         "sparky-down": "switches after the first Sparky outage without asking the SDK to retry",
@@ -748,9 +751,16 @@ test("native backpressure retries on an independently prepared fallback only bef
                 frame: {
                   type: "requestFailed",
                   turnId,
-                  reason: "overloaded",
-                  status: 503,
+                  reason: unclassified ? "unclassified" : "overloaded",
+                  status: unclassified ? 400 : 503,
                   replaySafe: true,
+                  ...(unclassified && {
+                    diagnostic: {
+                      name: "TypeError",
+                      message: "Provider refused.",
+                      code: "unknown",
+                    },
+                  }),
                 },
               };
             }
@@ -820,7 +830,17 @@ test("native backpressure retries on an independently prepared fallback only bef
             onAttempt: (event) => observed.push(event),
           },
         );
-        if (streamed) {
+        if (unclassified) {
+          await assert.rejects(result, {
+            replaySafe: false,
+            failure: {
+              reason: "unclassified",
+              status: 400,
+              diagnostic: { name: "TypeError", message: "Provider refused.", code: "unknown" },
+            },
+          });
+          assert.deepEqual(observed, []);
+        } else if (streamed) {
           await assert.rejects(result, { replaySafe: false });
           assert.deepEqual(observed, []);
         } else if (mode === "revoked") {
@@ -849,7 +869,10 @@ test("native backpressure retries on an independently prepared fallback only bef
         if (provider) {
           assert.equal(provider.mock.callCount(), 1);
         }
-        assert.equal(calls.filter(({ op }) => op === "native.start").length, streamed ? 1 : 2);
+        assert.equal(
+          calls.filter(({ op }) => op === "native.start").length,
+          streamed || unclassified ? 1 : 2,
+        );
       },
     );
   }

@@ -649,7 +649,7 @@ export function removeProtectedChatFeedbackEvidence(
         db,
         queries
           .updateTable("protected_feedback_runs")
-          .set({ chat_id: null, response_id: null, files_json: "[]" })
+          .set({ chat_id: null, response_id: null, files_json: "[]", error_diagnostic: null })
           .where("profile_id", "=", input.profileId)
           .where("chat_id", "=", input.chatId),
       );
@@ -694,16 +694,15 @@ export function removeProtectedMemberFeedbackRows(
         chat_id: null,
         response_id: null,
         files_json: "[]",
+        error_diagnostic: null,
         member_label: "Removed member",
       })
       .where("profile_id", "=", profileId),
   );
-  const retained = new Map(
-    readProtectedReportChatStoredData(db, overheadBytes, profileId).map((entry) => [
-      entry.id,
-      entry,
-    ]),
-  );
+  const retained = new Map<string, ProtectedStoredDataEntry>();
+  for (const entry of readProtectedReportChatStoredData(db, overheadBytes, profileId)) {
+    retained.set(entry.id, entry);
+  }
   return [
     ...removedRatings.map((entry) => ({ removed: entry })),
     ...removed.map((entry) => {

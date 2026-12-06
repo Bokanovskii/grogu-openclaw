@@ -4012,6 +4012,7 @@ export function createProtectedHttp(options: {
           let messageCount: number | null = null;
           let failed = true;
           let errorCode: string | null = null;
+          let errorDiagnostic: string | undefined;
           const unavailableModels = new Set<string>();
           let responseId: string | null = null;
           let producedFiles: ProtectedProducedFile[] = [];
@@ -4520,6 +4521,9 @@ export function createProtectedHttp(options: {
                         ),
                       );
                     },
+                    nativeErrorDiagnostic: (diagnostic) => {
+                      errorDiagnostic = diagnostic;
+                    },
                     answeringModel: (selection, reason) => {
                       answeringModel = selection;
                       if (
@@ -4926,6 +4930,7 @@ export function createProtectedHttp(options: {
               chatId: id,
               responseId,
               errorCode,
+              errorDiagnostic,
               reasoningSummaryChars,
               admissionMs: timingMetrics.admissionMs,
               providerStartMs: timingMetrics.providerRequestStartMs,
@@ -4940,6 +4945,7 @@ export function createProtectedHttp(options: {
               storageEntryOverheadBytes +
               Buffer.byteLength(JSON.stringify(telemetry.files), "utf8") +
               Buffer.byteLength(telemetry.memberLabel, "utf8") +
+              Buffer.byteLength(telemetry.errorDiagnostic ?? "", "utf8") +
               telemetry.id.length +
               telemetry.requests.reduce(
                 (total, record) =>

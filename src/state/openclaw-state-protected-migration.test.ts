@@ -60,7 +60,14 @@ it.each([
     let feedbackRows: unknown;
     const readFeedback = (db: DatabaseSync) =>
       ["protected_feedback_runs", "protected_feedback_reports", "protected_feedback_requests"].map(
-        (table) => db.prepare(`SELECT * FROM ${table} ORDER BY id`).all(),
+        (table) =>
+          db
+            .prepare(`SELECT * FROM ${table} ORDER BY id`)
+            .all()
+            .map((row) => {
+              const { error_diagnostic: _diagnostic, ...existing } = row;
+              return existing;
+            }),
       );
     try {
       previous.exec(OPENCLAW_STATE_SCHEMA_SQL);
@@ -93,6 +100,7 @@ it.each([
         DROP INDEX idx_protected_feedback_reports_run;
         DROP INDEX idx_protected_feedback_runs_evidence;
         ALTER TABLE protected_feedback_runs DROP COLUMN origin;
+        ALTER TABLE protected_feedback_runs DROP COLUMN error_diagnostic;
       `);
       if (driftedIndex) {
         const table = driftedIndex.endsWith("evidence")
@@ -144,6 +152,9 @@ it.each([
       const opened = openOpenClawStateDatabase({ env: process.env, path: pathname });
       expect(isSqliteStorageValueEncryptionStrict(opened.db)).toBe(true);
       expect(readFeedback(opened.db)).toEqual(feedbackRows);
+      expect(
+        opened.db.prepare("SELECT error_diagnostic FROM protected_feedback_runs").get(),
+      ).toEqual({ error_diagnostic: null });
       expect(
         opened.db
           .prepare("PRAGMA index_info(idx_protected_feedback_reports_created)")

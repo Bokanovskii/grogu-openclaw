@@ -267,6 +267,58 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   assert.equal(stop.mock.callCount(), 1);
 });
 
+test("native provider exceptions reach the bound turn without exposing credentials or permitting replay", async (t) => {
+  const model = "claude-haiku-5.5";
+  const token = "github_pat_synthetic_fixture_token";
+  for (const [code, reason] of [
+    ["unrecognized_provider_error", "unclassified"],
+    ["unsupported_parameter", "model_unavailable"],
+  ]) {
+    await t.test(code, async (t) => {
+      t.mock.method(CopilotClient.prototype, "start", async () => {});
+      t.mock.method(CopilotClient.prototype, "stop", async () => {});
+      const error = Object.assign(
+        new TypeError(`Provider refused. Bearer ${token} ${"é".repeat(900)}`),
+        {
+          data: { errorType: "query", statusCode: 400, providerErrorCode: code },
+        },
+      );
+      t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+        setTools: async () => {},
+        on: () => () => {},
+        sendAndWait: async () => {
+          throw error;
+        },
+      }));
+      const { send, receive, worker } = await nativeSocketFixture(t);
+      send({
+        type: "open",
+        sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+        model,
+        github: { kind: "delegated-copilot", token },
+        sparky: null,
+      });
+      assert.equal((await receive()).type, "ready");
+      send({ type: "turn", model, turnId: "failure-turn", prompt: "Hello.", tools: [] });
+      const { diagnostic, ...frame } = await receive();
+      assert.deepEqual(frame, {
+        type: "requestFailed",
+        turnId: "failure-turn",
+        reason,
+        status: 400,
+        replaySafe: false,
+      });
+      assert.equal(diagnostic.name, "TypeError");
+      assert.equal(diagnostic.code, code);
+      assert.match(diagnostic.message, /^Provider refused\. \[redacted\]/u);
+      assert.ok(Buffer.byteLength(diagnostic.message) <= 800);
+      assert.doesNotMatch(JSON.stringify(diagnostic), /synthetic_fixture_token/u);
+      send({ type: "close" });
+      await worker;
+    });
+  }
+});
+
 test("native turns register the whole host catalog and can call its last tool", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const tools = Array.from({ length: 48 }, (_, index) => ({

@@ -161,7 +161,7 @@ export function expireProtectedReportEvidence(database: OpenClawStateDatabase, n
         db,
         queries
           .updateTable("protected_feedback_runs")
-          .set({ chat_id: null, response_id: null, files_json: "[]" })
+          .set({ chat_id: null, response_id: null, files_json: "[]", error_diagnostic: null })
           .where(
             "id",
             "in",
@@ -170,7 +170,7 @@ export function expireProtectedReportEvidence(database: OpenClawStateDatabase, n
               .select("id")
               .where("created_at", "<=", cutoff)
               .where(
-                sql<boolean>`(chat_id is not null or response_id is not null or files_json != '[]')`,
+                sql<boolean>`(chat_id is not null or response_id is not null or files_json != '[]' or error_diagnostic is not null)`,
               )
               .where(sql<boolean>`not exists (
                 select 1 from protected_feedback_reports as report

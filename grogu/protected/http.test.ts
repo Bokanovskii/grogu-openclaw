@@ -7830,6 +7830,7 @@ async function exerciseCanonicalTurns(
   const activeProvider = Promise.withResolvers<void>();
   const providerDisconnected = Promise.withResolvers<void>();
   const concurrentProviderCount = 16;
+  const stopBackoffSeconds = 37;
   const allProvidersHeld = Promise.withResolvers<void>();
   let heldProviderCount = 0;
   let rejectedProviderAttempts = 0;
@@ -8261,15 +8262,13 @@ async function exerciseCanonicalTurns(
         failedOfflineProvider.resolve();
         await failedOfflineRelease.promise;
         if (scenario === "turn-concurrency") {
+          // Exercise the request's retry timer, not Sparky's shared 429 cooldown.
           response
-            .writeHead(429, {
+            .writeHead(503, {
               "content-type": "application/json",
-              "retry-after": "120",
-              "x-should-retry": "false",
+              "retry-after": String(stopBackoffSeconds),
             })
-            .end(
-              '{"error":{"message":"Too many concurrent requests","code":"rate_limit_exceeded"}}',
-            );
+            .end('{"error":{"message":"Provider is temporarily unavailable"}}');
         } else {
           response
             .writeHead(401, { "content-type": "application/json" })
@@ -9978,7 +9977,7 @@ async function exerciseCanonicalTurns(
         "setTimeout",
         (...args: Parameters<typeof setTimeout>) => {
           const scheduled = scheduleTimeout(...args);
-          if (args[1] === 120_000) {
+          if (args[1] === stopBackoffSeconds * 1_000) {
             backingOff.resolve();
           }
           return scheduled;

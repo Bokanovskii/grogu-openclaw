@@ -79,17 +79,13 @@ void test("pasted tokens fail with the reason the member can fix", async () => {
   );
 });
 
-void test("each expiry alert fires once in the hour it is crossed", () => {
+void test("the due expiry alert is the most urgent threshold crossed", () => {
   const expiresAt = now + 14 * day;
+  assert.equal(copilotTokenAlertDue(expiresAt, now - 1), undefined);
   assert.equal(copilotTokenAlertDue(expiresAt, now), 14);
-  assert.equal(copilotTokenAlertDue(expiresAt, now + 60 * 60_000), undefined);
+  assert.equal(copilotTokenAlertDue(expiresAt, now + 5 * day), 14);
   assert.equal(copilotTokenAlertDue(expiresAt, now + 11 * day + 1), 3);
   assert.equal(copilotTokenAlertDue(expiresAt, now + 13 * day + 30 * 60_000), 1);
   assert.equal(copilotTokenAlertDue(expiresAt, expiresAt), 0);
-  assert.equal(copilotTokenAlertDue(expiresAt, now + 5 * day), undefined);
-  assert.equal(
-    copilotTokenAlertDue(expiresAt, now + 3 * 60 * 60_000, 3 * 60 * 60_000 + 1),
-    14,
-    "a late sweep covers the span since the previous one",
-  );
+  assert.equal(copilotTokenAlertDue(expiresAt, expiresAt + day), undefined);
 });

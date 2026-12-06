@@ -30,6 +30,7 @@ import {
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
+  PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
@@ -38,6 +39,7 @@ import {
 import {
   installProtectedScheduledDisclosureInTransaction,
   PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA,
+  PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA,
   PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA,
   PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA,
   PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA,
@@ -119,7 +121,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION
     | typeof PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
     | typeof PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION
-    | typeof PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
+    | typeof PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION
+    | typeof PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -180,14 +183,25 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "Protected chat share pins",
     PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA,
   );
-  if (tableExists(db, "protected_seats_aero_usage")) {
-    throw new Error("Protected Seats.aero usage already exists before schema publication.");
+  if (previousVersion < PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION) {
+    if (tableExists(db, "protected_seats_aero_usage")) {
+      throw new Error("Protected Seats.aero usage already exists before schema publication.");
+    }
+    db.exec(PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA);
   }
-  db.exec(PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA);
   assertSqliteSchemaContains(
     db,
     "Protected Seats.aero usage",
     PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA,
+  );
+  if (tableExists(db, "protected_copilot_token_alerts")) {
+    throw new Error("Protected Copilot token alerts already exist before schema publication.");
+  }
+  db.exec(PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA);
+  assertSqliteSchemaContains(
+    db,
+    "Protected Copilot token alerts",
+    PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA,
   );
   ensureFirstUseStateColumns(db, [
     "protected_automation_owner_inbox",

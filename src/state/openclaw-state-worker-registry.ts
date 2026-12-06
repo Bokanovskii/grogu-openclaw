@@ -53,6 +53,7 @@ import type { ProtectedArtifactWorkerOperations } from "./protected-artifacts.wo
 import type { ProtectedAutomationLifecycleWorkerOperations } from "./protected-automation-lifecycle.worker.js";
 import type { ProtectedAutomationResultWorkerOperations } from "./protected-automation-results.worker.js";
 import type { ProtectedAutomationWorkerOperations } from "./protected-automations.worker.js";
+import type { ProtectedCopilotTokenAlertWorkerOperations } from "./protected-copilot-token-alerts.worker.js";
 import type { ProtectedGmailCredentialWorkerOperations } from "./protected-gmail-credentials.worker.js";
 import type { ProtectedSeatsAeroUsageWorkerOperations } from "./protected-seats-aero-usage.worker.js";
 import type { ProtectedSharingWorkerOperations } from "./protected-sharing.worker.js";
@@ -116,6 +117,7 @@ export type RegisteredStateWorkerOperations = WorkerOperations<typeof gatewayBoo
   ProtectedAutomationWorkerOperations &
   ProtectedAutomationLifecycleWorkerOperations &
   ProtectedAutomationResultWorkerOperations &
+  ProtectedCopilotTokenAlertWorkerOperations &
   ProtectedGmailCredentialWorkerOperations &
   ProtectedSeatsAeroUsageWorkerOperations &
   ProtectedSharingWorkerOperations &
@@ -184,6 +186,10 @@ export const stateWorkerRegistry = createWorkerOperationRegistry<
   protectedGmailCredentials: () =>
     import("./protected-gmail-credentials.worker.js").then(
       (m) => m.protectedGmailCredentialOperations,
+    ),
+  protectedCopilotTokenAlerts: () =>
+    import("./protected-copilot-token-alerts.worker.js").then(
+      (m) => m.protectedCopilotTokenAlertOperations,
     ),
   protectedSeatsAeroUsage: () =>
     import("./protected-seats-aero-usage.worker.js").then(

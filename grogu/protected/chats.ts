@@ -122,10 +122,15 @@ import { ProtectedError, publicError, unavailable } from "./errors.js";
 import { createSdkJournalProjectionCache } from "./sdk-journal-projection.js";
 import {
   assertSdkJournalPublication,
+  type SdkJournalGeneration,
   type SdkJournalLease,
   type StoredSdkJournal,
 } from "./sdk-journal-snapshot.js";
-import { readCommittedSdkJournalEvents } from "./sdk-journal-storage.js";
+import {
+  openCommittedSdkJournal,
+  publishSdkJournalSnapshot,
+  readCommittedSdkJournalEvents,
+} from "./sdk-journal-storage.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
 import {
@@ -164,6 +169,8 @@ export type ProtectedChatAuthority = {
   assertCurrent: () => void;
   isOwner?: boolean;
 };
+
+type SdkJournalWorkerFence = Pick<SdkJournalLease, "bootGeneration" | "workspaceId" | "jobId">;
 
 type PrivateScheduledOccurrence = NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
 type PrivateScheduledTarget = { chatId: string; sessionKey: string; lifecycleRevision: string };
@@ -682,6 +689,104 @@ export function createProtectedChats(options: {
     if (!committed) {
       throw new Error("The SDK journal generation was not committed.");
     }
+  };
+  const prepareSdkJournal = async (input: {
+    authority: ProtectedChatAuthority;
+    chatId: string;
+    worker: SdkJournalWorkerFence;
+    readWorkerFence(): SdkJournalWorkerFence;
+    files: Pick<AuthorizedUserFiles, "assertCurrent" | "read" | "create" | "remove">;
+    retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
+  }) => {
+    const { authority, chatId, worker, files } = input;
+    const entry = await readEntry(authority, chatId);
+    const previous = entry.protectedSdkJournal;
+    if (
+      !entry.lifecycleRevision ||
+      (previous && previous.lifecycleRevision !== entry.lifecycleRevision)
+    ) {
+      throw new Error("The stored SDK journal does not match this chat lifecycle.");
+    }
+    const lease: SdkJournalLease = {
+      ...worker,
+      leaseId: randomUUID(),
+      profileId: authority.profileId,
+      chatId,
+      lifecycleRevision: entry.lifecycleRevision,
+      expected: previous ?? null,
+    };
+    const readWorkerFence = () => ({ ...input.readWorkerFence(), leaseId: lease.leaseId });
+    let settled = false;
+    let publishing = false;
+    const assertCurrent = () => {
+      authority.assertCurrent();
+      files.assertCurrent();
+      if (settled) {
+        throw new Error("The SDK journal custody has settled.");
+      }
+      assertSdkJournalPublication(lease, {
+        ...lease,
+        ...readWorkerFence(),
+        committed: lease.expected,
+      });
+    };
+    assertCurrent();
+    const read = previous && openCommittedSdkJournal({ chatId, journal: previous, files });
+    return {
+      admission: {
+        leaseId: lease.leaseId,
+        expectedGeneration: previous?.generation ?? null,
+        ...(previous && { sdkSessionId: previous.sdkSessionId }),
+      },
+      ...(previous &&
+        read && {
+          snapshot: previous.files,
+          async read(...args: Parameters<typeof read>) {
+            if (publishing) {
+              throw new Error("The SDK journal custody already attempted publication.");
+            }
+            assertCurrent();
+            const chunk = await read(...args);
+            assertCurrent();
+            if (publishing) {
+              throw new Error("The SDK journal custody already attempted publication.");
+            }
+            return chunk;
+          },
+        }),
+      async publish(
+        manifest: unknown,
+        readFile: Parameters<typeof publishSdkJournalSnapshot>[0]["source"]["read"],
+      ) {
+        assertCurrent();
+        if (publishing) {
+          throw new Error("The SDK journal custody already attempted publication.");
+        }
+        publishing = true;
+        return await publishSdkJournalSnapshot({
+          lease,
+          manifest,
+          source: { assertCurrent, read: readFile },
+          files,
+          async commit(next, acknowledge) {
+            await commitSdkJournal(
+              authority,
+              lease,
+              next,
+              () => {
+                assertCurrent();
+                return readWorkerFence();
+              },
+              acknowledge,
+            );
+          },
+          retainForRecovery: input.retainForRecovery,
+        });
+      },
+      settle() {
+        settled = true;
+      },
+    };
   };
   const readSdkJournalProjection = async (
     authority: ProtectedChatAuthority,
@@ -1650,6 +1755,7 @@ export function createProtectedChats(options: {
     },
     readWithUsage,
     commitSdkJournal,
+    prepareSdkJournal,
     readSdkJournalProjection,
     clearSdkJournalProjection: sdkProjection.clear,
     async readOwnerReportChat(authority: ProtectedChatAuthority, id: string, responseId?: string) {

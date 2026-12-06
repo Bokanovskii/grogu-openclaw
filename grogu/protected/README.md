@@ -2462,6 +2462,9 @@ start another one; the schedule continues after it. Clients show "Pausing after
 this run" when `enabled` is `false` and `GET /automations/:id/run-history` has
 a `queued` or `running` entry. Other edits to an isolated automation with a
 queued or running run return 409 `automation_busy`.
+An accepted run has one minute to enter `running`. If admission times out, run
+history records `failed` with `interrupted` once storage settles. The service
+does not replay a late start.
 Clients that negotiate `automation-runs-v1` can enable scheduling after the
 protected scheduler starts. Other clients cannot enable an automation.
 The existing per-profile and global storage budgets cover both operations.

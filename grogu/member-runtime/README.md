@@ -50,10 +50,11 @@ has an admitted GitHub Copilot account, it also requests Copilot's web search
 toolset. Search availability depends on that account and model. When native
 search is unavailable, the session can search public pages through its guest
 browser. This route does not use an external search key or a host web tool.
-Every native session uses the SDK's default discovery of the pinned Playwright
-MCP server, including isolated automation turns. Native turns use that one
-temporary browser for both navigation and interaction, instead of opening the
-legacy host browser too. Playwright opens Chromium when a tool needs it.
+Every native session, including isolated automations, uses Copilot SDK tool
+search to find Playwright and Grogu tools on demand. The first model request
+doesn't include all of their schemas. Native turns use one temporary browser
+instead of opening the legacy host browser too. Playwright opens Chromium when
+a tool needs it.
 
 The content smoke runs a synthetic Copilot turn against a job-local loopback fixture.
 It uses the same SDK turn adapter that accepts a caller's prompt and streams text

@@ -276,6 +276,7 @@ export async function createNativeCopilotSession({
       state: { enableCrossSessionStore: false },
       events: { streaming: true },
       mcpServers: nativeBrowserServers(directory),
+      tools: { search: { enabled: true, deferThreshold: 1 } },
       permissions: {
         onRequest: (request) =>
           request.managedApprovalRequired ? { kind: "denied-by-rules" } : { kind: "approve-once" },

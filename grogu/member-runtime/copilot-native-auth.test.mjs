@@ -429,7 +429,7 @@ test("native image chunks reach the SDK as one attachment on only their bound tu
   assert.equal(sendAndWait.mock.calls[1].arguments[0].attachments, undefined);
 });
 
-test("a Sparky-only SDK turn makes its provider request through the native socket without a key", async (t) => {
+test("a Sparky-only SDK turn discovers and calls a deferred browser tool through the native socket", async (t) => {
   const sdkFinished = Promise.withResolvers();
   const createSession = CopilotClient.prototype.createSession;
   t.mock.method(CopilotClient.prototype, "createSession", async function (...args) {
@@ -453,56 +453,122 @@ test("a Sparky-only SDK turn makes its provider request through the native socke
   });
   assert.equal((await receive()).type, "ready");
   const turnId = "sparky-turn";
-  send({ type: "turn", turnId, model: `sparky/${model}`, prompt: "Reply in one line.", tools: [] });
-  const first = await receive();
-  assert.equal(first.type, "sparkyRequest");
-  assert.equal(first.turnId, turnId);
-  const parts = [Buffer.from(first.data, "base64")];
-  for (let frame = first; !frame.last;) {
-    frame = await receive();
-    assert.equal(frame.type, "sparkyRequest");
-    assert.equal(frame.turnId, turnId);
-    assert.equal(frame.requestId, first.requestId);
-    parts.push(Buffer.from(frame.data, "base64"));
-  }
-  const body = JSON.parse(Buffer.concat(parts));
+  send({
+    type: "turn",
+    turnId,
+    model: `sparky/${model}`,
+    prompt: "Close the browser.",
+    tools: [
+      {
+        name: "host_fixture_tool",
+        description: "Read a synthetic host value.",
+        parameters: { type: "object", additionalProperties: false },
+      },
+    ],
+  });
+  const activities = [];
+  const readRequest = async () => {
+    let first = await receive();
+    while (first.type === "activity" || first.type === "usage") {
+      if (first.type === "activity") {
+        activities.push(first);
+      }
+      first = await receive();
+    }
+    assert.equal(first.type, "sparkyRequest");
+    assert.equal(first.turnId, turnId);
+    const parts = [Buffer.from(first.data, "base64")];
+    for (let frame = first; !frame.last;) {
+      frame = await receive();
+      assert.equal(frame.type, "sparkyRequest");
+      assert.equal(frame.turnId, turnId);
+      assert.equal(frame.requestId, first.requestId);
+      parts.push(Buffer.from(frame.data, "base64"));
+    }
+    return { requestId: first.requestId, body: JSON.parse(Buffer.concat(parts)) };
+  };
+  const reply = (requestId, delta, finishReason) => {
+    const frame = { type: "sparkyResponse", turnId, requestId };
+    send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
+    const chunks = [
+      [delta, null],
+      [{}, finishReason],
+    ].map(
+      ([part, finish_reason]) =>
+        `data: ${JSON.stringify({
+          id: "sparky-proof",
+          object: "chat.completion.chunk",
+          created: 1,
+          model,
+          choices: [{ index: 0, delta: part, finish_reason }],
+        })}\n\n`,
+    );
+    send({
+      ...frame,
+      phase: "data",
+      data: Buffer.from(chunks.join("") + "data: [DONE]\n\n").toString("base64"),
+    });
+    return () => send({ ...frame, phase: "end" });
+  };
+  const callTool = (requestId, id, name, args) =>
+    reply(
+      requestId,
+      {
+        role: "assistant",
+        tool_calls: [
+          { index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } },
+        ],
+      },
+      "tool_calls",
+    );
+  const { body, requestId } = await readRequest();
   assert.equal(body.model, model);
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
-  assert.ok(body.tools.some(({ function: tool }) => tool.name.endsWith("browser_click")));
+  const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
+  assert.ok(search, "The first request must expose SDK tool discovery.");
+  assert.ok(!body.tools.some(({ function: tool }) => tool.name.endsWith("browser_close")));
   assert.ok(
     body.messages.some(
-      ({ role, content }) => role === "user" && content.includes("Reply in one line."),
+      ({ role, content }) => role === "user" && content.includes("Close the browser."),
     ),
   );
-  const frame = { type: "sparkyResponse", turnId, requestId: first.requestId };
-  send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
-  const chunks = [];
-  for (const [delta, finish_reason] of [
-    [{ role: "assistant", content: "Sparky replied." }, null],
-    [{}, "stop"],
-  ]) {
-    chunks.push(
-      `data: ${JSON.stringify({
-        id: "sparky-proof",
-        object: "chat.completion.chunk",
-        created: 1,
-        model,
-        choices: [{ index: 0, delta, finish_reason }],
-      })}\n\n`,
-    );
+  callTool(requestId, "host-search", search.function.name, {
+    query: "host_fixture_tool",
+    limit: 1,
+  })();
+  const hostTool = await readRequest();
+  assert.ok(
+    hostTool.body.tools.some(({ function: tool }) => tool.name === "host_fixture_tool"),
+    "SDK tool search must also load the turn-bound Grogu tool.",
+  );
+  callTool(hostTool.requestId, "search-call", search.function.name, {
+    query: "browser_close",
+    limit: 1,
+  })();
+  const discovered = await readRequest();
+  const browser = discovered.body.tools.find(({ function: tool }) =>
+    tool.name.endsWith("browser_close"),
+  );
+  assert.ok(browser, "SDK tool search must load the actual Playwright definition.");
+  callTool(discovered.requestId, "close-call", browser.function.name, {})();
+  const closed = await readRequest();
+  const result = closed.body.messages.find(
+    ({ role, tool_call_id }) => role === "tool" && tool_call_id === "close-call",
+  );
+  assert.ok(result, "Playwright must return a result bound to the discovered call.");
+  const browserStatuses = activities
+    .filter(({ name, callId }) => name === "browser_close" && callId === "close-call")
+    .map(({ status }) => status);
+  if (!process.env.ALCOVE_TEST_CHROMIUM && browserStatuses.at(-1) === "failed") {
+    assert.match(result.content, /Failed to launch chromium because executable doesn't exist/u);
+    assert.deepEqual(browserStatuses, ["running", "failed"]);
+  } else {
+    assert.deepEqual(browserStatuses, ["running", "done"], result.content);
   }
-  send({
-    ...frame,
-    phase: "data",
-    data: Buffer.from(chunks.join("") + "data: [DONE]\n\n").toString("base64"),
-  });
-  assert.deepEqual(await receive(), {
-    type: "delta",
-    turnId,
-    text: "Sparky replied.",
-  });
+  const end = reply(closed.requestId, { role: "assistant", content: "Sparky replied." }, "stop");
+  assert.deepEqual(await receive(), { type: "delta", turnId, text: "Sparky replied." });
   await sdkFinished.promise;
-  send({ ...frame, phase: "end" });
+  end();
   for (;;) {
     const response = await receive();
     assert.equal(response.turnId, turnId);

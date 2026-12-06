@@ -100,8 +100,8 @@ Native Sparky chats use the member's own permitted server GitHub account for
 GitHub tools. Sparky still handles inference. Without a supported connected
 account, GitHub tools are unavailable, but Sparky can still answer. If the SDK
 cannot initialize the GitHub identity, Send retries the open once without those
-tools. No prompt goes to the failed session. Sparky automation runs do not
-inherit this chat credential.
+tools. No prompt goes to the failed session. Ordinary Sparky automations use
+the same account for GitHub tools. Isolated automations do not use this account.
 The server applies the same account and grant checks as Send. It does not create
 a chat, load its transcript, send a provider turn, or start Playwright.
 A Send takes an already-ready session only after the guest

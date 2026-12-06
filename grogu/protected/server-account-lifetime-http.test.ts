@@ -226,7 +226,10 @@ void test("server-account first turns preserve warm routing and account lifetime
   const warmStarted = createDeferred<void>();
   const ready = createDeferred<void>();
   const claims: string[] = [];
-  const isolatedToolAccess = createDeferred<boolean>();
+  const automationToolAccess = {
+    member: createDeferred<boolean>(),
+    isolated: createDeferred<boolean>(),
+  };
   const starts = new Map<string, string | undefined>();
   const sends: string[] = [];
   let warmWorkspace: string | undefined;
@@ -325,17 +328,17 @@ void test("server-account first turns preserve warm routing and account lifetime
       }
     },
     async run(turn) {
-      if (turn.automationContextAccess === "isolated") {
+      if (turn.automationContextAccess) {
         assert.equal(turn.input.provider, "sparky");
         const hasGithubTools = Boolean(await turn.prepareNativeGithubTools?.());
         await turn.saveUserMessage();
         await turn.saveChildResult({
           runId: randomUUID(),
           agentId: "grogu",
-          text: "Isolated replay complete.",
+          text: "Automation replay complete.",
           timestamp: Date.now(),
         });
-        isolatedToolAccess.resolve(hasGithubTools);
+        automationToolAccess[turn.automationContextAccess].resolve(hasGithubTools);
         return;
       }
       if (nativeDraftProof) {
@@ -510,28 +513,33 @@ void test("server-account first turns preserve warm routing and account lifetime
   });
 
   await t.test(
-    "an isolated Sparky automation cannot select the owner's GitHub tool account",
+    "ordinary Sparky automations get GitHub tools and isolated automations do not",
     async () => {
-      const created = await fixture.memberRequest("/automations", {
-        method: "POST",
-        body: JSON.stringify({
-          name: "Isolated tool access",
-          instructions: "Return an isolated result.",
-          whenToNotify: "Never",
-          agentId: "grogu",
-          model: { provider: "sparky", id: "synthetic" },
-          contextAccess: "isolated",
-          schedule: { kind: "every", everyMs: 3_600_000 },
-        }),
-      });
-      assert.equal(created.status, 201, created.ok ? "" : await created.text());
-      const { automation } = await created.json();
       await fixture.startAutomations();
-      const run = await fixture.memberRequest(`/automations/${automation.id}/run`, {
-        method: "POST",
-      });
-      assert.equal(run.status, 202, run.ok ? "" : await run.text());
-      assert.equal(await withinTest(isolatedToolAccess.promise, t.signal), false);
+      for (const contextAccess of ["member", "isolated"] as const) {
+        const created = await fixture.memberRequest("/automations", {
+          method: "POST",
+          body: JSON.stringify({
+            name: `${contextAccess} tool access`,
+            instructions: "Return an automation result.",
+            whenToNotify: "Never",
+            agentId: "grogu",
+            model: { provider: "sparky", id: "synthetic" },
+            contextAccess,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+          }),
+        });
+        assert.equal(created.status, 201, created.ok ? "" : await created.text());
+        const { automation } = await created.json();
+        const run = await fixture.memberRequest(`/automations/${automation.id}/run`, {
+          method: "POST",
+        });
+        assert.equal(run.status, 202, run.ok ? "" : await run.text());
+        assert.equal(
+          await withinTest(automationToolAccess[contextAccess].promise, t.signal),
+          contextAccess === "member",
+        );
+      }
     },
   );
 

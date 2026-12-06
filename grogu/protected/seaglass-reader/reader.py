@@ -16,9 +16,10 @@ from seaglass.imessage.window import validate_filters as _validate_filters
 _MAX_SAFE_INT = (1 << 53) - 1
 MAX_ROWS = 50
 MAX_TEXT = 2000
-# Owner tool results are capped at 24 KiB after a second JSON encoding, which
-# can double escaped text. One row may exceed this; it is at most MAX_TEXT long.
-MAX_REPLY_BYTES = 10 * 1024
+# Sizes count bytes after the host's ASCII JSON and the tool result's second
+# JSON encoding, which the owner tool limits to 24 KiB with its own wrapper.
+MAX_TEXT_BYTES = 6 * 1024
+MAX_REPLY_BYTES = 16 * 1024
 _WINDOW = {"day", "since", "until"}
 _FILTERS = {"chat_id", "handle"}
 _ARGUMENTS = {
@@ -43,14 +44,26 @@ def _timestamp(value):
     return value
 
 
+def _encoded(text):
+    return len(_json.dumps(_json.dumps(text)[1:-1])) - 2
+
+
 def _text(value):
-    if value is None or len(value) <= MAX_TEXT:
+    if value is None:
         return value, False
-    return value[:MAX_TEXT], True
+    text = value[:MAX_TEXT]
+    if _encoded(text) > MAX_TEXT_BYTES:
+        used = 0
+        for end, character in enumerate(text):
+            used += _encoded(character)
+            if used > MAX_TEXT_BYTES:
+                text = text[:end]
+                break
+    return text, len(text) < len(value)
 
 
 def _size(value):
-    return len(_json.dumps(value, ensure_ascii=False).encode())
+    return _encoded(_json.dumps(value, separators=(",", ":")))
 
 
 def _messages(connection, name, arguments, chat_id, handle):

@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -128,6 +129,31 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(seen, [3, 2, 1])
         finally:
             reader.MAX_REPLY_BYTES, reader.MAX_TEXT = cap, limit
+
+    def test_escaped_text_stays_within_owner_result_limits(self):
+        reader = self.reader
+        source = sys.modules["seaglass.imessage.source"]
+        decode = source.decode_attributed_body
+        try:
+            for body in ("\U0001f600" * 2000, '"' * 2000, "\u043f" * 2000):
+                source.decode_attributed_body = lambda _, body=body: body
+                pages, cursor = [], None
+                while True:
+                    page = reader.read(self.db, "recent_messages", {
+                        **self.WINDOW, **({"cursor": cursor} if cursor else {}),
+                    })
+                    pages.append(page)
+                    cursor = page["next_cursor"]
+                    if not cursor:
+                        break
+                for page in pages:
+                    host = json.dumps(page, allow_nan=False, separators=(",", ":"))
+                    self.assertLessEqual(len(host), 32 * 1024)
+                    self.assertLessEqual(len(json.dumps(host)), 24 * 1024 - 1024)
+                self.assertEqual([m["message_id"] for p in pages for m in p["messages"]], [3, 2, 1])
+                self.assertTrue(pages[0]["messages"][0]["text_truncated"])
+        finally:
+            source.decode_attributed_body = decode
 
     def test_conversation_returns_text_and_handles_in_order(self):
         result = self.reader.read(self.db, "get_conversation", {

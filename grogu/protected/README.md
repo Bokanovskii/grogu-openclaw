@@ -4127,9 +4127,10 @@ resolved in the Mac's local time zone. A date-only `until` includes that day.
 They can filter by `chat_id` or `handle`. Recent and search reads page with
 `limit` (1 to 50) and the opaque `next_cursor` from the previous page. Paging is
 not snapshot-stable. Owner reads return message text (capped at 2,000
-characters) and the sender handle by default; recent reads accept
+characters and 6 KiB) and the sender handle by default; recent reads accept
 `include_text: false` for metadata only. Count returns totals by direction.
-Replies are capped at 10 KiB.
+Replies are capped at 16 KiB, counted after the host's ASCII JSON and the
+tool result's second JSON encoding, so they fit the 24 KiB owner tool limit.
 
 The [native host at Seaglass #8](https://github.com/Bokanovskii/seaglass/tree/ce4d6c4ea972239744508a0c89d4a91f403109c2/tools/reader)
 takes no arguments. It reads one UTF-8 JSON object (`name` and `arguments`,

@@ -984,12 +984,12 @@ class MemoryAdmission:
             self.high = desired
             self.high_write_failed = False
 
-    def admit(self, workspaces, opening, *, reserve_foreground=False):
+    def admit(self, workspaces, opening, *, reserve_foreground_disk=False):
         total, available = self.sample()
         if self.reclaiming or available * 100 <= 15 * total:
             return False
-        new = 1 + int(reserve_foreground)
-        if shutil.disk_usage(GUEST_ROOT).free < self.disk_reserve + (len(opening) + new) * SCRATCH_BYTES:
+        scratch_slots = len(opening) + 1 + int(reserve_foreground_disk)
+        if shutil.disk_usage(GUEST_ROOT).free < self.disk_reserve + scratch_slots * SCRATCH_BYTES:
             return False
         used = cgroup_memory(CGROUP)
         # Charge growth that is not yet visible in the kernel's counters.
@@ -1004,7 +1004,7 @@ class MemoryAdmission:
                     raise
                 continue
             pending += max(0, self.measured_bytes - current)
-        required = pending + new * self.measured_bytes
+        required = pending + self.measured_bytes
         if self.limit - used < required:
             return False
         if available < self.reserve_bytes + required:

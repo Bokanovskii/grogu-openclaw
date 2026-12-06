@@ -149,10 +149,8 @@ class FramingTest(unittest.TestCase):
             high.write_text("max")
             policy = resources.MemoryAdmission(512 * mib, 256 * mib)
             relay = relay_module.Relay(engine, memory_admission=policy)
-            # At this budget, five foreground workspaces leave room for another Send, not a warm open.
             for index in range(1, 6):
                 self.assertTrue(open_workspace(index)["opened"])
-            self.assertEqual(open_workspace(6, priority="warm")["error"], "capacity")
             self.assertTrue(open_workspace(6)["opened"])
             self.assertEqual(open_workspace(7)["error"], "capacity")
             completed = next(iter(relay.workspaces.values()))
@@ -195,6 +193,9 @@ class FramingTest(unittest.TestCase):
             self.assertEqual((Path(temp) / "memory.max").read_text(), str(policy.limit))
             stalled = False
             self.assertTrue(open_workspace(8)["opened"])
+            # One existing charge and one new charge fit, but a third would not.
+            available = 1450 * mib
+            self.assertTrue(open_workspace(9, priority="warm")["opened"])
     def test_warm_job_requires_observed_sdk_readiness_and_exact_single_claim(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
         relay = relay_module.Relay(engine, memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))

@@ -45,6 +45,18 @@ const systemMessage = {
   },
 };
 
+const nativeSystemMessage = {
+  ...systemMessage,
+  sections: {
+    ...systemMessage.sections,
+    tool_instructions: {
+      action: "replace",
+      content:
+        "Use the tools exposed to this session. Use tool search to load a tool that is not already in context. Follow each tool's schema and honor any approval or denial.",
+    },
+  },
+};
+
 export class NativeCopilotRequestFailure extends Error {
   constructor(reason, status, replaySafe) {
     super("Native Copilot provider request failed.");
@@ -271,7 +283,7 @@ export async function createNativeCopilotSession({
       sessionId,
       workingDirectory: directory,
       model: initialModel,
-      systemMessage,
+      systemMessage: nativeSystemMessage,
       github: {
         ...(github ? { token, mcp: { additionalToolsets: ["web_search"] } } : {}),
         capi: { enabled: Boolean(github) },

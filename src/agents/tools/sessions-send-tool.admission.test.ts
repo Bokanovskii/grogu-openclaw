@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createReplyTurnParticipants } from "../../auto-reply/reply/reply-run-registry.tool-authority.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
@@ -47,6 +48,7 @@ import * as sessionsSendFollowup from "./sessions-send-followup-custody.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import * as sessionsSendDelivery from "./sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
+import { createSessionsSendToolContract } from "./sessions-send-tool.schema.js";
 
 vi.mock("./sessions-send-tool.a2a.js", () => ({
   runSessionsSendA2AFlow: vi.fn(async () => {}),
@@ -106,6 +108,15 @@ describe("sessions_send dispatch admission", () => {
   });
 
   const callerKeys = [requesterSessionKey, "agent:main:telegram:direct:peer-1"];
+  it.each([false, true])("requires an explicit destination for post (placed: %s)", (placed) => {
+    const { parameters } = createSessionsSendToolContract(placed, true);
+    const post = { mode: "post", message: "A synthetic finding." };
+    expect(Value.Check(parameters, post)).toBe(false);
+    expect(Value.Check(parameters, { ...post, sessionKey: "  " })).toBe(false);
+    expect(Value.Check(parameters, { ...post, sessionKey: "main" })).toBe(true);
+    expect(Value.Check(parameters, { message: "A synthetic steer.", mode: "steer" })).toBe(true);
+  });
+
   it.each([
     { sessionKey: targetSessionKey, mode: "followup" },
     { label: "private-label", mode: "steer" },

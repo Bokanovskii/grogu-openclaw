@@ -20,6 +20,7 @@ export const SCRIPT_TOOL_NAMES = [
 ] as const;
 
 export const SCRIPT_BROWSER_SOURCE_UNREADABLE = "script_browser_source_unreadable";
+export const SCRIPT_WORKSPACE_BUSY = "script_workspace_busy";
 
 const node = <T extends import("typebox").TProperties>(properties: T) =>
   Type.Object(properties, { additionalProperties: false });

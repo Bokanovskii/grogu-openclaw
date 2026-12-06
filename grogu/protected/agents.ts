@@ -281,7 +281,7 @@ function sharedHeader(
           "- `file` reads permitted files and saves only durable deliverables the member requests. Files belong to the member independently of chats. Internal working content is not a deliverable.",
         ].join("\n")
       : [
-          "- This automation is isolated. You can list and read only admitted isolated automation runs. Saved memory, ordinary chat history, general sending, and other members' data are unavailable. If sessions_send mode=post is available, it stages a result only for host-authorized Main or linked destinations without starting a model turn.",
+          '- This automation is isolated. You can list and read only admitted isolated automation runs. Saved memory, ordinary chat history, general sending, and other members\' data are unavailable. If `sessions_send` can stage a result, set `mode` to `"post"` and `sessionKey` to `"main"` for Main or the exact host-authorized linked destination. This does not start a model turn.',
           "- `file` reaches only artifacts from this current automation run, including its own standalone creations. The member library and unrelated artifacts are unavailable.",
         ].join("\n"),
     "## Agents",

@@ -756,7 +756,7 @@ it against `MEDIA_ROLLBACK_INSTALLER_SHA256`. Do not proceed if any reverse
 input is missing or differs. The installer discards the displaced payload
 after a successful swap; there is no backup disk to fall back to.
 
-For the Sparky GitHub transition, stage only the new `worker`, `seed.iso`,
+For the GitHub warm-up transition, stage only the new `worker`, `seed.iso`,
 and `control.iso` in the same root-owned input directory. The kernel, initrd,
 and root image pins are unchanged. The production media owner must first
 prove that the new seed takes effect on an already booted disk. A fresh-disk
@@ -883,10 +883,10 @@ An incomplete bootstrap does not produce a completion receipt.
 Do not delete identities or reset the disk to force a retry.
 The administrator must reconcile partial writes under a new fixed, reviewed recovery operation.
 
-For the Sparky GitHub transition, `rollback-guest-media` restores the prior
+For the GitHub warm-up transition, `rollback-guest-media` restores the prior
 media and installer on the same disk. Use the fixed `stop` owner to quiesce the
 worker. Stage only the prior pinned `worker`, `seed.iso`, and `control.iso`, plus
-`member-worker-install.py` from `fb9269791eee8dd7ad4facb54f13a206ea51915f`, in
+`member-worker-install.py` from `ff7d384905be027345e4693afbdfddca2854bff3`, in
 `/private/var/db/ai.grogu.member-worker-payload`. The files must be owned by
 root with mode `0600`. The installer checks the prior source hash before any
 service or payload change.

@@ -368,6 +368,7 @@ export type ProtectedTurn = {
   modelSelected?: (provider: string, model: string) => void;
   contextBudget: (tokens: number) => void;
   modelRequest: (record: TerminalModelRequestMetadata, accountGrantId?: string) => void;
+  nativeErrorDiagnostic?: (message: string) => void;
   hasCappedDelegatedModel?: () => boolean;
   checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;
   reasoningLength: (length: number) => void;

@@ -186,9 +186,21 @@ const nativeEvent = Type.Union([
         Type.Literal("overloaded"),
         Type.Literal("server_error"),
         Type.Literal("timeout"),
+        Type.Literal("model_unavailable"),
+        Type.Literal("unclassified"),
       ]),
       status: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
       replaySafe: Type.Boolean(),
+      diagnostic: Type.Optional(
+        Type.Object(
+          {
+            name: Type.String({ maxLength: 64 }),
+            message: Type.String({ maxLength: 800 }),
+            code: Type.String({ maxLength: 96 }),
+          },
+          { additionalProperties: false },
+        ),
+      ),
     },
     { additionalProperties: false },
   ),

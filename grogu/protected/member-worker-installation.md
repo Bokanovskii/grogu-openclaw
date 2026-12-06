@@ -16,11 +16,11 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The owner Copilot image uses the runtime source from
-`55ad68b6422020343d1875fae00786c562073243`. The guest exposes Playwright tools
-on the first model request. It reports time to first SDK text and the time
-spent on a WebSocket fallback when the SDK reports it.
-The owner service relay uses `af08b039e12c3312ff043e9efbd4b7ff11d82596`.
+The owner Copilot image uses `ee68b4334d4ba9cab90cf9e8c60534704ba1d2ab`.
+The native worker connects to the relay before loading the Copilot SDK. The
+guest exposes Playwright on the first request and streams thinking for
+supported models.
+The owner service relay also uses `ee68b4334d4ba9cab90cf9e8c60534704ba1d2ab`.
 It allows isolated native inference jobs for the same member to overlap
 within the existing worker capacity. The prior installation uses the worker
 and media pinned at `62cda240d6cf04776d107e2446a00890ab2b7de3`.
@@ -28,23 +28,19 @@ The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
-`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. For this
-transition, both sets of media booted on the same disposable disk, but the
-native job failed before SDK readiness under both sets. That run does not
-qualify inference. Activation needs separate authorization and must verify
-one native turn followed by two overlapping turns for the same member. If
-that fails, restore the prior media before retrying.
-It does not qualify the installed worker or a live provider. The transition
+`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. Before
+activation, qualify the exact replacement on the same disposable disk.
+Activation needs separate authorization. Verify one native turn, then two
+overlapping turns for the same member. If that fails, restore the prior
+media before retrying. The transition
 replaces only the worker, seed, and control. The kernel, initrd, root image,
 and installed writable disk stay unchanged.
-Before starting the replacement worker, make sure that the running backend
-accepts the `target` field in native browser activity. Backend `b99a0307bcf`
-introduced this support. An older backend can reject browser activity from
-this worker. If the backend is not compatible, keep activation on hold.
-Before starting the timing-enabled worker, install backend `cb4eee716e47`
-or a later release that accepts `sdkFirstTextMs` on native text deltas.
-The new backend accepts the old worker. If you roll back the backend,
-restore compatible worker media first.
+Install backend `ee68b4334d4ba9cab90cf9e8c60534704ba1d2ab` or a compatible
+descendant before starting the replacement guest. The backend must accept
+the new reasoning and failure diagnostic fields. It can still use the older
+worker. Restore compatible worker media before rolling back the backend.
+The guest-media rollback does not certify an older backend that cannot remove
+retained failure diagnostics on deletion or expiry.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.

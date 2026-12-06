@@ -212,6 +212,39 @@ let requestID = "b126f4e5-c18d-4f0e-8e61-7a386b5e39c5"
 func json(_ object: [String: Any]) throws -> Data {
   try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
 }
+let nativeTurn: [String: Any] = [
+  "type": "turn", "turnId": requestID, "model": "sparky/fixture", "prompt": "Hello",
+  "tools": [],
+]
+func nativeExchange(_ frame: [String: Any]) throws -> ControlRequest {
+  try ControlRequest(json([
+    "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID, "frame": frame,
+  ]))
+}
+_ = try nativeExchange(nativeTurn)
+var thinkingTurn = nativeTurn
+thinkingTurn["reasoningSummary"] = "concise"
+thinkingTurn["streamReasoning"] = true
+let thinking = try nativeExchange(thinkingTurn)
+try thinking.validateResponse(json([
+  "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
+  "frame": ["type": "reasoning", "turnId": requestID, "text": "Checking the fixture."],
+]))
+for (field, value): (String, Any) in [
+  ("reasoningSummary", "detailed"), ("reasoningSummary", NSNull()),
+  ("streamReasoning", false), ("streamReasoning", 1),
+] {
+  expectRefusal {
+    var invalid = thinkingTurn
+    invalid[field] = value
+    _ = try nativeExchange(invalid)
+  }
+}
+expectRefusal {
+  _ = try nativeExchange(["type": "close", "streamReasoning": true])
+}
 let executeObject: [String: Any] = [
   "version": workerVersion, "op": "workspace.execute", "requestId": requestID,
   "workspaceId": workspaceID, "jobId": jobID, "language": "python", "path": "test.py",

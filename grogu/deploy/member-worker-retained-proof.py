@@ -351,14 +351,15 @@ def native_fixture():
         while not (reply := native())["admitted"]:
             time.sleep(0.05)
         require(reply["frame"] is None, "Native job sent a frame before session open.")
-        require(event({"type": "open", "sessionId": str(uuid.uuid4()), "model": model,
+        ready = event({"type": "open", "sessionId": str(uuid.uuid4()), "model": model,
                        "github": None, "sparky": {"model": OWNER_MODEL}})
-                in ({"type": "ready"}, {"type": "ready", "reasoningSummaries": True},
+        require(ready in ({"type": "ready"}, {"type": "ready", "reasoningSummaries": True},
                     {"type": "ready", "reasoningSummaries": True, "streamReasoning": True}),
                 "The disposable native SDK session did not open.")
+        reasoning = {"streamReasoning": True} if ready.get("streamReasoning") is True else {}
         request = bytearray()
         part = event({"type": "turn", "turnId": turn_id, "model": model,
-                      "prompt": OWNER_PROMPT, "tools": []})
+                      "prompt": OWNER_PROMPT, "tools": [], **reasoning})
         request_id = part.get("requestId")
         require(isinstance(request_id, str)
                 and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", request_id),

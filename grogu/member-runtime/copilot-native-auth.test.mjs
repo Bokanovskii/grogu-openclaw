@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { registerHooks } from "node:module";
 import { createConnection, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -213,14 +214,21 @@ test("a later native provider refusal cannot switch models without visible outpu
   }
 });
 
-async function nativeSocketFixture(t) {
-  const { runNativeCopilotSocket } = await import("./copilot-native-session.mjs");
+async function nativeSocketFixture(
+  t,
+  { moduleUrl = "./copilot-native-session.mjs", onConnect } = {},
+) {
+  const { runNativeCopilotSocket } = await import(moduleUrl);
   const server = createSocketServer();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
   const connected = once(server, "connection");
-  const worker = runNativeCopilotSocket(createConnection(server.address()));
+  const socket = createConnection(server.address());
+  if (onConnect) {
+    socket.once("connect", onConnect);
+  }
+  const worker = runNativeCopilotSocket(socket);
   const [host] = await connected;
   t.after(() => host.destroy());
   const incoming = host.iterator();
@@ -258,13 +266,84 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   const admit = t.mock.method(CopilotClient.prototype, "createSession", async () => {
     assert.fail("A closed socket must not create a session.");
   });
-  const { worker, disconnect } = await nativeSocketFixture(t);
+  const moduleUrl = new URL("./copilot-native-session.mjs?connect-first", import.meta.url).href;
+  let connected = false;
+  let loaded = false;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "./copilot-turn.mjs" && context.parentURL === moduleUrl) {
+        assert.ok(connected, "The SDK must not load before the native socket connects.");
+        loaded = true;
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { worker, disconnect } = await nativeSocketFixture(t, {
+    moduleUrl,
+    onConnect: () => {
+      connected = true;
+    },
+  });
   await Promise.race([started.promise, worker]);
+  assert.ok(loaded);
   assert.equal(start.mock.callCount(), 1);
   disconnect();
   await worker;
   assert.equal(admit.mock.callCount(), 0);
   assert.equal(stop.mock.callCount(), 1);
+});
+
+test("native provider exceptions reach the bound turn without exposing credentials or permitting replay", async (t) => {
+  const model = "claude-haiku-5.5";
+  const token = "github_pat_synthetic_fixture_token";
+  for (const [code, reason] of [
+    ["unrecognized_provider_error", "unclassified"],
+    ["unsupported_parameter", "model_unavailable"],
+  ]) {
+    await t.test(code, async (t) => {
+      t.mock.method(CopilotClient.prototype, "start", async () => {});
+      t.mock.method(CopilotClient.prototype, "stop", async () => {});
+      const error = Object.assign(
+        new TypeError(`Provider refused. Bearer ${token} ${"é".repeat(900)}`),
+        {
+          data: { errorType: "query", statusCode: 400, providerErrorCode: code },
+        },
+      );
+      t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+        setTools: async () => {},
+        on: () => () => {},
+        sendAndWait: async () => {
+          throw error;
+        },
+      }));
+      const { send, receive, worker } = await nativeSocketFixture(t);
+      send({
+        type: "open",
+        sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+        model,
+        github: { kind: "delegated-copilot", token },
+        sparky: null,
+      });
+      assert.equal((await receive()).type, "ready");
+      send({ type: "turn", model, turnId: "failure-turn", prompt: "Hello.", tools: [] });
+      const { diagnostic, ...frame } = await receive();
+      assert.deepEqual(frame, {
+        type: "requestFailed",
+        turnId: "failure-turn",
+        reason,
+        status: 400,
+        replaySafe: false,
+      });
+      assert.equal(diagnostic.name, "TypeError");
+      assert.equal(diagnostic.code, code);
+      assert.match(diagnostic.message, /^Provider refused\. \[redacted\]/u);
+      assert.ok(Buffer.byteLength(diagnostic.message) <= 800);
+      assert.doesNotMatch(JSON.stringify(diagnostic), /synthetic_fixture_token/u);
+      send({ type: "close" });
+      await worker;
+    });
+  }
 });
 
 test("native turns register the whole host catalog and can call its last tool", async (t) => {

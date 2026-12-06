@@ -92,6 +92,9 @@ export function readProtectedOwnerReportTelemetry(
     runs: runRows.map((row) => ({
       ...toRun(row),
       feature: row.origin ?? "unclassified",
+      ...(row.profile_id === input.ownerProfileId && row.chat_id && row.error_diagnostic
+        ? { errorDiagnostic: row.error_diagnostic }
+        : {}),
     })),
     requests,
     nextCursor:

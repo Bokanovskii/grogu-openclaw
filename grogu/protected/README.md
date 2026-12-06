@@ -833,8 +833,11 @@ The command holds the ordinary deployment lock throughout. It rejects unexpected
 helpers, launch definitions, source banners, digests, archive entries, links,
 unsettled backend candidates, and unloaded entries before replacement. It checks
 the new modules' syntax as the service account while the installed entry runs.
-It replaces only the existing fixed release wrapper's pending-upgrade guard and
-the entry modules. No new helper or sudo permission is installed.
+It replaces the fixed release wrapper with the one generated from this
+checkout, which also publishes the pending-upgrade guard, and then the entry
+modules. Run it from the reviewed checkout whose wrapper you want installed;
+an older checkout reinstalls its older wrapper. No new helper or sudo
+permission is installed.
 
 The owner briefly unloads and reloads only the entry, using its existing native
 launch definition. Its atomic directory exchange never exposes a mixed module
@@ -1602,6 +1605,17 @@ request bodies are not retained in these rows. Detailed runtime timings,
 worker diagnostics, and aggregate route decisions in process logs do not have
 an exact chat or run link, so the reader does not return them.
 Time-window queries omit member rows whose chat link was removed.
+Owner turn telemetry can include a short `errorDiagnostic` from native Copilot.
+It contains the exception name and message, plus the provider status and code
+when available. The worker masks credentials before sending the diagnostic.
+The diagnostic is only included for the owner's own chats in this reader. It
+does not appear in member-facing error messages. It follows the existing
+telemetry retention and is cleared when chat evidence is removed.
+
+Deploy the host parser before the worker that sends these diagnostics. Omit
+`rollbackCompatibleWith` when the predecessor cannot clear the diagnostic on
+deletion and expiry. Matching schema numbers do not make that predecessor safe
+to restore.
 
 Use `--resolve REPORT_ID` to mark a report as reviewed. The same grant permits
 `PATCH /api/protected/v1/report-reader/reports/:id` with `{"status":"reviewed"}`
@@ -3697,10 +3711,14 @@ Readiness does not launch a reader. A read still requires exact launch and retir
 To add Calendar, put a `calendar` object in the same pin file with exactly
 `connectionId`, `registrationGeneration`, and `calendars`. Match the first two
 to the Calendar registration in `host.json`; the connection ID must differ from
-the Messages one. `calendars` is a non-empty list of `{calendarId, label}`
-objects. Use the same reviewed EventKit calendar IDs that the Calendar provider
-receives, with unique, public-safe labels that do not contain an ID. The first
-entry is the calendar that native chats read. Calendar shares the pin file's
+the Messages one. By default, `calendars` is `[]` and the Calendar provider's
+`selectedCalendarIds` is `[]`: the reader then launches with `--all-calendars`
+and native chats read every calendar that macOS grants, with no owner
+pre-selection. Each event carries its calendar's runtime name as
+`calendarName`. To narrow reads instead, list `{calendarId, label}` objects
+with the same reviewed EventKit calendar IDs that the provider receives and
+unique, public-safe labels that do not contain an ID; native chats then read
+the first entry. Calendar shares the pin file's
 profile, session digest, and runtime TLS with Messages, because one reader
 service serves both registrations.
 
@@ -4067,8 +4085,34 @@ and would fail the reader's immutable-path check.
 
 Keep the Calendar registration disabled. Install the matching reviewed release
 helper, personal reader controller, signed launcher, and signed app before
-qualification. The existing operator release command accepts this fixed action
-with no operands:
+qualification. The release helper is the `$stage/release` script in
+`grogu/deploy/protected-release-bootstrap-macos.sh`; the next `--upgrade-entry`
+from a reviewed checkout installs it. To install only that helper outside an
+entry release, extract it from the same root-owned reviewed checkout, compare
+its digest to the release record, and replace the installed file:
+
+```sh
+/usr/bin/awk "/^cat > \"\\\$stage\/release\" <<'SCRIPT'/{f=1;next} /^SCRIPT\$/{if(f){exit}} f" \
+  grogu/deploy/protected-release-bootstrap-macos.sh > "$G_PRIVATE_STAGE/release"
+/bin/sh -n "$G_PRIVATE_STAGE/release"
+/usr/bin/shasum -a 256 "$G_PRIVATE_STAGE/release" \
+  /Library/PrivilegedHelperTools/ai.grogu.protected-release
+/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 "$G_PRIVATE_STAGE/release" \
+  /Library/PrivilegedHelperTools/ai.grogu.protected-release
+```
+
+Install the controller from the same reviewed checkout. It must be a regular
+root-owned `0755` file with one link:
+
+```sh
+/usr/bin/shasum -a 256 grogu/deploy/personal_reader_control.py
+/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 grogu/deploy/personal_reader_control.py \
+  /Library/PrivilegedHelperTools/ai.grogu.personal-reader-control
+/usr/bin/shasum -a 256 /Library/PrivilegedHelperTools/ai.grogu.personal-reader-control
+```
+
+The existing operator release command accepts this fixed action with no
+operands:
 
 ```sh
 /usr/bin/sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release calendar-authorization-status

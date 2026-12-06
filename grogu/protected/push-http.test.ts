@@ -12,9 +12,15 @@ import { useTestStorageKey } from "./storage-key.test-support.js";
 
 void test("members manage their own push devices and only the owner receives request pushes", async (t) => {
   const sendNotification = mock.fn(
-    async (_subscription: unknown, _payload: string, _options?: unknown) => ({
-      statusCode: 201,
-    }),
+    async (subscription: { endpoint: string }, _payload: string, _options?: unknown) => {
+      if (subscription.endpoint.endsWith("/expired")) {
+        throw Object.assign(new Error("private expired response"), { statusCode: 410 });
+      }
+      if (subscription.endpoint.endsWith("/offline")) {
+        throw new Error("private transport failure");
+      }
+      return { statusCode: 201 };
+    },
   );
   const mocked = mock.module("web-push", {
     defaultExport: {
@@ -78,6 +84,7 @@ void test("members manage their own push devices and only the owner receives req
     subject: string,
     data?: object,
     capabilities = "member-push-v1",
+    profile?: string,
   ) =>
     app.fetch(
       new Request(`https://alcove.example${pathname}`, {
@@ -86,13 +93,18 @@ void test("members manage their own push devices and only the owner receives req
           origin: "https://alcove.example",
           "x-test-subject": subject,
           "x-alcove-capabilities": capabilities,
+          ...(profile === undefined ? {} : { "x-grogu-profile": profile }),
           ...(data ? { "content-type": "application/json" } : {}),
         },
-        ...(data ? { body: JSON.stringify(data) } : {}),
+        ...(data
+          ? { body: JSON.stringify(data) }
+          : method === "POST" && pathname.endsWith("/push/test")
+            ? { body: new Uint8Array(0) }
+            : {}),
       }),
     );
   const subscription = {
-    endpoint: "https://push.example.invalid/device",
+    endpoint: "https://web.push.apple.com/device",
     keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
   };
   const memberSubscription = {
@@ -194,6 +206,74 @@ void test("members manage their own push devices and only the owner receives req
     );
     return undefined;
   });
+  const caps = "owner-push-test-v1";
+  const ownerMe = await (await call(`${api}/me`, "GET", ownerSubject, undefined, caps)).json();
+  assert.equal(ownerMe.capabilities.ownerPushTest, true);
+  assert.equal((await me(ownerSubject)).ownerPushTest, undefined);
+  assert.equal((await me(otherSubject, caps)).ownerPushTest, undefined);
+  assert.equal((await me(developmentSubject, caps)).ownerPushTest, undefined);
+  const directTest = `${api}/admin/push/test`;
+  assert.equal((await call(directTest, "POST", ownerSubject)).status, 404);
+  assert.equal((await call(directTest, "POST", otherSubject, undefined, caps)).status, 403);
+  assert.equal((await call(directTest, "POST", ownerSubject, undefined, caps)).status, 403);
+  assert.equal(
+    (await call(directTest, "POST", ownerSubject, undefined, caps, removed.profileId)).status,
+    403,
+  );
+  assert.equal(
+    (await call(directTest, "POST", ownerSubject, {}, caps, ownerMe.user.id)).status,
+    413,
+  );
+  assert.equal(sendNotification.mock.callCount(), 0);
+
+  const expiredEndpoint = "https://web.push.apple.com/expired";
+  const offlineEndpoint = "https://fcm.googleapis.com/fcm/send/offline";
+  await subscribe(
+    ownerSubject,
+    { ...subscription, endpoint: expiredEndpoint },
+    "admin/push/subscribe",
+  );
+  await subscribe(
+    ownerSubject,
+    { ...subscription, endpoint: offlineEndpoint },
+    "admin/push/subscribe",
+  );
+  const sendTest = () => call(directTest, "POST", ownerSubject, undefined, caps, ownerMe.user.id);
+  const responses = await Promise.all([sendTest(), sendTest()]);
+  assert.deepEqual(responses.map(({ status }) => status).toSorted(), [200, 429]);
+  const result = await responses.find(({ status }) => status === 200)?.json();
+  assert.deepEqual(
+    result?.results.toSorted((a: { status: number }, b: { status: number }) => a.status - b.status),
+    [
+      { provider: "fcm", status: null, outcome: "failed" },
+      { provider: "apple", status: 201, outcome: "accepted" },
+      { provider: "apple", status: 410, outcome: "expired" },
+    ],
+  );
+  assert.equal((await sendTest()).status, 429);
+  assert.deepEqual(
+    sendNotification.mock.calls.map(({ arguments: [device] }) => device.endpoint).toSorted(),
+    [subscription.endpoint, expiredEndpoint, offlineEndpoint].toSorted(),
+  );
+  for (const {
+    arguments: [, testPayload, options],
+  } of sendNotification.mock.calls) {
+    assert.deepEqual(JSON.parse(testPayload), { tag: "owner-push-test" });
+    assert.deepEqual(options, { TTL: 86_400, urgency: "high", timeout: 10_000 });
+  }
+  assert.deepEqual(await status(ownerSubject, expiredEndpoint, "admin/push/status"), {
+    registered: false,
+  });
+  assert.equal(
+    (
+      await call(`${api}/admin/push/unsubscribe`, "POST", ownerSubject, {
+        endpoint: offlineEndpoint,
+      })
+    ).status,
+    200,
+  );
+  sendNotification.mock.resetCalls();
+
   const request = {
     email: "applicant@example.invalid",
     name: "Synthetic applicant",

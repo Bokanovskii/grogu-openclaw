@@ -298,6 +298,13 @@ test(
           ),
         );
         await send(side, sidePrompt);
+        const beforeIdleAbort = (await side.getEvents()).length;
+        await side.abort();
+        const idleAbortEvents = (await side.getEvents()).slice(beforeIdleAbort);
+        assert.ok(
+          !idleAbortEvents.some(({ type }) => type === "abort"),
+          JSON.stringify(idleAbortEvents),
+        );
         compactedSessionId = side.sessionId;
         compacting = true;
         const compaction = await side.rpc.history.compact({ trigger: "manual" }).finally(() => {
@@ -336,8 +343,13 @@ test(
           ),
         );
         assert.ok(cancelled >= 0);
-        assert.ok(outcomes.slice(cancelled + 1).some(({ type }) => type === "abort"));
-        assert.ok(outcomes.slice(cancelled + 1).some(({ type }) => type === "assistant.turn_end"));
+        const interruptedEvents = outcomes.slice(cancelled + 1);
+        const modelStart = interruptedEvents.findIndex(
+          ({ type }) => type === "assistant.turn_start",
+        );
+        const abort = interruptedEvents.findIndex(({ type }) => type === "abort");
+        const modelEnd = interruptedEvents.findIndex(({ type }) => type === "assistant.turn_end");
+        assert.ok(modelStart >= 0 && modelStart < abort && abort < modelEnd);
         await side.disconnect();
       }, restored);
       const sideRequest = JSON.stringify(requests[4]);

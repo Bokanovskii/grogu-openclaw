@@ -77,6 +77,20 @@ export async function projectSdkJournal(
   const reasoning = new Map<string, string[]>();
   const seen = new Set<string>();
   const images = new Map<string, SdkJournalImage>();
+  let currentUserId: string | undefined;
+  let activeTurn: { userId: string; turnId: string } | undefined;
+  const markOutcome = (userId: string, id: string, status: "failed" | "interrupted") => {
+    const reply = replyByUserId.get(userId);
+    if (reply) {
+      if (reply.status !== "failed") {
+        reply.status = status;
+      }
+    } else {
+      const message: ProtectedMessage = { id, role: "assistant", text: "", status };
+      messages.push(message);
+      replyByUserId.set(userId, message);
+    }
+  };
   for await (const event of events) {
     if (
       !isRecord(event) ||
@@ -91,6 +105,14 @@ export async function projectSdkJournal(
     }
     seen.add(event.id);
     const { data } = event;
+    if (
+      (event.type === "user.message" && data.delivery !== "steering") ||
+      event.type === "session.resume" ||
+      event.type === "session.shutdown"
+    ) {
+      currentUserId = undefined;
+      activeTurn = undefined;
+    }
     if (isRecord(data.fusion)) {
       continue;
     }
@@ -113,7 +135,10 @@ export async function projectSdkJournal(
         continue;
       }
       userEventByMessageId.set(id, event.id);
-      reasoning.clear();
+      if (data.delivery !== "steering") {
+        currentUserId = id;
+        reasoning.clear();
+      }
       const attachments = Array.isArray(data.attachments)
         ? data.attachments.slice(0, imagePolicy.maxAttachments).flatMap((attachment, index) => {
             const filename = `sdk-image-${event.id}-${index}`;
@@ -153,6 +178,11 @@ export async function projectSdkJournal(
         requestId: data.clientTurnId,
         ...(attachments.length > 0 && { attachments }),
       });
+    } else if (event.type === "assistant.turn_start" && typeof data.turnId === "string") {
+      activeTurn = currentUserId ? { userId: currentUserId, turnId: data.turnId } : undefined;
+    } else if (event.type === "abort" && activeTurn) {
+      markOutcome(activeTurn.userId, event.id, "interrupted");
+      activeTurn = undefined;
     } else if (
       event.type === "assistant.reasoning" &&
       typeof data.turnId === "string" &&
@@ -195,24 +225,15 @@ export async function projectSdkJournal(
     } else if (event.type === "assistant.turn_end" && typeof data.turnId === "string") {
       // This ends one model iteration, not the request; failures and aborts emit it too.
       reasoning.delete(data.turnId);
+      if (data.turnId === activeTurn?.turnId) {
+        activeTurn = undefined;
+      }
     } else if (
       event.type === "session.error" &&
       typeof data.originatingMessageId === "string" &&
       userEventByMessageId.has(data.originatingMessageId)
     ) {
-      const reply = replyByUserId.get(data.originatingMessageId);
-      if (reply) {
-        reply.status = "failed";
-      } else {
-        const failed: ProtectedMessage = {
-          id: event.id,
-          role: "assistant",
-          text: "",
-          status: "failed",
-        };
-        messages.push(failed);
-        replyByUserId.set(data.originatingMessageId, failed);
-      }
+      markOutcome(data.originatingMessageId, event.id, "failed");
     }
   }
   return { messages, userEventByMessageId, images };

@@ -90,6 +90,47 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
     text: "",
     status: "failed",
   });
+  const interrupted = await projectSdkJournal(chatId, [
+    user,
+    { type: "assistant.turn_start", id: "active", data: { turnId: "3" } },
+    { type: "abort", id: "cancelled", data: { reason: "user_initiated" } },
+    { type: "assistant.turn_end", id: "ended", data: { turnId: "3" } },
+  ]);
+  assert.deepEqual(interrupted.messages.at(-1), {
+    id: "cancelled",
+    role: "assistant",
+    text: "",
+    status: "interrupted",
+  });
+  const idleAbort = await projectSdkJournal(chatId, [
+    user,
+    { type: "assistant.turn_start", id: "active", data: { turnId: "3" } },
+    { type: "assistant.turn_end", id: "ended", data: { turnId: "3" } },
+    { type: "abort", id: "unbound", data: { reason: "user_initiated" } },
+  ]);
+  assert.deepEqual(idleAbort.messages, result.messages.slice(0, 1));
+  const steered = await projectSdkJournal(chatId, [
+    user,
+    { type: "assistant.turn_start", id: "first-start", data: { turnId: "1" } },
+    {
+      type: "assistant.message",
+      id: "original-reply",
+      data: { turnId: "1", originatingMessageId: "member-message", content: "Partial reply" },
+    },
+    { type: "assistant.turn_end", id: "first-end", data: { turnId: "1" } },
+    {
+      type: "user.message",
+      id: "steering",
+      data: { content: "Steer this turn", clientTurnId: "steering-request", delivery: "steering" },
+    },
+    { type: "assistant.turn_start", id: "second-start", data: { turnId: "2" } },
+    { type: "abort", id: "steered-abort", data: { reason: "user_initiated" } },
+    { type: "assistant.turn_end", id: "second-end", data: { turnId: "2" } },
+  ]);
+  assert.deepEqual(steered.messages.slice(1), [
+    { id: "original-reply", role: "assistant", text: "Partial reply", status: "interrupted" },
+    { id: "steering", role: "user", text: "Steer this turn", requestId: "steering-request" },
+  ]);
 });
 
 test("chat projection reuses one committed generation without sharing it across members", async () => {

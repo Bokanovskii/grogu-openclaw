@@ -673,33 +673,20 @@ void test("unwritable turn diagnostics emit safe host facts and notify only the 
   });
 });
 
-void test("scheduled host tool intent admits an empty private target without normal result delivery", async (t) => {
+void test("a failed scheduled turn records its normal failure with a source write still pending", async (t) => {
   const ordinaryWrite = createDeferredCore<void>();
-  let useOrdinaryTurn = false;
   let failOrdinaryTurn = true;
   let observedOrdinaryWrite = false;
   t.signal.addEventListener("abort", () => ordinaryWrite.resolve(), { once: true });
   const fixture = await createSharingFixture(t, async (turn) => {
-    if (turn.automationContextAccess) {
-      if (useOrdinaryTurn) {
-        if (failOrdinaryTurn) {
-          assert.ok(turn.sessionAccess.transcriptWriteSettlement);
-          turn.sessionAccess.transcriptWriteSettlement.observe(ordinaryWrite.promise);
-          observedOrdinaryWrite = true;
-          throw new ProtectedError(504, "provider_timeout", "Synthetic provider timeout.");
-        }
-        return undefined;
-      }
-      return {
-        kind: "host_tool_intent",
-        toolName: "recent_messages",
-        callId: "synthetic-call",
-        arguments: {},
-      };
+    if (turn.automationContextAccess && failOrdinaryTurn) {
+      assert.ok(turn.sessionAccess.transcriptWriteSettlement);
+      turn.sessionAccess.transcriptWriteSettlement.observe(ordinaryWrite.promise);
+      observedOrdinaryWrite = true;
+      throw new Error("Synthetic ordinary turn failed with a native write still pending.");
     }
-    return undefined;
   });
-  const { app, call, ok, id, chats, databasePath } = fixture;
+  const { app, call, ok, databasePath } = fixture;
   const capabilities =
     "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
   const { automation } = await ok(
@@ -709,8 +696,8 @@ void test("scheduled host tool intent admits an empty private target without nor
       {
         method: "POST",
         body: {
-          name: "Synthetic scheduled handoff",
-          instructions: "Do not disclose synthetic private data.",
+          name: "Synthetic scheduled failure",
+          instructions: "Report synthetic data.",
           whenToNotify: "Never",
           agentId: "grogu",
           model: { provider: "sparky", id: "synthetic" },
@@ -750,73 +737,34 @@ void test("scheduled host tool intent admits an empty private target without nor
       capabilities,
     ),
   );
-  await ok(await call("admin", `${item}/publication`, { method: "PUT" }, capabilities));
-  await ok(await call("recipient", `${item}/follow`, { method: "PUT" }, capabilities));
   assert.ok(scheduled && "atMs" in scheduled);
-  await scheduled.run();
   const db = new DatabaseSync(databasePath);
   try {
-    const row = db
-      .prepare(
-        `SELECT id, scheduled_at_ms, status, error_code, result_id, disclosure_class, private_target_json
-       FROM protected_automation_run_lifecycle WHERE automation_id = ?`,
-      )
-      .get(automation.id);
-    assert.ok(
-      row && typeof row.id === "string" && typeof row.private_target_json === "string",
-      `Expected a private target on the synthetic run: ${JSON.stringify(row)}`,
-    );
-    assert.equal(row.status, "failed");
-    assert.equal(row.error_code, "interrupted");
-    assert.equal(row.disclosure_class, "owner-private");
-    assert.equal(row.result_id, null);
-    assert.equal(
-      db
-        .prepare("SELECT count(*) AS count FROM protected_automation_runs WHERE automation_id = ?")
-        .get(automation.id)?.count,
-      0,
-    );
-    const target: unknown = JSON.parse(row.private_target_json);
-    assert.ok(isRecord(target) && typeof target.chatId === "string");
-    assert.equal(target.phase, "confirmed");
-    const authority = { profileId: id("admin"), assertCurrent() {} };
-    assert.equal(await chats.isOwnerPrivate(authority, target.chatId), true);
-    const native = await chats.readEntry(authority, target.chatId);
-    assert.equal(native.lifecycleRevision, target.lifecycleRevision);
-    assert.deepEqual((await chats.read(authority, target.chatId)).messages, []);
-    assert.equal(target.sessionKey, chats.scope(authority, target.chatId).sessionKey);
-    assert.equal(
-      (await ok(await call("admin", "/automations/inbox", {}, capabilities))).entries.length,
-      0,
-    );
-    useOrdinaryTurn = true;
-    assert.ok(scheduled && "atMs" in scheduled);
     try {
       await scheduled.run();
       assert.equal(observedOrdinaryWrite, true);
       assert.deepEqual(
         db
           .prepare(
-            "SELECT status, error_code, disclosure_class FROM protected_automation_run_lifecycle WHERE automation_id = ? AND id != ?",
+            "SELECT status, error_code, disclosure_class FROM protected_automation_run_lifecycle WHERE automation_id = ?",
           )
-          .all(automation.id, row.id)
-          .map(({ status, error_code, disclosure_class }) => [
+          .all(automation.id)
+          .map(({ status, error_code, disclosure_class }) => ({
             status,
             error_code,
             disclosure_class,
-          ]),
-        [["failed", "provider_timeout", "normal"]],
+          })),
+        [{ status: "failed", error_code: "turn_failed", disclosure_class: "normal" }],
       );
       const history: unknown = await ok(
         await call("admin", `${item}/run-history`, {}, capabilities),
       );
       assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
-      const failed = history.runs.find((run) => run.id !== row.id);
+      const failed = history.runs.find((run) => run.status === "failed");
       assert.ok(failed?.diagnostics);
       assert.equal(failed.diagnostics.runId, failed.id);
       assert.equal(failed.diagnostics.outcome, "failed");
-      assert.equal(failed.diagnostics.issue.reason, "timeout");
-      assert.equal(history.runs.find((run) => run.id === row.id)?.diagnostics, undefined);
+      assert.equal(failed.diagnostics.issue.reason, "sdk_error");
     } finally {
       ordinaryWrite.resolve();
     }

@@ -106,7 +106,6 @@ import {
 import { detectMime } from "@openclaw/media-core/mime";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { Value } from "typebox/value";
 import {
   isProtectedScheduledPersonalReadFailure,
   PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY,
@@ -232,12 +231,10 @@ import {
   createProtectedAutomationConversations,
 } from "./automation-conversations.js";
 import {
-  writeProtectedScheduledCustody,
   canReadProtectedIsolatedAutomationRunChat,
   listProtectedAutomationLifecycleRuns,
   listProtectedAutomationOwnerInbox,
   markProtectedAutomationInboxRead,
-  readFreshScheduledStart,
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationInterruptedRunForOwner,
   settleProtectedAutomationInterruptedRunForOwner,
@@ -403,7 +400,6 @@ import {
 } from "./main-connector-grant.js";
 import {
   MAIN_CONNECTOR_MESSAGES_TOOL_NAMES,
-  MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_TOOL_NAMES,
   type MainConnectorArguments,
   type MainConnectorBindings,
@@ -528,7 +524,7 @@ import {
 } from "./turn-diagnostics.js";
 import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
-import type { ProtectedHostToolIntent, ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
+import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
 import {
   listProtectedUsage,
   listProtectedUsageHistory,
@@ -598,8 +594,6 @@ type ProtectedTurnCompletion = {
   errorCode: string | null;
   providerFailure?: ProtectedProviderFailure;
   responseId: string | null;
-  hostToolIntent?: ProtectedHostToolIntent;
-  nativeWriteUncertain?: true;
 };
 const turnTelemetryOrigin = (context: {
   profile: { id: string };
@@ -3840,7 +3834,6 @@ export function createProtectedHttp(options: {
     let chatPublicationRequested = false;
     const toolAccessReleases = new Map<string, () => void>();
     const pendingSourceWrites = new Set<Promise<unknown>>();
-    let nativeWriteUncertain = false;
     const sessionAccess = {
       creatorProfileId: profile.id,
       transcriptWriteSettlement: {
@@ -3852,10 +3845,7 @@ export function createProtectedHttp(options: {
           }
           pendingSourceWrites.add(settlement);
           const settled = () => pendingSourceWrites.delete(settlement);
-          void settlement.then(settled, (error: unknown) => {
-            nativeWriteUncertain ||= hasSqliteWorkerOutcomeUnknown(error);
-            settled();
-          });
+          void settlement.then(settled, settled);
         },
       },
       ...(context.automationContextAccess === "isolated" && !researchPass
@@ -4262,7 +4252,7 @@ export function createProtectedHttp(options: {
                 message.sideNote ? [] : (message.widgets ?? []),
               ),
             );
-            const execution = await files(
+            await files(
               async (owned) => {
                 const artifactContext = {
                   profileId: profile.id,
@@ -4820,31 +4810,20 @@ export function createProtectedHttp(options: {
                       ? { progress: send }
                       : {}),
                   });
-                let result: Awaited<ReturnType<ProtectedTurns["run"]>>;
                 try {
-                  result = await (storage
-                    ? withTranscriptWriteBudget(storage.charge, execute)
-                    : execute());
+                  await (storage ? withTranscriptWriteBudget(storage.charge, execute) : execute());
                 } finally {
                   closePrivatePersonalRead();
                   context.closeScheduledPersonalRead?.();
-                }
-                if (result?.kind === "host_tool_intent") {
-                  return result;
                 }
                 const beforeIds = new Set(beforeArtifacts.map((file) => file.id));
                 producedFiles = (await listChatArtifactFiles(owned, id, options.maxFileBytes))
                   .filter((file) => !beforeIds.has(file.id))
                   .concat([...requestedFiles.values()]);
-                return result;
               },
               assertRun,
               signal,
             );
-            if (execution?.kind === "host_tool_intent") {
-              outcome = "interrupted";
-              return { runId: run.id, outcome, errorCode, responseId, hostToolIntent: execution };
-            }
             phase = "persistence";
             storage?.assertResult();
             let { chat, usage } = await chats.readWithUsage(runAuthority, id);
@@ -5309,7 +5288,7 @@ export function createProtectedHttp(options: {
           completion
             .then(
               async (result) => {
-                if (chatPublicationRequested && !result.hostToolIntent) {
+                if (chatPublicationRequested) {
                   let publicationPending: boolean;
                   try {
                     ({ pending: publicationPending } = await reconcileChatResults(
@@ -5338,12 +5317,6 @@ export function createProtectedHttp(options: {
                     );
                   }
                 }
-                if (result.hostToolIntent) {
-                  // Only a private handoff requires the ordinary attempt's writes to settle.
-                  while (pendingSourceWrites.size) {
-                    await Promise.allSettled(pendingSourceWrites);
-                  }
-                }
                 return result;
               },
               (error: unknown) => {
@@ -5362,8 +5335,6 @@ export function createProtectedHttp(options: {
                 release();
               }
             }),
-        ).then((result) =>
-          nativeWriteUncertain ? { ...result, nativeWriteUncertain: true as const } : result,
         );
         void settled.catch(() => {});
       },
@@ -5869,8 +5840,7 @@ export function createProtectedHttp(options: {
     });
     releaseChatCreation?.();
     await turn.response.body?.cancel();
-    const completion = await turn.completion;
-    const result = completion.hostToolIntent ? await turn.settled : completion;
+    const result = await turn.completion;
     if (result.outcome === "complete" && notify === undefined && !alertByDefault && !completed) {
       process.stderr.write(
         "Protected automation completed without a notification decision; no alert sent.\n",
@@ -6867,7 +6837,6 @@ export function createProtectedHttp(options: {
         let runChatId: string | null = null;
         let completedTurn = false;
         let providerFailure: ProtectedTurnCompletion["providerFailure"];
-        let attemptedPrivateHandoff = false;
         let scheduledReadFailure:
           | { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void }
           | undefined;
@@ -7033,19 +7002,6 @@ export function createProtectedHttp(options: {
               throw new Error("The scheduled Calendar owner changed.");
             }
           }
-          const freshStart = readFreshScheduledStart(start);
-          const assertPrivateOccurrence = () => {
-            runAuthority.assertCurrent();
-            const active = activeAutomations.get(automation.id);
-            if (
-              !freshStart ||
-              active?.runId !== freshStart.occurrence.runId ||
-              active.profileId !== member.profileId ||
-              active.version !== freshStart.occurrence.definitionRevision
-            ) {
-              throw new Error("Private scheduled handoff lost its active occurrence.");
-            }
-          };
           invokedTurn = true;
           const turn = await executeProtectedAutomationTurn(
             member,
@@ -7058,109 +7014,6 @@ export function createProtectedHttp(options: {
             researchLane,
             typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
           );
-          if (turn.hostToolIntent) {
-            attemptedPrivateHandoff = true;
-            const intent = turn.hostToolIntent;
-            const connector = MAIN_CONNECTOR_TOOL_NAMES.find((name) => name === intent.toolName);
-            if (
-              trigger !== "scheduled" ||
-              !freshStart ||
-              !researchStorage ||
-              !admitStorage ||
-              turn.nativeWriteUncertain ||
-              !isDeepStrictEqual(automationOperator, member) ||
-              !connector ||
-              typeof intent.callId !== "string" ||
-              !intent.callId.length ||
-              intent.callId.length > 128 ||
-              !Value.Check(MAIN_CONNECTOR_PARAMETERS[connector], intent.arguments)
-            ) {
-              throw new Error("Private scheduled handoff was not admitted.");
-            }
-            const assertCurrent = assertPrivateOccurrence;
-            const authority = {
-              profileId: member.profileId,
-              assertCurrent,
-              revalidate: () => runAuthority.checkGrant(assertCurrent),
-            };
-            await researchStorage.discardUncommittedResult(
-              authority,
-              { automationId: automation.id, runId },
-              {
-                signal: shutdown.signal,
-                commit: async (assertResearchCurrent, retainHold) => {
-                  if (creating.has(member.profileId)) {
-                    throw new Error("Private scheduled handoff cannot reserve chat storage.");
-                  }
-                  const finishCreation = beginChatCreation(member.profileId);
-                  let storage: StorageAdmission | undefined;
-                  try {
-                    storage = await admitStorage(
-                      member.profileId,
-                      assertResearchCurrent,
-                      "create",
-                      await runAuthority.storageLimit(assertResearchCurrent),
-                    );
-                    const admittedStorage = storage;
-                    const writeCustody = async (
-                      kind: Parameters<typeof writeProtectedScheduledCustody>[1],
-                      target: { chatId: string; sessionKey: string; lifecycleRevision: string },
-                      assertNativeCurrent: () => void,
-                    ) => {
-                      const result = await writeProtectedScheduledCustody(
-                        options.stateDir,
-                        kind,
-                        freshStart,
-                        member,
-                        target,
-                        {
-                          ...lifecycle,
-                          retainUncertainCommit(handle) {
-                            const retained = retainHold();
-                            try {
-                              lifecycle.retainUncertainCommit({
-                                ...handle,
-                                lease: {
-                                  wait: (signal) => handle.lease.wait(signal),
-                                  release() {
-                                    handle.lease.release();
-                                    retained.release();
-                                  },
-                                },
-                              });
-                            } catch (error) {
-                              retained.release();
-                              throw error;
-                            }
-                          },
-                        },
-                        assertNativeCurrent,
-                      );
-                      if (result.status !== "committed") {
-                        throw new Error("Private scheduled handoff was not committed.");
-                      }
-                    };
-                    await withTranscriptWriteBudget(admittedStorage.charge, () =>
-                      chats.withPrivateScheduledTarget(
-                        { ...authority, assertCurrent: assertResearchCurrent },
-                        freshStart.occurrence,
-                        shutdown.signal,
-                        (target) => writeCustody("reserve-private", target, assertResearchCurrent),
-                        ({ chatId: privateChatId, sessionKey }) =>
-                          admittedStorage.recordCreatedChat(privateChatId, sessionKey),
-                        (target, assertNativeCurrent) =>
-                          writeCustody("claim-private", target, assertNativeCurrent),
-                      ),
-                    );
-                  } finally {
-                    storage?.release();
-                    finishCreation();
-                  }
-                },
-              },
-            );
-            return undefined;
-          }
           if (turn.outcome !== "complete" || !turn.responseId) {
             providerFailure = turn.providerFailure;
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
@@ -7295,9 +7148,6 @@ export function createProtectedHttp(options: {
             process.stderr.write(
               `${JSON.stringify({ event: "automation-start-timeout", runId, trigger })}\n`,
             );
-          }
-          if (attemptedPrivateHandoff) {
-            throw error;
           }
           if (!scheduledReadFailure) {
             closeScheduledPersonalRead?.();

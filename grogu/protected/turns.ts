@@ -243,12 +243,6 @@ export type TurnInput = {
     assertCurrent?: () => void;
   };
 };
-export type ProtectedHostToolIntent = {
-  kind: "host_tool_intent";
-  toolName: string;
-  callId: string;
-  arguments: unknown;
-};
 
 export type ProtectedTurn = {
   id: string;
@@ -2178,7 +2172,7 @@ export function createCanonicalProtectedTurns(options: {
         )?.input,
       ),
     })),
-    async run(turn: ProtectedTurn): Promise<void | ProtectedHostToolIntent> {
+    async run(turn: ProtectedTurn): Promise<void> {
       let { provider, model } = turn.input;
       const { config } = options;
       let embeddedRule = turn.ownerEmbeddedRule;

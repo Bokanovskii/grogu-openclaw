@@ -21,6 +21,7 @@ struct CalendarEntry {
 
 struct CalendarEvent {
   let calendarId: String
+  var calendarName: String? = nil
   let title: String
   let start: Date
   let end: Date
@@ -36,8 +37,10 @@ struct ScheduledCalendarFields {
 
 protocol CalendarStore {
   func calendar(id: String) -> CalendarEntry?
+  func allCalendars() -> [CalendarEntry]
+  /// A nil calendar ID enumerates every event calendar.
   func enumerateEvents(
-    calendarId: String, window: DateInterval, includeScheduledFields: Bool,
+    calendarId: String?, window: DateInterval, includeScheduledFields: Bool,
     visit: (CalendarEvent) -> Bool
   ) throws
 }
@@ -46,11 +49,15 @@ struct CalendarReader {
   static let maxDays = 31
   static let defaultLimit = 50
   static let maxLimit = 100
+  /// The sole launch argument that grants reads across every event calendar.
+  static let allCalendarsArgument = "--all-calendars"
 
   let selectedIds: [String]
   let authorization: () -> CalendarState
   let makeStore: () -> any CalendarStore
   let timeZone: () -> TimeZone
+
+  private var allCalendars: Bool { selectedIds == [Self.allCalendarsArgument] }
 
   private func requireAccess() throws {
     guard !selectedIds.isEmpty, selectedIds.allSatisfy({
@@ -65,6 +72,11 @@ struct CalendarReader {
   func calendars() throws -> [JSONObject] {
     try requireAccess()
     let store = makeStore()
+    if allCalendars {
+      let result = store.allCalendars().map(\.json)
+      try requireAccess()
+      return result
+    }
     var seen = Set<Data>()
     let result = try selectedIds.compactMap { id -> JSONObject? in
       guard seen.insert(Data(id.utf8)).inserted else { return nil }
@@ -80,10 +92,17 @@ struct CalendarReader {
 
   func events(_ args: JSONObject, includeScheduledFields: Bool) throws -> JSONObject {
     guard Set(args.keys).isSubset(of: ["calendarId", "start", "end", "limit"]),
-      let id = args["calendarId"] as? String, !id.isEmpty,
+      allCalendars || args["calendarId"] != nil,
       let start = parseInstant(args["start"]), let end = parseInstant(args["end"]),
       start < end, end.timeIntervalSince(start) <= Double(Self.maxDays) * 86_400
     else { throw CalendarState.invalidArguments }
+    let id: String?
+    if let rawId = args["calendarId"] {
+      guard let text = rawId as? String, !text.isEmpty else { throw CalendarState.invalidArguments }
+      id = text
+    } else {
+      id = nil
+    }
     let limit: Int
     if let rawLimit = args["limit"] {
       guard let number = rawLimit as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
@@ -96,7 +115,7 @@ struct CalendarReader {
     }
 
     try requireAccess()
-    guard selectedIds.contains(where: { $0.utf8.elementsEqual(id.utf8) }) else {
+    if let id, !allCalendars, !selectedIds.contains(where: { $0.utf8.elementsEqual(id.utf8) }) {
       throw CalendarState.calendarNotSelected
     }
     let formatter = ISO8601DateFormatter()
@@ -112,7 +131,7 @@ struct CalendarReader {
       calendarId: id, window: DateInterval(start: start, end: end),
       includeScheduledFields: includeScheduledFields
     ) { event in
-      guard event.calendarId.utf8.elementsEqual(id.utf8),
+      guard id.map({ event.calendarId.utf8.elementsEqual($0.utf8) }) ?? !event.calendarId.isEmpty,
         event.start < end, event.end >= event.start,
         event.end > start || (event.start == start && event.end == start)
       else { return true }
@@ -125,6 +144,14 @@ struct CalendarReader {
         "start": formatter.string(from: event.start),
         "end": formatter.string(from: event.end), "isAllDay": event.isAllDay,
       ]
+      if allCalendars && !includeScheduledFields {
+        // The owner's own calendar names label events, like titles; account names are often emails.
+        let name = event.calendarName ?? ""
+        row["calendarName"] =
+          name.isEmpty || name.utf8.count > 1024
+            || name.range(of: #"[\p{Cc}\p{Bidi_Control}]"#, options: .regularExpression) != nil
+          ? "Calendar" : name
+      }
       if includeScheduledFields {
         let fields = event.scheduledFields
         let texts = [event.title, fields?.location, fields?.calendarName].compactMap { $0 }
@@ -153,7 +180,7 @@ struct CalendarReader {
 
   private func validPrivateText(_ text: String) -> Bool {
     text.utf8.count <= 1024
-      && !selectedIds.contains(where: { text.range(of: $0, options: .literal) != nil })
+      && (allCalendars || !selectedIds.contains(where: { text.range(of: $0, options: .literal) != nil }))
       && text.range(
         of: #"[\p{Cc}\p{Bidi_Control}]|//|www\.|(?:\b(?:https?|ftp|mailto|file|data|tel):)|[^\s@]+@[^\s@]+|\b[a-z][a-z0-9+.-]*:[^\s]|(?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,63}(?=$|[\s/:?#),;])"#,
         options: [.regularExpression, .caseInsensitive]

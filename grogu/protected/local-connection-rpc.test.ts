@@ -1766,7 +1766,6 @@ syncBuiltinESMExports();
         { ...messages, command: sealedSeaglassCommand },
         { ...base.provider, command: sealedSeaglassCommand },
         { ...calendar, mode: "calendar" },
-        { ...calendar, selectedCalendarIds: [] },
         { ...calendar, args: selectedCalendarIds },
         { ...calendar, tools: ["calendar_list_events"] },
         {

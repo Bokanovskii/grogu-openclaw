@@ -4,7 +4,7 @@ private final class Fixture: CalendarStore {
   var auth = CalendarState.ready
   var storeOpens = 0
   var lookups: [String] = []
-  var reads: [(String, DateInterval)] = []
+  var reads: [(String?, DateInterval)] = []
   var scheduledReads: [Bool] = []
   var visited = 0
   var records: [CalendarEvent] = []
@@ -26,8 +26,12 @@ private final class Fixture: CalendarStore {
     return CalendarEntry(id: id, title: "Same name")
   }
 
+  func allCalendars() -> [CalendarEntry] {
+    [CalendarEntry(id: "selected-a", title: "Home"), CalendarEntry(id: "excluded", title: "Work")]
+  }
+
   func enumerateEvents(
-    calendarId: String, window: DateInterval, includeScheduledFields: Bool,
+    calendarId: String?, window: DateInterval, includeScheduledFields: Bool,
     visit: (CalendarEvent) -> Bool
   ) throws {
     reads.append((calendarId, window))
@@ -99,7 +103,41 @@ enum CalendarMCPTests {
     try eventLimits()
     try scheduledProjection()
     try brokerPolicyAgreement()
+    try allCalendars()
     print("Calendar MCP synthetic tests passed.")
+  }
+
+  private static func allCalendars() throws {
+    let fixture = Fixture()
+    var home = event("selected-a", "Planning", "2026-03-08T18:00:00Z", "2026-03-08T19:00:00Z")
+    home.calendarName = "Home"
+    var work = event("excluded", "Review", "2026-03-09T18:00:00Z", "2026-03-09T19:00:00Z")
+    work.calendarName = "owner@example.invalid"
+    fixture.records = [home, work]
+    var anyCalendar = window
+    anyCalendar.removeValue(forKey: "calendarId")
+    let all = fixture.server(["--all-calendars"])
+    let replies = try exchange(all, [
+      call(1, "calendar_list_calendars"),
+      call(2, "calendar_list_events", anyCalendar),
+      call(3, "calendar_list_events", changed(window, "calendarId", "excluded")),
+    ])
+    let calendars = try toolData(replies[0])["calendars"] as! [JSONObject]
+    precondition(calendars.compactMap { $0["title"] as? String } == ["Home", "Work"])
+    let events = try toolData(replies[1])["events"] as! [JSONObject]
+    precondition(events.compactMap { $0["calendarName"] as? String } == ["Home", "owner@example.invalid"])
+    precondition(fixture.reads[0].0 == nil && fixture.reads[1].0 == "excluded")
+    let one = try toolData(replies[2])["events"] as! [JSONObject]
+    precondition(one.count == 1)
+    var unnamed = home
+    unnamed.calendarName = nil
+    fixture.records = [unnamed]
+    let selectedOnly = try exchange(fixture.server(), [call(4, "calendar_list_events", anyCalendar)])
+    let refused = try toolData(selectedOnly[0], isError: true)
+    precondition(refused["code"] as? String == "invalid_arguments")
+    let missing = try exchange(all, [call(5, "calendar_list_events", anyCalendar)])
+    let unlabeled = try toolData(missing[0])["events"] as! [JSONObject]
+    precondition(unlabeled.compactMap { $0["calendarName"] as? String } == ["Calendar"])
   }
 
   private static func scheduledProjection() throws {

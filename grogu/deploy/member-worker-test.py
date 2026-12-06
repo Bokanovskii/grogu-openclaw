@@ -20,7 +20,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, mock_open, patch
 
 
 def load(name):
@@ -40,6 +40,36 @@ retained_proof = load("member-worker-retained-proof")
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_guest_death_survives_next_boot_without_process_output(self):
+        for result, code, reason in (
+            ("signal", "TERM", "signal:15"),
+            ("oom-kill", "KILL", "oom-kill:9"),
+        ):
+            with (self.subTest(result=result), tempfile.TemporaryDirectory() as directory,
+                  patch.object(control, "require_root_path"),
+                  patch.object(Path, "read_text", autospec=True, side_effect=lambda path: {
+                      "/proc/meminfo": "MemAvailable: 1024 kB\n",
+                      "/proc/pressure/memory": "some avg10=10.20 avg60=2.00\n",
+                      str(control.CGROUP / "memory.events"): "oom 2\noom_kill 1\n",
+                  }[str(path)])):
+                signum = getattr(signal, f"SIG{code}")
+                child = subprocess.Popen(
+                    [sys.executable, "-c", "import os, signal, sys; os.kill(os.getpid(), int(sys.argv[1]))",
+                     str(signum)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                self.assertEqual(child.wait(timeout=5), -signum)
+                path = Path(directory)
+                receipt = control.DeathReceipt(path)
+                receipt.stage = "workspace-open"
+                receipt.sample()
+                receipt.terminate({"SERVICE_RESULT": result, "EXIT_CODE": "killed", "EXIT_STATUS": code})
+                console = mock_open()
+                with patch.object(control, "open", console, create=True):
+                    control.DeathReceipt(path).report_previous()
+                wire = "".join(call.args[0] for call in console().write.call_args_list)
+                self.assertEqual(wire, f"GROGU_WORKER_DEATH:{reason}:workspace-open:1024,1020,2,1\n")
+                self.assertEqual([file.name for file in path.iterdir()], ["last"])
+
     def test_failed_daemon_reports_only_the_bounded_printable_stderr_tail(self):
         processes = []
         with patch.multiple(control, DAEMONS=processes, END=time.monotonic() + 5,
@@ -151,6 +181,8 @@ class BootstrapTests(unittest.TestCase):
         for native_readiness, error, last_operation in (
                 ({"ready": True}, "did not request inference", "workspace.close"),
                 ({"ready": True, "sdkCache": True}, "did not request inference", "workspace.close"),
+                ({"ready": True, "residentAdmission": True}, "did not request inference", "workspace.close"),
+                ({"ready": True, "residentAdmission": 1}, "did not admit native", "readiness.native"),
                 ({"ready": True, "sdkCache": 1}, "did not admit native", "readiness.native")):
             with self.subTest(native_readiness=native_readiness), \
                     patch.object(retained_proof, "exchange", side_effect=exchange) as control:
@@ -722,7 +754,8 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual(create_engine.call_args.kwargs["native_network"],
                                      "grogu-native-jobs")
                     relay.assert_called_once_with(engine, copilot_proof=True,
-                                                 **({"owner_turn": True, "sdk_idle": engine.sdk_idle}
+                                                 **({"owner_turn": True, "sdk_idle": engine.sdk_idle,
+                                                     "memory_admission": engine.memory_admission}
                                                     if seed else {}))
 
     def test_runtime_cache_retirement_preserves_current_and_container_references(self):

@@ -10,6 +10,17 @@ precondition(rootCheck.consume(Data("ECK:ERROR_FS\r\n".utf8)) == .error)
 precondition(rootCheck.consume(Data("GROGU_ROOT_CHECK:REPAIRED\n".utf8)) == nil)
 precondition(rootCheck.seal() == .error)
 
+let guestDeath = GuestDeathConsole()
+precondition(guestDeath.consume(Data("GROGU_WORKER_DEATH:exit:1:private input:-\n".utf8)).isEmpty)
+precondition(guestDeath.consume(Data("GROGU_WORKER_DEATH:oom-".utf8)).isEmpty)
+precondition(
+  guestDeath.consume(Data("kill:9:workspace-open:92738,34,2,1\n".utf8))
+    == ["oom-kill:9:workspace-open:92738,34,2,1"])
+precondition(guestDeath.consume(Data("GROGU_WORKER_DEATH:signal:9:reply:-\n".utf8)).isEmpty)
+precondition(
+  guestDeath.consume(Data("[   23.263] Kernel panic - not syncing: private detail\n".utf8))
+    == ["kernel-panic"])
+
 func expectRefusal(_ action: () throws -> Void) {
   do {
     try action()
@@ -194,29 +205,44 @@ if ProcessInfo.processInfo.physicalMemory >= WorkerMemoryEnvelope.ceiling + Work
 do {
   let ceiling = WorkerMemoryEnvelope.ceiling
   let step: UInt64 = 512 * 1024 * 1024
-  func sample(_ total: UInt64, available: UInt64, demand: Bool = false) throws -> GuestMemory {
-    try GuestMemory(["totalBytes": Int(total), "availableBytes": Int(available), "stalled": false,
-      "admissionPressure": demand])
+  func sample(_ total: UInt64, available: UInt64, demand: Bool = false, ready: Bool? = nil)
+    throws -> GuestMemory
+  {
+    var fields: [String: Any] = ["totalBytes": Int(total), "availableBytes": Int(available),
+      "stalled": false, "admissionPressure": demand]
+    if let ready { fields["budgetReady"] = ready }
+    return try GuestMemory(fields, budgetRequested: ready != nil)
   }
   let initial = try sample(ceiling, available: ceiling / 2)
+  let refused = try sample(ceiling, available: ceiling / 2, ready: false)
+  let acknowledged = try sample(ceiling, available: ceiling / 2, ready: true)
   let smaller = try sample(ceiling - step, available: ceiling / 2, demand: true)
   var policy = WorkerBalloon()
   let beforeShrink = [0, 5, 10].map {
     policy.update(initial, hostPressured: false, now: UInt64($0) * 1_000_000_000)
   }
-  precondition(beforeShrink == [false, false, true] && policy.target == ceiling - step)
-  precondition(!policy.update(initial, hostPressured: false, now: 15_000_000_000))
+  precondition(beforeShrink == [false, false, false] && policy.target == ceiling)
+  precondition(policy.memoryBudget == ceiling - step - 128 * 1024 * 1024)
+  precondition(!policy.update(refused, hostPressured: false, now: 15_000_000_000))
+  precondition(policy.target == ceiling && !policy.awaiting)
+  precondition(policy.update(acknowledged, hostPressured: false, now: 20_000_000_000))
   precondition(policy.awaiting)
-  precondition(!policy.update(smaller, hostPressured: true, now: 20_000_000_000))
+  let partial = try sample(ceiling - step / 2, available: ceiling / 2, demand: true)
+  let shrinkBudget = policy.memoryBudget
+  precondition(!policy.update(partial, hostPressured: false, now: 50_000_000_000))
+  precondition(policy.awaitingShrink && policy.memoryBudget == shrinkBudget)
+  precondition(!policy.update(smaller, hostPressured: true, now: 55_000_000_000))
   precondition(!policy.awaiting)
-  precondition(policy.update(smaller, hostPressured: false, now: 25_000_000_000))
-  precondition(policy.target == ceiling && policy.awaiting)
-  precondition(!policy.update(initial, hostPressured: false, now: 30_000_000_000))
-  precondition(!policy.awaiting)
-  _ = policy.update(initial, hostPressured: false, now: 35_000_000_000)
-  precondition(policy.update(initial, hostPressured: false, now: 40_000_000_000))
-  precondition(policy.update(nil, hostPressured: false, now: 70_000_000_000))
-  precondition(policy.target == ceiling)
+  let confirmedBudget = policy.memoryBudget
+  precondition(policy.update(smaller, hostPressured: false, now: 60_000_000_000))
+  precondition(policy.target == ceiling && policy.awaiting && policy.memoryBudget == confirmedBudget)
+  precondition(!policy.update(initial, hostPressured: false, now: 65_000_000_000))
+  precondition(!policy.awaiting && policy.memoryBudget == ceiling)
+  precondition(!policy.update(initial, hostPressured: false, now: 70_000_000_000))
+  precondition(!policy.update(initial, hostPressured: false, now: 75_000_000_000))
+  precondition(policy.memoryBudget != ceiling)
+  precondition(!policy.update(acknowledged, hostPressured: false, now: 105_000_000_000))
+  precondition(policy.target == ceiling && policy.memoryBudget == ceiling)
 }
 expectRefusal {
   _ = try makeConfiguration(
@@ -269,9 +295,17 @@ nativeProbeReply["ready"] = true
 try nativeProbe.validateResponse(json(nativeProbeReply))
 nativeProbeReply["memoryAdmission"] = true
 nativeProbeReply["warmAdmission"] = true
+nativeProbeReply["residentAdmission"] = true
 try nativeProbe.validateResponse(json(nativeProbeReply))
-nativeProbeReply["warmAdmission"] = false
-expectRefusal { try nativeProbe.validateResponse(json(nativeProbeReply)) }
+for capability in ["warmAdmission", "residentAdmission"] {
+  for invalid in [false, 1] as [Any] {
+    expectRefusal {
+      var rejected = nativeProbeReply
+      rejected[capability] = invalid
+      try nativeProbe.validateResponse(json(rejected))
+    }
+  }
+}
 
 let nativeTurn: [String: Any] = [
   "type": "turn", "turnId": requestID, "model": "sparky/fixture", "prompt": "Hello",
@@ -282,6 +316,12 @@ func nativeExchange(_ frame: [String: Any]) throws -> ControlRequest {
     "version": workerVersion, "op": "native.exchange", "requestId": requestID,
     "workspaceId": workspaceID, "jobId": jobID, "frame": frame,
   ]))
+}
+_ = try nativeExchange(["type": "park", "turnId": jobID, "resident": true])
+for invalid in [false, 1] as [Any] {
+  expectRefusal {
+    _ = try nativeExchange(["type": "park", "turnId": jobID, "resident": invalid])
+  }
 }
 let preparedOpen: [String: Any] = [
   "type": "open", "sessionId": jobID, "model": "gpt-6-luna", "github": NSNull(),

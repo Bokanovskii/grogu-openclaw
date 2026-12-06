@@ -110,11 +110,29 @@ without waiting for warm-up or its cleanup. An uncertain claim stops the turn
 rather than trying a second session.
 The private `turn-timings` report distinguishes cold fallbacks due to a missing
 lease, pending preparation, a binding mismatch, or a confirmed guest refusal.
-The worker prepares at most one speculative session at a time. Cleanup retries
+For a missing lease, it records a matching recent admission or startup failure
+when one is available. The worker prepares at most one speculative session at a
+time. Warm and cold work use the same measured workspace footprint for memory
+admission. Foreground work can still preempt an idle warm workspace. Cleanup retries
 run outside Send. New drafts warm an ordinary SDK session without retained
 state, which first-turn admission cannot use. Existing chats can warm a
 retention-capable session if the guest supports it. Only an eligible Send can
 claim that session, and only a completed Send can retain it.
+
+With resident-capable worker media, an eligible saved reply can leave its SDK
+session connected for a follow-up. The next Send must match the saved transcript
+and the current account, model settings, prompt, and tool catalog. Idle sessions
+cannot run tools, do not depend on disk-cache slots, still count against worker
+memory, and yield to memory pressure. The private timing report marks confirmed reuse as
+`nativeResidentClaimed`. Workers without resident support keep the existing
+disk-retention behavior.
+
+The worker frees speculative warm sessions before it frees hot sessions left
+idle by a saved reply. It frees the least recently used hot session first.
+Status reads do not renew an idle session. Capacity stays charged until cleanup
+settles. A cold chat has no live workspace and takes the normal Send path.
+The worker uses its existing guest pressure and available-memory thresholds.
+Admission counts measured use and expected growth against a shared ceiling.
 
 An explicit owner-test sample can collect SDK timing in private, memory-backed
 worker storage. Only a matching Send can return the report after promotion.
@@ -600,6 +618,13 @@ member's startup recovery finishes. Member startup does not block chat.
 `maintenance` means that the deployment owner closed admission.
 `unavailable` means that runtime readiness failed outside maintenance.
 The response contains no member identities, work identifiers, or counts.
+
+The runtime emits `protected.scheduler-workload` after scheduler startup. The
+receipt gives the number of admitted members and an anonymous workload for each
+member who completed startup. Each workload counts automations, enabled
+automations, publication rows from the first recovery read in each lane, and
+Main inbox items. A `null` Main count means that storage limits prevented the
+read. The receipt does not contain names, identifiers, or content.
 Poll every three seconds while the app is visible, with one request in flight.
 Only verified `ready` clears a maintenance banner. A network or sign-in error
 does not establish or clear maintenance.
@@ -945,6 +970,18 @@ a matching archive, the check runs from source.
 Only code moves between `service/` and `releases/previous/`.
 State, secrets, configuration, and the independent client tree never move.
 Retain one previous code release for recovery, not a copy of member data.
+
+The publisher writes `protected.release-timing <phase> <start|end> <ns>` to
+standard error. The markers time the installed and candidate checks, any
+recovery checks, and the native start request. After successful activation,
+`activate-installed-body` and `activate-candidate-body` report the inner
+timestamps from each check that emits a valid pair. `release-check-body`
+reports the inner timestamps for the check run by native control. Each body
+interval is part of its enclosing phase, not additional time, and excludes
+Node startup and module loading before the command starts. Compare timestamps only within
+the same macOS boot. An end marker records settlement, not success. The markers
+contain no member data. The publisher, entry bundle, and backend must each
+contain the instrumentation for a complete receipt.
 
 Failed candidate startup triggers automatic recovery only when the exact
 predecessor certification and storage metadata agree. The previous code must

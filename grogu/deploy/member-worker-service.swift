@@ -345,6 +345,10 @@ struct ControlRequest {
           keys.insert("prepareSdk")
           try require(try boolean(prepare), "Invalid native SDK preparation flag.")
         }
+        if type == "park", let resident = frame["resident"] {
+          keys.insert("resident")
+          try require(try boolean(resident), "Invalid native SDK resident retention flag.")
+        }
         if type == "turn" {
           keys.formUnion(["reasoningEffort", "contextSize", "imageCount"].filter { frame[$0] != nil })
           if let traceWarm = frame["traceWarmSdk"] {
@@ -520,7 +524,8 @@ struct ControlRequest {
           try require(try boolean(sdkCache), "Invalid native SDK cache capability.")
         }
         if op == "readiness.native" {
-          for capability in ["memoryAdmission", "warmAdmission"] where result[capability] != nil {
+          for capability in ["memoryAdmission", "warmAdmission", "residentAdmission"]
+            where result[capability] != nil {
             keys.insert(capability)
             try require(try boolean(result[capability]), "Invalid native admission capability.")
           }
@@ -766,7 +771,18 @@ struct WorkerBalloon {
   private var shrinking = false
   private var healthySamples = 0
   private var pendingSince: UInt64 = 0
+  private var shrinkProposal: UInt64?
   private var lastSampleAt: UInt64?
+  private var confirmedTarget = WorkerMemoryEnvelope.ceiling
+  var awaitingShrink: Bool { awaiting && shrinking }
+
+  var memoryBudget: UInt64? {
+    baseline.map { total in
+      let reduction = WorkerMemoryEnvelope.ceiling - min(confirmedTarget, shrinkProposal ?? target)
+      let margin = reduction > 0 ? Self.tolerance : 0
+      return max(1, total - min(total, reduction + margin))
+    }
+  }
 
   mutating func update(_ sample: GuestMemory?, hostPressured: Bool, now: UInt64) -> Bool {
     let previous = target
@@ -777,6 +793,7 @@ struct WorkerBalloon {
       let expected = baseline - min(baseline, WorkerMemoryEnvelope.ceiling - target)
       if sample.total + Self.tolerance >= expected && sample.total <= expected + Self.tolerance {
         awaiting = false
+        confirmedTarget = target
       }
     }
     let needsMemory = sample.map {
@@ -784,20 +801,35 @@ struct WorkerBalloon {
     } ?? false
     let stale = lastSampleAt.map { now - $0 >= 30_000_000_000 } ?? false
     let unsettled = awaiting && now - pendingSince >= 30_000_000_000
-    if !hostPressured && (stale || (unsettled && !shrinking)) {
+    if let proposal = shrinkProposal {
+      if needsMemory || now - pendingSince >= 30_000_000_000 {
+        shrinkProposal = nil
+      } else if sample?.budgetReady == true {
+        shrinkProposal = nil
+        target = proposal
+      } else {
+        return false
+      }
+    } else if awaiting && shrinking {
+      // Do not reverse an in-flight shrink before observing it. An old high
+      // sample could otherwise lift the guard before the lower target lands.
+      return false
+    } else if !hostPressured && (stale || unsettled) {
       // Stop stepping when feedback is lost. The ceiling is the boot allocation.
       target = WorkerMemoryEnvelope.ceiling
     } else if awaiting {
-      if shrinking && (unsettled || (needsMemory && !hostPressured)) {
-        target += Self.step
-      }
+      return false
     } else if needsMemory && !hostPressured && target < WorkerMemoryEnvelope.ceiling {
       target += Self.step
     } else if let sample, !needsMemory, target > WorkerMemoryEnvelope.floor,
       sample.available >= Self.step + max(512 * 1024 * 1024, sample.total / 4)
     {
       healthySamples += 1
-      if healthySamples >= 3 { target -= Self.step }
+      if healthySamples >= 3 {
+        shrinkProposal = target - Self.step
+        pendingSince = now
+        healthySamples = 0
+      }
     } else {
       healthySamples = 0
     }
@@ -856,6 +888,7 @@ final class WorkerService: VMOwner {
 
   func run() {
     let rootCheck = self.rootCheck
+    let guestDeath = GuestDeathConsole()
     #if MEMBER_WORKER_TEST
     let proofConsole = self.proofConsole
     #endif
@@ -866,6 +899,9 @@ final class WorkerService: VMOwner {
       #endif
       if let result = rootCheck.consume(bytes) {
         workerLog.notice("Guest root check: \(result.rawValue, privacy: .public)")
+      }
+      for report in guestDeath.consume(bytes) {
+        workerLog.error("Guest death receipt: \(report, privacy: .public)")
       }
     }
     DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: startup.deadline)) {
@@ -934,7 +970,12 @@ final class WorkerService: VMOwner {
     } else if policy.awaiting {
       balloonUnsettled += 1
       if balloonUnsettled == 6 {
-        memoryLog.error("Guest has not confirmed the last memory target.")
+        if policy.awaitingShrink {
+          memoryLog.error(
+            "Guest has not confirmed the shrink. The aggregate limit remains low. Check the balloon driver and recycle the worker if it does not recover.")
+        } else {
+          memoryLog.error("Guest has not confirmed the last memory target.")
+        }
       }
     } else if wasAwaiting, let sample {
       memoryLog.notice("Guest confirmed memory target with \(sample.total, privacy: .public) bytes usable.")
@@ -945,7 +986,8 @@ final class WorkerService: VMOwner {
   private func probeMaintenance() {
     guard !finishing && startup.admitted,
       let device = vm.socketDevices.first as? VZVirtioSocketDevice,
-      let exchange = try? startup.exchange(sampleMemory: balloonPolicy != nil)
+      let exchange = try? startup.exchange(
+        sampleMemory: balloonPolicy != nil, memoryBudget: balloonPolicy?.memoryBudget)
     else { return }
     func complete(_ proof: BootProof?, reschedule: Bool = true) {
       guard !finishing else { return }
@@ -956,7 +998,8 @@ final class WorkerService: VMOwner {
         maintenanceProbeFailed = true
         maintenanceLog.error("Authenticated guest disk status is unavailable.")
       }
-      recordMemory(proof?.memory)
+      let fresh = proof.map { DispatchTime.now().uptimeNanoseconds < $0.expiresAt } ?? false
+      recordMemory(fresh ? proof?.memory : nil)
       if reschedule { scheduleMaintenanceProbe() }
     }
     var connecting = true

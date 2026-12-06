@@ -91,6 +91,10 @@ The native worker reclaims toward 2 GiB when the guest has spare memory.
 It restores memory when guest pressure or qualified admission needs it and
 the host has room. A balloon target is a request, not a measurement: the
 worker waits for authenticated Linux memory counters before taking another step.
+Before shrinking, the host asks the guest to lower its aggregate hard limit,
+leaving room for the guest itself. An active workspace, an unverified limit,
+or a missing acknowledgement can defer the shrink. After growing, the guest
+only adds capacity confirmed by its memory counters.
 When Linux includes balloon pages in `MemTotal`, the guest subtracts the pages
 the balloon driver has taken and not yet returned.
 The host needs at least 16 GiB of physical memory for this ceiling and reserve.
@@ -98,6 +102,15 @@ Deploy the matching worker, seed, and control together.
 Qualified guests set a soft workspace memory limit only during contention.
 The guest clears it after pressure recovers, even if no new workspace opens.
 The hard workspace limit stays in force throughout.
+
+The launcher logs the previous guest's death receipt at its next boot. The guest
+keeps one root-owned record with the service exit status, the last sampled
+protocol stage, and up to four memory samples taken five seconds apart. Each
+sample contains `MemAvailable` (KiB), memory PSI `some avg10` (hundredths of a
+percent), and the aggregate cgroup's `oom` and `oom_kill` counters. An unclean
+receipt without an exit status does not prove OOM. A kernel panic marker can
+also appear in the launcher log during the failed boot. No request or output
+text is retained.
 
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.
@@ -883,6 +896,11 @@ If a release fails, preserve the disk and the bounded failure receipt. Fix the
 source and build new media against the installed predecessor. Prove the forward
 transition on a disposable disk before installing the new media. After the
 worker starts, check native readiness and one authorized live turn.
+
+The warm admission repair changes the relay in the seed and control media.
+It keeps the same qualified OCI archive. The OCI archive contains the guest
+runtime image, not the relay. Prove the new media with the installed
+predecessor on a disposable disk before live installation.
 
 Run the synthetic source tests without sudo:
 

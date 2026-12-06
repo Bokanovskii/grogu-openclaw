@@ -4221,6 +4221,98 @@ void test("a deferred staged Main notice owns its inbox projection and replays o
   assert.equal((await ok(await invoke("/research/outcomes"))).outcomes.length, 1);
 });
 
+void test("protected scheduler startup counts staged rows once in their own member and lane", async (t) => {
+  const { app, call, ok, id, stateDir, usersRoot, encryption, chats, storageLimits } =
+    await createSharingFixture(t);
+  const { automation } = await ok(
+    await call(
+      "owner",
+      "/automations",
+      {
+        method: "POST",
+        body: {
+          name: "Synthetic receipt workload",
+          instructions: "Read a synthetic source.",
+          whenToNotify: "Never",
+          agentId: "grogu",
+          model: { provider: "sparky", id: "synthetic" },
+          schedule: { kind: "every", everyMs: 3_600_000 },
+        },
+      },
+      "automations-public-v1",
+    ),
+    201,
+  );
+  const authority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
+  const main = (await chats.list(authority)).find((chat) => chat.main);
+  assert.ok(main);
+  const mainSession = {
+    sessionKey: chats.scope(authority, main.id).sessionKey,
+    sessionId: main.id,
+  };
+  const admit = createStorageAdmission({
+    ...protectedStorageMeasurement({ stateDir, usersRoot, encryption, chats, maxFileBytes: 4096 }),
+    limits: storageLimits,
+  });
+  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+  const research = createProtectedResearchStorage({
+    stateDir,
+    assertCurrent() {},
+    admit: (grant, operation) =>
+      admit(grant.profileId, grant.assertCurrent, operation, storageLimits.userBytes),
+    retireStoredData: (entries) => admit.retiredStoredData(entries.map((removed) => ({ removed }))),
+    enrollPublication: recovery.enrollPublication,
+    retainUncertainCommit: recovery.retainUncertainRemovalCommit,
+  });
+  try {
+    for (const [lane, count] of [
+      ["member", 2],
+      ["isolated", 1],
+    ] as const) {
+      for (let index = 0; index < count; index++) {
+        await research.mutate(authority, lane, (assertCurrent, admission) =>
+          research.ledger(authority, lane).run(
+            (scope) =>
+              scope.execute({
+                type: "hostStagePublication",
+                input: {
+                  source: { kind: "automation", automationId: automation.id, runId: "fixture-run" },
+                  destination: { kind: "main", ...mainSession, lifecycleRevision: null },
+                  mainSession,
+                  operationId: `receipt-${index}`,
+                  message: `Synthetic staged row ${index}`,
+                  now: Date.now(),
+                },
+              }),
+            assertCurrent,
+            true,
+            admission,
+          ),
+        );
+      }
+    }
+  } finally {
+    await research.close();
+  }
+  const workload = await app.startAutomations(() => {});
+  assert.ok(workload);
+  assert.equal(workload.members, 6);
+  assert.equal(workload.memberWorkloads.length, 6);
+  const [withAutomation] = workload.memberWorkloads.filter(({ automations }) => automations > 0);
+  assert.deepEqual(withAutomation, {
+    automations: 1,
+    enabledAutomations: 0,
+    publications: { member: 2, isolated: 1 },
+    mainItems: 0,
+  });
+  assert.equal(
+    workload.memberWorkloads.filter(
+      ({ publications }) => publications.member + publications.isolated > 0,
+    ).length,
+    1,
+  );
+});
+
 void test("native Research recovers busy and quota-deferred delivery after result history pruning", async (t) => {
   const {
     invoke,

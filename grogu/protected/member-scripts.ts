@@ -4,6 +4,7 @@ import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
+import { LruCache } from "../../src/infra/lru-cache.js";
 import { wrapExternalContent } from "../../src/security/external-content.js";
 import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
 import { ProtectedError } from "./errors.js";
@@ -101,6 +102,7 @@ type Scope = {
   native?: true;
   memoryAdmission?: true;
   warm?: true;
+  nativeResidentIdle?: true;
   inputs: Map<string, Buffer>;
   inputReservation: ScriptBufferReservation;
   opened: boolean;
@@ -130,6 +132,9 @@ type NativeInvocation = Pick<
   "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
 >;
 type NativeOpening = Parameters<typeof openMemberWorkerNativeSession>[0]["opening"];
+type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "start-failed";
+const HOT_LEASE_MS = 30_000;
+const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
   seedSdkCache: boolean;
@@ -174,6 +179,7 @@ export function createProtectedScriptBroker(options: {
   const pendingNativeOpens: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const memberKeySecret = randomBytes(32);
   const hotLeases = new Map<string, HotLease>();
+  const hotMisses = new LruCache<{ reason: HotMissReason; expires: number }>(HOT_MISS_LIMIT);
   let warming = false;
   const pending: Job[] = [];
   const active = new Set<Job>();
@@ -359,11 +365,20 @@ export function createProtectedScriptBroker(options: {
         .map((item) => close(item).catch(options.onCleanupError));
       if (
         !scope.memoryAdmission &&
-        pendingCleanup.length &&
         [...scopes].filter((item) => item.opened || item.opening).length >= 2
       ) {
-        await Promise.all(pendingCleanup);
-        await check(scope);
+        if (pendingCleanup.length) {
+          await Promise.all(pendingCleanup);
+          await check(scope);
+        }
+        while ([...scopes].filter((item) => item.opened || item.opening).length >= 2) {
+          const resident = [...scopes].find((item) => item.nativeResidentIdle && item.opened);
+          if (!resident) {
+            break;
+          }
+          await close(resident);
+          await check(scope);
+        }
       }
     }
     if (!ready || failure) {
@@ -1256,11 +1271,19 @@ export function createProtectedScriptBroker(options: {
       traceSdk?: true,
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
     ): void {
-      if (closed || failure || testAdmission || !options.control) {
-        return;
-      }
       const target = JSON.stringify([invocation.memberId, invocation.sessionId]);
       const key = hotLeaseKey(binding, model, github, traceSdk);
+      const missKey = JSON.stringify([target, key]);
+      const noteMiss = (reason: HotMissReason) => {
+        if (!closed) {
+          hotMisses.set(missKey, { reason, expires: performance.now() + HOT_LEASE_MS });
+        }
+      };
+      hotMisses.delete(missKey);
+      if (closed || failure || testAdmission || !options.control) {
+        noteMiss("unavailable");
+        return;
+      }
       const seedSdkCache = !traceSdk && sdkCacheSeed !== false;
       const existing = hotLeases.get(target);
       if (existing?.key === key && existing.seedSdkCache === seedSdkCache) {
@@ -1270,10 +1293,11 @@ export function createProtectedScriptBroker(options: {
       // The guest admits one speculative workspace. Bound the host work before
       // readiness and keep the reservation through workspace settlement.
       if (warming || hotLeases.size || [...scopes].some((scope) => scope.warm)) {
+        noteMiss("host-busy");
         return;
       }
       const lifetime = new AbortController();
-      const timer = setTimeout(() => lease.retire(), 30_000);
+      const timer = setTimeout(() => lease.retire(), HOT_LEASE_MS);
       timer.unref();
       const lease: HotLease = {
         key,
@@ -1312,14 +1336,16 @@ export function createProtectedScriptBroker(options: {
           }
         })
         .catch((error) => {
-          if (
-            !lifetime.signal.aborted &&
-            !(
+          if (!lifetime.signal.aborted) {
+            if (
               error instanceof MemberWorkerFailure &&
               (error.reason === "not-ready" || error.reason === "capacity")
-            )
-          ) {
-            options.onCleanupError(error);
+            ) {
+              noteMiss(error.reason);
+            } else {
+              noteMiss("start-failed");
+              options.onCleanupError(error);
+            }
           }
           lease.retire();
         })
@@ -1335,17 +1361,22 @@ export function createProtectedScriptBroker(options: {
       traceSdk?: true,
       allowCacheSeed = false,
     ):
-      | { outcome: "no-lease" | "pending" | "binding-mismatch" }
+      | { outcome: "no-lease"; reason?: HotMissReason }
+      | { outcome: "pending" | "binding-mismatch" }
       | { outcome: "ready"; session: NativeSession } {
       const target = JSON.stringify([invocation.memberId, invocation.sessionId]);
+      const key = hotLeaseKey(binding, model, github, traceSdk);
       const lease = hotLeases.get(target);
       if (!lease) {
+        const missKey = JSON.stringify([target, key]);
+        const miss = hotMisses.peek(missKey);
+        hotMisses.delete(missKey);
+        if (miss && performance.now() < miss.expires) {
+          return { outcome: "no-lease", reason: miss.reason };
+        }
         return { outcome: "no-lease" };
       }
-      if (
-        lease.key !== hotLeaseKey(binding, model, github, traceSdk) ||
-        (lease.session?.park && !allowCacheSeed)
-      ) {
+      if (lease.key !== key || (lease.session?.park && !allowCacheSeed)) {
         lease.retire();
         return { outcome: "binding-mismatch" };
       }
@@ -1383,6 +1414,7 @@ export function createProtectedScriptBroker(options: {
           sdkCache: Type.Optional(Type.Literal(true)),
           memoryAdmission: Type.Optional(Type.Literal(true)),
           warmAdmission: Type.Optional(Type.Literal(true)),
+          residentAdmission: Type.Optional(Type.Literal(true)),
         },
         assertCurrent,
         AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
@@ -1420,6 +1452,7 @@ export function createProtectedScriptBroker(options: {
       const session = await openMemberWorkerNativeSession({
         opening: { ...frame, ...(native.sdkCache && { sdkCache }) },
         warm,
+        residentAdmission: native.residentAdmission,
         sparky,
         markSetup,
         workspaceId: scope.workspaceId,
@@ -1446,12 +1479,52 @@ export function createProtectedScriptBroker(options: {
           },
         },
       });
-      if (!warm) {
+      if (!warm && !session.holdResident) {
         return session;
       }
+      const holdResident = session.holdResident;
       return {
         ...session,
+        ...(holdResident && {
+          async holdResident() {
+            const held = await holdResident();
+            if (held) {
+              owned(scope);
+              scope.removeAbort();
+              scope.nativeResidentIdle = true;
+              scope.invocation = {
+                memberId: scope.invocation.memberId,
+                sessionId: scope.invocation.sessionId,
+                runId: scope.invocation.runId,
+                inputs: [],
+                // An idle workspace holds custody but no current turn authority.
+                assertCurrent: unavailable,
+                revalidate: async () => unavailable(),
+                signal: scope.lifetime.signal,
+              };
+            }
+            return held;
+          },
+        }),
         async claim(current, resolveSparkyCredential) {
+          if (scope.nativeResidentIdle) {
+            if (scope.closed) {
+              await close(scope);
+              return false;
+            }
+            current.signal.throwIfAborted();
+            current.assertCurrent();
+            scope.invocation = {
+              ...scope.invocation,
+              signal: current.signal,
+              assertCurrent: current.assertCurrent,
+              revalidate: current.revalidate,
+            };
+            const abort = () => void close(scope).catch(options.onCleanupError);
+            current.signal.addEventListener("abort", abort, { once: true });
+            scope.removeAbort = () => current.signal.removeEventListener("abort", abort);
+            scope.nativeResidentIdle = undefined;
+          }
           const claimed = await session.claim(current, resolveSparkyCredential);
           if (claimed) {
             scope.warm = undefined;
@@ -1769,7 +1842,10 @@ export function createProtectedScriptBroker(options: {
     if (revokedTurns.has(turnKey(invocation))) {
       unavailable();
     }
-    if (!warm && [...scopes].filter((scope) => !scope.warm).length >= 16) {
+    if (
+      !warm &&
+      [...scopes].filter((scope) => !scope.warm && !scope.nativeResidentIdle).length >= 16
+    ) {
       conflict("The script queue is full. Try again after a turn finishes.");
     }
     let totalBytes = 0;
@@ -2069,6 +2145,7 @@ export function createProtectedScriptBroker(options: {
     closed = true;
     ready = false;
     scriptsReady = false;
+    hotMisses.clear();
     for (const lease of hotLeases.values()) {
       lease.retire();
     }

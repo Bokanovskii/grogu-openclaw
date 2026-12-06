@@ -122,7 +122,7 @@ export type NativeSessionFrame =
       | { phase: "end" }
     ))
   | { type: "toolResult"; turnId: string; callId: string; text: string }
-  | { type: "park"; turnId: string }
+  | { type: "park"; turnId: string; resident?: true }
   | { type: "close" };
 
 const nativeId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" });

@@ -5,6 +5,46 @@ import Virtualization
 let bootVersion = "member-worker-boot-v1"
 let bootFrameLimit = 1024
 
+final class GuestDeathConsole: @unchecked Sendable {
+  private let lock = NSLock()
+  private var line: [UInt8] = []
+  private var overflow = false
+  private var reportedReceipt = false
+  private var reportedPanic = false
+
+  func consume(_ bytes: Data) -> [String] {
+    lock.lock()
+    defer { lock.unlock() }
+    var reports: [String] = []
+    for byte in bytes {
+      if byte == 10 || byte == 13 {
+        let text = String(decoding: line, as: UTF8.self)
+        if !reportedPanic && text.contains("Kernel panic - not syncing:"),
+          text.range(of: #"^(?:\[\s?[0-9 ]+\.[0-9]+\]\s*)?Kernel panic - not syncing:"#,
+                     options: .regularExpression) != nil
+        {
+          reports.append("kernel-panic")
+          reportedPanic = true
+        } else if !overflow && !reportedReceipt && text.hasPrefix("GROGU_WORKER_DEATH:"),
+          text.range(
+            of: #"^GROGU_WORKER_DEATH:(exit|signal|oom-kill|unclean):[0-9]{1,3}:(boot|ready|workspace-open|dispatch|reply):(-|[0-9]{1,12}(,[0-9]{1,12}){3}(;[0-9]{1,12}(,[0-9]{1,12}){3}){0,3})$"#,
+            options: .regularExpression) != nil
+        {
+          reports.append(String(text.dropFirst("GROGU_WORKER_DEATH:".count)))
+          reportedReceipt = true
+        }
+        line.removeAll(keepingCapacity: true)
+        overflow = false
+      } else if line.count < 288 {
+        line.append(byte)
+      } else {
+        overflow = true
+      }
+    }
+    return reports
+  }
+}
+
 // The pre-mount hook emits one fixed status. Console bytes never leave the pipe reader.
 final class RootCheckConsole: @unchecked Sendable {
   enum Result: String {
@@ -97,10 +137,13 @@ struct GuestMemory {
   let available: UInt64
   let stalled: Bool
   let admissionPressure: Bool
+  let budgetReady: Bool
 
-  init(_ value: Any) throws {
+  init(_ value: Any, budgetRequested: Bool = false) throws {
+    var keys: Set<String> = ["totalBytes", "availableBytes", "stalled", "admissionPressure"]
+    if budgetRequested { keys.insert("budgetReady") }
     guard let object = value as? [String: Any],
-      Set(object.keys) == ["totalBytes", "availableBytes", "stalled", "admissionPressure"]
+      Set(object.keys) == keys
     else { throw WorkerError.refused("Invalid guest memory status.") }
     let total = try boundedInteger(
       object["totalBytes"], maximum: Int(WorkerMemoryEnvelope.ceiling), minimum: 1)
@@ -108,6 +151,7 @@ struct GuestMemory {
     available = UInt64(try boundedInteger(object["availableBytes"], maximum: total, minimum: 0))
     stalled = try boolean(object["stalled"])
     admissionPressure = try boolean(object["admissionPressure"])
+    budgetReady = budgetRequested ? try boolean(object["budgetReady"]) : false
   }
 }
 
@@ -139,6 +183,7 @@ struct BootExchange {
   let clock: BootClock?
   let control: Bool
   var sampleMemory = false
+  var memoryBudget: UInt64? = nil
 
   func request(_ sample: HostClockSample) throws -> Data {
     var object: [String: Any] = ["version": bootVersion, "op": op, "bootId": bootId]
@@ -146,6 +191,7 @@ struct BootExchange {
     if op == "clock" { object["sampledUnixTimeNs"] = sample.unixNs }
     if op == "ready" { object["control"] = control }
     if sampleMemory { object["sampleMemory"] = true }
+    if let memoryBudget { object["memoryBudgetBytes"] = memoryBudget }
     return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
   }
 
@@ -200,6 +246,12 @@ struct BootExchange {
         try require(try boolean(object["sampleMemory"]), "Boot memory request binding changed.")
         keys.insert("sampleMemory")
       }
+      if let memoryBudget {
+        let reported = try boundedInteger(
+          object["memoryBudgetBytes"], maximum: Int(WorkerMemoryEnvelope.ceiling), minimum: 1)
+        try require(UInt64(reported) == memoryBudget, "Boot memory budget binding changed.")
+        keys.insert("memoryBudgetBytes")
+      }
     }
     try require(
       epoch == anchor.unixNs && received.monotonicNs >= sent.monotonicNs
@@ -237,7 +289,7 @@ struct BootExchange {
     if sampleMemory, let value = object["memory"] {
       try require(!control && (try boolean(object["ready"])), "Memory requires guest readiness.")
       keys.insert("memory")
-      memory = try GuestMemory(value)
+      memory = try GuestMemory(value, budgetRequested: memoryBudget != nil)
     }
     try require(Set(object.keys) == keys, "Unexpected boot proof fields.")
     if op == "clock" {
@@ -283,7 +335,9 @@ struct WorkerStartup {
     if token == generation { generation += 1 }
   }
 
-  func exchange(control: Bool = false, sampleMemory: Bool = false) throws -> BootExchange {
+  func exchange(control: Bool = false, sampleMemory: Bool = false, memoryBudget: UInt64? = nil)
+    throws -> BootExchange
+  {
     let op: String
     switch phase {
     case .hello: op = "hello"
@@ -293,9 +347,10 @@ struct WorkerStartup {
     }
     try require(!control || admitted, "Member control requires guest readiness.")
     try require(!sampleMemory || (admitted && !control), "Memory sampling requires admitted maintenance.")
+    try require(memoryBudget == nil || sampleMemory, "A memory budget requires a memory sample.")
     return BootExchange(
       op: op, bootId: bootId, guestBootId: guestBootId, clock: clock, control: control,
-      sampleMemory: sampleMemory)
+      sampleMemory: sampleMemory, memoryBudget: memoryBudget)
   }
 
   mutating func accept(_ proof: BootProof, token: UInt64, now: UInt64) throws -> Bool {

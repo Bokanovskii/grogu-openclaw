@@ -2002,6 +2002,7 @@ export function createProtectedHttp(options: {
     profileId: string,
     runId?: string,
     chatWrite?: ProtectedChatWriteAdmission,
+    countPublication?: (lane: ProtectedTopicOutcomeLane) => void,
   ) => {
     if (!researchStorage) {
       throw new ProtectedError(503, "unavailable", "Result publication storage is unavailable.");
@@ -2021,7 +2022,11 @@ export function createProtectedHttp(options: {
         ...(runId ? { runId } : {}),
         recoveryOnly: true,
       })) {
-        if (publication.automationId !== null || reconciled.has(publication.runId)) {
+        if (publication.automationId !== null) {
+          continue;
+        }
+        countPublication?.(lane);
+        if (reconciled.has(publication.runId)) {
           continue;
         }
         if (publication.sourceSessionId && runs.has(publication.sourceSessionId)) {
@@ -5977,7 +5982,11 @@ export function createProtectedHttp(options: {
       last.check,
     );
   };
-  const retryProtectedAutomationInbox = async (member: AutomationMember, automationId: string) => {
+  const retryProtectedAutomationInbox = async (
+    member: AutomationMember,
+    automationId: string,
+    countPublication?: (lane: ProtectedTopicOutcomeLane) => void,
+  ) => {
     const memberAuthority = automationAuthority(member);
     const history = await listProtectedAutomationLifecycleRuns(options.stateDir, automationId, {
       ...memberAuthority.authority,
@@ -5993,6 +6002,7 @@ export function createProtectedHttp(options: {
           automationId,
           recoveryOnly: true,
         })) {
+          countPublication?.(lane);
           const key = JSON.stringify([publication.runId, publication.resultId]);
           if (reconciled.has(key)) {
             continue;
@@ -14355,7 +14365,7 @@ export function createProtectedHttp(options: {
       beforeMemberStartup?: () => Promise<void>,
     ) {
       if (automationSchedulerStarted || !admitStorage) {
-        return;
+        return undefined;
       }
       assertAutomationHostCurrent = assertHostCurrent;
       const settled = Promise.withResolvers<void>();
@@ -14487,6 +14497,12 @@ export function createProtectedHttp(options: {
         }
         automationSchedulerStarted = true;
         await beforeMemberStartup?.();
+        const memberWorkloads: Array<{
+          automations: number;
+          enabledAutomations: number;
+          publications: Record<ProtectedTopicOutcomeLane, number>;
+          mainItems: number | null;
+        }> = [];
         const measureMember = async <T>(step: string, run: () => Promise<T>): Promise<T> => {
           if (!recordMemberStep) {
             return await run();
@@ -14506,6 +14522,9 @@ export function createProtectedHttp(options: {
           assertHostCurrent();
           const scheduled: Array<Parameters<typeof automationScheduler.update>> = [];
           const authority = automationAuthority(member);
+          const publications = { member: 0, isolated: 0 };
+          const countPublication = (lane: ProtectedTopicOutcomeLane) => publications[lane]++;
+          let mainItems: number | null = null;
           await measureMember("accessMs", authority.revalidate);
           try {
             const access = { ...authority.authority, revalidate: authority.revalidate };
@@ -14529,9 +14548,11 @@ export function createProtectedHttp(options: {
             if (releaseMaintenance.active) {
               return;
             }
-            await measureMember("mainInboxMs", () => syncMainInbox(access));
+            mainItems = (await measureMember("mainInboxMs", () => syncMainInbox(access))).length;
             if (researchStorage) {
-              await measureMember("chatResultsMs", () => reconcileChatResults(member.profileId));
+              await measureMember("chatResultsMs", () =>
+                reconcileChatResults(member.profileId, undefined, undefined, countPublication),
+              );
             }
           } catch (error) {
             if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
@@ -14544,13 +14565,15 @@ export function createProtectedHttp(options: {
           const automations = await measureMember("listAutomationsMs", () =>
             listOwnedProtectedAutomationStorageRecords(options.stateDir, authority.authority),
           );
+          let enabledAutomations = 0;
           for (const automation of automations) {
             if (releaseMaintenance.active) {
               return;
             }
+            enabledAutomations += Number(automation.enabled);
             try {
               await measureMember("automationInboxMs", () =>
-                retryProtectedAutomationInbox(member, automation.id),
+                retryProtectedAutomationInbox(member, automation.id, countPublication),
               );
               if (automation.enabled) {
                 const publication = createAutomationPublicationAuthority(authority).lifecycle;
@@ -14586,6 +14609,12 @@ export function createProtectedHttp(options: {
           for (const entry of scheduled) {
             automationScheduler.update(...entry);
           }
+          memberWorkloads.push({
+            automations: automations.length,
+            enabledAutomations,
+            publications,
+            mainItems,
+          });
         };
         const startAndReleaseMember = async (member: AutomationMember) => {
           try {
@@ -14639,6 +14668,7 @@ export function createProtectedHttp(options: {
         }
         assertHostCurrent();
         recordStep?.("managedResearchMs");
+        return releaseMaintenance.active ? undefined : { members: members.size, memberWorkloads };
       } catch (error) {
         automationSchedulerStarted = false;
         automationScheduler.beginClose();

@@ -118,6 +118,8 @@ class Relay:
                 return {"ready": True,
                         **({"memoryAdmission": True, "warmAdmission": True}
                            if self.memory_admission is not None else {}),
+                        **({"residentAdmission": True}
+                           if self.memory_admission is not None and self.sdk_idle is not None else {}),
                         **({"sdkCache": True} if self.sdk_idle is not None else {})}
             if op in ("readiness", "readiness.networkless", "readiness.orchestration",
                       "readiness.owner", "readiness.ownerScripts", "readiness.ownerSkills",
@@ -162,8 +164,10 @@ class Relay:
                 return {"closing": True, "settled": settled}
             if workspace.closing and op not in ("workspace.status", "workspace.cancel"):
                 raise Refused("conflict")
-            workspace.last_used = time.monotonic()
             job = workspace.job
+            if not (self.sdk_idle is not None and job is not None
+                    and job.sdk_park_resident and job.sdk_parked):
+                workspace.last_used = time.monotonic()
             if "jobId" in request and not execution:
                 if job is None or job.identity != request["jobId"]:
                     raise Refused("not-found")
@@ -218,14 +222,8 @@ class Relay:
                     raise Refused("conflict")
                 if len(workspace.used_jobs) >= 256:
                     raise Refused("capacity")
-                for other in self.workspaces.values():
-                    if (other.member_key == workspace.member_key and other.job is not None
-                            and not other.job.status()["settled"]
-                            and not ((independent_inference(request)
-                                      or op == "workspace.execute")
-                                     and independent_inference(other.job.request))
-                            and not (op == "workspace.executeLocal" and other.identity == parent)):
-                        raise Refused("capacity")
+                if self.job_conflicts(workspace, request, parent):
+                    raise Refused("capacity")
                 sdk_state = None
                 sdk_cache = request.get("sdkCache")
                 if sdk_cache is not None and self.sdk_idle is None:
@@ -261,21 +259,47 @@ class Relay:
             with self.lock:
                 workspace.file_busy = False
 
+    def job_conflicts(self, workspace, request, parent=None):
+        op = request["op"]
+        for other in self.workspaces.values():
+            job = other.job
+            if (other is not workspace and other.member_key == workspace.member_key
+                    and job is not None and not job.status()["settled"]
+                    and not (self.sdk_idle is not None and job.native_session
+                             and job.sdk_park_resident and job.sdk_parked)
+                    and not ((independent_inference(request) or op == "workspace.execute")
+                             and independent_inference(job.request))
+                    and not (op == "workspace.executeLocal" and other.identity == parent)):
+                return True
+        return False
+
     def claim_native(self, identity, job_id):
         workspace = self.workspaces.get(identity)
         job = workspace.job if workspace is not None else None
         warm = self.warm.get(identity)
-        if (job is None or warm is None or not warm.sdk_ready
-                or time.monotonic() >= warm.deadline or not job.native_session):
+        if job is None or not job.native_session:
             return False
         with job.lock:
+            now = time.monotonic()
+            resident = job.sdk_park_resident and job.sdk_parked
+            if not (resident and now < workspace.last_used + IDLE_SECONDS
+                    or warm is not None and warm.sdk_ready and now < warm.deadline):
+                return False
             try:
                 job._require_current(workspace, job_id)
             except Refused:
                 return False
             if job.native_channel is None or not job.native_channel.admitted:
                 return False
-            del self.warm[identity]
+            if resident:
+                if self.job_conflicts(workspace, job.request):
+                    return False
+                job.sdk_park_turn = None
+                job.sdk_park_resident = False
+                job.sdk_parked = False
+                workspace.last_used = now
+            else:
+                del self.warm[identity]
             return True
 
     def native_exchange(self, request):
@@ -293,6 +317,10 @@ class Relay:
                     return {"admitted": False, "frame": None}
                 outbound = request["frame"]
                 warm = self.warm.get(workspace.identity)
+                if job.sdk_park_resident and job.sdk_parked:
+                    raise Refused("not-ready")
+                if job.sdk_park_turn is not None and not job.sdk_parked and outbound is not None:
+                    raise Refused("not-ready")
                 if warm is not None and time.monotonic() >= warm.deadline:
                     raise Refused("not-ready")
                 if warm is not None and outbound is not None:
@@ -301,9 +329,15 @@ class Relay:
                         raise Refused("not-ready")
                     warm.opening_sdk = True
                 if outbound is not None and outbound["type"] == "park":
-                    if "sdkCache" not in job.request or job.sdk_park_turn is not None:
+                    resident = outbound.get("resident") is True
+                    if (job.sdk_park_turn is not None
+                            or (not resident and "sdkCache" not in job.request)):
+                        raise Refused("not-ready")
+                    if resident and (warm is not None or self.memory_admission is None
+                                     or self.sdk_idle is None):
                         raise Refused("not-ready")
                     job.sdk_park_turn = outbound["turnId"]
+                    job.sdk_park_resident = resident
                 elif outbound is not None and outbound["type"] == "close" and job.sdk_parked:
                     job.sdk_close_requested = True
                 workspace.last_used = time.monotonic()
@@ -327,6 +361,9 @@ class Relay:
                         or set(frame) != {"type", "turnId"} or frame["turnId"] != job.sdk_park_turn):
                     raise Refused("invalid-request")
                 job.sdk_parked = frame["type"] == "parked"
+                if not job.sdk_parked:
+                    job.sdk_park_turn = None
+                    job.sdk_park_resident = False
         return {"admitted": True, "frame": frame}
 
     def owner_inference(self, request):
@@ -401,6 +438,8 @@ class Relay:
             held = self.workspaces.keys() | self.opening
             custody = MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2
             if len(held) + int(warm) >= custody:
+                if not warm and self.memory_admission is not None:
+                    self.reclaim_idle()
                 raise Refused("capacity")
             if parent is not None and (parent in self.paired.values()
                                        or not self.live_parent(parent, request["memberKey"])):
@@ -413,11 +452,13 @@ class Relay:
             if self.memory_admission is not None:
                 try:
                     admitted = self.memory_admission.admit(self.workspaces.values(), self.opening,
-                                                            reserve_foreground=warm)
+                                                            reserve_foreground_disk=warm)
                 except (OSError, ValueError):
                     LOG.warning("Workspace admission refused: guest memory measurements unavailable")
                     raise Refused("not-ready") from None
                 if not admitted:
+                    if not warm:
+                        self.reclaim_idle()
                     raise Refused("capacity")
             if warm:
                 self.warm_opening = identity
@@ -447,6 +488,26 @@ class Relay:
                 if self.warm_opening == identity:
                     self.warm_opening = None
                     self.preempted_warm_opening = False
+
+    def reclaim_idle(self):
+        residents = [
+            workspace for workspace in self.workspaces.values()
+            if self.sdk_idle is not None and workspace.job is not None
+            and workspace.job.sdk_park_resident and workspace.job.sdk_parked
+        ]
+        if any(workspace.closing for workspace in residents):
+            return
+        if self.warm_opening is not None:
+            self.preempted_warm_opening = True
+            return
+        if self.warm:
+            # The speculative tier owns at most one workspace, including teardown.
+            self.begin_close(self.workspaces[next(iter(self.warm))])
+            return
+        oldest = min((workspace for workspace in residents if not workspace.file_busy),
+                     key=lambda workspace: workspace.last_used, default=None)
+        if oldest is not None:
+            self.begin_close(oldest)
 
     def begin_close(self, workspace):
         if not workspace.closing:
@@ -479,11 +540,20 @@ class Relay:
             LOG.error("Workspace cleanup did not settle")
             self.engine.available = False
 
+    def prepare_memory_budget(self, budget, total):
+        with self.lock:
+            if self.stopping or not self.engine.available or self.memory_admission is None:
+                return False
+            return self.memory_admission.prepare_budget(
+                budget, total, idle=not self.workspaces and not self.opening,
+            )
+
     def expire(self, now):
         if self.sdk_idle is not None:
             self.sdk_idle.schedule_expiry(now)
         with self.lock:
-            if self.memory_admission is not None and not self.stopping and now >= self.next_memory_sample:
+            if (self.memory_admission is not None and self.engine.available
+                    and not self.stopping and now >= self.next_memory_sample):
                 self.next_memory_sample = now + 1
                 try:
                     self.memory_admission.refresh_high(now)
@@ -493,6 +563,8 @@ class Relay:
                     self.memory_sample_failed = True
                 else:
                     self.memory_sample_failed = False
+                    if self.memory_admission.reclaiming:
+                        self.reclaim_idle()
             for identity, workspace in list(self.workspaces.items()):
                 parent = self.paired.get(identity)
                 if parent is not None and not self.live_parent(parent, workspace.member_key):
@@ -504,7 +576,8 @@ class Relay:
                       and now >= self.warm[identity].deadline):
                     self.begin_close(workspace)
                 elif (not workspace.closing and now - workspace.last_used >= IDLE_SECONDS
-                      and (workspace.job is None or workspace.job.status()["settled"])):
+                      and (workspace.job is None or workspace.job.status()["settled"]
+                           or workspace.job.sdk_park_resident and workspace.job.sdk_parked)):
                     self.begin_close(workspace)
 
     def prune_idle_images(self, prune):

@@ -241,6 +241,8 @@ def validate_request(value):
                 optional = {"prepareSdk"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
                     raise Refused("invalid-request")
+            if frame["type"] == "park" and frame.get("resident") is True:
+                optional.add("resident")
             if frame["type"] == "sparkyResponse":
                 phase = frame.get("phase")
                 if phase == "status":
@@ -304,6 +306,9 @@ def validate_boot_request(value):
     fields = {"version", "op", "bootId"} | BOOT_FIELDS[op]
     if op == "ready" and value.get("control") is False and value.get("sampleMemory") is True:
         fields = fields | {"sampleMemory"}
+        if "memoryBudgetBytes" in value:
+            integer(value["memoryBudgetBytes"], 1, 10 * 1024**3)
+            fields = fields | {"memoryBudgetBytes"}
     if set(value) != fields:
         raise Refused("invalid_fields")
     if value["version"] != BOOT_VERSION:
@@ -349,9 +354,14 @@ def validate_boot_response(request, value):
         fields = fields | {"maintenance"}
     if request.get("sampleMemory") is True and isinstance(value, dict) and "memory" in value:
         memory = value["memory"]
+        memory_fields = {"totalBytes", "availableBytes", "stalled", "admissionPressure"}
+        if "memoryBudgetBytes" in request:
+            memory_fields.add("budgetReady")
         if (value.get("ready") is not True or not isinstance(memory, dict)
-                or set(memory) != {"totalBytes", "availableBytes", "stalled", "admissionPressure"}
+                or set(memory) != memory_fields
                 or type(memory["stalled"]) is not bool or type(memory["admissionPressure"]) is not bool):
+            raise Refused("invalid_fields")
+        if "budgetReady" in memory_fields and type(memory["budgetReady"]) is not bool:
             raise Refused("invalid_fields")
         integer(memory["totalBytes"], 1, 10 * 1024**3)
         integer(memory["availableBytes"], 0, memory["totalBytes"])

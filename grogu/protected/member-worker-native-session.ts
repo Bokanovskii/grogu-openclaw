@@ -87,6 +87,7 @@ export type NativeSession = {
   ): Promise<boolean>;
   close(): Promise<void>;
   park?(): Promise<string | undefined>;
+  holdResident?(): Promise<boolean>;
   send(input: TurnInput, fallback?: Fallback): Promise<TurnResult>;
 };
 
@@ -119,6 +120,7 @@ export async function openMemberWorkerNativeSession(options: {
   opening: Opening;
   sparky?: NativeSparkyRoute;
   warm?: true;
+  residentAdmission?: true;
   authority: Authority;
   markSetup?: (
     stage: Extract<
@@ -129,15 +131,17 @@ export async function openMemberWorkerNativeSession(options: {
   settleWorkspace(): Promise<void>;
   onCleanupError(error: unknown): void;
 }): Promise<NativeSession> {
-  const { control, workspaceId, authority, settleWorkspace } = options;
-  let exchangeAuthority = authority;
+  const { control, workspaceId, settleWorkspace, warm, residentAdmission, onCleanupError } =
+    options;
+  let openingAuthority: Authority | undefined = options.authority;
+  let exchangeAuthority: Authority | undefined = openingAuthority;
   const { traceSdk, sdkCache, ...opening } = options.opening;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
-  let promotedSparkyCredential: NativeSparkyRoute["resolveCredential"] | undefined;
+  let resolveCredential = options.sparky?.resolveCredential;
   const jobId = randomUUID();
   const lifetime = new AbortController();
   const startSignal = AbortSignal.any([
-    authority.signal,
+    openingAuthority.signal,
     lifetime.signal,
     AbortSignal.timeout(30_000),
   ]);
@@ -147,7 +151,7 @@ export async function openMemberWorkerNativeSession(options: {
   let completedTurnId: string | undefined;
   let parking = false;
   let active = false;
-  let claimed = !options.warm;
+  let claimed = !warm;
   let claiming = false;
   let reasoningSummaries = false;
   let streamReasoningAvailable = false;
@@ -183,13 +187,17 @@ export async function openMemberWorkerNativeSession(options: {
     turnId: string | null,
   ) {
     signal.throwIfAborted();
-    if (current !== exchangeAuthority) {
-      await exchangeAuthority.revalidate();
+    const admitted = exchangeAuthority;
+    if (!admitted) {
+      throw unexpected();
+    }
+    if (current !== admitted) {
+      await admitted.revalidate();
     }
     await current.revalidate();
     const request = { ...envelope(), op: "native.exchange" as const, frame };
     const assertCurrent = () => {
-      exchangeAuthority.assertCurrent();
+      admitted.assertCurrent();
       current.assertCurrent();
     };
     const response = await control.exchange(request, assertCurrent, signal);
@@ -198,6 +206,7 @@ export async function openMemberWorkerNativeSession(options: {
     return parseNativeSessionExchange(request, response, turnId);
   }
   try {
+    const authority = openingAuthority;
     if ((options.sparky?.model ?? null) !== (opening.sparky?.model ?? null)) {
       throw unexpected();
     }
@@ -205,7 +214,12 @@ export async function openMemberWorkerNativeSession(options: {
       const route = options.sparky;
       sparky = prepareNativeSparkyRelay({
         ...route,
-        resolveCredential: () => (promotedSparkyCredential ?? route.resolveCredential)(),
+        resolveCredential: () => {
+          if (!resolveCredential) {
+            throw unexpected();
+          }
+          return resolveCredential();
+        },
       });
     }
     const start = async () => {
@@ -235,7 +249,7 @@ export async function openMemberWorkerNativeSession(options: {
         throw error;
       }
     };
-    if (options.warm) {
+    if (warm) {
       await start();
     } else {
       await retryNativeWorkerCapacity(start, startSignal);
@@ -287,37 +301,68 @@ export async function openMemberWorkerNativeSession(options: {
   } catch (error) {
     return retireAfterError(error);
   }
+  async function parkTurn(resident?: true) {
+    const turnId = completedTurnId;
+    const current = openingAuthority ?? exchangeAuthority;
+    if (!turnId || !current || active || closing || parking || !claimed) {
+      throw unexpected();
+    }
+    parking = true;
+    const signal = AbortSignal.any([current.signal, lifetime.signal, AbortSignal.timeout(5_000)]);
+    try {
+      let event = (
+        await exchange(
+          { type: "park", turnId, ...(resident && { resident }) },
+          current,
+          signal,
+          turnId,
+        )
+      ).frame;
+      while (!event) {
+        await pause(25, undefined, { signal });
+        event = (await exchange(null, current, signal, turnId)).frame;
+      }
+      if (event.type === "parkSkipped") {
+        return;
+      }
+      if (event.type !== "parked") {
+        throw unexpected();
+      }
+      if (resident) {
+        claimed = false;
+        openingAuthority = undefined;
+        exchangeAuthority = undefined;
+        resolveCredential = undefined;
+        completedTurnId = undefined;
+      }
+      return { current, signal };
+    } finally {
+      if (resident) {
+        parking = false;
+      }
+    }
+  }
   return {
     sessionId: opening.sessionId,
+    ...(!traceSdk &&
+      residentAdmission && {
+        async holdResident() {
+          return Boolean(await parkTurn(true));
+        },
+      }),
     ...(canPark && {
       async park() {
-        const turnId = completedTurnId;
-        if (!turnId || active || closing || parking) {
-          throw unexpected();
-        }
-        parking = true;
-        const signal = AbortSignal.any([
-          authority.signal,
-          lifetime.signal,
-          AbortSignal.timeout(5_000),
-        ]);
-        let event = (await exchange({ type: "park", turnId }, authority, signal, turnId)).frame;
-        while (!event) {
-          await pause(25, undefined, { signal });
-          event = (await exchange(null, authority, signal, turnId)).frame;
-        }
-        if (event.type === "parkSkipped") {
+        const parked = await parkTurn();
+        if (!parked) {
           return;
         }
-        if (event.type !== "parked") {
-          throw unexpected();
-        }
-        const closed = await exchange({ type: "close" }, authority, signal, null);
+        const { current, signal } = parked;
+        const closed = await exchange({ type: "close" }, current, signal, null);
         if (!closed.admitted || closed.frame) {
           throw unexpected();
         }
         for (;;) {
-          await authority.revalidate();
+          await current.revalidate();
           signal.throwIfAborted();
           const request = { ...envelope(), op: "workspace.status" as const };
           const status = parseMemberWorkerResponse(
@@ -326,9 +371,9 @@ export async function openMemberWorkerNativeSession(options: {
               ...statusFields,
               sdkCacheReceipt: Type.Optional(Type.String({ format: "uuid" })),
             },
-            await control.exchange(request, authority.assertCurrent, signal),
+            await control.exchange(request, current.assertCurrent, signal),
           );
-          authority.assertCurrent();
+          current.assertCurrent();
           if (status.settled) {
             if (status.state !== "exited" || status.exitCode !== 0 || !status.executionSettled) {
               throw unexpected();
@@ -344,18 +389,23 @@ export async function openMemberWorkerNativeSession(options: {
         throw unexpected();
       }
       claiming = true;
+      const pendingWarm = warm ? openingAuthority : undefined;
       const signal = AbortSignal.any([
-        authority.signal,
+        ...(pendingWarm ? [pendingWarm.signal] : []),
         current.signal,
         lifetime.signal,
         AbortSignal.timeout(5_000),
       ]);
       try {
-        await authority.revalidate();
+        if (pendingWarm) {
+          await pendingWarm.revalidate();
+        }
         await current.revalidate();
         const assertCurrent = () => {
           signal.throwIfAborted();
-          authority.assertCurrent();
+          if (pendingWarm) {
+            pendingWarm.assertCurrent();
+          }
           current.assertCurrent();
         };
         const request = { ...envelope(), op: "native.claim" as const };
@@ -365,14 +415,20 @@ export async function openMemberWorkerNativeSession(options: {
         claimed = parseMemberWorkerResponse(request, { claimed: Type.Boolean() }, response).claimed;
         if (claimed) {
           exchangeAuthority = current;
-          promotedSparkyCredential = resolveSparkyCredential;
+          resolveCredential = pendingWarm
+            ? (resolveSparkyCredential ?? resolveCredential)
+            : resolveSparkyCredential;
+        } else if (pendingWarm) {
+          void close().catch(onCleanupError);
         } else {
-          void close().catch(options.onCleanupError);
+          await close();
         }
         return claimed;
       } catch (error) {
-        void close().catch(options.onCleanupError);
+        void close().catch(onCleanupError);
         throw error;
+      } finally {
+        claiming = false;
       }
     },
     close() {
@@ -381,13 +437,17 @@ export async function openMemberWorkerNativeSession(options: {
         return settlement;
       }
       // The broker retains an unconfirmed workspace; its deletion cannot invalidate this reply.
-      completedClose ??= settlement.catch(options.onCleanupError);
+      completedClose ??= settlement.catch(onCleanupError);
       return completedClose;
     },
     async send(input, fallback) {
       const { authority: current, images = [], onEvent, onTool } = input;
+      const admitted = openingAuthority ?? exchangeAuthority;
+      if (!admitted || (!openingAuthority && current !== admitted)) {
+        throw new MemberWorkerFailure("conflict");
+      }
       const signal = AbortSignal.any([
-        authority.signal,
+        admitted.signal,
         current.signal,
         lifetime.signal,
         AbortSignal.timeout(65_000),
@@ -422,7 +482,7 @@ export async function openMemberWorkerNativeSession(options: {
         ...turn,
         ...(summary && { reasoningSummary: summary }),
         ...(streamReasoning && { streamReasoning }),
-        ...(options.warm && traceSdk && { traceWarmSdk: true }),
+        ...(warm && traceSdk && { traceWarmSdk: true }),
         ...(images.length > 0 && { imageCount: images.length }),
         type: "turn",
         turnId,
@@ -447,7 +507,7 @@ export async function openMemberWorkerNativeSession(options: {
         for (const { mimeType, bytes } of images) {
           for (let offset = 0; offset < bytes.byteLength; offset += MEMBER_WORKER_CHUNK_BYTES) {
             const end = Math.min(offset + MEMBER_WORKER_CHUNK_BYTES, bytes.byteLength);
-            const { admitted, frame } = await exchange(
+            const { admitted: accepted, frame } = await exchange(
               {
                 type: "imageChunk",
                 turnId,
@@ -459,7 +519,7 @@ export async function openMemberWorkerNativeSession(options: {
               signal,
               turnId,
             );
-            if (!admitted || frame) {
+            if (!accepted || frame) {
               throw unexpected();
             }
           }
@@ -523,8 +583,13 @@ export async function openMemberWorkerNativeSession(options: {
               }
             }
           }
-          const { admitted, frame: event } = await exchange(outbound, current, signal, turnId);
-          if (!admitted) {
+          const { admitted: accepted, frame: event } = await exchange(
+            outbound,
+            current,
+            signal,
+            turnId,
+          );
+          if (!accepted) {
             throw unexpected();
           }
           outbound = null;
@@ -572,7 +637,7 @@ export async function openMemberWorkerNativeSession(options: {
                 timingReceived ||
                 (report.status !== "unavailable" &&
                   report.spans.some((span) =>
-                    options.warm
+                    warm
                       ? span.stage !== (span.startMs < report.sendMs ? "warm" : "send")
                       : span.stage !== undefined,
                   ))
@@ -607,13 +672,13 @@ export async function openMemberWorkerNativeSession(options: {
                   body,
                   {
                     async revalidate() {
-                      await authority.revalidate();
-                      if (current !== authority) {
+                      await admitted.revalidate();
+                      if (current !== admitted) {
                         await current.revalidate();
                       }
                     },
                     assertCurrent() {
-                      authority.assertCurrent();
+                      admitted.assertCurrent();
                       current.assertCurrent();
                     },
                   },
@@ -630,22 +695,22 @@ export async function openMemberWorkerNativeSession(options: {
                 throw unexpected();
               }
               handled.add(event.callId);
-              await authority.revalidate();
-              if (current !== authority) {
+              await admitted.revalidate();
+              if (current !== admitted) {
                 await current.revalidate();
               }
               signal.throwIfAborted();
-              authority.assertCurrent();
+              admitted.assertCurrent();
               current.assertCurrent();
               const result = await onTool(event, signal, Object.freeze({ jobId, workspaceId }));
               if (result.type === "retire") {
                 // The callback remains pending in the SDK until the workspace owner settles it.
                 await close();
-                await authority.revalidate();
-                if (current !== authority) {
+                await admitted.revalidate();
+                if (current !== admitted) {
                   await current.revalidate();
                 }
-                authority.assertCurrent();
+                admitted.assertCurrent();
                 current.signal.throwIfAborted();
                 current.assertCurrent();
                 return {

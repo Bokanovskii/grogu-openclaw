@@ -641,12 +641,27 @@ async function startProtectedRuntimeWithEntries({
   });
   process.once("SIGTERM", () => stop(0));
   void schedulerStartup.then(
-    () => {
+    (workload) => {
       const schedulerCpuUsed = process.cpuUsage(schedulerCpu);
       startupTrace.detail("protected.scheduler-and-retention", [
         ["durationMs", performance.now() - schedulerStartedAt],
       ]);
       startupTrace.detail("protected.scheduler-breakdown", scheduler.timings);
+      if (workload) {
+        const { members, memberWorkloads } = workload;
+        memberWorkloads.sort(
+          (a, b) =>
+            a.automations - b.automations ||
+            a.enabledAutomations - b.enabledAutomations ||
+            a.publications.member - b.publications.member ||
+            a.publications.isolated - b.publications.isolated ||
+            (a.mainItems ?? -1) - (b.mainItems ?? -1),
+        );
+        startupTrace.detail("protected.scheduler-workload", [
+          ["members", members],
+          ["memberWorkloads", JSON.stringify(memberWorkloads)],
+        ]);
+      }
       startupTrace.detail("protected.member-startup-breakdown", [
         ["schedulerCpuMs", Math.round((schedulerCpuUsed.user + schedulerCpuUsed.system) / 1000)],
         ...schedulerStart,

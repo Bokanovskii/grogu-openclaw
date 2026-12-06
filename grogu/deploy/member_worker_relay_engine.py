@@ -412,6 +412,7 @@ class Job:
         self.warm_sdk_timing = False
         self.sdk_state = None
         self.sdk_park_turn = None
+        self.sdk_park_resident = False
         self.sdk_parked = False
         self.sdk_close_requested = False
         self.sdk_receipt = None
@@ -934,6 +935,22 @@ class MemoryAdmission:
             self.reclaiming = False
         return total, available
 
+    def prepare_budget(self, budget, total, *, idle):
+        desired = (min(budget, total) - self.reserve_bytes) // 4096 * 4096
+        if desired < int(AGGREGATE_LIMITS["memory.max"]):
+            return False
+        controller = CGROUP / "memory.max"
+        current = int(controller.read_text())
+        # A lower memory.max can cause a kernel OOM while admitted jobs still allocate.
+        if desired < current and (not idle or cgroup_memory(CGROUP) > desired):
+            return False
+        if desired != current:
+            controller.write_text(str(desired))
+            if controller.read_text().strip() != str(desired):
+                raise ValueError("Guest aggregate memory budget did not take effect.")
+        self.limit = desired
+        return True
+
     def refresh_high(self, now):
         total, available = self.sample()
         if self.high_write is not None and self.high_write.is_alive():
@@ -984,12 +1001,12 @@ class MemoryAdmission:
             self.high = desired
             self.high_write_failed = False
 
-    def admit(self, workspaces, opening, *, reserve_foreground=False):
+    def admit(self, workspaces, opening, *, reserve_foreground_disk=False):
         total, available = self.sample()
         if self.reclaiming or available * 100 <= 15 * total:
             return False
-        new = 1 + int(reserve_foreground)
-        if shutil.disk_usage(GUEST_ROOT).free < self.disk_reserve + (len(opening) + new) * SCRATCH_BYTES:
+        scratch_slots = len(opening) + 1 + int(reserve_foreground_disk)
+        if shutil.disk_usage(GUEST_ROOT).free < self.disk_reserve + scratch_slots * SCRATCH_BYTES:
             return False
         used = cgroup_memory(CGROUP)
         # Charge growth that is not yet visible in the kernel's counters.
@@ -1004,10 +1021,8 @@ class MemoryAdmission:
                     raise
                 continue
             pending += max(0, self.measured_bytes - current)
-        required = pending + new * self.measured_bytes
-        if self.limit - used < required:
-            return False
-        if available < self.reserve_bytes + required:
+        required = pending + self.measured_bytes
+        if self.limit - used < required or available < self.reserve_bytes + required:
             self.growth_deadline = time.monotonic() + 30
             return False
         return True

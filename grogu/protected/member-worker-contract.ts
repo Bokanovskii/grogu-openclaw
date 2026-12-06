@@ -68,6 +68,7 @@ export type NativeSessionFrame =
       model: string;
       github: NativeSessionCredential | null;
       sparky: { model: string } | null;
+      prepareSdk?: true;
     }
   | {
       type: "turn";
@@ -110,6 +111,7 @@ const nativeEvent = Type.Union([
       type: Type.Literal("ready"),
       reasoningSummaries: Type.Optional(Type.Literal(true)),
       streamReasoning: Type.Optional(Type.Literal(true)),
+      prepareSdk: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: false },
   ),

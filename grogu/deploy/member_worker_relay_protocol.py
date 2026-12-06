@@ -222,6 +222,10 @@ def validate_request(value):
                 "close": set(),
             }.get(frame["type"])
             optional = {"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
+            if frame["type"] == "open":
+                optional = {"prepareSdk"}
+                if "prepareSdk" in frame and frame["prepareSdk"] is not True:
+                    raise Refused("invalid-request")
             if frame["type"] == "sparkyResponse":
                 phase = frame.get("phase")
                 if phase == "status":

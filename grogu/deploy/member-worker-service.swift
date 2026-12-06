@@ -325,6 +325,10 @@ struct ControlRequest {
           ][type]
         else { throw WorkerError.refused("Invalid native session frame.") }
         var keys = Set(fields + ["type"])
+        if type == "open", let prepare = frame["prepareSdk"] {
+          keys.insert("prepareSdk")
+          try require(try boolean(prepare), "Invalid native SDK preparation flag.")
+        }
         if type == "turn" {
           keys.formUnion(["reasoningEffort", "contextSize", "imageCount"].filter { frame[$0] != nil })
           if let summary = frame["reasoningSummary"] {

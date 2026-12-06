@@ -116,14 +116,11 @@ export function projectScheduledCalendarEvents(
   });
 }
 
-function validateScheduledFields(
-  event: Record<string, unknown>,
-  keys: readonly ("location" | "calendarName")[] = ["location", "calendarName"],
-): ScheduledCalendarFields {
+function validateScheduledFields(event: Record<string, unknown>): ScheduledCalendarFields {
   const fields: ScheduledCalendarFields = {};
   const invalid = () =>
     new Error("The personal connection returned invalid scheduled Calendar fields.");
-  for (const key of keys) {
+  for (const key of ["location", "calendarName"] as const) {
     if (!Object.hasOwn(event, key)) {
       continue;
     }
@@ -151,6 +148,17 @@ function validateScheduledFields(
     fields.attendeeCount = attendeeCount;
   }
   return fields;
+}
+
+// Runtime names are the owner's own labels, often an account email, so only bound them like titles.
+function isCalendarName(name: unknown): name is string {
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    toUSVString(name) === name &&
+    Buffer.byteLength(name) <= privateTextBytes &&
+    !/[\p{Cc}\p{Bidi_Control}]/u.test(name)
+  );
 }
 
 function validateAppleCalendarEvents(
@@ -182,7 +190,7 @@ function validateAppleCalendarEvents(
       (calendarId === undefined
         ? typeof event.calendarId !== "string" ||
           !event.calendarId ||
-          typeof event.calendarName !== "string"
+          !isCalendarName(event.calendarName)
         : event.calendarId !== calendarId)
     ) {
       throw invalid();
@@ -214,7 +222,8 @@ function validateAppleCalendarEvents(
       end,
       ...(withScheduledFields
         ? validateScheduledFields(event)
-        : calendarId === undefined && validateScheduledFields(event, ["calendarName"])),
+        : calendarId === undefined &&
+          isCalendarName(event.calendarName) && { calendarName: event.calendarName }),
     };
     let projectedEvent: CalendarEvent & ScheduledCalendarFields;
     if (isAllDay) {

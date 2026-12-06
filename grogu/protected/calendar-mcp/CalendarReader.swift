@@ -145,12 +145,12 @@ struct CalendarReader {
         "end": formatter.string(from: event.end), "isAllDay": event.isAllDay,
       ]
       if allCalendars && !includeScheduledFields {
-        // Runtime calendar names label events when no reviewed selection supplies labels.
-        guard let name = event.calendarName, validPrivateText(name) else {
-          invalid = true
-          return false
-        }
-        row["calendarName"] = name
+        // The owner's own calendar names label events, like titles; account names are often emails.
+        let name = event.calendarName ?? ""
+        row["calendarName"] =
+          name.isEmpty || name.utf8.count > 1024
+            || name.range(of: #"[\p{Cc}\p{Bidi_Control}]"#, options: .regularExpression) != nil
+          ? "Calendar" : name
       }
       if includeScheduledFields {
         let fields = event.scheduledFields

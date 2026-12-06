@@ -112,7 +112,7 @@ enum CalendarMCPTests {
     var home = event("selected-a", "Planning", "2026-03-08T18:00:00Z", "2026-03-08T19:00:00Z")
     home.calendarName = "Home"
     var work = event("excluded", "Review", "2026-03-09T18:00:00Z", "2026-03-09T19:00:00Z")
-    work.calendarName = "Work"
+    work.calendarName = "owner@example.invalid"
     fixture.records = [home, work]
     var anyCalendar = window
     anyCalendar.removeValue(forKey: "calendarId")
@@ -125,7 +125,7 @@ enum CalendarMCPTests {
     let calendars = try toolData(replies[0])["calendars"] as! [JSONObject]
     precondition(calendars.compactMap { $0["title"] as? String } == ["Home", "Work"])
     let events = try toolData(replies[1])["events"] as! [JSONObject]
-    precondition(events.compactMap { $0["calendarName"] as? String } == ["Home", "Work"])
+    precondition(events.compactMap { $0["calendarName"] as? String } == ["Home", "owner@example.invalid"])
     precondition(fixture.reads[0].0 == nil && fixture.reads[1].0 == "excluded")
     let one = try toolData(replies[2])["events"] as! [JSONObject]
     precondition(one.count == 1)
@@ -136,8 +136,8 @@ enum CalendarMCPTests {
     let refused = try toolData(selectedOnly[0], isError: true)
     precondition(refused["code"] as? String == "invalid_arguments")
     let missing = try exchange(all, [call(5, "calendar_list_events", anyCalendar)])
-    let unlabeled = try toolData(missing[0], isError: true)
-    precondition(unlabeled["code"] as? String == "unavailable")
+    let unlabeled = try toolData(missing[0])["events"] as! [JSONObject]
+    precondition(unlabeled.compactMap { $0["calendarName"] as? String } == ["Calendar"])
   }
 
   private static func scheduledProjection() throws {

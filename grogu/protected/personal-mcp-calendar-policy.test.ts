@@ -239,7 +239,7 @@ void test("an empty foreground selection reads every calendar with runtime calen
     projectAppleCalendarEvents(
       text(
         { calendarId: "home", calendarName: "Home" },
-        { calendarId: "work", calendarName: "Work" },
+        { calendarId: "work", calendarName: "owner@example.invalid" },
       ),
       operation,
       [],
@@ -247,7 +247,7 @@ void test("an empty foreground selection reads every calendar with runtime calen
     JSON.stringify({
       events: [
         { ...row, calendarName: "Home", isAllDay: false },
-        { ...row, calendarName: "Work", isAllDay: false },
+        { ...row, calendarName: "owner@example.invalid", isAllDay: false },
       ],
       truncated: false,
     }),
@@ -255,7 +255,8 @@ void test("an empty foreground selection reads every calendar with runtime calen
   for (const event of [
     { calendarId: "home" },
     { calendarId: "", calendarName: "Home" },
-    { calendarId: "home", calendarName: "user@example.invalid" },
+    { calendarId: "home", calendarName: "" },
+    { calendarId: "home", calendarName: "private\u202e" },
   ]) {
     assert.throws(() => projectAppleCalendarEvents(text(event), operation, []), /invalid/iu);
   }

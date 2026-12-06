@@ -373,6 +373,9 @@ Client connection/custody and request writing keep their separate five-second bo
 This phase sum is not an exact end-to-end wall-clock guarantee; scheduling latency is not bounded here.
 These deadlines bound individual exchanges, not a Copilot turn.
 The worker does not replay requests or keep a competing workspace or job ledger.
+An invalid guest reply or revoked boot custody still stops the worker.
+If a validated reply cannot reach its host client, the worker closes only
+that exchange. The same guest can accept the next independent request.
 
 Every request contains `version`, a canonical lowercase nonzero UUID `requestId`, and `op`.
 Workspace operations also require a canonical `workspaceId`.

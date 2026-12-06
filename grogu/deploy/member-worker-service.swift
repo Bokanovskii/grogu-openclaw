@@ -556,18 +556,27 @@ struct ControlRequest {
   }
 
   func forwardResponse(
-    _ bytes: Data, to host: FramedSocket, bootGeneration: String? = nil,
+    _ bytes: Data, toClient client: Int32, seconds: UInt64 = 5, bootGeneration: String? = nil,
     onValidated: (Bool) throws -> Void = { _ in }
-  ) throws {
+  ) throws -> Bool {
     let accepted = try validateResponse(bytes)
-    try onValidated(accepted)
+    let reply: Data
     if includeBootGeneration && accepted {
       try require(canonicalUUID(bootGeneration), "Authenticated boot generation is absent.")
       var result = try privateJSONObject(bytes)
       result["bootGeneration"] = bootGeneration
-      try host.writeFrame(JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
+      reply = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     } else {
-      try host.writeFrame(bytes)
+      reply = bytes
+    }
+    try require(
+      !reply.isEmpty && reply.count <= frameLimit, "Private reply exceeds its frame limit.")
+    try onValidated(accepted)
+    do {
+      try FramedSocket(client, seconds: seconds).writeFrame(reply)
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -1241,20 +1250,29 @@ final class WorkerService: VMOwner {
               // probe can translate clean EOF to a request-bound refusal.
               response = try request.notReady()
             }
-            let host = try FramedSocket(client, seconds: 5)
-            try request.forwardResponse(response, to: host, bootGeneration: boot.bootId) { accepted in
-              if request.isOptionalReadiness || request.requiresOrchestrationAdmission
-                || request.requiresOwnerAdmission
-              {
-                try DispatchQueue.main.sync {
+            let delivered = try request.forwardResponse(
+              response, toClient: client, bootGeneration: boot.bootId
+            ) { accepted in
+              try DispatchQueue.main.sync {
+                try require(
+                  !self.finishing && !self.starting && self.startup.admitted
+                    && self.startup.bootId == boot.bootId,
+                  "Worker boot custody was revoked before reply.")
+                if request.isOptionalReadiness || request.requiresOrchestrationAdmission
+                  || request.requiresOwnerAdmission
+                {
                   try require(bootCurrent(), "Worker boot custody was revoked before reply.")
-                  try require(!request.requiresOwnerAdmission || self.ownerAdmitted,
-                              "Owner worker admission was revoked before reply.")
-                  if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
-                  if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
-                  if request.op == "readiness.owner" { self.ownerAdmitted = accepted }
                 }
+                try require(
+                  !request.requiresOwnerAdmission || self.ownerAdmitted,
+                  "Owner worker admission was revoked before reply.")
+                if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
+                if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
+                if request.op == "readiness.owner" { self.ownerAdmitted = accepted }
               }
+            }
+            if !delivered {
+              workerLog.notice("Settled guest reply could not be delivered to its host client.")
             }
             DispatchQueue.main.async { self.complete(client) }
           } catch {

@@ -514,9 +514,10 @@ func exchangeControl(
       var pair = [Int32](repeating: -1, count: 2)
       try require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0, "Proof receiver is unavailable.")
       defer { close(pair[0]); close(pair[1]) }
-      let sender = try FramedSocket(pair[0], seconds: 2)
       let receiver = try FramedSocket(pair[1], seconds: 2)
-      try request.forwardResponse(response, to: sender)
+      try require(
+        try request.forwardResponse(response, toClient: pair[0], seconds: 2),
+        "The disposable proof reply was not delivered.")
       let delivered = try privateJSONObject(receiver.readFrame(maximum: 4096))
       guard let event = delivered["event"] as? [String: Any],
         let text = event["text"] as? String

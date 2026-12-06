@@ -3339,6 +3339,15 @@ prepares its requested model as before.
 available; `nativeFirstRequestBytes` is the uncompressed body size from the
 first SDK usage event, when reported. Neither field logs prompt content, tool
 arguments, or request IDs.
+`nativeSdkFirstTextMs` measures the time from the SDK send to its first
+nonempty text delta. It excludes tool setup before the send.
+`nativeFirstRequestWebSocket` is `1` for WebSocket and `0` for HTTP.
+`nativeFirstRequestStartedWsFallback` is `1` if fallback started on that call
+and `0` if the SDK reports that it did not. `nativeFirstRequestWsFallbackMs`
+reports the elapsed time of a WebSocket attempt that fell back during that call.
+The runtime omits measurements that it does not receive.
+Install a host that accepts `sdkFirstTextMs` before you activate worker media
+that sends it. The new host accepts older worker media without this field.
 `modelRequests` counts the turn's finished model requests (the turn itself plus
 any specialist it started), and the other `model` fields add them up:
 `modelWallMs`; `modelFirstOutputMs`, the time from request start to the first text,

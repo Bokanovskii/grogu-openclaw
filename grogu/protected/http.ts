@@ -4429,8 +4429,7 @@ export function createProtectedHttp(options: {
                     revalidate: checkRun,
                     markTiming: timing.mark,
                     markStep: timing.at,
-                    noteNativeFirstRequestBytes: (bytes) =>
-                      timing.note("nativeFirstRequestBytes", bytes),
+                    noteTiming: timing.note,
                     toolTiming: timing.tool,
                     scriptEvidence: timing.scripts,
                     saveUserMessage,

@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -29,6 +30,7 @@ RELAY_FILES = (
     "member_worker_relay_engine.py", "member_worker_relay_network.py",
     "member_worker_relay_ipc.py", "member_worker_relay_proof.py",
 )
+OWNER_RELAY_FILES = RELAY_FILES + ("member_worker_owner_inference.py",)
 
 
 def source_owner(name):
@@ -45,8 +47,9 @@ def service_limits():
     return installer.LIMITS
 
 
-def production_relay_pins(sources):
-    if not isinstance(sources, dict) or set(sources) != set(RELAY_FILES):
+def production_relay_pins(sources, *, copilot_control_proof=False, owner_image=None):
+    files = OWNER_RELAY_FILES if owner_image is not None else RELAY_FILES
+    if not isinstance(sources, dict) or set(sources) != set(files):
         raise ValueError("Production composition needs its exact admitted relay closure.")
     try:
         tree = ast.parse(sources["member_worker_relay.py"])
@@ -62,8 +65,11 @@ def production_relay_pins(sources):
     except (ValueError, TypeError) as error:
         raise ValueError("The relay production admission must be literal data.") from error
     root = source_owner("member_worker_resources").GUEST_ROOT
-    if (not isinstance(pins, dict) or set(pins) != {"image", "seccomp", "seccompSha256"}
-            or not all(isinstance(value, str) for value in pins.values())
+    base = {"image", "seccomp", "seccompSha256"}
+    if (not isinstance(pins, dict)
+            or (set(pins) != base and (set(pins) != base | {"copilotControlProof"}
+                                      or pins["copilotControlProof"] is not True))
+            or not all(isinstance(pins[name], str) for name in base)
             or pins["seccomp"] != str(root / "seccomp.json")
             or not pins["image"].startswith("docker.io/library/grogu-runtime@sha256:")
             or len(pins["image"].removeprefix("docker.io/library/grogu-runtime@sha256:")) != 64
@@ -72,6 +78,21 @@ def production_relay_pins(sources):
             or len(pins["seccompSha256"]) != 64
             or any(c not in "0123456789abcdef" for c in pins["seccompSha256"])):
         raise ValueError("Production relay admission is absent or invalid. Composition remains disabled.")
+    if owner_image is not None:
+        if not isinstance(owner_image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", owner_image):
+            raise ValueError("Owner media needs its exact OCI manifest digest.")
+        return {
+            **pins,
+            "image": "docker.io/library/grogu-runtime@" + owner_image,
+            "copilotControlProof": True,
+            "ownerCopilot": True,
+        }
+    if copilot_control_proof:
+        return {
+            **pins,
+            "image": "docker.io/library/grogu-runtime@sha256:7c6ca598e119676c4dae849d9c2a8283200386e2cb5ba08f5a2c81c36b3d8355",
+            "copilotControlProof": True,
+        }
     return pins
 
 
@@ -115,8 +136,8 @@ def extract_root(archive_path, destination, limit=DISK_BYTES):
             copy_bounded(source, output, limit)
 
 
-def relay_seed_files(sources, revision):
-    expected = set(RELAY_FILES)
+def relay_seed_files(sources, revision, *, owner_copilot=False):
+    expected = set(OWNER_RELAY_FILES if owner_copilot else RELAY_FILES)
     if (not isinstance(sources, dict) or set(sources) != expected
             or not isinstance(revision, str) or len(revision) != 40
             or any(c not in "0123456789abcdef" for c in revision)):
@@ -140,10 +161,13 @@ def relay_seed_files(sources, revision):
     return result
 
 
-def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None):
+def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None,
+                   *, copilot_control_proof=False, owner_image=None):
     # NoCloud reads this trusted material from a read-only block device, not a host mount.
     if operation not in ("relay-proof", "service") and (relay_sources is not None or relay_revision is not None):
         raise ValueError("Only the fixed relay proof accepts published relay source.")
+    if owner_image is not None and operation != "service":
+        raise ValueError("Owner orchestration media is service-only.")
     contents = "\n".join("      " + line for line in probe.splitlines())
     control = ""
     if operation:
@@ -161,8 +185,11 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
         source = prefix + source
         if operation in ("relay-proof", "service"):
             if operation == "service":
-                production_relay_pins(relay_sources)
-            control += relay_seed_files(relay_sources, relay_revision)
+                pins = production_relay_pins(relay_sources, copilot_control_proof=copilot_control_proof,
+                                             owner_image=owner_image)
+                if copilot_control_proof or owner_image is not None:
+                    source = f"SERVICE_PROOF_PINS = {pins!r}\n" + source
+            control += relay_seed_files(relay_sources, relay_revision, owner_copilot=owner_image is not None)
             pins = {name: hashlib.sha256(text.encode()).hexdigest()
                     for name, text in relay_sources.items()}
             pins["member_worker_resources.py"] = hashlib.sha256(resources).hexdigest()
@@ -196,26 +223,74 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
 {probe_source}
 """
     command = "member-worker-guest.py" if operation else "member-worker-health.py"
-    run = f"  - [python3, -I, -S, /usr/local/lib/{command}]\n"
+    run = ("runcmd:\n"
+           "  - [modprobe, vmw_vsock_virtio_transport]\n"
+           f"  - [python3, -I, -S, /usr/local/lib/{command}]\n")
     if operation == "service":
-        control += """  - path: /etc/systemd/system/grogu-member-worker.service
+        control += """  - path: /etc/systemd/journald.conf.d/50-grogu-worker.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Journal]
+      Storage=volatile
+      RuntimeMaxUse=16M
+  - path: /etc/grogu-member-worker-tmpfiles.conf
+    owner: root:root
+    permissions: '0644'
+    content: |
+      e /tmp - - - 7d
+      e /var/tmp - - - 30d
+      x /tmp/systemd-private-*
+      x /var/tmp/systemd-private-*
+      R /var/log/journal - - - -
+  - path: /etc/systemd/system/grogu-member-cleanup.service
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Request Grogu worker disk maintenance
+      Requisite=grogu-member-runtime-v2.service
+      After=grogu-member-runtime-v2.service
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/bin/systemctl kill --kill-whom=main --signal=USR1 grogu-member-runtime-v2.service
+  - path: /etc/systemd/system/grogu-member-cleanup.timer
+    owner: root:root
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Run Grogu worker disk maintenance hourly
+      PartOf=grogu-member-runtime-v2.service
+      [Timer]
+      OnActiveSec=1h
+      OnUnitActiveSec=1h
+  - path: /etc/systemd/system/grogu-member-runtime-v2.service
     owner: root:root
     permissions: '0600'
     content: |
       [Unit]
       Description=Grogu private member worker
-      After=local-fs.target
+      Requires=cloud-final.service
+      Wants=grogu-member-cleanup.timer
+      After=cloud-final.service
       [Service]
       Type=simple
       ExecStart=/usr/bin/python3 -B -I -S /usr/local/lib/member-worker-guest.py
       KillMode=control-group
       TimeoutStopSec=15
       Restart=no
-      [Install]
-      WantedBy=multi-user.target
+  - path: /var/lib/cloud/scripts/per-boot/grogu-member-runtime
+    owner: root:root
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      set -eu
+      modprobe vmw_vsock_virtio_transport
+      systemctl daemon-reload
+      # This script runs inside the cloud-final job the service waits for.
+      exec systemctl start --no-block grogu-member-runtime-v2.service
 """
-        run = ("  - [systemctl, daemon-reload]\n"
-               "  - [systemctl, enable, --now, grogu-member-worker.service]\n")
+        run = ""
     return f"""#cloud-config
 users: []
 disable_root: true
@@ -231,21 +306,25 @@ write_files:
     permissions: '0600'
     content: |
 {contents}
-{control}runcmd:
-  - [modprobe, vmw_vsock_virtio_transport]
-{run}
+{control}{run}
 """
 
 
-def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None):
+def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, relay_revision=None,
+               *, copilot_control_proof=False, owner_image=None):
     seed = stage / "seed"
     seed.mkdir(mode=0o700)
     probe = Path(__file__).with_name("member-worker-health.py").read_text()
-    (seed / "user-data").write_text(seed_user_data(
-        probe, operation, manifest_sha, relay_sources, relay_revision))
-    instance = "member-worker-service-v1" if operation == "service" else "grogu-native-prototype-v1"
+    user_data = seed_user_data(probe, operation, manifest_sha, relay_sources, relay_revision,
+                              copilot_control_proof=copilot_control_proof, owner_image=owner_image)
+    (seed / "user-data").write_text(user_data)
+    network_config = ("version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"
+                      if operation == "service" else "version: 2\nethernets: {}\n")
+    instance = ("member-worker-service-" +
+                hashlib.sha256((user_data + "\0" + network_config).encode()).hexdigest()
+                if operation == "service" else "grogu-native-prototype-v1")
     (seed / "meta-data").write_text(f"instance-id: {instance}\n")
-    (seed / "network-config").write_text("version: 2\nethernets: {}\n")
+    (seed / "network-config").write_text(network_config)
     # The operator can replace only the settled stage's named seed, never a live run.
     if (stage / "run").exists():
         raise ValueError("A live run owns this seed.")

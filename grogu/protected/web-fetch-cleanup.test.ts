@@ -58,7 +58,7 @@ void test("cleanup removes only legacy web_fetch spills for every member", async
     usersRoot,
     profileId: "synthetic-member-one",
     assertCurrent: () => undefined,
-    maxBytes: maxFileBytes,
+    maxBytes: null,
     encryption,
   });
   const memberTwo = await createAuthorizedUserFiles({
@@ -74,7 +74,7 @@ void test("cleanup removes only legacy web_fetch spills for every member", async
   const chatTwo = randomUUID();
   const spillOne = `web-fetch-${randomUUID()}.log`;
   const spillTwo = `web-fetch-${randomUUID()}.log`;
-  const spillOneContent = "synthetic member one spill";
+  const spillOneContent = "x".repeat(maxFileBytes + 1);
   const spillTwoContent = "synthetic member two spill";
   const spillTwoBackup = `web-fetch-${randomUUID()}.log.bak`;
   const elsewhereFile = `elsewhere/web-fetch/web-fetch-${randomUUID()}.log`;

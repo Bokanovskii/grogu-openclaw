@@ -6,6 +6,7 @@ import { sql, type Generated, type Selectable } from "kysely";
 import type { ProtectedAutomationFinishedRun } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import { HEARTBEAT_TOKEN, isSilentReplyText } from "../auto-reply/tokens.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import {
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
@@ -15,10 +16,13 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
 import {
   protectedAutomationResultHistoryFull,
   protectedAutomationResultLifecycleCurrent,
 } from "./protected-automation-lifecycle-retention.js";
+import { readPrivateScheduledTarget } from "./protected-automation-lifecycle.js";
+import type { ProtectedAutomationLifecycleDatabase } from "./protected-automation-lifecycle.types.js";
 import type { ProtectedAutomationResultWriteFacts } from "./protected-automation-results-admission.js";
 import {
   assertProtectedAutomationResultConnection,
@@ -31,6 +35,7 @@ import type {
   ProtectedAutomationResultCommitReceipt,
   ProtectedAutomationResultSealedWrite,
 } from "./protected-automation-results.types.js";
+import { recordProtectedAutomationUsage } from "./protected-automation-usage.js";
 import { readProtectedAutomation } from "./protected-automations.js";
 
 export type ProtectedAutomationResultDatabase = {
@@ -47,6 +52,7 @@ export type ProtectedAutomationResultDatabase = {
     completed_at_ms: number;
     payload_json: string;
     charged_bytes: number;
+    disclosure_class: Generated<string>;
   };
 };
 
@@ -90,6 +96,7 @@ function privatePayload(input: PreparedProtectedAutomationFinishedResult) {
     automationName: input.automationName,
     privateFinalText: input.privateFinalText,
     ...(input.notify === undefined ? {} : { notify: input.notify }),
+    ...(input.mainPostStaged ? { mainPostStaged: true } : {}),
     transcript: input.transcript,
   };
 }
@@ -98,6 +105,7 @@ function isPrivatePayload(value: unknown): value is {
   automationName: string;
   privateFinalText: string;
   notify?: boolean;
+  mainPostStaged?: true;
   transcript: { sessionKey: string; sessionId: string };
 } {
   return (
@@ -105,6 +113,7 @@ function isPrivatePayload(value: unknown): value is {
     typeof value.automationName === "string" &&
     typeof value.privateFinalText === "string" &&
     (value.notify === undefined || typeof value.notify === "boolean") &&
+    (value.mainPostStaged === undefined || value.mainPostStaged === true) &&
     isRecord(value.transcript) &&
     typeof value.transcript.sessionKey === "string" &&
     typeof value.transcript.sessionId === "string"
@@ -125,13 +134,21 @@ export function protectedAutomationResultNotifies(
   db: DatabaseSync,
   row: Pick<RunRow, "id" | "payload_json">,
 ): boolean {
+  return protectedAutomationResultNotification(db, row) !== undefined;
+}
+
+export function protectedAutomationResultNotification(
+  db: DatabaseSync,
+  row: Pick<RunRow, "id" | "payload_json">,
+): { automationName: string } | undefined {
   const payload = openPayload(db, row);
-  return (
-    payload.notify === true &&
-    payload.privateFinalText.trim().length > 0 &&
-    !isSilentReplyText(payload.privateFinalText) &&
-    !isSilentReplyText(payload.privateFinalText, HEARTBEAT_TOKEN)
-  );
+  return payload.notify === true &&
+    (payload.mainPostStaged === true ||
+      (payload.privateFinalText.trim().length > 0 &&
+        !isSilentReplyText(payload.privateFinalText) &&
+        !isSilentReplyText(payload.privateFinalText, HEARTBEAT_TOKEN)))
+    ? { automationName: payload.automationName }
+    : undefined;
 }
 
 export function privateRecord(db: DatabaseSync, row: RunRow): ProtectedAutomationFinishedRun {
@@ -168,14 +185,65 @@ function matchesExisting(
   db: DatabaseSync,
   row: RunRow,
   input: PreparedProtectedAutomationFinishedResult,
+  disclosureClass: ProtectedAutomationResultSealedWrite["disclosureClass"],
 ) {
   return (
+    (!hasProtectedScheduledDisclosure(db) || row.disclosure_class === disclosureClass) &&
     row.automation_id === input.automationId &&
     row.central_owner_profile_id === input.centralOwnerProfileId &&
     row.definition_revision === input.definitionRevision &&
     row.completed_at_ms === input.completedAtMs &&
     isDeepStrictEqual(openPayload(db, row), privatePayload(input))
   );
+}
+
+function privateResultOccurrence(
+  database: OpenClawStateDatabase,
+  input: Pick<
+    ProtectedAutomationResultSealedWrite,
+    "automationId" | "centralOwnerProfileId" | "definitionRevision" | "jobId" | "runId" | "runAtMs"
+  >,
+  payload: Pick<
+    PreparedProtectedAutomationFinishedResult,
+    "transcript" | "mainPostStaged" | "notify"
+  >,
+  target: NonNullable<ProtectedAutomationResultSealedWrite["privateTarget"]>,
+  resultId?: string,
+) {
+  const { db } = database;
+  if (
+    !hasProtectedScheduledDisclosure(db) ||
+    !getAdmittedSqliteSchemaFacts(db)?.tables.has("protected_automation_run_lifecycle") ||
+    input.jobId !== input.automationId ||
+    payload.mainPostStaged !== undefined ||
+    payload.notify === true ||
+    target.chatId !== payload.transcript.sessionId ||
+    target.sessionKey !== payload.transcript.sessionKey
+  ) {
+    return undefined;
+  }
+  const row = executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db)
+      .selectFrom("protected_automation_run_lifecycle")
+      .select(["disclosure_class", "private_target_json"])
+      .where("id", "=", input.runId)
+      .where("automation_id", "=", input.automationId)
+      .where("profile_id", "=", input.centralOwnerProfileId)
+      .where("definition_revision", "=", input.definitionRevision)
+      .where("scheduled_at_ms", "=", input.runAtMs)
+      .where("trigger", "=", "scheduled")
+      .where("status", "=", resultId ? "succeeded" : "running")
+      .where("result_id", resultId ? "=" : "is", resultId ?? null),
+  ).rows[0];
+  const admitted = row && readPrivateScheduledTarget(row.private_target_json);
+  return row?.disclosure_class === "owner-private" &&
+    admitted?.phase === "confirmed" &&
+    admitted.chatId === target.chatId &&
+    admitted.sessionKey === target.sessionKey &&
+    admitted.lifecycleRevision === target.lifecycleRevision
+    ? row.disclosure_class
+    : undefined;
 }
 
 export type PrepareProtectedAutomationResultOutcome =
@@ -186,6 +254,7 @@ export type PrepareProtectedAutomationResultOutcome =
 export function prepareProtectedAutomationResult(
   database: OpenClawStateDatabase,
   original: PreparedProtectedAutomationFinishedResult,
+  privateTarget?: ProtectedAutomationResultSealedWrite["privateTarget"],
 ): PrepareProtectedAutomationResultOutcome {
   const input = captureProtectedAutomationFinishedResult(original);
   admitResults(database);
@@ -195,8 +264,14 @@ export function prepareProtectedAutomationResult(
     return { status: "not-owner" };
   }
   const existing = existingRun(database.db, input);
+  const disclosureClass = privateTarget
+    ? privateResultOccurrence(database, input, input, privateTarget, existing?.id)
+    : "normal";
+  if (!disclosureClass) {
+    return { status: "conflict" };
+  }
   if (existing) {
-    return matchesExisting(database.db, existing, input)
+    return matchesExisting(database.db, existing, input, disclosureClass)
       ? { status: "duplicate", id: existing.id, version: existing.version }
       : { status: "conflict" };
   }
@@ -206,6 +281,7 @@ export function prepareProtectedAutomationResult(
     return { status: "retention-required" };
   }
   if (
+    !privateTarget &&
     !protectedAutomationResultLifecycleCurrent(database, {
       ...input,
       transcriptSessionId: input.transcript.sessionId,
@@ -227,6 +303,8 @@ export function prepareProtectedAutomationResult(
       runAtMs: input.runAtMs,
       runId: input.runId,
       completedAtMs: input.completedAtMs,
+      disclosureClass,
+      ...(privateTarget ? { privateTarget } : {}),
       payload: prepareProtectedAutomationResultText(
         database.db,
         JSON.stringify(privatePayload(input)),
@@ -280,13 +358,19 @@ export function commitProtectedAutomationResult(
         throw new Error("Protected automation result retention must settle before publication.");
       }
       const payload = openPayload(db, { id: input.id, payload_json: input.payload.value });
-      if (
-        !protectedAutomationResultLifecycleCurrent(database, {
-          ...input,
-          transcriptSessionId: payload.transcript.sessionId,
-          isolated: automation.definition.contextAccess === "isolated",
-        })
-      ) {
+      if (input.privateTarget && automation.definitionRevision !== input.definitionRevision) {
+        throw new Error("Protected private result definition is no longer current.");
+      }
+      const disclosureClass = input.privateTarget
+        ? privateResultOccurrence(database, input, payload, input.privateTarget)
+        : protectedAutomationResultLifecycleCurrent(database, {
+              ...input,
+              transcriptSessionId: payload.transcript.sessionId,
+              isolated: automation.definition.contextAccess === "isolated",
+            })
+          ? "normal"
+          : undefined;
+      if (!disclosureClass || disclosureClass !== input.disclosureClass) {
         throw new Error("Protected automation result run is no longer current.");
       }
       const kysely = typedDatabase(db);
@@ -304,6 +388,7 @@ export function commitProtectedAutomationResult(
           completed_at_ms: input.completedAtMs,
           payload_json: input.payload.value,
           charged_bytes: entry.bytes,
+          ...(hasProtectedScheduledDisclosure(db) ? { disclosure_class: disclosureClass } : {}),
         }),
       );
       const stored = executeSqliteQuerySync(
@@ -323,6 +408,21 @@ export function commitProtectedAutomationResult(
       ) {
         throw new Error("Protected automation run did not retain its prepared encrypted payload.");
       }
+      if (disclosureClass === "owner-private") {
+        executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db)
+            .updateTable("protected_automation_run_lifecycle")
+            .set({ status: "succeeded", finished_at_ms: input.completedAtMs, result_id: input.id })
+            .where("id", "=", input.runId),
+        );
+        recordProtectedAutomationUsage(db, {
+          profileId: input.centralOwnerProfileId,
+          trigger: "scheduled",
+          status: "succeeded",
+          now: input.completedAtMs,
+        });
+      }
 
       requestSqliteWorkerOperationAdmission({ stage: "commit", facts });
       const receipt: ProtectedAutomationResultCommitReceipt = {
@@ -335,6 +435,7 @@ export function commitProtectedAutomationResult(
         runId: input.runId,
         id: input.id,
         version: input.version,
+        disclosureClass,
         entries,
       };
       deferSqliteWorkerCommitReceipt(db, receipt);

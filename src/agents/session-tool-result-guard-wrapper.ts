@@ -22,6 +22,7 @@ import { isMidTurnPrecheckAssistantError } from "./embedded-agent-runner/run/mid
 import { resolveLiveToolResultMaxChars } from "./embedded-agent-runner/tool-result-truncation.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "./harness/transcript-visibility.js";
+import { getRequestModelTurnOnlyToolResults } from "./request-model-credential.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentMessage } from "./runtime/index.js";
 import { installSessionToolResultGuard } from "./session-tool-result-guard.js";
@@ -259,6 +260,18 @@ export function guardSessionManager(
     runId: opts?.runId,
     transformMessageForPersistence: (message) => {
       queuedUserTurnTranscriptRecorder = undefined;
+      if (
+        message.role === "toolResult" &&
+        getRequestModelTurnOnlyToolResults()?.includes(message.toolName)
+      ) {
+        return {
+          ...message,
+          content: [
+            { type: "text", text: "This tool result was available only in the original turn." },
+          ],
+          details: undefined,
+        };
+      }
       const withProvenance = applyInputProvenanceToUserMessage(message, inputProvenance);
       const runtimeContext = takeRuntimeUserTurnTranscriptContext(message);
       // Replay may reuse the current user without appending it. Its prepared

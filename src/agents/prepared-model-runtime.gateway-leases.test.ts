@@ -8,14 +8,17 @@ import {
   makeRegistry,
 } from "../config/plugin-auto-enable.test-helpers.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { isPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquireAgentRuntimeCleanupRegistries,
   getPreparedModelRuntimeSnapshot,
+  listPublishedBindablePluginGenerations,
   loadPublishedGatewayReplyDispatchRuntime,
   refreshPreparedModelRuntimeSnapshots,
 } from "./prepared-model-runtime.js";
+import { acquireSubagentRegistryPluginRuntime } from "./subagents/registry/subagent-registry-deps.js";
 
 const fixture = usePreparedModelRuntimeHarness({ label: "prepared-model-runtime" });
 const { mocks } = fixture;
@@ -143,6 +146,58 @@ describe("prepared model runtime Gateway leases", () => {
     expect(inferred.pluginGeneration).not.toBe(warmed);
     expect(getPreparedModelRuntimeSnapshot(input)).toBe(configured);
     expect(await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" })).toBe(published);
+  });
+
+  it("lists only binding-capable configured publications for cleanup reuse", async () => {
+    const config = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+    const publishedRegistry = async (allowGatewaySubagentBinding: boolean) => {
+      await refreshPreparedModelRuntimeSnapshots(config, {
+        catalogMode: "static",
+        gatewayLifecycle: true,
+        allowGatewaySubagentBinding,
+      });
+      return expectDefined(
+        await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }),
+        "configured dispatch runtime",
+      ).pluginGeneration.pluginRegistry;
+    };
+
+    const listed = () =>
+      listPublishedBindablePluginGenerations().map(({ pluginRegistry }) => pluginRegistry);
+    const confined = await publishedRegistry(false);
+    expect(listed()).not.toContain(confined);
+    const bindable = await publishedRegistry(true);
+    expect(listed()).toEqual([bindable]);
+  });
+
+  it("keeps a borrowed configured generation alive until cleanup releases it", async () => {
+    const publish = async (model: string) => {
+      await refreshPreparedModelRuntimeSnapshots(
+        { agents: { defaults: { model } } },
+        { catalogMode: "static", gatewayLifecycle: true, allowGatewaySubagentBinding: true },
+      );
+      return expectDefined(listPublishedBindablePluginGenerations()[0], "bindable generation");
+    };
+    const borrowed = await publish("openai/gpt-5.5");
+    mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(
+      (params: { reuseBindableRegistry?: { published: readonly unknown[] } }) =>
+        params.reuseBindableRegistry?.published[0] ?? createEmptyPluginRegistry(),
+    );
+    const runtime = await acquireSubagentRegistryPluginRuntime({
+      config: {},
+      allowGatewaySubagentBinding: true,
+    });
+    expect(runtime.registry).toBe(borrowed.pluginRegistry);
+    mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() =>
+      createEmptyPluginRegistry(),
+    );
+
+    // A republish during cleanup must not dispose the registry the hooks are running on.
+    expect(await publish("openai/gpt-5.4")).not.toBe(borrowed);
+    const registry = expectDefined(borrowed.pluginRegistry, "borrowed registry");
+    expect(isPluginRegistryRetired(registry)).toBe(false);
+    await runtime.release();
+    expect(isPluginRegistryRetired(registry)).toBe(true);
   });
 
   it("evicts old idle gateway run owners while reusing recent selections", async () => {

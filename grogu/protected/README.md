@@ -52,19 +52,30 @@ They never inherit agent credentials or silently choose another member's account
 Explicit device and visit credentials keep their existing request path.
 
 Clients negotiate `automations-models-v1` for personal primary models and
-one optional `fallbackModel: {provider, id}`.
+one optional `fallbackModel: {provider, id, accountGrantId?}`.
 The catalog reports `capabilities.automations.models: true` independently of connected accounts.
 Sparky remains the default. Existing definitions have no fallback.
 Both models must be available to the member, and `fallbackModel: null` clears a patch.
-The fallback uses its catalog's default reasoning, not the primary model's effort.
+Clients negotiate `automations-model-settings-v1` for `capabilities.automations.modelSettings`
+and can set the primary `contextSize`, and the fallback's `thinking` and `contextSize`.
+Send `model-context-v1` to see available context sizes in the automation catalog.
+Each model uses its own catalog's default (smaller) context size if it offers a choice
+and none is set. `contextSize: null` in a patch restores the primary default.
+Replacing a fallback without `thinking` or `contextSize` restores that model's defaults.
 Shared automations execute once with their central owner's permission.
 Followers do not supply credentials. Copies use the copying member's eligibility.
 
-The canonical logical-turn owner admits fallback only for rate limits,
-server errors, overload, or provider timeouts before tool work or visible output.
+The canonical logical-turn owner admits fallback only when the first model
+request fails with a rate limit, server error, overload, or provider timeout
+before tool work or visible output.
 Authorization failure, cancellation, invalid input, compaction, or uncertain work never starts a second model.
 Completed tools and automation checks are not replayed.
+Protected chats and automation runs retry an individual HTTP 429 or 503 inference
+rejection up to twice, honoring `Retry-After` within a one-minute retry window.
+They do not retry accepted streams. Exhausted Copilot rate limits surface as
+`provider_rate_limited` in the turn stream and `provider_busy` in saved automation history.
 Chat messages and completion events report the actual `answeringModel` and optional `fallbackReason`.
+The runtime's `model.failover` diagnostic records the source model, destination model, and reason.
 Reload derives the same attribution from the canonical transcript.
 Private result and lifecycle schemas remain unchanged.
 Older clients receive neither fallback fields nor personal-primary automation records.
@@ -220,7 +231,8 @@ cannot enable it. The runtime reads this setting once at startup.
 Source registration does not grant execution authority or prove that a worker is installed.
 There is no host execution fallback or public switch that enables this feature.
 The deployment owner must accept the native worker and its isolation evidence before activation.
-An enabled but unavailable script runtime never falls back to the legacy host browser.
+An enabled but unavailable script runtime never falls back to the host browser.
+Normal owner chats can use the separately configured guarded browser alongside scripts.
 
 For an explicitly approved instance test, the existing deployment owner controls
 the configuration change. This procedure does not grant live maintenance authority:
@@ -271,6 +283,9 @@ Clients negotiate `member-scripts-v1` through `X-Alcove-Capabilities`.
 The `/me` response then includes `capabilities.scripts` with `available` and `reason`.
 The reason is `disabled`, `unavailable`, or `ready`.
 Only `ready` permits the host to bind temporary tools to an admitted turn.
+Main, ordinary chats, automation chats, and scheduled runs use the same script
+broker. Each turn gets its own scratch space and input grants; isolated
+automations still have no member-library or saved-memory access.
 Older clients receive neither this capability nor the optional script activity details.
 
 Cold preparation waits at most 120 seconds for native boot admission. It repeats
@@ -463,8 +478,8 @@ The runtime has a private, mode 0600 deployment socket in its configuration
 directory. It exposes no drain operation on the public HTTP listener.
 
 The entry uses its own private socket for empty `begin`, `ready`, and `status`
-requests. Runtime control accepts only empty `drain` and
-`member-worker-acceptance` requests. Trusted startup code selects each socket
+requests. Runtime control accepts only empty `drain`, `member-worker-acceptance`,
+and `qualify-owner-copilot` requests. Trusted startup code selects each socket
 target once. Request paths, headers, and bodies cannot change that target.
 
 ### Restricted worker acceptance
@@ -482,6 +497,9 @@ capability. Its existing broker may prepare internally for this invocation while
 member availability and ordinary `openSession` remain disabled. Enabled member
 mode, concurrent tests, stale authority, cancellation, and unresolved cleanup
 refuse admission. The browser loader remains part of runtime preparation.
+Every invocation checks native readiness again, even if an earlier test passed
+in the same listener. If retirement also fails, `failedStageBeforeRetirement`
+records where the test first failed. Cleanup still remains unconfirmed.
 
 The fixed operation first checks Bash and Node calculations and scratch files.
 Its Python case checks NumPy/pandas calculations, an openpyxl workbook round
@@ -509,12 +527,31 @@ errors retain only their known codes. Untyped or unrecognized errors use
 boundary, not a diagnosis of an untyped exception. Previously latched failures
 still refuse admission; this diagnostic does not reset them or retry work.
 Existing receipt fields, failed outcomes, cleanup, and deadlines are unchanged.
+For `program-settlement`, `evidence.settlementFailure` names each failed check
+and records the terminal status flags, exit code, and output byte count.
+It contains no program output. The maintenance client checks this shape and
+still returns a nonzero exit status for a failed acceptance.
+The clock probe reports fixed failure codes for output format, invalid fields,
+nonce mismatch, and wall time outside the host interval. The limits are unchanged.
+The receipt does not include rejected output or timestamps.
 
 ### Prepare exact artifacts
 
 Build each backend archive from one clean, reviewed source revision.
-Run the production build and package the complete generated workers with their
-matching source. Include `grogu-release.json` at the archive root:
+Run the production build and the two protected startup builds from that checkout,
+using the target runtime's Node version and platform:
+
+```sh
+pnpm build
+node grogu/protected/build-runtime-source.mjs "$BACKEND_SHA"
+node grogu/protected/build-startup-plugins.mjs "$BACKEND_SHA"
+```
+
+Before hashing the archive, include the complete `dist/` and required workspace
+build outputs with their matching source. Check that the archive contains
+`dist/protected-runtime-source/{manifest.json,source.bin}` and
+`dist/protected-startup-plugins/` with its manifest and five entries.
+Include `grogu-release.json` at the archive root:
 
 ```json
 {
@@ -535,6 +572,11 @@ Do not certify unproven compatibility, schema-version or update-admission change
 or code-only recovery that cannot read current data. Without certification, failed
 startup keeps maintenance active until the operator resolves compatibility.
 Never add private configuration, credentials, state, or member files to an archive.
+
+Release G's optional [personal reader companion](#personal-reader-release-companion)
+is built from the same reviewed revision on arm64 macOS and delivered separately
+from the backend transport archive. The backend installer does not install or
+enable it.
 
 An approved, qualified deployment includes its tested data migrations and
 automatic rollback within the documented recovery limits. These tested steps do
@@ -766,6 +808,33 @@ own settled candidate files. Existing or interrupted custody requires inspection
 Do not remove a deployment lock or staging files owned by active work.
 Resolve the reported failure before another release.
 
+During postflight checks, the tunnel's `/ready` `readyConnections` count is a
+live metric, not a byte-stable service identity. Normal reconnection can change
+it, for example from `4` to `3`. Readiness must still pass with HTTP `200`.
+When inspecting the JSON body, require `status: 200` and a positive integer
+`readyConnections`, not a boolean. Keep the connector identity, unrelated
+service/process expectations, and every other explicitly stable field unchanged.
+Never edit saved observations or recapture just to recover the earlier count.
+
+For current process observations, select the configured unaffected service
+identities and their service roles, not historical numeric PIDs alone.
+Compare PID, UID, PPID, process start time, and executable path against the
+expected service identity. Require a direct service process with the expected
+parent relationship. Reject unknown, foreign, or non-direct service processes.
+A numeric PID identifies a process only during that process's lifetime.
+
+After a temporary probe is positively observed absent, preserve that result
+with its observation time and original process identity. Keep it separate from
+current service observations. Do not require the same numeric PID to stay absent
+forever. An unrelated later process can reuse that number without invalidating
+the earlier cleanup result or blocking deployment. Reuse does not establish
+service ownership or authorize an action against the later process.
+
+Keep the existing readiness, exact launch argv, clock, and source guards.
+Keep default-off capabilities disabled unless separately authorized.
+This observation rule does not authorize another probe, process control,
+or a service change.
+
 ### Earlier installations
 
 Place the reviewed client build output in `protected-client/` at the installed
@@ -789,6 +858,18 @@ build stops startup. If `dist/` is absent, source-only development continues to
 use TypeScript workers. Never combine workers and source from different builds.
 The installed launcher does not need to change.
 
+The [prepared release](#prepare-exact-artifacts) can carry precompiled runtime and
+plugin code in the same backend archive. The launcher keeps the original module
+paths, package resolution, and SDK identity. It uses tsx for older releases and
+missing, unreadable, or mismatched runtime code. The private startup log reports
+how many runtime entries the launcher admitted.
+
+The prepared-release runtime checks the five compiled plugins against its own
+source, build inputs, Node version, platform, and compiled bytes. A missing or
+mismatched set falls back to the normal source loader. Other configured plugins
+still use the normal loader. The `protected.compiled-plugins` startup trace
+reports five admitted entries on a match and zero on fallback.
+
 The fixed macOS maintenance helper runs pinned pnpm 12.15.0 through its
 `bin/pnpm.mjs` Node fallback. Its install scripts are disabled, so do not assume
 that the package's top-level native launcher was installed or use the older
@@ -803,6 +884,13 @@ It refuses unrecoverable child chats and preserves the installed runtime and arc
 The control helper repeats the check with the candidate runtime before `start`
 or `restart runtime` loads its LaunchDaemon. A refusal leaves the listener stopped,
 not in a launchd restart loop. Tunnel control does not run this check.
+The protected HTTP runtime and entry use `ProcessType=Interactive` so launchd
+does not throttle requests as background work. The member worker uses `Standard`
+because it also runs longer guest jobs. The tunnel keeps its background policy.
+An ordinary backend archive does not replace an installed LaunchDaemon plist.
+The release owner applies reviewed plist changes through native maintenance.
+The native worker installer accepts the reviewed older Background definitions
+for stop and replaces the worker definition through `replace-worker`.
 `update` then extracts `inbox/runtime.tar` into a fresh staging directory under the service home. It
 checks for the runtime entry point, `scripts/tsx.mjs`, `pnpm-lock.yaml`, and
 `protected-client/index.html`. It then swaps the staged tree into `service/`
@@ -812,19 +900,151 @@ stops the next update until someone inspects it.
 
 The configuration is a non-writable-by-group/others JSON file with these keys:
 
-| Key               | Value                                                                                               |
-| ----------------- | --------------------------------------------------------------------------------------------------- |
-| `stateDir`        | Existing absolute private state directory; identical to `OPENCLAW_STATE_DIR`.                       |
-| `origin`          | Exact HTTPS client origin, without a trailing slash.                                                |
-| `port`            | Unprivileged loopback listener port.                                                                |
-| `accessIssuer`    | Exact `https://<team>.cloudflareaccess.com` issuer origin.                                          |
-| `accessAudience`  | Access application audience.                                                                        |
-| `allowedSubjects` | Legacy subjects imported once into admission storage; not a runtime allowlist.                      |
-| `ownerSubject`    | Optional verified Access subject permitted to administer access. Admin is unavailable without it.   |
-| `testClientId`    | Optional Access service-token client ID for the hidden test user.                                   |
-| `memberScripts`   | Optional boolean. Only `true` enables the native member script broker for this instance at startup. |
-| `sparkySecret`    | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                      |
-| `storageLimits`   | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                              |
+| Key                     | Value                                                                                                                                                                                                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stateDir`              | Existing absolute private state directory; identical to `OPENCLAW_STATE_DIR`.                                                                                                                                                                                                         |
+| `origin`                | Exact HTTPS client origin, without a trailing slash.                                                                                                                                                                                                                                  |
+| `port`                  | Unprivileged loopback listener port.                                                                                                                                                                                                                                                  |
+| `accessIssuer`          | Exact `https://<team>.cloudflareaccess.com` issuer origin.                                                                                                                                                                                                                            |
+| `accessAudience`        | Access application audience.                                                                                                                                                                                                                                                          |
+| `allowedSubjects`       | Legacy subjects imported once into admission storage; not a runtime allowlist.                                                                                                                                                                                                        |
+| `ownerSubject`          | Optional verified Access subject permitted to administer access. Admin is unavailable without it.                                                                                                                                                                                     |
+| `testClientId`          | Optional Access service-token client ID for the hidden test user.                                                                                                                                                                                                                     |
+| `memberScripts`         | Optional boolean. Only `true` enables the native member script broker for this instance at startup.                                                                                                                                                                                   |
+| `ownerCopilotChat`      | Optional existing chat UUID for the single-chat pilot. Requires `ownerSubject` and qualified worker media.                                                                                                                                                                            |
+| `ownerCopilotAllChats`  | Optional boolean, off by default. `true` replaces the single-chat pilot with SDK routing for eligible foreground turns from the human owner. Requires `ownerSubject` and qualified worker media. Marked private chats, delegated accounts, and scheduled runs do not use this switch. |
+| `ownerCopilotScheduled` | Optional boolean, off by default. `true` routes eligible scheduled owner automations to the SDK without a run-chat allowlist. Requires `ownerSubject` and qualified worker media.                                                                                                     |
+| `sparkySecret`          | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                                                                                                                                                                                                        |
+| `storageLimits`         | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                |
+
+The owner pilot selects a runner before starting the turn. Unsupported
+attachments, reasoning, and other features the SDK cannot handle stay on the
+embedded runner. The serialized worker input is limited to 32
+KiB. An SDK error after selection does not retry the turn on the embedded
+runner. The hidden test grant remains SDK-only.
+
+The SDK supports plain Sparky with reasoning Off, or a compatible Responses
+model on the owner's own server GitHub Copilot account. Copilot uses the selected
+reasoning level and streams any summary the provider sends. The host keeps the
+account credential. Leave the owner-wide switch off until the matching runtime
+and worker media are qualified. Turning it on does not enable additional tools
+or grant access to any connector.
+
+Ordinary owner text chats can select an extended context size offered by the
+Copilot model. The host sends the conversation to Copilot and reports the
+selected budget with provider usage. The worker receives a short placeholder,
+not the conversation history. The host applies a conservative byte limit to
+leave room for output and tool calls. Chats that exceed the initial limit or
+combine extended context with attachments still use the embedded runner.
+
+With compatible worker media, an ordinary owner Copilot chat with up to four
+text documents totaling at most 12 KiB can use the SDK route. The worker sees
+the current chat's document list and requests bounded text pages from the host.
+It does not get filesystem access. Larger document sets, private chats,
+delegated accounts, and older worker media keep their existing routes.
+
+An eligible owner turn can use the SDK with new or earlier images when the
+selected model accepts images. The host reads only saved images from that
+chat, keeps each image with its original user message, and adds them to the
+Copilot request. The worker receives no image bytes or paths. New and saved
+images share the model's count limit and a 2 MiB total. Missing, changed, or
+oversized image sets stay on the embedded runner. Images can accompany
+documents if the document set fits the same limits and the worker supports
+document reads.
+
+Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
+With the switch off, the `ownerCopilotChat` pilot can still name one existing
+isolated owner automation run chat. Only a scheduled occurrence using the
+owner's own Copilot account and matching worker media is eligible. Manual runs,
+connector-marked runs, delegated accounts, and configured fallbacks are outside
+owner SDK routing.
+
+The pilot has fresh context, a 60-second worker limit, and up to four tool calls.
+The host applies notification, pacing, and completion decisions. The worker
+can request one marked post to Main; the host must confirm staging, and the
+existing scheduler delivers only after the run result commits. This grants
+no connector, cross-chat read, or linked-chat write access.
+
+With `ownerCopilotScheduled` enabled, matching member-context worker media
+also supports ordinary owner automations that use member context. This includes
+older definitions that omit `contextAccess`. The host gives the worker up to
+eight tool calls, including bounded, read-only memory and chat history on
+request. The host does not include those reads in the starting prompt.
+History excludes private chats, side chats, authoring chats, and other
+automations' run chats. Older worker media uses the embedded runner.
+
+With `ownerCopilotScheduled` enabled and matching worker media installed,
+the owner's managed Research can use the same SDK runner with a compatible
+Copilot model. The scheduler picks the lane and grants access only to that
+lane's topics. The member lane also gets the bounded, read-only context tool
+described above and needs worker media that supports host web fetch. Passes on
+older media and passes whose first due topic is too
+large for the worker stay on the embedded runner. The SDK receives pacing and
+notification tools and can make at most eight tool calls. A finding can be
+staged for Main or an exact linked chat using the topic's current delivery context. The host
+still checks, commits, and delivers it. This does not add connector access.
+
+Eligible owner Copilot turns can use `web_fetch` where their agent already allows
+it, but only on worker media that supports the host tool overriding the SDK's
+built-in fetch. The host reads public pages with no saved credentials, private
+network access, fetch provider fallback, or file writes. Earlier worker media
+can still offer the fresh browser without fetch.
+If the runtime enables fresh browsing and admits the turn, the host also offers
+`browser_open`, `browser_snapshot`, `browser_follow_link`, and `browser_back`.
+These tools use the existing read-only browser. The browser does not share logins
+or persist after the turn. Old worker software keeps the SDK route without these
+tools. Private and delegated turns do not gain any access. Public search is unchanged.
+
+The private runtime stdout log records `[protected-owner-route-counts]` batches
+for the owner pilot and rollout. Each batch contains a UTC date and counts by
+fixed route rule. Add counts with the same date and rule to get daily totals.
+`sdk` means the runtime selected the SDK, not that the provider succeeded.
+Other rules name the first reason the turn stayed on its existing route.
+`managed-member-research-embedded` identifies managed member Research sent
+directly to the embedded runner. Worker reasons distinguish a missing broker,
+missing scheduled tool bindings, and negative document or scheduled readiness
+checks. Older log batches can still contain the broader `worker-unavailable`.
+The host excludes the hidden test grant, other members, and requests that never
+reach route selection. When the scheduled switch is on, it includes only
+scheduled occurrences, not manual runs.
+
+The host writes the batch within five minutes or during a clean shutdown.
+A crash can lose the current batch. The counters use the existing log retention
+and contain no turn IDs, model names, messages, file names, or tool details.
+On Grogubot, read the daily totals with
+`sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run owner-route-counts`.
+If the output says `truncated: true`, the totals cover only the last 4 MiB of
+the current log and can omit earlier batches.
+
+The owner SDK broker can carry the host's bounded Messages and Gmail read tools
+on matching worker media. No live route binds these tools to the SDK yet. The
+adapter accepts only reads granted by the host and does not change public web
+tool availability. Calendar stays on its existing route.
+
+When member scripts and the hidden Access test account are enabled, the owner
+can grant GPT-6 Luna to that account in **Model accounts → Delegated model accounts**.
+The test account stays out of the people directory. It can use the confined
+worker for a plain-text turn in an existing test chat with that exact grant.
+It can also use that grant for an isolated scheduled automation, without a
+fallback model. This test lane does not require the owner rollout switch.
+Manual runs cannot use the test grant, and scheduled test runs cannot fall
+back to the embedded runner.
+Revoke the grant after the test. The Copilot credential stays on the host.
+
+Public web search is off by default. Only after search-capable worker media
+passes installed acceptance, set `copilotTestWebSearch` to `true` for the
+hidden test account. Its agent must also allow `web_search`. The host runs at
+most three searches per turn. A completed reply saves the search activity and
+source links, not the raw search output. The owner chat pilot does not get this
+tool.
+
+For approved unattended tests, stop the protected listener and run
+`sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run luna-test-grant grant`.
+The command selects only the configured owner, hidden test identity, and
+GPT-6 Luna. It logs the action and returns status without credentials. Restart
+the listener, run the proof in an existing non-Main chat, then stop it and run
+the same command with `revoke`. The test grant cannot run a first turn,
+automation, specialist retry, or fallback through the ordinary runner.
 
 Provision the Sparky key from the isolated service secret source. Never put a
 key, token, or refresh credential in this JSON file. Do not copy personal Grogu
@@ -972,6 +1192,12 @@ Shared routes use `/shared/chats/:owner/:chat/artifacts/:id` with optional
 artifact reference to that chat. Shared metadata exposes no other chat references
 or private source identifiers. Standalone artifacts are owner-private.
 Deleted-chat grants and aliases never authorize shared reads of retained content.
+
+Files and widgets from a permanently owner-private chat keep that source even
+if the owner deletes the chat and retains its artifacts. They cannot be attached
+to an unmarked chat or served through shared chat lists, downloads, or widget
+views. A private chat can replace or rename a file only if the file has a
+private source and all of its chat links are private.
 
 With `artifacts-retention-v1`, `GET /chats/:id/delete-preview` returns the
 parent and side-chat versions, an opaque preview version, and affected counts.
@@ -1122,7 +1348,10 @@ it stops further growth with `413 quota_exceeded`.
 
 After outstanding writes finish, the listener measures committed storage in
 the background. Within five minutes, one chat creation, turn, or automation
-save can use that measurement. Active requests continue to charge the same shared ledger.
+save can use that measurement. An authenticated read, such as opening a chat,
+refreshes a missing measurement or one in its last minute in the background, so a
+member's next turn rarely waits for a full scan.
+Active requests continue to charge the same shared ledger.
 Member requests need at least 8 MiB of measured space in both budgets to use
 the prepared total. Otherwise the listener measures again. Other mutation
 routes invalidate the prepared total. After those requests finish, the listener
@@ -1243,6 +1472,69 @@ same stopped-listener window. The definitions stay outside this public repositor
 The script refuses any file whose SHA-256 differs from its reviewed digest. It
 creates each automation paused through this helper; a repeat reports `exists`.
 
+### Read feedback reports with an owner grant
+
+The owner can issue one report-reader grant through the protected maintenance
+command. Stop the listener, then run `report-reader issue`. Transfer its one
+stdout line privately to the MacBook login Keychain. Use a generic-password
+item with service `ai.grogu.alcove-report-reader` and account equal to the exact
+HTTPS Alcove origin, with no trailing slash. Do not copy the token to logs,
+chat, shell history, or source. Restart the listener to apply the grant.
+
+The server stores only a digest bound to the configured owner and development
+service identity. The Cloudflare Access service credentials remain required.
+Issue a new grant and replace the Keychain token after upgrading from an
+owner-only or summary-only reader. Those tokens do not permit this wider access.
+From the MacBook, use `node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN`.
+Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` through the operator's
+credential helper. The command lists open reports from all members. Add `--all`
+to include reviewed reports. Use `--cursor` with `nextCursor` to read the next page.
+
+Pass a report ID to read its description and retained evidence. The owner gets
+the full saved transcript and linked automation result for their own reports.
+For other members, the response includes the transcript only if the member
+attached the chat. It stops at the saved attachment boundary, before later messages.
+Member automation results, tool arguments, and tool results are not part of telemetry.
+Available telemetry includes timing, model and provider usage, and known tool
+names and status. The reader filters credentials in supported formats from all
+responses.
+
+Use `--chat-id CHAT_ID` for telemetry without a report. Use `--from START_MS
+--to END_MS` for a time window, with inclusive start and exclusive end in Unix
+milliseconds. You can combine both filters. The matching API is
+`GET /api/protected/v1/report-reader/telemetry` with `chatId`, `from`, `to`, and
+`cursor` query parameters. Only the owner gets retained tool arguments and
+results for their own chats. Time-window queries find chats through retained
+turn rows. The reader cannot recover expired or unrecorded evidence. Provider
+request bodies are not retained in these rows. Detailed runtime timings,
+worker diagnostics, and aggregate route decisions in process logs do not have
+an exact chat or run link, so the reader does not return them.
+Time-window queries omit member rows whose chat link was removed.
+
+The grant cannot change a report or open an arbitrary member chat. It can read
+the owner's private chats, such as chats with Messages or Gmail content.
+Keep command output private. The API allows 30 requests per minute and logs
+outcomes without the token or transcript.
+
+To revoke access, stop the listener, run `report-reader revoke`, then restart
+the listener. Issuing another grant replaces the old token.
+
+New reports on Main automation alerts retain the automation ID and run ID
+from the alert. The report links telemetry only for the same member's exact
+run. Main alert reports do not capture a full chat or a preceding user prompt.
+For older reports, the owner can see the source when the exact original
+alert remains available; the service does not backfill old rows.
+
+Alcove still blocks new feedback submissions from permanently owner-private chats.
+The admin feedback view omits existing reports from those chats from its lists
+and counts without deleting them. New turns on those chats do not contribute
+to protected Usage. Detailed Usage omits retained runs with
+an exact match; historical daily totals and runs whose chat IDs were already
+cleared cannot be separated by chat and remain unchanged.
+Report responses hold their exact chat targets at the runtime and public entry
+until delivery finishes or is canceled. Detailed Usage reads apply the marker
+at query time; they are not a drain for an existing-chat privacy transition.
+
 ### Import the owner's personal Research topics
 
 `run research-import --json` copies the owner's own personal-Gateway Research
@@ -1275,6 +1567,50 @@ the member lane is reported in `exists` and left unchanged, so rerunning is
 safe. A topic the schema rejects, or one already closed in Alcove, is listed in
 `skipped` with its reason. `dryRun` reports what would be imported and writes
 nothing. A failed write stops the run; rerun it after fixing the cause.
+
+### Import the owner's personal Grogu memory notes
+
+`run memory-import --json` copies the owner's personal Grogu memory notes into
+that member's encrypted Alcove memory, once. It uses the same offline lock,
+member matching, and JSON stdin/stdout/stderr contract as
+`run automations --json`. Stop the protected listener first. Only the member
+bound to `ownerSubject` can import; other members are refused with `owner_only`.
+
+The command never reads the personal Gateway or its workspace. As the personal
+user, write an export file the protected user can read, review it, and record
+its SHA-256:
+
+```json
+{
+  "format": "grogu-personal-memory-export",
+  "version": 1,
+  "notes": [{ "path": "MEMORY.md", "content": "..." }]
+}
+```
+
+Each `path` is relative to the personal workspace: `MEMORY.md`, `memory.md`,
+`USER.md`, or a Markdown file under `memory/`. Then run:
+
+```sh
+shasum -a 256 /path/memory-export.json
+sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run memory-import --json <<'JSON'
+{"email":"owner@example.test","sourceExport":"/path/memory-export.json","sha256":"<64 hex>","dryRun":true}
+JSON
+```
+
+The export is refused unless its bytes match `sha256`, it is at most 4 MiB, and
+it has at most 500 notes with unique paths. A note is listed in `skipped`, not
+imported, when its path is not a memory note, it is empty, it exceeds 256 KiB,
+or the built-in secret redaction patterns match it. Remove secrets from the
+export and rerun. Imported notes are written under
+`memory/imports/personal-grogu/` with the member's storage quota, so they are
+searchable and reviewable like other member notes without changing existing
+ones.
+
+The result is `{ dryRun, imported, exists, skipped }`. A note whose imported
+copy already has the same text is reported in `exists`, so rerunning is safe; a
+different existing copy is skipped and left unchanged. `dryRun` reports what
+would be imported and writes nothing.
 
 ### Remove legacy `web_fetch` spill files
 
@@ -1582,6 +1918,79 @@ An earlier release owner does not write a generation record. A failed
 deployment it prepared cannot use `resume`. The command does not create missing
 records, certify a predecessor, or move saved state.
 
+### Recover the unrecorded legacy1668 failure
+
+The legacy1668 caller can leave an activated backend without a generation record.
+The supported incident is the failed `d6b90d448c914861125d3600006fbe70e2fbd7be`
+backend, archive SHA256
+`ab49f8d9584fc2ccc122ee30cada90a20a9f05f2a844b6bfb65b9e19327509ac`,
+with predecessor `8c46fa454c7003ff60a83457e7604b5ec843f0bf`.
+Its installed release helper must have SHA256
+`101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902`.
+This path does not claim that the failed deployment succeeded.
+
+Use the existing native bootstrap installer with `--install-legacy-recovery`.
+This is a root installation boundary, not an ordinary passwordless helper call.
+The current deployment owner must separately authorize and allocate this live step.
+Build `release.mjs` from the reviewed recovery source with the source banner above.
+Package it with the exact installed `entry.mjs` bytes, not a rebuilt entry.
+Record both installed module digests, the new release digest, the installer digest,
+and the two-file archive digest before installation.
+
+```sh
+sudo /bin/bash grogu/deploy/protected-release-bootstrap-macos.sh \
+  --install-legacy-recovery USER /absolute/private/legacy-recovery-entry.tar \
+  <archive SHA256> <full recovery source commit> \
+  <installed entry.mjs SHA256> <installed release.mjs SHA256> \
+  <same installed entry.mjs SHA256> <new release.mjs SHA256>
+```
+
+The installer requires the exact legacy helper and reviewed module pins.
+It requires native runtime status `113`, active entry maintenance, no runtime socket,
+and exactly `candidate.tar` and `previous/` in `releases/`.
+The installed and predecessor manifests must match the incident pins.
+The archive must match the incident digest.
+Fixed directories must have service ownership and no writable group or other permissions.
+Links at fixed paths and escaping links in retained staging are refused.
+The installer changes only `release.mjs` and the existing fixed release helper.
+It does not unload the entry, start runtime, or change launch definitions or sudoers.
+
+After installation, the deployment owner can allocate the explicit forward operation.
+Supply the separately qualified successor archive on standard input.
+The successor must include the feedback-index migration fix.
+Recovery source belongs in the standalone `release.mjs`, so its commit need not
+be added to the successor service archive.
+Record and qualify both artifacts as a pair.
+
+```sh
+sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
+  legacy1668-forward <full successor commit> <successor archive SHA256> \
+  < /absolute/private/successor.tar
+```
+
+The fixed helper takes the deployment lock and repeats the legacy checks.
+It hashes and renames the retained archive and predecessor staging into
+`release-quarantine/legacy1668-<timestamp>-<unique-id>/` under the service home.
+The quarantine directory has mode `0700`. Its new receipt has mode `0600`.
+The receipt records the failed archive digest and a content hash of the retained tree.
+This is new recovery evidence, never a reconstructed old generation record.
+The quarantine contains code and the transport archive, not copied member databases.
+Keep this incident evidence with its deployment owner until that owner settles it.
+
+The existing preparation owner admits the successor and writes its real generation record.
+Only the successor runs state admission because the installed failed code cannot admit state.
+The owner promotes the successor and retains failed B as `releases/previous/`.
+The helper starts only protected runtime through native control.
+Only successful readiness clears maintenance and retires the successor's preparation artifacts.
+The frontend, entry, tunnel, personal Gateway, native services, configuration,
+storage key, and member state stay in place.
+
+Any failure after quarantine starts retains the deployment lock and maintenance.
+Do not repeat the operation, remove its lock, or fabricate a generation record.
+Keep partial quarantine and installer staging for the current deployment owner.
+The native installer also retains its stage and lock after a partial replacement.
+Neither the installer nor this operation certifies rollback or repairs schemas itself.
+
 ### Member memory
 
 Grogu and Travel chats can save and search the signed-in member's memory. Notes
@@ -1591,6 +2000,13 @@ administrator can read them. Search uses a temporary in-memory keyword index,
 not a paid embedding service. The service builds that index when a memory tool
 runs, so chats that never use memory do not wait for it. Existing chats are not
 backfilled.
+
+Permanently owner-private chats and their specialists do not read or write
+these shared profile notes. They skip automatic and pre-compaction memory
+saves and post-compaction indexing. Their private transcripts and ordinary
+transcript compaction remain available. Model session tools cannot move
+content from a private chat into an ordinary chat. This does not scrub existing
+notes or detect private text that a person manually pastes into an ordinary chat.
 
 Ordinary chats, itineraries, automation instructions, and run details do not
 need memory notes. Grogu saves short personal context only when it can help
@@ -1632,24 +2048,11 @@ name and returns `{ chat }` with its new version. Messages and the selected
 agent remain unchanged. A later chat read, list, export, or storage view uses
 the saved title.
 
-New ordinary chats can get a short automatic title. Alcove sends a preview of
-the first message as a starter title. The server keeps it until an automatic
-title is ready. The title request uses only a short excerpt from the current
-message and the same model and credential as the reply. It does not send files
-or chat history. Naming does not delay the reply. If Sparky cannot name the
-chat during the reply, it can try once after the reply finishes. If naming
-stays unavailable, a later message in the same server process can try again.
-Unfinished naming stops when the server restarts, so it never replaces a name
-saved meanwhile, even one that matches the starter title. Saved titles stay.
-A chat read or list refresh shows the saved title. Manual names, existing
-chats, side chats, and automation chats do not get automatic titles.
-
-With `X-Alcove-Capabilities: chat-title-work-v1`, `GET /chats/:id` can return
-`titleWork: true` beside `chat`. The marker applies only to the same signed-in
-session that started the work. If naming finishes during a read, the response
-can still include the marker. When it clears, use the title and version from
-that final read. Chat lists and first-turn recovery responses do not include
-the marker.
+An unnamed ordinary chat takes its title from the first accepted message. The
+server removes Markdown, joins lines, and uses up to 48 characters. It cuts
+at a word boundary when possible. A message without text keeps `New chat`.
+Naming does not call a model or change the chat ID. Manual titles and existing
+conversations keep their names. Side chats and automation chats are unchanged.
 
 The route returns 428 without `If-Match`, 422 with code `invalid_title` for
 an invalid title, 412 with code `version_conflict` for a stale version, and
@@ -1673,6 +2076,20 @@ which records a durable read-only grant. Recipients list their grants with
 `GET /api/protected/v1/shared/chats` and read the owner's live chat, artifacts,
 files, and widgets under `/api/protected/v1/shared/chats/:ownerId/:chatId`.
 They cannot write to, run, or pay for the chat.
+
+For an ordinary chat that already has a link, an explicit `POST .../share`
+refreshes the same link to the current committed chat history. It preserves the
+link ID and existing grants. The service waits for older recipient responses to
+settle before publishing the refreshed view. New messages are not included until
+the owner shares again. Pinned views do not serve linked files, widgets, or
+artifacts without proof of their exact version. `GET .../share` reads link
+information without changing the view.
+
+If the native chat and the share store do not agree on the saved cutoff, the
+link does not disclose chat content. The owner can retry the explicit share
+to publish a fresh cutoff. If the owner revoked the old link, sharing again
+creates a new link with a verified cutoff and no existing grants. The revoked
+link stays disabled. This does not change owner history, exports, or forks.
 
 `DELETE .../share/recipients/:personId` removes one recipient and rotates the
 link, so the removed member cannot claim the old URL again. `DELETE
@@ -1813,6 +2230,16 @@ Every field comes from the run's tool events or its existing transcript, so olde
 chats get them too and no new data is stored. Specialist script steps get no
 details.
 
+Main connector reads show fixed labels in live activity and saved chats:
+"Reading Messages", "Searching Gmail", and "Reading calendar events". With
+step details enabled, `tool` is `Messages`, `Gmail`, or `Calendar`. The connector
+marks a read as `failed` when its structured outcome is `unavailable`. Send
+both `activity-details-v1` and `activity-connector-failure-v1` to receive
+`detail.failure: "unavailable"` on that row. The connector does not distinguish
+permission failures from timeouts. It never includes arguments, result content,
+or error text. Existing clients still receive only `"interrupted"` as a failure
+detail, and shared recipients receive no failure detail.
+
 The live turn stream reaches only the member who runs the turn. Saved reads keep
 `finishedAt` and `detail` only for that chat's owner. Shared recipients see
 `tool` and the restricted row. Without the capability all three fields are
@@ -1863,8 +2290,10 @@ read-only permission and do not publish an automation.
 ## Automation discovery and draft validation
 
 `GET /api/protected/v1/automations/catalog` is authenticated feature discovery.
-It returns the public protected-agent catalog (in the `agents-v1` shape when
-the request asks for it, as for `/agents`), the configured Sparky model and
+It returns the agent catalog (in the `agents-v1` shape when the request asks
+for it, as for `/agents`) filtered to Grogu: automations always run as Grogu,
+so `agents` contains only `grogu` and `defaultAgentId` is `grogu`. The fields
+keep their shape for older clients. It also returns the configured Sparky model and
 its supported reasoning levels/default, and capabilities. `/me` remains
 unchanged for strict older clients. If Sparky or its reasoning catalog is
 unavailable, the automation catalog route returns 404; older servers also
@@ -1876,7 +2305,7 @@ Run now require a running scheduler and the negotiated run capability.
 Sharing and notification capabilities remain false.
 
 `POST /api/protected/v1/automations/drafts/validate` accepts an in-memory draft:
-`name`, `instructions`, `whenToNotify`, optional `doneWhen`, `agentId`,
+`name`, `instructions`, `whenToNotify`, optional `doneWhen`, optional `agentId`,
 `model: { provider: "sparky", id }`, optional `thinking`, and
 either `schedule: { kind: "every", everyMs }` or the advertised fixed
 `schedule: { kind: "cron", expr, tz }` shape. Saved automations can be enabled
@@ -1886,7 +2315,12 @@ to 80 JavaScript
 string code units; instructions to 16,384 UTF-8 bytes; notification rules to
 4,096 UTF-8 bytes; completion rules to 2,000 code units; and the normalized
 definition to 32,768 UTF-8 bytes. The request body is capped at 48,000 bytes.
-Agents, Sparky model ID, and thinking levels must match the live catalogs.
+Sparky model ID and thinking levels must match the live catalogs. `agentId`
+may be omitted and resolves to `grogu`; any other new value returns
+`unsupported_agent` ("Automations always run as Grogu."). An edit of an older
+automation that saved another agent still saves while it keeps that stored
+`agentId`, but every run of every automation, including managed Research,
+executes as Grogu.
 Omitted thinking uses the catalog's default, `medium` for Sparky. A saved
 automation keeps its resolved level until the member changes it.
 
@@ -1937,6 +2371,20 @@ query parameters, noncanonical limits, and invalid cursors are rejected. Reading
 an empty ledger does not create a database, schedule work, or call a model. These
 topic reads do not enable managed Research or Close.
 
+A client that also sends `research-topic-detail-v1` sees
+`capabilities.conversations.topicDetail: true` when topic storage is available,
+so it can offer topic and outcome detail only on servers that serve it.
+The same flag enables `GET /research/topics/:id?lane=member|isolated`, which
+returns `{topic}` (`ProtectedResearchTopicDetail`) for one open or
+completion-pending topic in the signed-in member's own lane: title, status,
+work state, brief, why, notes, priority, purpose, completion rule, monitoring
+reason, notify bar, aliases, tags, origin, timestamps, service count and a
+linked-conversation count. It never returns session keys, delivery receipts or
+sources. The `lane` query is required and is the only accepted parameter. A
+missing topic, a closed topic, or another member's topic returns
+`404 topic_unavailable`. The read uses the plugin's read-only `get` action and
+does not create a ledger.
+
 When the protected scheduler and storage admission are available, the separate
 `close` flag enables `POST /research/topics/:id/close` with
 `{requestId,lane,expectedRevision,confirm:true}`. The server binds the operation
@@ -1956,9 +2404,20 @@ permanent: when the source tombstone proves closure but its retained outcome is
 missing, Close returns `topic_history_unavailable` and states that the topic is
 already closed. See [topic outcome storage](topic-outcomes.md).
 
+Closed topics have no topic detail: Close and evidence completion delete the
+private goal data by design. Clients open a closed topic from its retained
+outcome instead. `GET /research/outcomes/:id` returns `{outcome}` with the same
+schema as an outcome page item: title, outcome kind, retained summary,
+completion time and, for evidence completion, the `main` chat/message link to
+the actual Main card. Unknown IDs and other members' outcomes return
+`404 outcome_unavailable`; query parameters are rejected.
+
 Each admitted human member has a stable private Main Grogu chat. Service startup
 and member admission reconcile the same native chat identity. Main cannot be
-deleted or shared. `GET /conversations/main` returns `{chatId}`. Alerts append to
+deleted or shared, and it never uses one of the member's chat-budget slots. A
+member at their storage limit can still sign in: `/me` then defers Main and
+Research setup, records `Protected Main setup waits for storage` on stderr, and a
+later `/me` creates them once there is room. `GET /conversations/main` returns `{chatId}`. Alerts append to
 the recipient's Main only after the result and eligible inbox entry are committed;
 arrival does not run a model. Owners receive private result text and followers
 only the currently permitted published result. Busy or over-quota Main delivery
@@ -1969,6 +2428,269 @@ append receipt. Message `automationAlert` identifies automation, result, native
 run and audience. Push `payload.url` uses
 `/#main/<encoded-chatId>/<encoded-messageId>`, never private result text.
 Older clients receive the existing inbox/chat shape without added fields.
+
+Main's no-share rule is not the owner-private chat marker. If that marker
+exists, automation alerts do not append to Main or supply inbox previews and
+push text from its transcript. Research holds pending publications from marked
+chats or to marked destinations, even when a result ID was already saved. It
+needs the exact native reply for a chat source and does not turn a held
+publication into a completed outcome. It cannot quote a marked Main card into
+an automation discussion. It does not discard or revoke anything.
+
+The exact native Main now uses the chat disclosure registry for foreground
+turns, specialist replies, and alert and Research appends. It also tracks side
+fork commits, returns to Main, and creation and reply records appended to Main.
+Closing admission waits for the native writer; an unknown outcome refuses the
+close. Another member's Main keeps its own admission.
+
+Inbox previews hold that exact Main before reading it and until both the runtime
+and public HTTP responses finish or are canceled. The Web Push queue holds the
+same target from projection until the native send settles, even if delivery
+fails. It still rechecks membership, inbox access, and the marker before
+sending. Closing admission rejects new copies without blocking another
+member's Main.
+
+Create-and-start holds exact Main admission from the intent read through the
+native automation save, activation, and Main receipt. Replies linked to Main
+hold the source through destination binding and Research topic linking. A turn
+using that reply context keeps Main held until native work settles, even if the
+reader disconnects. Chat-result reconciliation holds an exact Main source
+through native Research binding and delivery. A marked Main cannot supply
+these cross-chat copies; results that do not use Main keep their existing path.
+
+Cross-chat tools hold each exact Main or ordinary chat they resolve before
+checking its marker or reading its transcript. A closed or marked target
+cannot grant new access. Earlier grants stay held through tool result delivery,
+requesting-turn cleanup, and native source transcript settlement, even if the
+response disconnects. The owner's direct chat screen is unaffected.
+
+Title and agent changes on these targets hold admission through the native
+session entry write. Chat-scoped file actions hold it through the native
+lifecycle lock and artifact work. File tools in an already admitted turn reuse
+that admission while the fence drains. Side forks and returns hold the parent
+through their native write, and a marked ordinary parent refuses both. A
+genuinely unknown native write outcome prevents that target from closing
+admission in the current runtime generation.
+
+This does not make existing ordinary chats ready to mark. Chat-source Research
+publication recovery still only holds Main across reconciliation; ordinary chat
+deletion and its side-chat cascade also need to be serialized with conversion.
+The shared artifact and journal limits below apply to ordinary conversion too.
+
+This fence does not mark Main or enable connector use. Main's first creation is
+outside the fence; a marker operation must prove the exact native entry already
+exists and prove current configured-owner authority. Artifact mutations aimed
+at a different chat can affect files also linked to Main; library deletion,
+member-wide migration and pending-journal recovery also run outside Main's
+chat-scoped admission. Before marking Main, the marker owner must quiesce or
+transactionally exclude those writers for affected artifacts, including
+unsettled journals. An owner-only Main screen does not make a device preview
+private. The automation result commit and inbox writer still handle ordinary
+run data. They need separate source proof before any private automation result
+can use them, including proof for existing follower access.
+
+The real entry and worker must finish marking the existing Main before a
+connector grant can open. The canonical runner offers only fixed reads for the
+exact turn.
+Gmail uses the same foreground read broker, credential custody, and Gmail MCP
+adapter as Settings. On a normal turn, the model decides whether to call the
+argument-free Gmail tool. A call reads at most 10 inbox threads from the past
+seven days. The provider receives only the fixed inbox query and limit, not
+the user's message or other data from the turn. The model filters the returned
+subjects and message counts privately; it receives no IDs, message bodies, or
+pagination tokens.
+
+The source-only `localMainGmail` host binding is not installed or enabled by
+default. It requires the exact configured human owner admission, current
+login, existing marked native Main, and a qualified model destination. The grant binds
+that Main revision and run, and checks current authority, privacy, and the same
+Gmail credential again at dispatch and release. A stored credential alone does
+not grant Main access after a restart: the current Gmail owner must have
+verified it during online sign-in. Settings retains its existing behavior. If
+Google requests more approval, Main refuses the read because it has no
+owner-bound prompt. No grant passes to a specialist or automation.
+
+Calendar is a separate source-only opt-in on the existing native foreground
+Calendar registration (`calendarReader.main`). It binds the exact configured
+human owner admission and revision, profile, registered login, and qualified
+model to a normal turn in the already-marked existing Main. It can be
+offered alongside Gmail. The model decides whether to call the argument-free
+tool. It reads once from the first calendar in the host's reviewed selection,
+from invocation time through the next seven days, with at most 10 events.
+The native operation accepts one calendar ID per read; Main does not enumerate
+calendars, fan out across the selection, or choose another calendar on failure.
+The provider sees only the reviewed ID, fixed window, and limit. The model
+receives the foreground projection without native IDs, notes, or raw provider
+output and can filter it privately.
+
+The read uses the same approval broker, fresh grant generation, and shared
+foreground reader slot as Settings. It checks current registration and turn
+authority before dispatch and after retirement; an ignored tool never launches
+the reader. Revocation or loss of authority withholds the result. A future host
+caller must separately qualify the exact installed native reader, its signed
+launch and settlement path, and the same reviewed selection and owner login.
+The synthetic loopback proof is not that qualification. Settings keeps its
+existing calendar choices and explicit per-read approval.
+
+Apple Messages uses the sealed native Seaglass reader registration
+(`messagesReader.main`). The same owner, admission, exact login,
+model, and already-marked Main checks apply. The model may request one
+argument-free read alongside Gmail and Calendar. The worker requests up to
+10 rows for the 24 hours ending at invocation, with `offset: 0` and
+`include_text: false`. The model sees only timestamps, incoming or outgoing
+direction, and whether more rows exist. There is no paging, sender lookup,
+search, sync, or send. The shared foreground slot stays occupied if retirement
+is uncertain, and revocation or unconfirmed retirement withholds the result.
+If the same registration also supplies a reviewed conversation, Settings can
+read it after explicit approval. Both operations use the same foreground slot
+and exact registration; neither can launch while the other is unsettled.
+Settings approval is unchanged. This source path does not install or qualify a
+signed macOS reader or grant Messages access. See the [owner-private boundary
+decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7399126061)
+and [marked Main read decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7407638606).
+
+The same trusted source bindings can opt into one existing ordinary chat
+instead of Main. The host supplies the exact chat ID and native lifecycle
+revision from the existing-chat privacy transition, and binds the current owner
+login. A normal turn only gets the same bounded tools after the durable marker
+commits and the transition's write fence reopens. The runtime verifies the
+native creator and lifecycle, checks for raw share links and grants, and
+revalidates them before a read and before release. Other ordinary chats, even
+if marked private, get no connector tools from that binding. Neither a turn
+request nor a model can select a target or change the operation. This source
+support does not register a host or deploy a privacy-transition caller.
+
+Main and owner-private ordinary chat connector tools report `ok` only after
+the server releases the read. An `ok` result can contain an empty list.
+`unavailable` contains no results and does not mean that the list is empty.
+The model receives instructions to report the failed read instead of guessing
+a count. The server still blocks private model requests if authority over
+previously released data ends.
+
+The durable marker also limits model routing and tools on later turns in Main
+and in ordinary chats reserved as owner-private. The
+[pilot destination decision](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7414208067)
+permits only `github-copilot/gpt-6-luna` through the configured human owner's own
+connected server account. The source host binds one exact native chat, current
+owner admission and login, expected server account ID, and exact public Copilot
+account endpoint. The server verifies the current account and its Responses
+catalog entry over direct HTTPS without redirects or capture. The Copilot
+runtime uses that turn's in-memory account receipt, not its shared account
+cache. A missing or expired receipt cannot authorize another account lookup.
+The server rechecks durable authority before sending each model request and
+releasing each connector result. The host checks that authority is still current
+before releasing response bytes to the runner. It refuses alternate credentials,
+delegates, fallbacks, redirects, and proxies. Marked replay without a current qualified
+destination is blocked, even if a turn requests no connector.
+
+For installed private replay, the optional operator setting `privateConnectorCopilotOrigin`
+pins one exact public Copilot origin: `https://api.individual.githubcopilot.com`,
+`https://api.business.githubcopilot.com`, or `https://api.enterprise.githubcopilot.com`.
+Leave it absent until release qualification. It does not mark Main, enable a
+reader, or depend on `localPersonalConnections`. Each replay uses the configured
+human owner's current, explicitly selected own server account and qualifies it
+fresh. The account response must provide the exact pinned `endpoints.api`;
+missing or different values are refused. Restart does not remove the stored chat
+marker or account selection, and replay does not grant connector reads.
+
+Chats with this privacy marker stay on the embedded runner even when selected
+for the confined Copilot SDK. The existing connector consent, account checks,
+and turn-only result rules still apply. The SDK worker does not receive these
+chats' prompts, connector results, or provider output.
+
+The same installed route accepts an exact native ordinary chat that already
+has the owner-private marker and no share links or grants. It uses Main's
+tool registration. Messages uses the current registered login and existing
+Messages consent for Main. Gmail uses the existing online owner credential
+and bounded inbox read. Neither tool opens an approval prompt. If the reader
+or credential is unavailable, the private turn can continue without that tool.
+The tool results stay in that turn. The owner's reply stays in the private
+transcript, outside sharing, export, report evidence, and diagnostics.
+
+The public chat creation and first-turn routes do not reserve owner-private
+chats. This backend path does not open connector access to existing ordinary
+chats, convert them, or remove their shares. Scheduled and isolated automations
+do not use this path.
+
+On an installed release with the origin pinned, the existing maintenance helper
+can test account and catalog qualification without a live browser session:
+
+```sh
+sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run qualify-owner-copilot
+```
+
+The command takes no arguments. It prints `{"status":"qualified"}` on success
+or `{"status":"unavailable"}` with exit status 1 if qualification is refused.
+If the runtime cannot run the check, the helper reports a fixed error and exits
+with status 1. The check uses the configured owner's current approved profile
+and selected own account. It does not update consent, create or mark Main, read
+a connector, or send an inference request. It does not grant access to Settings
+or to chat turns.
+
+The pilot can read already admitted documents but does not offer scripts or
+specialist tasks. The separate loopback proof still exercises the networkless
+temporary script tools when the native worker confirms isolation. Bash, Python, and Node run
+in the existing isolated guest container without a network adapter or broker
+socket, and may stage only exact input bytes admitted to the current turn.
+Browser-language jobs, downloads, package installs, external credentials,
+and script publication are unavailable. Specialists use separate scratch
+and never inherit connector grants. An older or unconfirmed worker does not
+offer script tools in these marked chats and never falls back to ordinary execution.
+
+Replies and compaction still use the private transcript. The pilot only
+permits the pinned Responses endpoint; a different compaction endpoint cannot
+receive the transcript. The model cannot
+route or spawn more agents, call other sessions, publish files or widgets, or
+use web search, fetch, or browser navigation from this scope. Even a read-only
+search or URL can send private text to another service. Unmarked chats keep
+their ordinary tools.
+
+Marked Main and marked ordinary chat turns are excluded from runtime log and
+diagnostic capture, even with payload debugging enabled. The committed chat
+marker applies to later turns without a connector grant, including transcript
+compaction. Replies and summaries still save in the private transcript.
+Unmarked chats keep their normal diagnostics. This does not mark existing
+ordinary chats or grant them connector access.
+
+Installed Main can supply the
+[Seaglass Main binding](#stage-the-installed-seaglass-registration). Its durable
+consent starts off. The first enable and the privacy marker commit together.
+Turning consent off retires outstanding Messages grants before the worker writes.
+It does not remove the marker or stop later private replay. A replacement
+admission or native Main lifecycle does not inherit consent.
+The model can use the Messages preview in that turn, but later replay does not
+include the preview. The private transcript still saves the conversation.
+
+This is source-only qualification. Synthetic tests exercise the pinned Copilot
+Responses transport and sealed reader settlement. They do not prove installed
+host readiness or grant Apple Messages access. Text, request IDs, tool arguments,
+and public turn fields cannot grant access.
+
+The configured human owner can negotiate `personal-connections-settings-v1`.
+`GET /api/protected/v1/me` can return
+`capabilities.personalConnectionsSettings: { enabled, mainPrivacyConfirmationRequired }`.
+Discovery does not create or mark Main, launch the reader, or contact the model
+provider for Settings. An enabled owner can still find the Off action if the
+provider or reader stops qualifying.
+
+Send `PUT /api/protected/v1/account/personal-connections` with that capability
+and `x-grogu-profile`. Use `{ "enabled": true, "confirmMainPrivate": true }` to
+confirm the first permanent privacy mark, `{ "enabled": true }` to turn reads
+back on after Main is marked, or `{ "enabled": false }` to turn them off. The
+successful response returns the same Settings object and is not cacheable.
+This control affects only Seaglass Messages reads in the owner's exact existing
+Main. It does not enable Gmail, Calendar, or a read in any other chat.
+
+On requires the installed reader to report readiness for the pinned login and
+a fresh qualification of the owner's own Copilot account and pinned GPT-6 Luna
+Responses route. The runtime refuses an active Main writer (`409 busy`) instead
+of waiting for it. It reports `409 chat_shared` for a held export or any
+existing sharing link or grant. The storage worker can return
+`409 main_privacy_confirmation_required` if the first mark still needs
+confirmation. Missing or unconfirmed prerequisites return `503 unavailable`.
+Off needs current owner authority but no reader or provider qualification.
+The release entry must recognize this exact non-disclosing `PUT` before On is
+available. An older entry cannot authorize On; it does not prevent Off.
 
 `GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
 `{latestChatId:string|null}` after current member/result access checks. It reads
@@ -2013,9 +2735,18 @@ It does not override that pause. The member can start it through its controls.
 If the member deletes a saved partial automation, reconciliation returns
 `404 automation_unavailable` and never recreates it.
 
-Ordinary negotiated Sparky turns expose `automations_start` for explicit member
-requests, including non-isolated specialists. Isolated automation runs do not
-receive this tool. The stream's `automation-created` event and Main's persisted
+Ordinary negotiated turns on any chat model expose `automations_start` for
+explicit member requests, including non-isolated specialists. Isolated automation
+runs do not receive this tool. Outside setup chats and automation runs they also
+expose `automations_update`, which applies a member-requested edit, pause
+(`enabled:false`) or resume through the same owner as `PATCH /automations/:id`:
+`If-Match` version, validation, storage admission, scheduling and the managed
+Research allowlist. Only `status:"updated"` with `writeApplied:true` changed the
+automation; quiet hours stay editor-only. With `automation-runs-v1` they also expose
+`automations_run`, which queues one manual run through the same owner as
+`POST /automations/:id/run`. `status:"queued"` means the run started, not that
+it finished; paused, busy, pending-delivery and unavailable-scheduler refusals
+return `status:"unavailable"` with the server's code. The stream's `automation-created` event and Main's persisted
 `automationCreated` message carry the server receipt, so a later provider failure
 does not turn a completed save into another creation request.
 
@@ -2040,12 +2771,20 @@ for that member. The shared scheduler still serves other eligible members.
 Before admitting a scheduled Research run, the host checks the existing fair due
 queue in each lane. Empty queues call no model and create no run or result.
 The scheduler plans the next check and records the skipped check in its log.
+Research uses [model-chosen checks](#scheduling-and-lifecycle-controls) with
+`pacing: { minMs: 60000, maxMs: 1200000 }`. Each scheduled pass can propose its
+next check with `next_check`. Without a proposal, and after an empty queue, the
+next check uses the 20-minute fallback interval. The fallback must fit between
+the limits, so it cannot remain 30 minutes. Reconciliation moves an existing
+Research definition to this host-owned cadence with one versioned definition
+patch. The patch keeps the member's pause and model settings. While a Research
+run is active, the update waits for the next reconciliation.
 Pause and resume use the existing `PATCH /automations/:id` with `{enabled}` and
 `If-Match: version`, including while a Research run is active; that run finishes
 and keeps its version. The client then rereads `/research`. Reconciliation preserves
 a saved pause across service restarts. Research starts on admitted Sparky with
 medium reasoning and an isolated context. A member can change their own
-Research `model`, `fallbackModel`, and `thinking` through the same patch, for
+Research `model`, `fallbackModel`, `thinking`, `contextSize`, and `quietHours` through the same patch, for
 example to a server GitHub Copilot model they can use. Its reserved creation
 identity, objective, schedule, deletion, publication, and generic authoring are
 not member-editable.
@@ -2204,8 +2943,18 @@ current revision. Run now does not change it. A negotiated owner record returns
 `nextCheckReason` (`model`, `fallback`, or `backoff`) alongside an armed `nextCheckAt`.
 Run history, results, and public records do not expose pacing decisions.
 
+A host may inject an optional source precheck (`readAutomationSourceCursor`); none is
+installed by default. Before a scheduled run, it reads a content-free connector
+cursor, such as a Gmail history ID or the newest Messages metadata timestamp. When
+the cursor equals the one read before the last delivered run of the same revision,
+the check skips the model, adds one scheduled `skipped` count to owner automation
+telemetry, and keeps the fallback interval. The precheck runs after member
+revalidation and inbox retry; a pending delivery or a missing, invalid, or
+unreadable cursor runs the model. Seen cursors live in memory, so a restart runs the model once.
+
 Upgrade adds nullable integers to the existing definition and run-chat rows.
-Existing automations remain fixed, without a backfill. Retention does not change.
+Existing member automations remain fixed, without a backfill. Reconciliation
+paces managed Research. Retention does not change.
 For a deliberate rollback, clear pacing on saved automations and unfinished
 authoring drafts first. Use the fixed-schedule rollback build that recognizes
 the six nullable columns. Unmodified 2b10 refuses to open the migrated database,
@@ -2304,24 +3053,105 @@ storage budgets. Runs use the owner's protected turn and one dedicated
 chat per automation. At most 50 runs and results per automation and 200 inbox
 entries per recipient are retained, oldest first. An inbox
 delivery that cannot fit remains pending for retry.
-Every new run gets the run-bound `notification_decision` tool and must record
-`notify:true` only when the member's notification rule is met, or `notify:false`
-for a quiet check. The encrypted result retains that decision and the full report.
-Quiet runs do not create inbox entries. A missing decision is logged and defaults
-to quiet. Older results without a decision are unclassified and excluded from
+Every new run gets the run-bound `notification_decision` tool. A successful
+scheduled user automation alerts by default, including when it omits that
+decision. It may decline when the member's notification rule says to stay
+quiet. Manual runs require a positive decision. The encrypted result retains
+the decision and the full report. Quiet runs do not create inbox entries.
+Older results without a decision are unclassified and excluded from
 Notifications, but remain readable in Results. No historical prose is interpreted
 as a decision and no retroactive phone pushes are sent. Empty results and exact
 `NO_REPLY` or `HEARTBEAT_OK` acknowledgements never alert.
+The run prompt, including managed Research, asks for the final report and any
+`sessions_send mode=post` text in personal Grogu's phone-alert style: one emoji
+and a short headline, two to four short bullets with the key fact in bold, an
+optional action or source link, under about 70 words of plain Markdown, and no
+preamble, signoff, or audit footer.
+When an automation notifies, the final answer encloses one report between
+`[[GROGU_NOTIFICATION]]` and `[[/GROGU_NOTIFICATION]]`. Each marker is on its own
+line. The same rule applies to the message in an automation's staged Main post.
+Main and push previews use only the marked report. Missing, empty, or duplicate
+markers prevent a new Main post. The markers do not appear in the visible report
+or run history. Text outside the markers stays in run history.
+Runs of an automation with `doneWhen` also get the run-bound `automation_complete`
+tool, which takes only a `reason` of at most 500 characters. The call records the
+intent for the running automation only. After the run saves its result, the host
+rechecks ownership and the active run, then pauses the automation with the same
+enabled-only patch as a member pause, before the run finish plans another check.
+The completed watch alerts with its saved report, not the completion condition
+or the tool's reason. The automation record shows that it paused.
+A run that fails or is interrupted after the call does not pause;
+the automation keeps its schedule and shows the failed run. Repeat calls in a run are idempotent.
+Ordinary, setup, managed Research, and follower contexts never receive the tool.
 
-After an eligible inbox commit, the configured service owner's existing enabled,
-profile-bound Web Push subscriptions receive only a generic `automation-alert`
-notice linking to `/#notifications`. Delivery rechecks current membership and
-inbox access before starting the send. No names, report text, run IDs, or account
-IDs leave the server. Access-request pushes are unchanged. Member phone
-subscriptions are not added by this route. Push is best effort: failures are
+Automation runs must record a positive `notification_decision` before staging
+a Main post, unless the run records completion of its watch. Managed Research
+alerts also require a staged Main post. Its final run summary stays in Results
+and is never used as a fallback alert. Once the host
+admits the staging write, the run cannot withdraw that decision. A quiet run
+keeps its final result in run history. The alert names the automation and
+explains the finding without internal scheduling or delivery details.
+
+After an eligible inbox commit, each recipient's own enabled, profile-bound Web
+Push subscriptions receive one notice for each committed Main
+alert post:
+
+```json
+{
+  "title": "Grogu",
+  "body": "<automation name>: <headline>",
+  "tag": "automation-alert:<messageId>",
+  "url": "/#main/<chatId>/<messageId>"
+}
+```
+
+`body` names the automation and includes the first meaningful line of the Main
+post with Markdown removed and emoji kept, cut to 120 characters with `…`.
+A post without a meaningful headline does not send a push. `url` opens the
+exact post in Main. Each post has its own tag. Delivery
+rechecks current membership and inbox access before starting the send. Web Push
+payloads are encrypted end to end to the subscription (RFC 8291), so the push
+service cannot read them. The automation name and alert headline reach the
+recipient's device. The rest of the report, run IDs, and account IDs stay on
+the server. Access-request and issue-report pushes reach only the
+owner's profile. Push is best effort: failures are
 logged, but never discard a saved result or rerun its model. A completed inbox
 delivery is not replayed on restart; its legacy `push:"not-started"` response field
 does not report provider delivery or prove that a phone displayed the notice.
+Clients that send `automation-inbox-read-v1` receive `readAtMs` on their
+inbox entries. `null` means unread. Use `PUT /automations/inbox/:runId/read`
+for one alert or `PUT /automations/inbox/read` with `{ "runIds": [...] }` for
+up to 100. Both return `{ readAtMs }` and keep any existing read times. The
+server accepts only entries visible to the signed-in member. Refresh the inbox
+to see receipts from another device.
+Clients that send `automation-inbox-details-v1` receive the automation name
+in the inbox, plus the topic title when recorded on the alert and the post
+text when Main delivery has committed. The same capability adds the recorded
+name and topic title to `message.automationAlert` in Main.
+Every signed-in human member manages their own devices. A client that sends
+`member-push-v1` in `X-Alcove-Capabilities` sees `capabilities.push: true` in
+`/me` and may call `GET /push/key` (`{ publicKey }`), `POST /push/subscribe`
+(`{ endpoint, keys: { p256dh, auth } }` → `{ subscriptionId }`), and
+`POST /push/unsubscribe` (`{ endpoint }` → `{ removed }`). These reuse the
+`ProtectedAdminPush*` schemas and limits and always bind to the caller's
+profile; unsubscribe removes only the caller's own binding. Without the
+capability the routes return 404; development identities get 403
+`push_unavailable`. The owner's `/admin/push/*` routes share the same handler.
+The browser's `pushManager.getSubscription()` reports this device's state.
+Removing a member clears their device subscriptions before profile access is
+revoked; a failed clear is logged and does not block removal.
+
+Automations alert at any time by default. A catalog with
+`capabilities.automations.quietHours: true` accepts an optional
+`quietHours: { start: "HH:MM", end: "HH:MM", tz }` on drafts and patches
+(`null` clears it). `start` is inclusive and `end` exclusive in the IANA zone
+`tz`; an `end` before `start` crosses midnight, and equal times are rejected.
+During the owner's window the alert still lands in every recipient's Main and
+inbox, but no push is sent and the push event records `quiet-hours`. The
+skipped push is not sent later; the unread Main post carries it. Followers
+inherit the owner's window. Research has no quiet hours unless the member sets
+them.
+
 The owner owns an automation's runs and results. When a delivery commits, each
 subscribed follower of a published, isolated automation also gets its own inbox
 entry in the same transaction; the subscribers at that commit are the audience,
@@ -2340,8 +3170,8 @@ the accepted form.
 For each queued automation push, runtime stderr records one JSON
 `automation-alert-push` event with its `runId` and a fixed `outcome`.
 Skipped sends name the gate: `owner-not-configured`, `no-bound-subscriptions`,
-`owner-unavailable`, `not-service-owner`, `no-enabled-owner-subscriptions`, or
-`inbox-ineligible`. A completed transport records `attempted`, `accepted`,
+`owner-unavailable`, `not-service-owner`, `no-enabled-owner-subscriptions`,
+`inbox-ineligible`, or `quiet-hours`. A completed transport records `attempted`, `accepted`,
 `expired`, `failed`, and distinct numeric `statusCodes`.
 Its outcome is `accepted`, `rejected`, or `expired`; preparation or authority
 errors record `failed`. An accepted push means the provider accepted it, not
@@ -2433,17 +3263,28 @@ It is null when paused, when the scheduler is stopped, or while no wakeup is arm
 Omitted patch fields are retained; `doneWhen: null` clears
 that rule and `thinking: null` resets to the catalog default.
 
-Chat agents can search the public web with OpenClaw's `web_search` and fetch
-public URLs with `web_fetch`; the stream shows the resulting sources. Search
-uses only the keyless bundled DuckDuckGo provider. It needs no credential, and
-no other search provider is enabled. The runtime loads that plugin from the
-packaged `extensions/duckduckgo` source because it has no bundled build, so the
-runtime archive must include that directory; startup stops without it. The
-Sparky key is not a search credential, and Alcove does not inherit provider keys
-or configuration from personal Grogu.
+Chat agents and Research use `web_fetch` for known URLs. The runtime offers
+`web_search` with Brave Search when the service has a Brave API key. If the
+file is absent, public search is unavailable. The runtime archive still
+includes `extensions/brave` and `extensions/duckduckgo`.
 
-`GET /api/protected/v1/me` lists the fixed models and their supported reasoning
-levels. A signed-in profile can send its Copilot access token to
+On Grogubot, install the key at `/Users/groguProtected/secrets/brave-search-key`.
+Use a regular file owned by `groguProtected` with mode `0600` and one API key
+line. Do not put the key in the archive or configuration. Restart the protected
+runtime through the release owner to use the key. If the file exists but is
+unsafe or malformed, startup stops. If Brave rejects a search, the runtime
+reports the search failure instead of switching providers. Alcove does not
+inherit search credentials from personal Grogu.
+
+Research uses the same public web tools as other Grogu turns. It does not
+register or require separate budgets for public search and fetch. Existing
+topic links and explicitly configured source budgets are unchanged.
+
+`GET /api/protected/v1/me` lists Sparky and the default GitHub Copilot model
+with their supported reasoning levels. OpenAI and Anthropic connections and
+model routing are disabled. Existing credentials and saved selections are not
+deleted. Select Sparky or GitHub Copilot to resume an affected chat or automation.
+A signed-in profile can send its Copilot access token to
 `POST /api/protected/v1/providers/github-copilot/models` to list the chat models
 available to that account. Clients can request the optional account-reported
 `vendor` on models with `X-Alcove-Capabilities: model-vendor-v1`; an absent
@@ -2458,12 +3299,23 @@ existing budget. The token is used for that request only. Turns may
 select a listed model and reasoning level; unavailable choices are rejected.
 For a public GitHub credential, Alcove remembers the account endpoint
 for up to five minutes. It keeps at most 64 endpoint hints, keyed by a digest
-of the profile ID and credential. It stores neither tokens nor model lists.
-On a repeat lookup, it can check the account and read the catalog in parallel.
+of the profile ID and credential. It never stores tokens. For one minute after
+both checks succeed, a turn or model list with the same profile and credential
+reuses that account endpoint and model list, so a quick follow-up turn skips both
+network checks. The turn still checks Alcove access, and the provider still
+authenticates every model request. Any denial forgets the entry.
+After that minute, a lookup can check the account and read the catalog in parallel.
 Both checks must succeed. If GitHub reports a different endpoint, Alcove reads
 that catalog instead. Enterprise tenant credentials always resolve the account
-first. The `copilotAccountMs` and `copilotCatalogMs` timing
-fields can overlap; do not add them to estimate the wait.
+first. Server-account selection checks access before and after the stored
+credential read. It does not reuse that check for later provider calls.
+The `copilotAccountMs` and `copilotCatalogMs` timing
+fields can overlap; do not add them to estimate the wait. Ordinary lookups
+share one retry for a network failure or HTTP 5xx across both reads. The
+retry request has a five-second deadline and never selects or replays a runner.
+The private runtime log records `[protected-copilot-model-lookup]` with only
+the failed stage, error class, HTTP status when known, and retry decision.
+Pinned private-route qualification keeps its existing behavior.
 `thinking.nativeChoices` groups aliases for the same model effort.
 `thinking.orchestrationLevels` lists harness modes such as `ultra` separately.
 An absent native list means that the model's native choices are unknown.
@@ -2504,7 +3356,7 @@ take several minutes to write a widget. While a turn runs, the turn stream sends
 a blank line every 15 seconds. The blank line keeps the Cloudflare tunnel from
 closing a quiet response, and clients skip it. A provider failure reaches the
 client as a code and a fixed message, without provider text: `provider_busy`,
-`rate_limit`, `provider_timeout`, `provider_rejected`, `plan_limit`,
+`rate_limit`, `provider_rate_limited`, `provider_timeout`, `provider_rejected`, `plan_limit`,
 `chat_too_long`, `model_unavailable`, `thinking_unavailable`, or `provider_failed`.
 
 Alcove accepts one active turn per chat. Independent chats can run together.
@@ -2515,7 +3367,17 @@ and each provider controls which model requests it accepts.
 Sparky schedules concurrent requests and can queue them or reject them when busy.
 If Alcove and personal Grogu share a Sparky key, they also share its provider-side
 scheduling and quotas. A busy Grogu does not by itself mean that Alcove requests
-will fail. Alcove reports `provider_busy` when the provider rejects admission.
+will fail. The installed listener retries a confirmed concurrency refusal up to
+twice before the provider accepts the request. The retry window is four seconds.
+The listener does not shorten a provider's wait hint to fit the window. It does
+not replay an accepted stream. If Sparky still refuses the request, Alcove
+asks the member to try again later or choose another model. The same message
+also covers upstream rate limits that do not qualify for retry.
+
+The private runtime log records one `sparky-refusal` event per non-OK Sparky
+response. It contains the HTTP status, parsed retry delay, boolean retry hint,
+and allowlisted error code and type. Unknown descriptors appear as `other`.
+It does not include error messages, raw headers, or request identifiers.
 
 Sparky's context window is 262,144 tokens, the limit its server enforces. The
 model picker and the runtime use the same value, so compaction starts near the
@@ -2554,6 +3416,11 @@ receipt or paint. Detached completion therefore may have no client-output time.
 `marks` lists fixed step names (for example `memberResolved`, `storageAdmitted`,
 `runnerStarting`, `contextAssembled`) with the milliseconds from request handling
 start at which the request first reached each step, in the order it reached them.
+`admissionSteps` reports elapsed time and the longest observed event-loop stall
+within each measured admission step. The stall is process-wide. The step name
+does not identify the code that blocked the loop. A
+`[protected-chat-list-unavailable]` line identifies a 503 from the protected
+runtime's chat list, not a 503 from the release entry or a tunnel upstream.
 The gap between two steps is what the later one cost; a step that did not happen
 is absent. The gap from `executionQueued` to `executionAdmitted` measures time
 waiting for shared execution. The gap from `executionAdmitted` to
@@ -2580,13 +3447,13 @@ run side by side overlap, so a total can exceed the turn's wall time. When a mem
 flush makes a model request of its own, these fields do not include it. `toolCalls` and
 `toolMs` count the tool calls that finished, from their start to their result, across the turn
 and its specialists; calls that run in parallel overlap. `searchMs` and `fetchMs` are the
-parts spent in web search and web fetch. Tool names, arguments, and results are not recorded.
+parts spent in web search and web fetch. These totals do not include arguments or results.
 `loopBusyMs` is the time the server's main thread spent running code during the turn, and
 `loopMaxStallMs` is the longest delay of a 50 ms timer on it (delays under 100 ms count as
 zero, and a stall that began before the turn counts from the turn's start). `sqliteWrites`,
-`sqliteWriteQueueMs`, and `sqliteWriteMs` count the SQLite writes that finished, the time they
-waited for the writer, and the time they took, including each write's wait for the main thread
-to admit it, so a long write next to a long stall points at a busy main thread. `transcriptTasks`,
+`sqliteWriteQueueMs`, and `sqliteWriteMs` count completed SQLite writer-broker requests (including
+reads and no-op transactions), their queue time, and their time after dispatch, including any
+wait for admission on the main thread. `transcriptTasks`,
 `transcriptQueueMs`, and `transcriptMs` give the same three totals for the transcript worker,
 and `workerTasks`, `workerQueueMs`, and `workerMs` for every other worker (for example state
 reads, read-only snapshots, and memory). These eleven fields cover the whole server, not only
@@ -2600,6 +3467,14 @@ The record has no content, credentials, provider/model names, or user/session/ru
 identifiers. Protected model-request telemetry remains disabled. Reasoning and
 provider startup are separate from publication overhead; these timings do not
 change the model or its reasoning defaults.
+
+The optional `scripts` timing field records only fixed script tool names.
+`offered` lists names seen in prepared provider requests during the turn.
+An empty list means no script tools were present. `null` means no request was
+observed. `called` lists script tools with a result that confirms execution
+started. `workerOutcome` records the last observed execution status. Without
+one, it can record a tool rejection, a tool error, or `not-observed`.
+The field does not contain prompts, arguments, output, or user identifiers.
 
 On the macOS host, the operator can read up to 20 recent timing records with
 `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run turn-timings`.
@@ -2619,15 +3494,44 @@ empty, and it refuses a symlinked or hard-linked log. Apart from that redaction,
 shows the raw log text. This also includes crashes that happen before the runtime can
 write its own line, such as module load failures.
 
-Before the listener opens, the runtime builds the prepared model runtime for Sparky, Copilot,
-and ChatGPT, in that order, so the first request after a start does not freeze the server
-while core compiles it. Each build takes about three seconds on a quiet development machine
-and longer on the host. The runtime checks a 60 second budget between builds. If a build fails,
-the first request for that provider retries it. The log line
-`[protected-runtime-warmup] {"warmed":3,"failed":0,"skipped":0,"ms":…}` reports the result.
+Before the listener opens, the runtime prepares one confined plugin generation for
+the configured chat providers. Public turns borrow this generation when it covers
+their selected provider. It does not grant Gateway subagent binding or share a
+member's account credentials. Private turns keep their existing isolated path.
+The build uses the static catalog and does not wait for provider endpoints.
+If the shared generation is unavailable, turns prepare the selected model on demand.
+The `protected.model-warmup` startup trace measures this preparation.
+Protected chat loads its common runner during startup so the first reply does
+not wait for it. Fallback routing, failure classification, and memory flush code
+load at their respective call sites.
+The private runtime stdout logs `protected-startup` timings for each stage and a final
+`ready` mark. The totals start at process launch and include source loading. Model
+runtime publication also logs build counts and timings. These records contain fixed
+stage names and measurements, not member identities, credentials, or request content.
+The `protected.runtime-import-breakdown` line shows which sequential import first
+loads each dependency graph. The `protected.scheduler-breakdown` line separates
+automation recovery, member and Research setup, and usage retention. Both report
+elapsed milliseconds; the aggregate phase durations remain unchanged.
+`protected.turn-module-loads` reports the ten slowest synchronous source loads,
+along with wall time, process CPU time, synchronous resolution and loader time,
+and event-loop delay. It does not measure JavaScript evaluation by module.
+`protected.member-startup-breakdown`
+sums each step across profiles, so steps that overlap can add up to more than
+the wall time. Both lines include start and end timestamps and the host's
+one-minute load average. Use the existing phase `eventLoopMax` fields for
+event-loop delay. The sidecar, model warm-up, and member setup each finish in
+sequence after the turn import.
 `GET /healthz` answers only after the warm-up ends, so a restart takes that much longer to
 become ready. Copilot account models share the provider's prepared plugins. Each turn still uses
 the member's selected model, account credential, context window, and thinking level.
+Startup also opens the profile alias reader for the approved owner if that owner
+already has a profile. No model request or session write occurs. Turns still
+read the current aliases and verify the profile before admitting a message.
+
+The installed runtime keeps one model-context reader and one prompt-state worker
+for up to 30 minutes between requests. Extra workers still retire after one minute. Each turn reads
+its current transcript under the existing authority checks. There are no
+background requests to keep the reader warm.
 
 `GET /api/protected/v1/chats/:id` includes `activeRun: { id }` while a turn runs,
 but only for the profile and Access session that started it. Clients can read
@@ -2714,7 +3618,7 @@ valid key and encryption marker. It refuses a missing or plaintext database
 instead of creating or migrating it. Stop the listener and use the maintenance
 command below to provision or migrate plaintext state.
 Protected encrypted agent databases use schema version 26 so older builds
-refuse them. Protected shared-state databases use schema version 21. Ordinary
+refuse them. Protected shared-state databases use schema version 26. Ordinary
 personal Grogu databases keep the upstream schemas and versions. When merging
 this fork with upstream, select unused protected versions above the updated
 upstream versions. Update the protected-version contracts, migration checks,
@@ -2746,35 +3650,1044 @@ listener again only after maintenance succeeds.
 
 The protected HTTP owner can release one transient personal read to the signed-in
 owner of the connection. The chat runner does not receive a broker handle or
-the result. Production does not configure a broker or register any model tools.
+the result. The ordinary release launcher does not configure a broker, and
+the connections never register model tools.
 There is no credential flow or worker network access. Development identities,
 automation authoring and run chats, side chats, and specialist retries are ineligible.
 
-The private `startProtectedRuntime(configPath, source)` entrypoint accepts one
-reviewed, operator-supplied source. Direct CLI startup omits that argument.
-The source supplies a canonical protected profile ID, an opaque connection ID,
-an already-connected client bound to that member, and a revocation signal.
-It also supplies fixed read tool names with closed argument schemas and a status
-probe for the same account. The broker never discovers or trusts upstream tool
-metadata. A status source alone cannot enable private reads.
+### Owner-only host registration (off by default)
 
-The source-only `POST /api/protected/v1/chats/:chatId/runs/:runId/private-connection-read`
-route requires the same human sign-in session that started the active turn and
-the current `x-grogu-profile` header. The body contains `connectionId`, `tool`, and
-`arguments`. The source must supply a trusted foreground approver. The broker
-gives that approver the exact member, session, run, connection, provider, tool,
-and validated arguments. It consumes one attempt per run and proceeds only
-after `ALLOW_ONCE`. The broker rechecks both request and run authority before
-the provider call and before releasing up to 32 KiB as no-store plain text.
-Cancellation, disconnect, connection revocation, or the ten-second deadline
-blocks release. They cannot undo work that a remote server already accepted.
-The route does not write the result to chat, storage, notifications, or logs.
+Leave `localPersonalConnections` absent or `false` in protected settings.
+With the listener stopped, change it through the maintenance helper:
+`sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run personal-connections status|true|false|none`.
+It follows the `member-scripts` setter rules and prints only the setting.
+Enabled startup requires the
+[fixed Seaglass registration pins](#stage-the-installed-seaglass-registration).
+It does not install or activate Calendar. The source `calendarReader` binding composes Calendar alone, without
+Messages, unless trusted code also supplies a separate `messagesReader`.
+Calendar requires a trusted `assertEnabled` callback that checks the durable
+owner Settings record for the exact registration and rejects stale generations.
+Status rechecks it, as do reads before dispatch and after successful retirement.
+The owner Settings writer, revocation lifecycle and production binding are not
+supplied by this bridge. The root registration's `enabled` bit is a second
+operator gate, not a substitute for the owner's Settings authority. The
+entrypoint cannot consume synthetic sources.
 
-There is no client contract, approval UI, or Gmail adapter binding for this
-route yet. Before enabling it, pair the protected client and backend to present
-the exact operation to the member and return a one-use foreground answer.
-Keep Gmail's `McpElicitationHandler` challenge bound to that same operation.
-Never forward connector text to chat, model inputs, or shared surfaces.
+The host must supply the exact configured Access issuer and owner subject, the
+owner's canonical protected profile ID, and the current human login's verified
+session ID (the Access verifier's token hash, never the token). It must provide
+a public-safe opaque ID (letters, digits, `_`, or `-`) for each connector,
+one registration generation and revocation signal per connector, and the
+same reviewed Calendar IDs used in the native manifest, with public-safe
+labels. A browser refresh or sign-in that supplies a different Access assertion
+fails closed rather than rebinding. No approved durable rebind mechanism is
+provided here. Client-supplied account or source data cannot select a binding.
+
+The source `messagesReader` binding can run without Calendar. The host opts
+into a marked Main read with `main`, a reviewed Settings conversation with
+`reviewedConversation`, or both. The existing recent Messages Settings read
+still requires explicit approval. All these reads use the same registration,
+revocation signal, and helper slot. For a reviewed conversation, the host
+supplies one native chat ID and a public-safe label. The client chooses its
+opaque, login-bound choice ID, not a native chat ID. Approval fixes the native
+chat and row limit. Seaglass reads text and sender handles internally for
+`get_conversation`; the protected reply contains only timestamps and direction.
+`recent_messages` requests no text. Search remains unavailable with the pinned
+Messages-only provider; index status, sync, writes, contact access, unmarked
+chat, and scheduled runs are not part of this binding.
+
+The fixed Messages operator checks exact registration readiness without
+launching, binds each approved read to the one-shot service over local mTLS,
+and confirms retirement before release. The fixed controller does not report
+a legacy MCP Messages registration as ready or launch it. The startup binding does
+not qualify the reader artifact or prove that macOS grants access to that artifact.
+Live activation requires separate approval.
+
+For each connector the host must observe current readiness for that registration
+without launching a helper or querying the provider. `connected` means the
+operator can attest readiness of the registration, not that a helper is running.
+Missing, stale, or revoked observations cannot enable a read. Abort the
+registration's revocation signal when its live authority ends. After each
+`allow_once` approval, the protected runtime supplies a fresh grant generation
+and uses the approval ID as the helper run ID. The host must recheck the exact
+login and registration generation before it issues that grant and launches the
+helper. Return the exact binding and runtime-side mutual TLS configuration only
+after readiness. The login and registration generation stay at the host
+boundary. The helper uses only the profile, connection, grant generation, and
+run ID.
+Retirement must fence any pending launch and confirm that the helper, provider
+child, listener, and live grant are gone before the result is released. The
+runtime holds one launch slot across both connectors until retirement succeeds.
+If retirement is uncertain, it blocks both connectors for the life of that
+runtime. The host must retain its own fence across protected runtime restarts.
+Use one fixed private admission directory for both connectors and keep the used
+markers. A later read needs its own approval and grant.
+
+#### Stage the installed Seaglass registration
+
+For a disabled stage, set `localPersonalConnections` to `false` in protected settings.
+Keep the native Messages registration disabled in root-only `host.json`.
+Keep Calendar disabled. The runtime does not open the pin file or call the controller.
+It offers no Seaglass status or tool and cannot start the reader.
+
+Provision `/private/etc/ai.grogu.personal-reader-runtime.json` as root, mode `0644`.
+Use an ordinary file with one link. Use root-owned ancestor directories with no group or other write access.
+Do not grant extra access to `host.json`, the manifest, or the retirement ledger.
+Keep review records and login digests out of Git and shared logs.
+
+The pin file has exactly `profileId`, `sessionId`, `connectionId`, `registrationGeneration`, and `tls`.
+Match the first four fields to the native Messages registration in `host.json`.
+Use the SHA-256 digest of the current verified Access assertion for `sessionId`, never the assertion.
+Use exactly `ca`, `cert`, and `key` in `tls`, with distinct canonical absolute paths.
+Do not include certificate or key bytes in the file.
+
+Use the runtime's trust bundle for the reader, the runtime client certificate, and its private key.
+Use root-owned mode `0644` for the bundle and certificate.
+Use root-owned mode `0640` for the key, with the dedicated `groguProtected` group.
+Use ordinary files with one link and the same ancestor custody as the pin file.
+Do not use the reader-side certificate or key for the runtime.
+Do not grant extra access through extended ACLs.
+
+Keep both gates off until the release owner qualifies the exact signed payload,
+native privacy attribution, TLS roles, and launch and retirement on the installed host.
+The fixed, no-argument controller and existing sudo rule remain unchanged.
+Enabled startup validates the runtime pins. Missing or unsafe pins prevent enabled startup.
+Valid pins alone do not enable reads. The installed route requires the exact
+private Copilot origin, the owner's own server account, and `github-copilot/gpt-6-luna`.
+The separate synthetic route still requires a loopback model.
+Changed pins invalidate a running binding.
+Rotate the registration generation when the login or TLS files change.
+
+The runtime derives issuer, subject, profile, and revision from the configured human owner's admission.
+Only that owner's pinned login can read from a pre-existing, durably marked Main.
+The read requires current consent for that admission and native Main lifecycle.
+The runtime does not rebind a login. The negotiated Settings control cannot
+install or start the native reader.
+The controller must report readiness before a marked Main turn receives the tool.
+Readiness does not launch a reader. A read still requires exact launch and retirement receipts.
+
+#### Dry acceptance for disabled Seaglass
+
+The fixed release helper's `seaglass-dry` action takes no operands or stdin.
+It requires the existing operator sudo rule, the release lock, and the exact
+disabled Messages registration. It checks the macOS console login and the
+installed registration pins. The stored Access hash does not prove a fresh login.
+
+Dry acceptance uses its own launchd label and Unix socket. It starts the same
+sealed launcher and requires both pinned TLS roles to authenticate. For dry
+launches, the reader-side CA and certificate must remain root-owned. Only the
+pinned reader-side key must belong to UID `501`, with mode `0400`. All three
+files must be regular files with one link, no symlinks, and no extended ACLs.
+Their parent directories must be root-owned, with no group or other write
+permission and no extended ACLs. The runtime-side TLS rules do not change.
+
+The signed reader receives EOF with no arguments or environment. After the reader exits,
+the dry service accepts only `SEAGLASS_NO_READ_V1\n` on stdout, empty stderr,
+and exit 0. The release helper matches the socket peer to the launchd process
+and confirms its retirement before reporting success.
+
+This path uses no read manifest, read RPC, grant, or settlement database.
+An uncertain result leaves root-owned state in
+`/private/var/db/ai.grogu.seaglass-dry`. Do not retry or remove the fence until
+the release owner confirms that the exact dry process and service retired.
+Dry acceptance does not qualify normal admission or macOS Messages permissions.
+
+Build the dry companion only on its intended host with `--signing local`. Pass
+`--seaglass-dry-manifest-sha256` with the independently reviewed post-sign
+inventory digest and the signed payload, manifest, and release pins described
+below. The digest must match both the release pins and the manifest that the
+launcher seals. The signed witness must use Apple Development team `32NXR5CK7C`
+and the [EOF witness host from Seaglass #7](https://github.com/Bokanovskii/seaglass/pull/7).
+Review the native EOF implementation against the same inventory; the host
+digest alone does not identify the signed executable. Stock and unsigned
+payloads and distribution builds are refused. The build adds
+`ai.grogu.seaglass-dry.py`, `ai.grogu.seaglass-dry.mjs`, and
+`ai.grogu.seaglass-dry-client.json` to the companion. A separately authorized
+install puts those artifacts beside the fixed launcher under root ownership
+without extended ACLs. The launcher still verifies the root-owned witness
+payload, its complete byte inventory, and each native signature before launch.
+Use modes `0644`, `0644`, and `0600`, respectively. Do not copy test fixtures or
+enable either read gate. The standalone entry bundle stays unchanged.
+
+#### macOS host control source (not installed)
+
+[`personal_reader_control.py`](../deploy/personal_reader_control.py) is the
+root-side command. It accepts no arguments and reads one JSON object, at most
+4096 bytes, from standard input. Requests have only `action` and `binding`.
+`status` takes `profileId`, `sessionId` (a lowercase SHA-256 hex digest),
+`connectionId`, and `registrationGeneration`. `admit` and `retire` also take
+`generation` and `runId`, both lowercase version-4 UUIDs. The other IDs are
+1–256 ASCII letters, digits, underscores, or hyphens. Responses are
+`{"status":"unavailable"}`, status-only `{"status":"connected"}`, or
+`{"status":"launched","binding":...}` / `{"status":"retired","binding":...}`
+with the exact grant binding. `launched` acknowledges the native command; it does not attest mTLS readiness.
+The runtime checks the exact receipt and then uses loopback mTLS at
+`127.0.0.1:18792` to verify the reader's exact profile, connector, grant and
+run after the service is ready. This check calls no provider tool and cannot
+dispatch a read. Status never launches or contacts a provider.
+`connected` confirms the current registration, not a free launch slot. During
+an active launch it is available only for that exact, enabled registration
+while its grant is unexpired. Launch admission checks the slot separately.
+
+The optional `scheduledCalendar` entry in root-only `host.json` pins a separate
+`kind: "scheduled-calendar"` registration: `profileId`, `automationId`,
+`definitionRevision`, `connectionId`, `connectionGeneration`, `policyId`, and
+`epoch`, plus its own `enabled` and reviewed Apple Calendar `provider` with an
+empty environment. Only this registration accepts `mode: "apple-calendar-scheduled-v1"`;
+legacy `apple-calendar` remains valid. The policy ID must change if the reviewed
+operation, calendar scope, or provider mode changes. Its `profileId` must match the
+pinned `host.json` owner profile. Scheduled `status` takes the tagged registration only;
+`admit` and `retire` also take `scheduledAtMs`, the exact occurrence's `runId`,
+and a fresh launch `generation`. The two request shapes cannot substitute for
+one another. Neither accepts provider paths or tool arguments on stdin.
+
+The trust principal is the whole `groguProtected` Unix account. It must enforce
+owner Settings, current human login, and either exact `allow_once` approval
+or current marked Main authority before admitting a read. Code under that UID can fabricate a request within the
+configured owner, connector, and rate limits. The helper does not distinguish
+processes under that UID or independently prove human presence. It also checks
+the configured login and registration fields and requires the `charlieward`
+console login (UID 501) to launch. The policy helper and its sudo rule do not
+grant access to reader control.
+
+The fixed directory is `/private/var/db/ai.grogu.personal-reader`. Its root-only
+`host.json` pins `profileId`, `sessionId`, `runtimeUid`, reader-only `readerTls`
+paths (`ca`, `cert`, `key`), and `connectors`: Calendar, optionally followed by
+a Messages registration. The sealed native Messages provider is exactly
+`{mode: "seaglass-native-one-shot-v1", stateDir}`; the controller accepts no
+command, arguments, environment, or database-source override for this mode.
+It refuses status and admission for the legacy MCP provider but can still retire
+an outstanding exact grant.
+Each registration pins `connectionId`, `registrationGeneration`, explicit `enabled`,
+and its reviewed `provider` from the existing reader manifest contract. Keep both
+disabled until qualified. Rotate registration generations when rebinding a
+login. Requests never supply paths, arguments, or provider fields.
+
+The command publishes one `manifest.json` to the root-owned directory, then
+loads and starts `gui/501/ai.grogu.personal-reader` using the pinned
+`launch.plist`. The plist can name only the fixed no-argument
+`/Library/PrivilegedHelperTools/ai.grogu.personal-reader` launcher. The reader
+listens on `127.0.0.1:18792` with the existing mutual TLS roles. A root-only
+lock and SQLite settlement ledger cover both connectors and survive protected
+runtime restart. The command records the run before publication and a launch
+intent before calling launchd. It accepts at most one new grant per second.
+Retirement can fence a delayed admit before it starts. An uncertain launch or
+stop leaves the slot fenced; retrying, restarting the runtime, or a free port by
+itself does not clear it. At the replay ledger's size limit, new runs fail
+closed rather than evicting old approvals.
+Scheduled bindings use an additive exact-binding table in that ledger. The
+existing run and generation fences and active slot are shared; existing
+foreground records are not rewritten or treated as scheduled receipts. An
+already retired scheduled request can be acknowledged again only with its
+original complete binding.
+
+This source does not install any executable, sudo rule, or privacy grant. For
+a future qualified release, the reviewed controller is the fixed root-owned
+`/Library/PrivilegedHelperTools/ai.grogu.personal-reader-control` executable
+(0755, with a trusted system Python supporting its isolated interpreter mode).
+The only sudo rule needed for this command is for `groguProtected` to run
+that exact root command with **no arguments** (`""` in sudoers). The runtime
+uses `/usr/bin/sudo -n --` with that fixed path and sends only bounded JSON on
+stdin. The controller checks sudo's authenticated caller UID. Supply the
+separate reviewed runtime mTLS credentials to the trusted binding and use the
+matching reader release, since older readers cannot attest readiness. Keep
+Calendar disabled until the durable owner Settings authority and exact session
+provisioning are available and qualified. Leave Messages absent or disabled.
+
+For an enabled native Messages read, the reader service's config loader adds
+host layout rules:
+
+- `stateDir` must be its own directory, owned by UID 501 with mode `0700`, such as
+  `/private/var/db/ai.grogu.personal-reader/seaglass-state`. It cannot be the
+  admission directory or one of its ancestors.
+- The reader-side TLS directory must be owned by UID 501 with mode `0700`, and
+  the reader key must be mode `0600`. The dry lane's root-owned parent and
+  `0400` key layout fails here, so restore that layout before running the dry
+  lane again.
+- macOS holds the fixed launcher, not the Seaglass executable, responsible for
+  Full Disk Access. Grant Full Disk Access to
+  `/Library/PrivilegedHelperTools/ai.grogu.personal-reader`. Otherwise
+  Seaglass is denied access to the Messages database and the read fails.
+
+#### Personal reader release companion
+
+The fixed native launcher runs only in the UID 501 console login. For normal
+launches it accepts no arguments, reads the controller's fixed `manifest.json`,
+and executes the existing service with an empty environment. It checks the fixed admission
+directory, port `18792`, and reader-side TLS path pins. Calendar still
+requires the same fixed provider path, empty environment, and signature.
+Only the distinct native Messages mode can select the one-shot adapter, and
+only after the fixed launcher verifies the sealed payload below. An older
+launcher, a launcher without the seal, or the legacy Messages MCP mode cannot
+start that native executable through this companion. The existing service
+owns manifest validation, mutual TLS, and child settlement; the controller
+still owns host retirement.
+
+The release lead can check a prepared Seaglass payload without running it:
+
+```sh
+/usr/bin/python3 grogu/deploy/personal-reader-build.py check-seaglass-payload \
+  --payload "$G_SEAGLASS_PAYLOAD" --manifest "$G_SEAGLASS_MANIFEST" \
+  --manifest-sha256 "$G_REVIEWED_SEAGLASS_MANIFEST_SHA256"
+```
+
+Use an unchanged, private `0700` payload directory and a manifest outside it.
+Take the manifest digest from the release review, not from the candidate files.
+The manifest has `sourceRevision`, `pythonVersion` (major.minor), and `files`.
+`sourceRevision` must be `b56b92dc3036884e294bb6dcb608503a8557d780`.
+`files` maps every slash-separated payload path to its lowercase SHA-256 digest.
+Place the native entry at `bin/ai.grogu.seaglass-reader` and CPython at
+`lib/libpython<version>.dylib`. Place the standard library and extensions under
+`lib/python<version>/`, with one `_sqlite3` extension in `lib-dynload/`. Place Seaglass and
+its runtime dependencies under `deps/`. No extra files or startup hooks are
+allowed.
+
+The `--manifest-sha256` check proves file inventory and byte identity only. It
+does not check architecture, binary linkage, code signing, or macOS privacy grants.
+
+For private signing qualification, point at the plain archive's extracted,
+unchanged top-level `payload/` and keep the post-sign manifest and release pins
+outside it. Run from the reviewed backend revision:
+
+```sh
+/usr/bin/python3 -I -S -B grogu/deploy/personal-reader-build.py check-seaglass-payload \
+  --payload "$G_SEAGLASS_PAYLOAD" --manifest "$G_SEAGLASS_POST_SIGN_MANIFEST" \
+  --release-pins "$G_REVIEWED_SEAGLASS_RELEASE_PINS"
+```
+
+The private release-pins JSON has `manifestSha256`, `team`, `leafSha1`,
+`intermediateSha1`, `leafCommonName`, and `identifiers`. Use independently
+reviewed values: the post-sign inventory SHA-256, 10-character Team ID,
+lowercase SHA-1 fingerprints for the exact Apple Development leaf and WWDR
+intermediate, and the complete leaf common name. `identifiers` maps these
+three native paths to exact code signing identifiers:
+
+- `bin/ai.grogu.seaglass-reader` (identifier `ai.grogu.seaglass-reader`)
+- `lib/libpython3.13.dylib`
+- `lib/python3.13/lib-dynload/_sqlite3.so`
+
+The dedicated reader requires hardened runtime and no entitlements. Do not
+re-sign the candidate during qualification or disable library validation.
+In the private receipt, record the exact backend and Seaglass source revisions,
+the archive, post-sign manifest and release-pins SHA-256 digests, the isolated
+checker result, and the independently reviewed arm64 linkage and designated
+requirements. Keep the receipt and pins out of Git and shared logs.
+
+To seal those verified files and signature requirements into the existing
+launcher, add these three arguments to the private Calendar companion build
+below; do not change its Calendar signing options:
+
+```sh
+--seaglass-payload "$G_SEAGLASS_PAYLOAD" \
+--seaglass-manifest "$G_SEAGLASS_POST_SIGN_MANIFEST" \
+--seaglass-release-pins "$G_REVIEWED_SEAGLASS_RELEASE_PINS"
+```
+
+This does not copy, sign, run, or install the Seaglass payload. Keep the
+generated launcher and companion private because they contain the pins.
+The fixed verification root is
+`/Library/PrivilegedHelperTools/ai.grogu.seaglass-reader/payload`. Verification
+requires root-owned `0755` directories and native entry, `0644` for every
+other file, no extended ACLs, and an exact byte inventory with no links.
+
+The [staged Seaglass dispatcher](seaglass-reader/reader.py) calls the pinned
+`imessage.source.read_recent_messages` and `imessage.conversation.fetch_conversation`
+without importing Seaglass's MCP server or CLI. Only `recent_messages` and
+`get_conversation` are accepted. The trusted host supplies the connection, not
+the request. Recent reads accept omitted or `false` `include_text`, never `true`.
+The dispatcher preserves the broker's reply shapes without returning message
+bodies or handles. The pinned conversation function still reads bodies and
+handles internally; it needs the attributed-body decoder for some rows.
+
+The [native host at Seaglass #6](https://github.com/Bokanovskii/seaglass/tree/672d4227e1cfc6835140a6c8a1601a82d940f121/tools/reader)
+takes no arguments. It reads one UTF-8 JSON object (`name` and `arguments`,
+at most 16,384 bytes) from stdin through EOF. Its only operations are
+`recent_messages` and `get_conversation`. Success is one JSON value followed
+by a newline on stdout and exit 0. A failed request returns a generic stderr
+diagnostic and exit 1; an unexpected argument returns exit 2. This is not an
+MCP stdio session. The adapter starts the fixed executable with no arguments
+and an empty environment only on the approved operation, not on readiness.
+It bounds the request, reply, diagnostics, and time; it rejects a second
+operation in the same admission. It holds the response until child settlement.
+The foreground broker also requires confirmed host retirement and current
+owner authority before returning metadata. The trusted `messagesReader`
+registration uses the existing fixed host control with its live enablement
+check and the shared foreground slot. Leave Messages disabled until the
+release lead qualifies the exact private artifact and matching companion.
+The source fixtures do not qualify macOS privacy grants.
+
+For source proof only, use a local Seaglass Git repository containing the exact
+pinned commit. The test extracts only the pinned query modules and runs their
+real SQLite queries against a generated database; it replaces the unpinned
+decoder with a test-only tripwire and does not qualify attributed-body decoding.
+
+```sh
+python3 -I -S -B grogu/protected/seaglass-reader/reader.test.py "$SEAGLASS_GIT"
+```
+
+Build from the reviewed backend revision as an unprivileged arm64 macOS build
+user. For a build that stays on Grogubot, use `--signing local` and an existing
+canonical absolute, private `0700` staging directory:
+
+```sh
+/usr/bin/python3 grogu/deploy/personal-reader-build.py \
+  --signing local --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON"
+(
+  cd "$G_PRIVATE_STAGE/personal-reader" &&
+  /usr/bin/shasum -a 256 -c SHA256SUMS &&
+  /usr/bin/codesign --verify --strict --all-architectures \
+    '-R=identifier "ai.grogu.calendar-reader"' 'Grogu Calendar Reader.app' &&
+  /usr/bin/codesign --verify --strict --all-architectures \
+    '-R=identifier "ai.grogu.personal-reader"' ai.grogu.personal-reader
+)
+/usr/bin/shasum -a 256 "$G_READER_PINS_JSON" "$G_PRIVATE_STAGE/personal-reader/SHA256SUMS"
+```
+
+Record the exact backend revision, reviewed pins and their digest, and the
+`SHA256SUMS` digest in the release record. Keep the local output on that host:
+it uses ad-hoc signatures (`codesign -s -`), not Developer ID or notarization.
+Do not strip quarantine or change Gatekeeper settings. The identifier and
+signature alone do not authenticate an ad-hoc app. The local launcher checks
+the exact bundle layout, all three file digests (executable, `Info.plist`,
+and `CodeResources`), and the strict signature before starting the service.
+
+The pins file has exactly `node`, `source`, `nodeSha256`, `loaderSha256`,
+`entrySha256`, and `tls` (`ca`, `cert`, `key`). `node` is the canonical installed
+Node executable. `source` is the canonical release-specific, immutable source
+root, with its matching dependencies and build outputs. Do not pin a movable
+`current` alias, symlink, or the protected service account's writable checkout.
+Use lowercase SHA-256 digests of the Node executable, `scripts/tsx.mjs`, and
+`grogu/protected/personal-mcp-service-main.ts` respectively. The release owner
+must verify the rest of the source tree, loader dependencies, and all ancestors
+are root-owned and not writable by either service account, including via ACLs.
+The three TLS paths must be distinct and match `host.json`: runtime-peer trust
+bundle, reader certificate, and reader private key. Use separate runtime-side
+trust and credentials. Do not include private keys, manifests, config, or data
+in the companion.
+
+For distribution, omit `--signing local`. The default still requires a
+Developer ID Application certificate fingerprint and Team ID. It verifies
+both signatures against the pinned Team ID and their distinct identifiers
+before staging the launcher, app, and `launch.plist`. Package that companion
+for G separately:
+
+```sh
+/usr/bin/python3 grogu/deploy/personal-reader-build.py \
+  --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON" \
+  --identity "$G_DEVELOPER_ID_APPLICATION_SHA1" --team "$G_APPLE_TEAM_ID"
+/usr/bin/ditto -c -k --keepParent \
+  "$G_PRIVATE_STAGE/personal-reader" "$G_PRIVATE_STAGE/personal-reader.zip"
+/usr/bin/shasum -a 256 "$G_PRIVATE_STAGE/personal-reader.zip"
+```
+
+Record the source revision, reviewed pins, signing requirement, and delivered
+archive digest in G's handoff. Qualify notarization and Gatekeeper on the
+delivered bytes before installation. The normal backend archive and installer
+remain unchanged.
+
+For a separately authorized install, use a root-owned, verified, extracted
+companion under a canonical absolute path `$G_REVIEWED_READER_DIR`; these
+templates assume absent destinations and a precreated controller root:
+
+```sh
+/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 \
+  "$G_REVIEWED_READER_DIR/ai.grogu.personal-reader" \
+  /Library/PrivilegedHelperTools/ai.grogu.personal-reader
+/usr/bin/sudo /usr/bin/ditto --noacl \
+  "$G_REVIEWED_READER_DIR/Grogu Calendar Reader.app" \
+  '/Library/PrivilegedHelperTools/Grogu Calendar Reader.app'
+/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0644 "$G_REVIEWED_READER_DIR/launch.plist" \
+  /private/var/db/ai.grogu.personal-reader/launch.plist
+```
+
+For local builds, before activation, compare the installed launcher, launch
+plist, and all three app files to the digests in the reviewed `SHA256SUMS`
+record. Verify the app and launcher signatures again at their installed
+paths. Give the app, launcher, Node, loader, service entry, and their path
+ancestors no extended ACLs; the local launcher rejects them. The controller
+manifest's separate read-only traversal arrangement below is unchanged.
+
+Keep the fixed controller root root-owned and mode `0700`. On the intended
+host, qualify a non-inherited named-user `search` ACL for `charlieward` only.
+As UID 501, verify that a synthetic `0644` manifest can be read by exact path
+and that the existing `0700` reader-owned admission directory works; verify no
+root directory listing or write and no access to `host.json` or the ledger.
+As `groguProtected`, verify it cannot traverse or read the manifest. Do not
+widen POSIX mode to make startup work. The release owner must still qualify
+the role-specific TLS files and mTLS connection, exact-grant launch and
+retirement, and native privacy attribution on the installed host.
+
+Set the Calendar provider `command` to
+`/Library/PrivilegedHelperTools/Grogu Calendar Reader.app/Contents/MacOS/ai.grogu.calendar-reader`.
+The app stays outside `/Applications`, which can be group-writable on macOS
+and would fail the reader's immutable-path check.
+
+Keep the Calendar registration disabled. Install the matching reviewed release
+helper, personal reader controller, signed launcher, and signed app before
+qualification. The existing operator release command accepts this fixed action
+with no operands:
+
+```sh
+/usr/bin/sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release calendar-authorization-status
+```
+
+Before granting access, require `notDetermined` or `denied` from this command.
+It uses the release lock to launch the fixed app in the UID 501 GUI session.
+The app checks authorization without opening an EventKit store or displaying a
+prompt. The controller checks the responding process and confirms that the
+child and its dedicated launchd job are gone before reporting a status.
+The app returns status only on the fixed socket from the root controller.
+This action does not publish an ordinary read grant or start the read service.
+
+In the `charlieward` GUI session, launch the exact installed app using
+`/usr/bin/open '/Library/PrivilegedHelperTools/Grogu Calendar Reader.app'`.
+Click **Request Full Access** in the app, then allow macOS's Calendar prompt.
+Run the same release command again and require `fullAccess`. For a mismatch,
+revoke the Calendar grant and stop the pilot. If a probe leaves `/private/var/db/ai.grogu.calendar-status`
+or retains the release lock, do not retry. The release owner must settle the
+exact `gui/501/ai.grogu.calendar-status` job and recorded child before clearing
+the probe state and lock.
+
+The status proves that the controller-launched status-only app sees the grant.
+It does not prove which process macOS treats as responsible for the ordinary
+reader, or that no other app has a grant. Record process identity and retirement
+separately for the first owner-approved read in the pilot. When replacing a
+locally built app, keep the same path and identifier, re-grant Calendar access
+for the new build, and qualify it again. Do not grant Full Disk Access to the
+Calendar app or launcher.
+There is no supported Messages permission step until the intended Messages
+reader's responsible identity is qualified.
+
+### Exact-operation approval (synthetic only)
+
+An explicitly opted-in `foregroundApproval: "synthetic"` source can exercise
+this contract with synthetic Calendar or Seaglass data. Status-only sources
+and Gmail cannot enable the route. An admitted member sending
+`X-Alcove-Capabilities: personal-connection-read-approval-v1` sees
+`capabilities.personalConnectionReadApproval: true` on
+`GET /api/protected/v1/me` only for that member's available synthetic source.
+This capability does not mean a given run or tool is eligible.
+Only the injected fixture supplies the operation in this slice. Status and turn
+events do not advertise tools or arguments. Do not infer operations from model
+text or expose a general-purpose tool editor; a member-facing action needs its
+own typed, reviewed operation source.
+
+1. Use the `runId` from the originating turn stream's `start` event. While
+   that stream is open, send
+   `POST /api/protected/v1/chats/:chatId/runs/:runId/private-connection-read`
+   with `{ connectionId, tool, arguments }`. The `201` JSON response is
+   `{ id, expiresAt, provider, operation: { connectionId, tool, arguments } }`.
+   `expiresAt` is Unix milliseconds, at most 60 seconds from preparation.
+   Present the returned operation, not a local draft or provider-supplied text.
+2. Send `POST` to the same URL with `/approval` appended and the closed body
+   `{ id, decision: "allow_once" | "deny" }`. A denial returns `204`; an allowed
+   read returns up to 32 KiB as `200 text/plain`. Both responses are no-store.
+   Do not send arguments again or retry an answer. Missing negotiation or a
+   non-owning run is `404`; invalid bodies are `400`; an unavailable, expired
+   or consumed operation is denied without leaking provider details.
+
+Both requests need the negotiated header, the current `x-grogu-profile`
+header, and the same human sign-in session that started the active turn.
+The broker holds one immutable operation in memory per run. It consumes the
+answer before awaiting revalidation and rechecks authority before dispatch
+and release. Logout, cancellation, disconnect, connector revocation, or a
+deadline blocks release, but cannot undo work a provider already accepted.
+No provider result or provider form enters the approval, chat, model input,
+storage, sharing, notifications, or logs.
+
+Alcove must pair against the exact built protocol archive and isolated
+HTTP fixture before enabling a private approval UI. To capture the actual
+responses, set `OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE` to a new absolute
+file path and run:
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
+  --test-name-pattern='removal denies and interrupts the person.*legacy store'
+```
+
+The synthetic contract does not authorize any Google operation. A Gmail
+integration must bind the account credential and live authority to the exact
+operation, preserve Google's
+original `McpElicitationHandler` choices and continuation state, and revalidate
+before resumption and result release. Synthetic answers cannot substitute for
+a Google form. Scheduled operations require separate grant admission and
+revocation; they must never reuse this foreground approval.
+
+### Standalone Calendar event list
+
+The protected HTTP fixture can inject `syntheticForegroundCalendarList` for one
+owner. The source supplies one to eight reviewed pairs of display labels and
+already selected native calendar IDs. It must not enumerate calendars. Duplicate
+IDs, labels that match after case and Unicode normalization, and labels that
+contain a selected native ID are rejected. The installed runtime does not supply
+this source or register a connector or model tool.
+
+Send `X-Alcove-Capabilities: foreground-calendar-list-v2` on `GET /api/protected/v1/me`
+and every action request. The flag `capabilities.foregroundCalendarList` is `true`
+only for the signed-in human owner with a matching, unrevoked source. A host
+source also needs a current verified observation. Without a source and
+negotiation, the flag is absent and the routes return `404` to otherwise
+authorized requests. The v1 standalone capability and
+the separate chat approval capability do not enable these routes.
+
+With the v2 capability and exact `x-grogu-profile` header, send
+`GET /api/protected/v1/personal-connections/calendar-events/choices`. The no-store
+response is `{ expiresAt, choices: [{ choiceId, label }] }`. The random choice
+IDs work only for that login and source instance, for up to two minutes.
+The source keeps at most eight login lists and drops the oldest if it needs room.
+Fetch choices again if a choice is no longer available.
+
+With the same login, headers, and configured `Origin`, send
+`POST /api/protected/v1/personal-connections/calendar-events` with
+`{ choiceId, start, end, limit }`. The window must be positive and no longer than
+31 days. The limit is required (1–100). The no-store `201` disclosure is
+`{ id, expiresAt, operation: { kind: "calendar_events", calendarLabel, start, end, limit } }`.
+Present the returned label, dates, and limit before asking for approval.
+Only the broker receives the native ID for the selected calendar. The request
+does not accept a native ID or label. Only one action can be pending or in flight.
+
+The same human sign-in session sends `POST` to the route with `/approval`
+appended, using the existing `{ id, decision }` answer. Denial returns `204`;
+approval returns a no-store `200 text/plain` reply of at most 32 KiB. A
+`DELETE` against the route with `/:id` appended cancels pending or in-flight work.
+Approval is single-use and expires after 60 seconds. Logout, member revocation,
+connector revocation, shutdown, answer disconnect, and deadlines prevent dispatch
+or release as applicable; cancellation cannot undo an already dispatched read.
+Neither approval nor result is saved to a conversation or persisted by this action.
+
+The approval body contains JSON text with `events` and `truncated`. Each event
+contains `title`, `start`, `end`, and `isAllDay`. All-day events also contain
+`startDate`, `endDateExclusive`, and `timeZone`. The dates must match the event
+timestamps in that time zone. An empty result has no events and
+`truncated: false`. A truncated result contains exactly the approved limit.
+
+The broker reads one Calendar MCP text item of at most 32 KiB. It checks every
+row against the selected calendar ID and date window, then copies only the
+fields listed above. Events that cross a window boundary can still overlap it.
+Malformed, oversized, or mismatched results return `403 read_unavailable`
+without any event data. The fixture uses synthetic native-shaped replies only.
+This result handling does not connect or enable the native Calendar provider.
+
+The host registration supplies `localForegroundCalendarList`, which uses the same
+approval and result handling. The ordinary release launcher does not set it.
+The host registers the connector for the exact owner and login. The runtime
+sends a fresh grant generation and the approval ID only after the owner allows
+the read. The helper uses that approval ID as its run ID.
+
+The operator must prevent reuse of a grant across runtime restarts.
+Retirement uses the original binding, even if admission fails or returns a
+different binding. If retirement is uncertain, the application withholds the
+result and blocks new launches. See
+[owner-only host registration](#owner-only-host-registration-off-by-default)
+for the host contract. This option does not install a launcher or pair a live provider.
+
+The isolated HTTP fixture exercises this option from Calendar choices through
+approval and loopback mTLS to a fake stdio provider. It checks that only the
+approving login gets the ID-free result after helper retirement, and that
+canceling pending admission prevents a late launch. Run it with
+`test-http-isolated.sh --file local-connection-rpc.test.ts --test-name-pattern='^foreground Calendar admits one exact approved action'`
+using the [isolated verification prerequisites](#isolated-verification). This
+does not qualify an installed connection or native provider.
+
+For paired synthetic fixtures, set `OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE` to
+a new absolute file path and run:
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
+  --test-name-pattern='standalone foreground Calendar read'
+```
+
+### Standalone recent Messages read (source only)
+
+The installed runtime does not register a source for this read. With a fixture
+source, send `X-Alcove-Capabilities: foreground-recent-messages-v1` on `/me` and
+every read request. Only the admitted human owner receives
+`capabilities.foregroundRecentMessages: true`. If negotiation or eligibility
+fails, the flag is absent and the routes return `404`.
+
+With the configured `Origin` and the matching `x-grogu-profile`, send
+`POST /api/protected/v1/personal-connections/recent-messages` with
+`{ sinceTs, beforeTs, limit }`. Specify both endpoints as whole Unix seconds.
+The inclusive window must be positive and no longer than 24 hours. The limit
+is an integer from 1 to 10. The no-store `201` response contains
+`{ id, expiresAt, operation: { kind: "recent_messages", sinceTs, beforeTs, limit } }`.
+Show the operation, window, and limit before asking for approval.
+
+Use the same login to send `{ id, decision }` to `POST .../recent-messages/approval`.
+Denial returns `204`. Approval expires after 60 seconds and works once.
+`DELETE .../recent-messages/:id` cancels a read. Logout, revocation, shutdown,
+and disconnecting the answer request can prevent dispatch or release.
+
+The broker dispatches `recent_messages` with `offset: 0` and `include_text: false`.
+The no-store `200 text/plain` response contains JSON with only
+`{ messages: [{ ts, isFromMe }], hasMore }`. It omits text, identifiers,
+addresses, attachment data, and native paging state. Malformed or out-of-scope
+replies return `403 read_unavailable` with no message data. The action does not
+send the data to a chat, a model, storage, or notifications.
+
+The opt-in `localForegroundRecentMessages` source uses the same operator
+admission and retirement as foreground Calendar. It is bound to the exact
+human login, connector generation, and approval ID. For the standalone Settings
+read, only explicit approval can start the helper. Only confirmed retirement
+can release the metadata. The installed entry point does not supply this source. Do not configure it
+together with `syntheticForegroundRecentMessages`.
+
+The local source's operator can also supply a read-only `observeStatus`
+callback. It must report the current state for the exact profile, login,
+connection, and generation without starting the helper. The operator must
+signal revocation through the source's revocation signal. For this composed
+source, status v1 and v2 report a connected row only for a matching, current
+observation. The server requires that observation again to prepare, dispatch,
+and release a read. Without this callback, the existing independent injection
+behavior is unchanged.
+
+The loopback fixture uses an admitted fake shaped from the
+[pinned Messages-only source](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/mcp_server.py#L343-L401).
+It does not start Seaglass, open Messages, or enable provider access.
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
+  --test-name-pattern='standalone foreground recent Messages'
+```
+
+The local Messages HTTP cases share the Calendar loopback mTLS and fake stdio
+fixture. These cases do not qualify a live provider or installed pairing.
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file local-connection-rpc.test.ts \
+  --test-name-pattern='^foreground Calendar admits one exact approved action'
+```
+
+### Standalone reviewed Messages conversation (source only)
+
+The installed runtime does not register this source. The trusted host binding
+supplies one reviewed label and native chat ID for one connection, owner,
+login, and source generation. Replacing the source invalidates its choices.
+The isolated HTTP fixture uses a synthetic process, not Messages.
+
+Send `X-Alcove-Capabilities: foreground-messages-conversation-v1` on `/me` and
+every action request. Only the bound human login receives
+`capabilities.foregroundMessagesConversation: true`.
+With the required `Origin` and `x-grogu-profile`, use
+`GET /api/protected/v1/personal-connections/messages-conversation/choices`.
+It returns one label and an opaque `choiceId` that expires after two minutes.
+Send only `{ choiceId }` to `POST .../messages-conversation`. The proposal
+discloses the reviewed label and a fixed limit of 10, not the native ID.
+Send `{ id, decision }` to `POST .../messages-conversation/approval` from the
+same login. Consent applies once and expires no later than the choice.
+`DELETE .../messages-conversation/:id` cancels a pending or active read.
+
+[Pinned Seaglass](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/mcp_server.py#L700-L718)
+has no metadata-only option for `get_conversation`.
+Its [native query](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/imessage/conversation.py#L126-L163)
+reads bodies and sender handles. The sealed dispatcher removes them before
+writing its reply. The protected broker checks the exact chat ID and releases
+only timestamps and direction in the no-store response. It does not release bodies, handles,
+identifiers, or attachments. Seaglass does not return a continuation field.
+Invalid replies and loss of authority prevent release.
+
+The isolated HTTP fixture exercises this route with the fixed host control
+substituted and the one-shot adapter running a synthetic executable. It does
+not start Seaglass or access real Messages.
+
+### Standalone Gmail search
+
+The installed protected release uses the owner's admitted Google grant with
+the hosted Gmail MCP endpoint. It never uses the synthetic fixture source.
+Send `X-Alcove-Capabilities: foreground-gmail-search-v1` on `/me` and every search
+request. `/me` advertises `capabilities.foregroundGmailSearch: true` only for
+the verified human owner of the live source. Without negotiation or eligibility,
+the flag is absent and the routes return `404` to otherwise authorized requests.
+Require a connected Gmail row before showing the search control.
+Use the input, answer, and frame validators from
+`@openclaw/gateway-protocol/protected`.
+
+With the exact configured `Origin`, human owner login, and `x-grogu-profile`,
+send `POST /api/protected/v1/personal-connections/gmail-search` with
+`{ query, limit }`. The query is required and has at most 256 characters.
+The limit is an integer from 1 to 10. The request accepts no account, tool,
+or pagination fields. There is one action slot for the source.
+
+Keep the original no-store response stream open. It carries one JSON object per
+line. If the provider asks, the first object has `kind: "approval"`, an `id`,
+an `expiresAt`, and eligible original one-time `choices` with `value` and
+`label`. The same login can answer once with `{ choice }` at `POST
+.../gmail-search/:id/approval` or cancel at `DELETE .../gmail-search/:id`.
+Only `ALLOW_ONCE` and, when offered, `DENY_ONCE` are eligible. Both routes return
+`204` when accepted. A denial never sends another provider call.
+Disconnecting the original stream, logout, revocation, shutdown, or the
+deadline ends the action. The deadline is at most 60 seconds after the start.
+
+The terminal object has `kind: "result"`, `providerApproval`, and `threads`
+with only `subject` (up to 256 characters) and `messageCount`. Missing values
+are `null`. `providerApproval: "not-requested"` means a direct result, not
+Google approval. The value `"allowed-once"` means that the read used the
+original provider form. Before release, the server revalidates the login and
+makes sure that the same Gmail grant is still current.
+A denied or failed action returns `kind: "denied"` or
+`kind: "unavailable"` without mail. The adapter keeps the opaque continuation
+private. The result is not persisted or sent to a conversation or model.
+This fixture does not test real Google access or consent.
+
+The protected runtime writes a bounded `protected-settings-gmail-search` JSON
+line to stderr when the start POST is refused or the stream ends. It records
+the furthest stage reached (`received` before authorization), the latest
+provider call (`initial-tool-call` or `approval-replay`), its observed HTTP
+class and parse outcome, and any server-side deadline that ended the attempt.
+For HTTP 400–599 it also records the exact status, known Google error status
+and reason, known JSON-RPC error code, and fixed categories for fields in
+Google `BadRequest` details. Missing, unknown, or unreadable values become `other`.
+The optional JSON read is capped at 8 KiB and 100 ms. It never records raw
+field paths, descriptions, messages, or metadata. `access-token-available`
+does not mean a new token exchange. The line never includes user identifiers,
+request or provider content, or credentials. Approval and cancel requests do
+not emit their own line.
+Each listener allows at most 24 refused lines per minute. Admitted searches
+use the existing owner-only action slot and each emit one line. The diagnostic
+does not affect search behavior or Main.
+
+Run the isolated boundary fixture with:
+
+```sh
+bash grogu/protected/test-http-isolated.sh --file revocation-http.test.ts \
+  --test-name-pattern='standalone foreground Gmail search'
+```
+
+For a client fixture, set `OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE` to a new
+absolute output path. The test captures the projected `/me` flag, synthetic
+inputs, actual NDJSON, and selected response headers without login or provider data.
+
+### Scheduled personal reads
+
+The private grant store records an owner's review and approval. It does not
+permit connector execution. The protected automation worker verifies the
+current owner admission and exact automation revision. A grant matches one
+connection, connector generation, and immutable bounded read policy. The store
+holds only their opaque IDs, not account details, arguments, or results.
+
+An explicit review creates or replaces one slot for that connector kind.
+Approval consumes the review token. Revoke and a committed job patch clear
+the slot and change its token in the same transaction. Resume cannot restore
+permission, even if the revision and timestamp did not change. Deletion
+removes the slot. The private check returns `needs_review` for absent or
+retired grants and `binding_mismatch` for a different token or read binding.
+It has no review or revoke route or UI. A matching record alone does not
+authorize an occurrence.
+
+The worker installs the table on first review. No global schema version changes.
+Existing databases receive no grants, and startup and ordinary job patches do
+not create the table. Qualify the exact predecessor before rollout. Keep
+execution off after rollback or restore unless a separate authority can prove
+that retirement records are current. This change does not supply that proof.
+
+Scheduled personal reads are default-off. A private synthetic host injection
+matches the reviewed paused job, member, revision, connector, tool, and
+arguments before enable. The worker rechecks that paused state and the exact
+member admission inside the write. Only a settled enable binds the grant, using
+the revision returned by that write. The protected listener holds the exclusive
+state-owner lock shared with offline maintenance. Its definition mutation path
+permanently closes the in-memory grant on a committed pause or uncertain write.
+A later resume cannot revive it, even at the same revision and clock time.
+The scheduler's timestamps are unchanged.
+
+Only a fresh, settled scheduled start can supply a private occurrence scope.
+It takes its identity and scheduled time from the committed queued row.
+Queue-only, manual, replayed, and recovery operations cannot open a scope, and
+a retained receipt cannot recreate one. Each synthetic check requires the
+exact operation, an unexpired, unrevoked grant, a live host run, and a fresh
+worker check of the member admission, enabled job, and running occurrence.
+An optional test fixture binds one synthetic connector generation to this
+scope. A fresh start dispatches the fixed read once through the personal MCP
+broker. The broker checks the worker scope again before release. Synchronous
+checks at dispatch and release also require the same live host run, grant,
+definition edit generation, and connector lifetime. The private test sink
+receives only the broker's text projection, up to 32 KiB. No production
+connector, model input, transcript, notification, or result store receives it.
+This fixture does not admit unattended Gmail reads.
+
+The separate source-only Calendar seam accepts one trusted process binding:
+owner profile, automation and revision, connection and generation, approved
+grant epoch, and immutable policy ID for a fixed, bounded event-list request.
+It is off without an injected host, independent revocation continuity, and a
+trusted in-process private consumer. Restored grant rows cannot supply that
+continuity. The runner checks the exact grant and live occurrence before launch
+and dispatch, and again after exact retirement before handing the result to the
+synchronous consumer. Readiness is observation only. An attempted launch always
+requires an exact retirement receipt; uncertain retirement fences the process slot.
+
+The grant worker uses the current saved definition to deny preparation, approval,
+and matching for isolated automations across Gmail, Calendar, and Messages
+(Seaglass). Owners can still revoke old grants. A matching grant is not read
+authority on its own. Any future shared model-tool binding must independently
+exclude isolated automations using the canonical saved context.
+
+The broker accepts one text item up to 32 KiB. The scheduled projection validates
+the selected calendar, event range and count, and passes only title, start, end,
+all-day flag, and list truncation metadata by default. A reviewed policy ID can
+pin `providerMode: "apple-calendar-scheduled-v1"` in the runtime binding, with
+the matching mode in the root scheduled registration. That mode uses the
+scheduled-only `calendar_list_scheduled_events_v1` tool and adds optional
+location, calendar display name, and a nonnegative safe-integer attendee count.
+The display name comes from the exact selected EventKit calendar, not its ID.
+Missing fields are omitted, including missing counts; zero is retained. Each
+text field is bounded to 1 KiB. Control characters, address-like or URL-like text,
+and text containing selected calendar IDs are rejected in the opted-in result.
+Text is untrusted data, not prompt instructions or executable input. No notes,
+URLs, attendee identities, or IDs reach the private consumer. Older readers cannot
+satisfy the opt-in catalog. Foreground and legacy scheduled readers keep their
+existing tool and result shapes.
+
+Only synthetic fixtures inject a consumer. The selected run does not enter the
+ordinary model turn, and without private publication it settles as failed even if
+the synthetic consumer ran. A future owner-only summary must use an isolated model
+request and a reviewed private delivery path. Do not feed source data to ordinary
+conversation or model history, tools, telemetry, saved results, or the shared
+inbox/push pipeline. This slice publishes no summary and stores no Calendar data.
+
+The source-only native adapter uses the tagged root registration and durable
+run fence described above. It verifies the current occurrence before probing
+the exact reader over fixed mTLS and again before handing the reader to the
+broker; the broker still verifies authority before releasing a result. The
+adapter is not installed or wired into runtime startup. Activation still
+requires matching reviewed root and runtime configuration, a qualified reader
+release and console/TCC setup, and independent continuity proof after release,
+restart, or restore. There are no changes to native permissions or release
+readiness.
+
+The configured owner can negotiate `scheduled-personal-read-failures-v1`
+alongside `automation-runs-v1` on `GET /automations/:id/run-history`. A run chat
+uses its existing `automationRun.automationId` link to that same private
+history. No chat message, transcript, result, notification, or public/follower
+activity is created for a personal read failure. Older clients and admin
+inventories see the generic `turn_failed` code.
+
+| Private failure code                     | Suggested run-chat copy                                                                               |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `personal_read_needs_review`             | This automation doesn't have a current read grant. Review what it can read before approving it again. |
+| `personal_read_connection_unavailable`   | The personal connection is unavailable. Check it in Personal Connections.                             |
+| `personal_read_reauthorization_required` | The personal connection needs permission again. Reconnect it in Personal Connections.                 |
+
+These are `failed` outcomes of actual started scheduled runs. Missing, revoked,
+or changed grants need review; retired occurrences and unrelated failures keep
+their ordinary outcomes. The source-only synthetic path does not mount grant
+review routes, turn on connectors, or change manual or recovery runs.
+
+Protected schema 23 widens the existing lifecycle error field at startup. The
+migration preserves retained rows, sequence, and indexes. Personal/global
+schema 20 and the gateway wire version are unchanged. The schema-22 predecessor
+([#542](https://github.com/Bokanovskii/grogu-openclaw/pull/542),
+`7a30f120de03f4f4cff9d4f139e765fcb59025d7`) refuses protected schema 23 even when
+no new failure codes have been written. Reinstalling the predecessor does not
+roll back migrated state. Use forward recovery, keep connector execution off,
+and do not trust grants from older writers or restored state without independent
+revocation continuity. Release qualification is separate from this source change.
+
+Protected schema 24 reserves a new ordinary chat as permanently owner-private
+before the native chat exists. This reservation does not convert an existing
+chat. An unknown reservation outcome does not create a native chat.
+Older protected builds refuse schema 24; use a
+compatible build for forward recovery. Personal/global schema 20 is unchanged.
+
+The protected runtime tracks active chat disclosures by owner and chat.
+Shared reads, exports, and admin feedback evidence hold their targets until the
+runtime response settles. When a request comes through the updated release entry,
+the runtime also registers each target on the private entry control socket
+before reading chat content. The entry holds the target until its public response
+finishes or closes and its body settles, even if the runtime restarts.
+
+The private status reports an exact active target or warns that an unconfirmed
+response is still in flight. It does not grant permission to make a chat private.
+The runtime can close admission for an exact tracked target and wait for its
+response holds to settle. It refuses immediately if an export already holds the
+target. The share creation request uses the same fence. The fence does not block
+other targets, and a canceled wait does not count as a drain.
+
+The private entry socket can hold the exact public admission closed around the
+local fence. It refuses an exact export that is still delivering, waits for
+earlier public holds and ambiguous responses to settle, and checks runtime
+generation on the same live lease after the local fence closes. Other targets
+on that runtime can keep serving. The socket stays open during the operation;
+maintenance, cancellation, timeout, or disconnect invalidates the lease. A
+completed or disconnected lease cannot be reused.
+
+The same local fence blocks new ordinary foreground turns, steering admissions,
+and independent specialist reply writes. An admitted turn holds the exact chat
+from before its first-input write through transcript saves, cleanup, and its
+immediate result reconciliation. Losing the response does not release the turn.
+Embedded transcript callbacks retain their own settlement even if runner teardown
+ends first. If a native write outcome is unknown, the runtime refuses to close
+admission for that chat until the runtime restarts.
+
+The ordinary chat deletion route holds the exact parent through its native
+delete, side cascade, and artifact, file, feedback, sharing, and quota cleanup.
+Closing that target refuses new deletion without touching its data. A marker
+alone does not stop the owner from deleting private content. An unknown native
+outcome blocks closing that target.
+
+Chat-source Research recovery checks the canonical member session key, identity,
+and lifecycle before taking the exact source hold. It reuses the admitted turn
+when it owns that source and holds through recipient writes and native Research
+settlement. A closed source remains pending; a marked source cannot publish. A
+bound publication can still recover when its run receipt was pruned, provided
+its exact saved reply remains. The destination keeps its own admission checks.
+
+This fence covers disclosure, exact ordinary chat reads including chat files
+and widgets, and tracked writes. It does not close the member's independent
+library UI. Reports and detailed Usage filter marked evidence; aggregate
+pre-transition Usage has no chat content and is not rewritten. Marked replay
+does not record Usage, use member memory, or expose cross-session tools.
+Protected `sessions_send` resolves cross-chat access through the tracked
+target hold before native steering; an admitted run keeps that hold through
+settlement. Independent artifacts use the profile queue and their own
+source and link policy. Main keeps its additional
+[holds described above](#main-alerts-and-reply-destinations).
+
+The internal transition can mark the configured owner's existing Main or an
+exact existing native ordinary chat. The ordinary operation requires the
+current owner admission, canonical member key, human profile creator, and exact
+lifecycle revision. It refuses Main, side, authoring, automation-run, and
+specialist entries. It also refuses dependent side or specialist content; it
+does not copy, remove, or convert it.
+
+The transition closes admission at the live public entry and runtime before
+taking the native session lock and then the profile artifact queue. It rejects
+unresolved artifact journals, an unsettled first upload, or mixed file custody.
+It does not repair or remove artifact records. An earlier marker does not
+bypass any of these checks.
+
+The strict shared-state writer verifies the exact owner admission revision and
+checks the live link and grants in the same transaction that writes the marker.
+It does not create unused sharing or artifact tables.
+It checks the lease again before commit. The socket alone does not make the
+write atomic with entry failure. The runtime keeps local admission and artifact
+custody closed until the native writer settles.
+
+An active share or export refuses first use: “This chat is shared. Stop sharing
+to use Gmail, Calendar or Messages here.” The transition does not revoke access.
+The stable entry needs its [separate native upgrade](#upgrade-the-installed-entry).
+No production path calls the transition. It introduces no route, permission,
+schema, or connector grant. Legacy entries or a different runtime generation
+cannot confirm the live admission lease. Automation follower delivery is separate.
+
+The owner can read a marked chat normally. The chat cannot be shared,
+exported, forked into a side chat, or submitted as feedback evidence. This
+storage boundary does not register connectors or enable delivery to memory,
+artifacts, notifications, or automation runs.
+
+The [personal automation fixtures](personal-automation-mirrors.fixture.ts)
+use placeholder schedules and synthetic inputs. They create paused records
+owned by test members with isolated context. They are not seeds for live jobs.
+All three use the existing intraday schedule contract, with no intake trigger.
+
+| Fixture        | Native schedule           | Local proof and live gaps                                                                                                                                                                                                                                                    |
+| -------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Gmail Inbox    | Hourly at minute 7        | The adapter accepts `search_threads`, `get_message`, and `get_thread`. An unattended Google approval challenge stops after the first request. Live use still needs account restore or sign-in and a scheduled binding. Interactive approval cannot resume an unattended run. |
+| Messages Inbox | Minutes 0, 15, 30, and 45 | The Messages-only policy allows `recent_messages` and `get_conversation`, not search. The test dispatches one `recent_messages` call. Live use still needs Seaglass launcher permission and a scheduled binding.                                                             |
+| Daily Prep     | Hourly at minute 22       | The test dispatches one `calendar_list_events` call with a fixed window and calendar ID. Live use still needs EventKit access and a scheduled binding. Full parity also needs proof of the existing weather and web reads, Research producer, and Main summary.              |
+
+Only the Messages and Calendar records are enabled briefly in temporary test
+state. The tests pause them again. The tests do not register live jobs, request
+model work, store personal data, or deliver output.
 
 `personal-mcp-local.ts` owns one local provider launch attempt per connection
 generation on macOS and Linux. The installation owner supplies a reviewed
@@ -2857,7 +4770,7 @@ The operator file is a UTF-8 JSON object with exactly these fields:
   and `calendar_list_events` for a selected ID with a positive RFC 3339 window
   of at most 31 days and an optional integer limit from 1 to 100. It rejects
   invalid calls before provider dispatch.
-- **Seaglass:** `{mode: "seaglass-messages-only", command, stateDir, env, chatDbSource}`.
+- **Legacy Seaglass MCP:** `{mode: "seaglass-messages-only", command, stateDir, env, chatDbSource}`.
   Point `command` at the reviewed Seaglass Messages-only artifact from
   [the pinned source](https://github.com/Bokanovskii/seaglass/tree/b56b92dc3036884e294bb6dcb608503a8557d780).
   Set `chatDbSource` to one operator-reviewed absolute path. The helper supplies no
@@ -2999,7 +4912,43 @@ the helper recovery procedure above. Keep every `used-*` marker and the same
 admission directory. Retire the operator file and generation even after a
 clean exit. A new run ID does not renew either one.
 
-### Gmail sign-in admission (source only)
+### Owner Gmail sign-in and disconnect
+
+The installed protected release leaves Gmail off unless `ownerGmail: true` is
+set in `protected.json`. It requires an approved admission for the configured
+Access owner and the exact canonical profile. Provision a separate reviewed
+Google AI-agent client and a settled recovery witness before enabling it. The
+release reads `secrets/owner-gmail-oauth.json` next to its storage key: a regular,
+service-owned `0600` file. The default, pre-pinned form has exactly `profileId`,
+`googleAccountId` (the pinned `sub`), `clientId`, and `clientSecret`. Do not use
+the personal Gateway's client or an email address as the account ID.
+
+The explicit first-sign-in enrollment form instead has exactly `profileId`,
+`clientId`, `clientSecret`, `enrollOnFirstSignIn: true`, and
+`expectedGoogleAddress`. It does not contain `googleAccountId`. Use the
+release operator's reviewed no-echo staging helper: it obtains the profile
+and client ID from the reviewed pins, prompts the owner only for the exact
+Google address and separate client secret, and creates the file without
+overwriting an existing one. Never derive the Google address from the Alcove
+login. The existing `provision-gmail-witness` command does not create this
+file. Enrollment needs the adapted staging helper and exact-release
+qualification before activation.
+
+The exact Google redirect URI is
+`https://chat.bokanovski.com/api/protected/v1/personal-connections/gmail/callback`.
+Negotiate `owner-gmail-connection-v1` and check `capabilities.ownerGmailConnection`
+on `/me`. Send that capability, the exact service `Origin`, and
+`x-grogu-profile` with both mutations. `POST /api/protected/v1/personal-connections/gmail`
+returns `{ authorizationUrl, expiresAt }` (Unix milliseconds); open the URL
+in the same browser login. The top-level Google callback needs no client headers:
+it uses the current Access identity and one-use state tied to the original
+login. It returns a no-store, no-referrer `303` to `/?gmailSignIn=connected`
+or `/?gmailSignIn=failed`; reload `/me` and status rather than trusting that
+browser hint. Malformed or ambiguous callbacks do not exchange the code.
+`DELETE` on the same mutation path removes local access and returns
+`{ kind: "disconnected", providerRevocation }`. `"unconfirmed"` means Google
+may still have the grant. `"not-attempted"` means no local grant was present,
+not that an earlier revocation succeeded.
 
 `gmail-oauth-admission.ts` binds one Google OAuth attempt per member to an
 admitted Alcove session for five minutes. OAuth grants access without sharing
@@ -3027,15 +4976,25 @@ Custody checks Google's signature, issuer, client ID, expiry, and one-use
 nonce. It requires the signed `at_hash` to match the exact access token.
 Google [documents `at_hash`](https://developers.google.com/identity/openid-connect/openid-connect#obtainuserinfo)
 for an ID token issued with an access token in this server flow.
-Custody uses the verified `sub`, Google's stable account ID, never the email.
+For first enrollment only, the signed claims must have the exact expected
+address and `email_verified: true`. Custody atomically stores the verified
+`sub`, Google's stable account ID, with the first encrypted grant in the
+existing versioned slot. Later sign-ins match that subject, not the email.
 The ID token and nonce stay in the sign-in attempt. Do not log callback URLs,
 authorization codes, verifiers, or tokens. Cancellation cannot undo a write
 that already took place.
 
-This source does not install a client, register the exchange or read adapter,
-or expose routes or UI. It does not request or accept refresh tokens.
+The installed runtime requests online access and does not request or accept
+refresh tokens. Expiration requires signing in again. Ordinary restarts keep
+valid grants without contacting Google. No scheduled or model access is enabled.
 
-### Gmail credential custody (source only)
+Run the fake-network HTTP boundary proof with
+`bash grogu/protected/test-http-isolated.sh --file owner-gmail.test.ts`. Set
+`OPENCLAW_OWNER_GMAIL_CAPTURE_FILE` to an absolute output path to capture the
+synthetic wire responses for Settings, with OAuth attempt identifiers removed.
+This proof does not contact Google.
+
+### Gmail credential custody
 
 `gmail-credential-custody.ts` defines the boundary between protected admission,
 encrypted storage, and the Gmail adapter. Bind each OAuth attempt to its own
@@ -3045,8 +5004,15 @@ admitted, immutable Google account ID. The exchange supplies the ID token,
 but only the verifier establishes identity. The read adapter receives a bearer
 token only for the admitted operation;
 the custody result contains the read result or an explicit disconnected or
-reauthorization-required outcome. Refresh is injected and can return a new
-verified access grant or require sign-in; custody never accepts a refresh token.
+reauthorization-required outcome. The installed online custody accepts only
+access grants. Its OAuth request remains `access_type=online` and its exchange
+rejects refresh tokens.
+
+For a Settings search, HTTP 204 confirms that the listener accepted the
+one-time answer, not that Gmail finished the search. Before replaying an
+allowed request, custody revalidates the original admission and exact grant
+through the protected worker. An unrelated SQLite checkpoint does not replace
+that grant. A retired or replaced grant, or an invalid witness, prevents replay.
 
 The store must encrypt the grant in the existing protected storage owner,
 compare and replace by version in the writer transaction, and invalidate older
@@ -3058,8 +5024,12 @@ canceling the original revocation. If revocation cannot be confirmed, local acce
 stays disconnected and the caller must surface that Google may still have the
 grant. A subsequent disconnect
 with no retained credential does not retry or attest to earlier revocation.
+Before first enrollment, disconnect drains the pending callback but writes
+no tombstone because no account is pinned yet. After enrollment the
+token-free tombstone keeps the pin across disconnect and restart. Neither the
+credential format nor the database schema changes.
 
-The source-only binding uses private member/connection records in the existing
+The binding uses private member/connection records in the existing
 encrypted `secret_store_entries` table. It rejects unencrypted shared state.
 The protected worker compares and replaces inside the writer transaction. The
 listener fences the old version before releasing the commit grant and installs
@@ -3067,6 +5037,53 @@ the new version from the commit receipt. A missing receipt leaves the affected
 authority closed pending reconciliation. Member removal replaces each grant
 with a new token-free fence in the same transaction. Re-admission does not
 restore the grant; ordinary restarts and deployments retain valid grants.
+
+The [source-only offline storage contract](https://github.com/Bokanovskii/grogu-openclaw/issues/388#issuecomment-7395880502)
+adds an optional `offline` object with `clientId` and `refreshToken` alongside
+the access grant inside the same encrypted, versioned owner Gmail slot. No
+table, migration, or backfill is needed. The installed runtime does not bind
+the offline writer. The private writer requires an explicit owner profile,
+Google subject, OAuth client, continuity assertion, and live operation
+authority. An existing online grant cannot be converted: offline sign-in must
+start from an empty or retired slot. Rotation or disconnect must name the exact
+offline version published under the same writer binding. A new binding cannot
+resume an existing offline record, and a managed recovery generation cannot
+reuse it.
+
+Online reads and writes reject offline records without returning the credential;
+native member retirement still replaces them with token-free tombstones even
+when the offline writer is not bound. The immediate predecessor's strict
+online record decoder also refuses this shape, including during member removal.
+That is a denial, not rollback compatibility: do not downgrade to an older
+release against offline records, even with Gmail disabled.
+The uninstalled Google consent adapter can request explicit offline consent for
+an empty owner slot only. It binds the callback to the same owner login, PKCE
+attempt, and nonce. It requires the exact OAuth client, a signed ID token tying
+the configured Google subject to the returned bearer, and exactly `openid`,
+`email`, and `gmail.messages.readonly`. Only the private offline writer receives
+the tokens. The adapter does not replace online or retired records, retry a
+failed exchange, or create a credential reader.
+
+There is no installed refresh path. The
+[source-only refresh proof](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7397386869)
+starts with a synthetic, already-admitted offline grant. It checks the current
+owner, Google subject, client, and version against live authority, checks
+independent continuity, and listens for revocation. After the fixed Google
+refresh request, it sends the new bearer only in the Authorization header of a
+POST to Google's fixed `tokeninfo` endpoint. Both replies must report the exact
+scopes; the shorter of the refresh lifetime and the attested expiry limits the
+grant. Tokeninfo must also attest the exact client and Google `sub`.
+
+[OpenID Connect §12.2](https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokenResponse)
+allows refresh replies without an ID token. If present, the adapter verifies its
+signature, issuer, client, subject, timing, and bearer hash. It cannot verify a
+refresh nonce and does not change the required nonce for initial consent. Only
+private custody receives verified material, including any verified token
+rotation. A consent challenge or missing proof yields only
+`personal_read_reauthorization_required`; it does not start consent or a Gmail
+read. There is still no offline reader or restart continuity. Real use requires
+explicit operator approval and qualification of the exact release, including
+restore and downgrade.
 
 The [accepted recovery design](https://github.com/Bokanovskii/grogu-openclaw/issues/388#issuecomment-7299187755)
 keeps a private authority next to the protected storage key, outside shared
@@ -3087,18 +5104,38 @@ database with the worker. Records from earlier generations cannot authorize
 access; members must sign in again. Ordinary restart, deployment, and
 compatible code-only rollback leave the generation alone.
 
-The binding remains unregistered. There is no OAuth attempt wiring, refresh,
-or revoke transport. The protected runtime has no installed publisher for
-replacing shared state. Archive staging is not publication.
-Before activation, wire and qualify the supported publisher and mechanically
-exclude raw replacement outside it, or add a stronger independent detection
-boundary: a same-inode raw copy with the same Gmail rows is indistinguishable
-to this fence. This includes a raw rollback across a membership removal whose
-external witness could not be updated. Also prove exact member admission,
-Google's account binding, grant-level revocation under concurrent reconnect,
-and exact release compatibility. An older runtime that cannot enforce this fence must leave
-Gmail disabled. A local tombstone is not forensic erasure or proof that Google
-revoked the grant. Gmail results are not persisted or sent to model requests.
+With first-sign-in enrollment provisioned, the recovery entry refuses to
+replace state: a restored copy could predate the immutable pin. Do not remove
+or replace the operator file, restore raw copies, or roll back an enrolled
+installation to a predecessor that cannot read the enrollment configuration.
+That predecessor accepts the old pre-pinned form only. Qualify a
+pin-preserving recovery and rollback procedure before allowing either
+operation for an enrolled installation.
+
+For the first owner Gmail installation only, the release operator runs this once
+from the installed release during its maintenance window, with the protected
+listener stopped, the approved owner profile and encrypted shared state already
+in place, and `ownerGmail` still off:
+
+```sh
+sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run provision-gmail-witness
+```
+
+The command refuses if any witness entry or prior Gmail credential record
+exists. It does not repair or replace a witness, change settings, or start the
+listener. If it fails or is interrupted, keep Gmail off and inspect the state
+and witness before proceeding; do not delete an existing witness to retry.
+
+The owner-only pilot accepts the residual raw-restore risk; do not extend that
+exception to other members. The protected runtime has no installed publisher
+for replacing shared state. Archive staging is not publication. A same-inode
+raw copy with the same Gmail rows is indistinguishable to this fence, including
+rollback across a membership removal whose witness could not be updated.
+Before activating the pilot, verify real Google narrow scope, signed token
+binding, hosted MCP access and revocation behavior, plus callback login
+continuity through Cloudflare and exact release compatibility. An older runtime
+that cannot enforce the fence must leave Gmail disabled. A local tombstone is not
+forensic erasure or proof that Google revoked the grant.
 
 ### Personal connection status
 
@@ -3117,12 +5154,38 @@ opaque. Kinds are `seaglass`, `calendar`, and `gmail`; states are `connected`,
 with no rows gets `{ connections: [] }`. Missing negotiation or a missing
 reader returns `404`; an admitted profile mismatch returns `403`, a lost
 admission returns `401`, and a reader failure returns a generic `503`.
-Production does not install a status reader yet.
-The private runtime entrypoint uses the same fixed member binding for the
-broker and the status reader. The source must observe the current state of
-that connection. Configuration, another account's health, and a successful
-tool call are not status evidence. If the source revokes the connection before
-HTTP sends the status, the response omits its row.
+The ordinary release launch has no status reader. When owner-only host
+registration is supplied, status is available only to the exact owner profile
+and human login, and reports only current, verified Calendar and recent Messages
+observations. Configuration, another account's health, and a successful tool
+call are not status evidence. If the source revokes the connection before HTTP
+sends the status, the response omits its row.
+
+For guidance, send `personal-connections-status-v2` on both requests. Use
+`capabilities.personalConnectionsStatusV2: true` from `/me` to discover support.
+If the client sends both versions, v2 takes precedence. A v1-only client still
+receives the original fields. Both versions use the same profile and read checks.
+
+V2 with `owner-gmail-connection-v1` adds the provisioned owner's Gmail row.
+`disconnected` and `reauthorization_required` include
+`nextStep: { kind: "sign_in" }`. A legacy Gmail row can still report
+`nextStep: { kind: "contact_administrator" }`; show that as guidance rather
+than a sign-in control.
+
+Show a read control only after a successful status response for the current
+profile. Require exactly one row for that control's connector kind, a
+`connected` state on that row, and its matching owner capability from `/me`:
+
+| Read            | Connector kind | Required capability        |
+| --------------- | -------------- | -------------------------- |
+| Recent Messages | `seaglass`     | `foregroundRecentMessages` |
+| List Calendar   | `calendar`     | `foregroundCalendarList`   |
+| Search Gmail    | `gmail`        | `foregroundGmailSearch`    |
+
+Hide the control while status is missing, loading, or failed, or if multiple
+rows match its kind. Do not select a source by row order or use general health
+as evidence. A visible control does not grant access. The read route still
+checks the current member and source.
 
 To export fixture responses from the isolated HTTP harness, set
 `OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE` to a new absolute file path and run
@@ -3135,14 +5198,12 @@ with the prerequisites in [isolated verification](#isolated-verification).
 access and a prompt header. Their available skill reader, intent instructions,
 packaged skills, example prompts, and presentation hints can differ.
 
-- **Grogu** (`grogu`) is the default for new chats. It is the generic Alcove
-  agent with no specialty. Its prompt lists the other selectable agents, and it
-  can hand a request to one of them (see routing below).
-- **Travel** (`travel`) plans trips. Its `travel-dashboard` skill gives planning
-  guidance and an HTML dashboard template for `show_widget`.
+- **Grogu** (`grogu`) is the default for new chats. Its prompt lists the other
+  selectable agents. All agents list Travel and can use `skills_read` to load
+  its planning guidance and HTML template. This does not route to another agent.
 - `general` ("Just chat") and `research` are retired. They are not selectable
   for new chats, mentions, or routing, but saved chats that use them keep
-  working. Chats saved before agent selection was recorded still use Travel.
+  working. Chats that used Travel, or have no saved agent, now use Grogu.
 
 Shared tools are `web_search`, `web_fetch`, `show_widget`, `sessions_list`,
 `sessions_search`, `sessions_history`, and `sessions_send`. They reach only the
@@ -3155,13 +5216,12 @@ such as image, PDF, speech, video, and music generation, stay off.
 
 Protected turns restrict their tools, so OpenClaw builds its minimal system
 prompt and puts the shared Alcove header in its `## Subagent Context` section.
-Then it adds `## Current agent:` with the agent's intent, then each `## Skill:`
-with its guidance. Main-turn requests with the same date and reasoning level
-have the same tool list and the same system text up to `## Current agent:`, for
-every member and agent. That makes the header part of a shared prefix that
-providers can cache. A shared prefix does not guarantee a cache hit; check
-provider usage metrics for that. Mentioned and routed agents run as native
-children with fewer tools, so their prefix differs from main turns.
+Main, ordinary chats, and automations share the same Alcove text up to
+`## Context access`. Then they get the access guidance for their scope and
+`## Current agent:` with the agent's intent and short skill descriptions. Full
+skill guidance enters the conversation only when read. Available tool schemas
+can differ by grant; a shared prompt prefix does not guarantee a provider cache
+hit. Mentioned and routed agents still run as native children with fewer tools.
 
 The service sets `agents.defaults.skipBootstrap`, so child runs do not create
 `BOOTSTRAP.md` in the shared workspace. Members cannot finish that onboarding.
@@ -3189,12 +5249,13 @@ is reported as `unknown`; writer quiescence is not established, and the command
 does not read transcript contents or delete files. This report does not authorize
 cleanup.
 
-Skills live in `grogu/protected/agent-skills/<id>/SKILL.md`, with frontmatter
-`name` and `description`. A `{{template}}` marker is replaced with that
-directory's `template.html`. The prompt includes only the agent's skill names
+Travel ships with its skill in `grogu/plugins/travel/skills/travel-dashboard/`.
+Agent-specific skills live in `grogu/protected/agent-skills/<id>/SKILL.md`.
+Skill frontmatter supplies `name` and `description`. The catalog replaces a
+`{{template}}` marker with that directory's `template.html`. The prompt lists skill names
 and descriptions; `skills_read` loads the selected skill's complete guidance
-on request without granting general filesystem reads. The runtime archive must include
-`grogu/protected/agent-skills/`; the catalog fails to load without it. The
+on request without granting general filesystem reads. The runtime archive must
+include the declared skill assets. The catalog fails to load without them. The
 service owner can add agents through the `agentExtensions` option to
 `createProtectedHttp`. Extension IDs must be unique.
 
@@ -3328,7 +5389,9 @@ classification.
 ### Private browser
 
 The browser is off by default. Set `"browser": "fresh"` in `protected.json` to
-give interactive member turns and automation runs, isolated ones included, four read-only tools: `browser_open`,
+enable the guarded browser. Normal owner chats can use it alongside scripts.
+Other eligible turns get it only when scripts are disabled. It offers four
+read-only tools: `browser_open`,
 `browser_snapshot`, `browser_follow_link`, and `browser_back`. Each turn gets a new,
 empty headless Chromium context that the turn closes when it ends. No cookies,
 storage, or history survive the turn or are shared between members or chats.
@@ -3591,10 +5654,28 @@ PATH="$HOME/.local/share/fnm/node-versions/v26.12.1/installation/bin:$PATH" \
 ```
 
 The launcher denies non-loopback network traffic for the entire test process,
-including work that outlives a test. Direct and unsupported invocations fail
-before the fixture runs. It also checks the built protocol's required runtime
-exports before creating state. If that check reports stale artifacts, regenerate
+including work that outlives a test. Native disclosure control uses Unix sockets
+in a private, launcher-owned directory. Direct and unsupported invocations fail
+before the fixture runs. The launcher checks the built protocol's required
+runtime exports before creating state. If that check reports stale artifacts, regenerate
 them with `pnpm --dir packages/gateway-protocol build` before rerunning the fixture.
+If you select `sharing-http.test.ts` or run the full suite, build Research Topics
+first with `npm run build --prefix grogu/plugins/research-topics`.
+
+Storage-limited `/me` admission creates each member's private Main conversation.
+Keep that exact chat in storage rows, exports, and retained usage assertions.
+Use known chat IDs, not list order. Negotiated requests need the caller's own
+profile ID from `/me`, including foreign-chat requests that expect `404`.
+The quota fixture measures Main storage and the one-time `/artifacts`
+initialization charge through `/storage/chats`. It adds only those baselines
+to the original discretionary budgets and proves repeated initialization adds
+no charge. Do not remove Main or raise discretionary quotas to pass qualification.
+
+For protocol qualification, canonicalize the original TypeBox schemas with
+`Reflect.ownKeys` before removing explicitly allowed optional fields from the
+canonical result. Object spread loses nonenumerable `~kind` metadata and creates
+false differences. Compare every remaining field. Do not normalize the production
+schemas or expand the allowed differences to accommodate the comparator.
 
 Check those prerequisites before you queue a run. `--preflight` runs the same
 sandbox, build-artifact, and protocol-export checks, prints the selected files,
@@ -3782,21 +5863,13 @@ invalidation, coalesced validation, five-second remote revocation, and the timin
 record's privacy boundary. Its synthetic identity-latency accounting is a model
 of delivery overhead, not a measured Cloudflare or Copilot response time.
 
-Run `grogu/protected/chat-title-http.test.ts` with the same isolated Node
-environment to check automatic titles. The fixture simulates a busy Sparky
-request and checks that a reply can finish while its title is still pending.
-
 The isolated listener may be installed and checked with an empty admission
 store. Keep admission deny-all until the Cloudflare
 issuer/audience, live identity response, and reverse proxy have been verified.
 Personal provider use additionally requires the user's consent and entitlement;
-synthetic fixtures do not prove either. The GitHub Copilot and OpenAI
-device relays use the respective provider plugins; the service hands tokens
-back only once and keeps them neither in an account store nor in chat history.
-OpenAI renewal is explicit: the device submits a refresh credential and must
-replace its local record with the newly returned generation. A lost response
-or revoked grant can require signing in again. No fallback to a host provider
-account is allowed.
+synthetic fixtures do not prove either. The GitHub Copilot device relay uses the
+Copilot plugin. It hands a client-held token back only once and does not save that
+token in chat history. No fallback to a host provider account is allowed.
 
 Run `maintain.ts` under the isolated service account and environment.
 The protected admission and usage tables are first-use state. Normal startup
@@ -3811,6 +5884,9 @@ Access to confirm the identity. It refreshes signing keys in the background ever
 four minutes after first use. An unknown key or a key set older than five minutes
 requires a fresh key set before the request can proceed. The profile worker
 records session admission and approved profile binding in the same transaction.
+Every admission still checks the exact session expiry and revocation. While
+requests continue, the worker refreshes the stored last-active time and sweeps
+expired session rows at most once per minute; new bindings are written immediately.
 `init --deploy-json FILE` creates the deny-all configuration; `add-subject UUID`
 adds an exact subject to canonical admission storage. Stop the protected listener
 before this maintenance and restart it afterward; active turns can be interrupted.
@@ -3847,6 +5923,41 @@ the service token or its Access policy, or run `test-client none` and restart.
 For owner-driven revocation, stop the listener before invoking
 `revoke-profile PROFILE_ID` and restart after it succeeds; the canonical denial
 survives the restart. `GET /healthz` reports listener readiness without user data.
+
+### Run owner journeys without a browser sign-in
+
+The owner test grant is off until issued. It is a production owner credential:
+the approved Access test client and the separate grant must both be present, and
+the owner and test-client admissions must both remain active. Requests take the
+normal owner paths, with the owner's chats, models, tools, connectors and admin
+rights. This is a separate sign-in: existing connector permissions or approvals
+that are tied to a particular browser session do not transfer. The grant does not
+replace those checks. Use a dedicated journey chat; changes affect production.
+
+During approved maintenance, stop the protected listener. From the MacBook
+checkout, issue (or rotate) the one grant directly into the MacBook Keychain:
+
+```bash
+(set -o pipefail; ssh -T -o BatchMode=yes grogubot 'sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run owner-test issue' | node scripts/alcove-owner-test.mjs --origin https://chat.bokanovski.com store)
+```
+
+The listener stores only a digest. The helper writes generic-password service
+`ai.grogu.alcove-owner-test`, account `https://chat.bokanovski.com`. Do not run
+issuance with a terminal recorder, shell tracing, or a pipeline that copies
+stdout. Restart the listener to apply the grant. To revoke it, stop the listener,
+run the same maintenance command with `owner-test revoke`, then restart. Reissue
+to replace a lost Keychain item; changing the configured owner or test client
+also clears this grant.
+
+Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` through the existing
+credential helper. Use `node scripts/alcove-owner-test.mjs --origin
+https://chat.bokanovski.com list`, `read CHAT_ID`, or `turn CHAT_ID --provider
+PROVIDER --model MODEL` (prompt on stdin, response stream on stdout). Add
+`--server-account` to use the owner's saved model account, or `--capabilities`
+to set the journey's normal Alcove capability headers. Keep
+chat output private. The listener logs a `protected-request` event tagged
+`testLane: "owner"` for each request authenticated this way; the marker contains
+no credentials, request path, or content.
 
 ## Single-use access invites
 

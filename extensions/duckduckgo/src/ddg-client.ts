@@ -4,6 +4,7 @@ import { readPluginPackageVersion } from "openclaw/plugin-sdk/extension-shared";
 import { decodeHtmlEntities as decodeHtmlEntity } from "openclaw/plugin-sdk/html-entity-runtime";
 import {
   createProviderHttpError,
+  ProviderHttpError,
   readProviderTextResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import {
@@ -188,7 +189,10 @@ export async function runDuckDuckGoSearch(params: {
 
       const html = await readProviderTextResponse(response, "DuckDuckGo search");
       if (isBotChallenge(html)) {
-        throw new Error("DuckDuckGo returned a bot-detection challenge.");
+        throw new ProviderHttpError("DuckDuckGo returned a bot-detection challenge.", {
+          status: response.status,
+          code: "WEB_SEARCH_HUMAN_CHALLENGE",
+        });
       }
       return parseDuckDuckGoHtml(html, count);
     },

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { createStorageValueEncryption } from "../storage/encryption.js";
 import {
   disposeSqliteStorageValueEncryption,
@@ -20,15 +21,31 @@ import {
 import { cleanupProtectedSharedStateAfterMigration } from "./openclaw-state-protected-cleanup.js";
 import {
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
+  PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
+  PROTECTED_INBOX_READ_SCHEMA_VERSION,
+  PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
+  PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
+  PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
+  PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
-import { migrateProtectedSharedStateInTransaction } from "./openclaw-state-protected-migration.js";
+import {
+  migrateExistingProtectedSharedStateInTransaction,
+  migrateProtectedSharedStateInTransaction,
+} from "./openclaw-state-protected-migration.js";
 import { inspectStateDatabaseSchema } from "./openclaw-state-schema-preflight.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { ensureProtectedFeedbackSchema } from "./protected-feedback.js";
 
-it("admits existing encrypted feedback storage and installs chat evidence on first use", async () => {
+it.each([
+  undefined,
+  "idx_protected_feedback_reports_created",
+  "idx_protected_feedback_reports_run",
+  "idx_protected_feedback_runs_evidence",
+])("admits prior encrypted feedback storage without accepting drift (%s)", async (driftedIndex) => {
   await withTempDir("protected-feedback-upgrade-", async (directory) => {
     const stateDir = path.join(directory, "state");
     const pathname = path.join(stateDir, "state", "openclaw.sqlite");
@@ -40,6 +57,11 @@ it("admits existing encrypted feedback storage and installs chat evidence on fir
       previous,
       createStorageValueEncryption(Buffer.alloc(32, 7)),
     );
+    let feedbackRows: unknown;
+    const readFeedback = (db: DatabaseSync) =>
+      ["protected_feedback_runs", "protected_feedback_reports", "protected_feedback_requests"].map(
+        (table) => db.prepare(`SELECT * FROM ${table} ORDER BY id`).all(),
+      );
     try {
       previous.exec(OPENCLAW_STATE_SCHEMA_SQL);
       previous.exec(`
@@ -48,12 +70,37 @@ it("admits existing encrypted feedback storage and installs chat evidence on fir
         PRAGMA user_version = 20;
         INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
           VALUES ('primary', 'global', 20, 1, 1);
+        INSERT INTO protected_feedback_runs
+          (id, profile_id, member_label, created_at, feature, status, chat_id,
+           response_id, completion_ms, files_json)
+          VALUES ('run', 'member', 'Synthetic member', 10, 'chat', 'complete',
+                  'chat', 'response', 20, '[]');
+        INSERT INTO protected_feedback_requests (id, run_id, input_tokens)
+          VALUES ('request', 'run', 5);
+        INSERT INTO protected_feedback_reports
+          (id, submission_id, profile_id, chat_id, response_id, run_id, category,
+           description, status, evidence_state, created_at)
+          VALUES ('report', 'submission', 'member', 'chat', 'response', 'run', 'wrong',
+                  'Synthetic feedback', 'open', 'available', 30);
         BEGIN IMMEDIATE;
       `);
       migrateProtectedSharedStateInTransaction(previous);
       previous.exec("COMMIT");
       cleanupProtectedSharedStateAfterMigration(previous, () => {});
       previous.exec("DROP TABLE protected_report_chat_evidence");
+      previous.exec(`
+        DROP INDEX idx_protected_feedback_reports_created;
+        DROP INDEX idx_protected_feedback_reports_run;
+        DROP INDEX idx_protected_feedback_runs_evidence;
+        ALTER TABLE protected_feedback_runs DROP COLUMN origin;
+      `);
+      if (driftedIndex) {
+        const table = driftedIndex.endsWith("evidence")
+          ? "protected_feedback_runs"
+          : "protected_feedback_reports";
+        previous.exec(`CREATE INDEX ${driftedIndex} ON ${table}(id)`);
+      }
+      feedbackRows = readFeedback(previous);
     } finally {
       disposeSqliteStorageValueEncryption(previous);
       previous.close();
@@ -61,17 +108,75 @@ it("admits existing encrypted feedback storage and installs chat evidence on fir
 
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     vi.stubEnv("OPENCLAW_PROTECTED_STORAGE_KEY_FILE", keyPath);
+    const runStartup = () =>
+      spawnSync(
+        process.execPath,
+        [
+          "--import",
+          "./scripts/tsx.mjs",
+          "--input-type=module",
+          "--eval",
+          `import { prepareProtectedSharedState } from "./grogu/protected/state-worker-context.ts";
+           await prepareProtectedSharedState(process.env.OPENCLAW_STATE_DIR, () => {});`,
+        ],
+        { cwd: process.cwd(), env: process.env, encoding: "utf8" },
+      );
     try {
+      if (driftedIndex) {
+        const before = new DatabaseSync(pathname, { readOnly: true });
+        const schema = before.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all();
+        before.close();
+        const refused = runStartup();
+        expect(refused.status).not.toBe(0);
+        expect(refused.stderr).toContain(driftedIndex);
+        const after = new DatabaseSync(pathname, { readOnly: true });
+        try {
+          expect(after.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all()).toEqual(
+            schema,
+          );
+        } finally {
+          after.close();
+        }
+        return;
+      }
+      const first = runStartup();
+      expect(first.status, first.stderr).toBe(0);
       const opened = openOpenClawStateDatabase({ env: process.env, path: pathname });
       expect(isSqliteStorageValueEncryptionStrict(opened.db)).toBe(true);
-      const evidenceTable = () =>
+      expect(readFeedback(opened.db)).toEqual(feedbackRows);
+      expect(
         opened.db
+          .prepare("PRAGMA index_info(idx_protected_feedback_reports_created)")
+          .all()
+          .map((row) => row.name),
+      ).toEqual(["created_at", "id"]);
+      expect(
+        opened.db
+          .prepare("PRAGMA index_info(idx_protected_feedback_reports_run)")
+          .all()
+          .map((row) => row.name),
+      ).toEqual(["run_id"]);
+      expect(
+        opened.db
+          .prepare("PRAGMA index_info(idx_protected_feedback_runs_evidence)")
+          .all()
+          .map((row) => row.name),
+      ).toEqual(["created_at", "id"]);
+      const schemaCookie = opened.db.prepare("PRAGMA schema_version").get();
+      await closeOpenClawStateDatabaseByPathAsync(pathname);
+      const second = runStartup();
+      expect(second.status, second.stderr).toBe(0);
+      const reopened = openOpenClawStateDatabase({ env: process.env, path: pathname });
+      expect(reopened.db.prepare("PRAGMA schema_version").get()).toEqual(schemaCookie);
+      expect(readFeedback(reopened.db)).toEqual(feedbackRows);
+      const evidenceTable = () =>
+        reopened.db
           .prepare("SELECT name FROM sqlite_schema WHERE name = 'protected_report_chat_evidence'")
           .get();
       expect(evidenceTable()).toBeUndefined();
-      ensureProtectedFeedbackSchema(opened);
+      ensureProtectedFeedbackSchema(reopened);
       expect(evidenceTable()).toEqual({ name: "protected_report_chat_evidence" });
-      expect(opened.db.prepare("PRAGMA user_version").get()?.user_version).toBe(
+      expect(reopened.db.prepare("PRAGMA user_version").get()?.user_version).toBe(
         PROTECTED_SHARED_STATE_SCHEMA_VERSION,
       );
     } finally {
@@ -273,7 +378,18 @@ it("keeps committed plaintext until readback succeeds and publishes the protecte
   });
 });
 
-it("preserves v21 rows and refuses a pruning predecessor after protected startup", async () => {
+const predecessors = [
+  LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
+  PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
+  PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
+  PROTECTED_INBOX_READ_SCHEMA_VERSION,
+  PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
+  PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
+  PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
+  PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
+] as const;
+it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
     const stateDir = path.join(directory, "service");
     const databaseDir = path.join(stateDir, "state");
@@ -343,14 +459,85 @@ it("preserves v21 rows and refuses a pruning predecessor after protected startup
       expect(migrated.prepare("SELECT value FROM secret_store_entries").get()?.value).toMatch(
         /^OCSEAL1:/,
       );
+      const lifecycleIndexes = migrated
+        .prepare(
+          "SELECT sql FROM sqlite_schema WHERE tbl_name = 'protected_automation_run_lifecycle' AND type = 'index' AND sql IS NOT NULL",
+        )
+        .all();
       migrated.exec(`
-        PRAGMA user_version = ${LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION};
-        UPDATE schema_meta SET schema_version = ${LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION};
-        UPDATE config_machine_state SET value_json = '${LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION}'
+        DROP TABLE protected_seats_aero_usage;
+        ${previousVersion < PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ? "DROP TABLE protected_chat_share_pins;" : ""}
+        ${
+          previousVersion < PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION
+            ? `ALTER TABLE protected_automation_run_lifecycle DROP COLUMN private_target_json;
+               ALTER TABLE protected_automation_run_lifecycle DROP COLUMN disclosure_class;
+               ALTER TABLE protected_automation_runs DROP COLUMN disclosure_class;`
+            : `INSERT INTO user_profiles VALUES ('recipient');
+               INSERT INTO protected_chat_shares VALUES (
+                 'member', '00000000-0000-4000-8000-000000000005', '${"a".repeat(43)}', 100
+               );
+               INSERT INTO protected_chat_share_grants VALUES (
+                 'member', '00000000-0000-4000-8000-000000000005', 'recipient', 101
+               );`
+        }
+        ${
+          previousVersion < PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
+            ? "DROP TABLE protected_main_messages_consent;"
+            : `INSERT INTO protected_main_messages_consent
+                 VALUES ('member', 'kept-main', 'admission', 1, 'lifecycle', 1, 'generation');`
+        }
+        PRAGMA user_version = ${previousVersion};
+        UPDATE schema_meta SET schema_version = ${previousVersion};
+        UPDATE config_machine_state SET value_json = '${previousVersion}'
          WHERE state_key = 'state.schema.contentVersion';
+        ${
+          previousVersion < PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION
+            ? "DROP TABLE protected_owner_private_chats;"
+            : ""
+        }
+        ${
+          previousVersion < PROTECTED_INBOX_READ_SCHEMA_VERSION
+            ? "ALTER TABLE protected_automation_owner_inbox DROP COLUMN read_at_ms;"
+            : ""
+        }
+        ${
+          previousVersion < PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION
+            ? `ALTER TABLE protected_feedback_reports DROP COLUMN automation_id;
+               ALTER TABLE protected_feedback_reports DROP COLUMN automation_run_id;`
+            : `INSERT INTO protected_owner_private_chats VALUES ('member', 'kept-main');`
+        }
+        INSERT INTO protected_automation_owner_inbox
+          (run_id, automation_id, profile_id, result_id, created_at_ms, charged_bytes)
+          VALUES ('kept-run', 'automation', 'member', 'kept-result', 13, 1);
+        ${
+          previousVersion < PROTECTED_RUN_FAILURE_SCHEMA_VERSION
+            ? `DROP TABLE protected_automation_run_lifecycle;
+               ${extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "protected_automation_run_lifecycle")}
+               ${lifecycleIndexes.map((row) => `${row.sql};`).join("\n")}`
+            : ""
+        }
+        INSERT INTO protected_automation_run_lifecycle
+          (sequence, id, automation_id, profile_id, definition_revision, trigger, scheduled_at_ms,
+           queued_at_ms, status, started_at_ms, finished_at_ms, error_code, result_id,
+           delivered_at_ms, charged_bytes)
+          VALUES (2, 'old', 'automation', 'member', 1, 'scheduled', 10, 11,
+                  'failed', 12, 13, 'provider_busy', NULL, NULL, 0),
+          (20, 'retired', 'automation', 'member', 1, 'scheduled', 20, 21,
+                  'failed', 22, 23, 'interrupted', NULL, NULL, 0);
+        DELETE FROM protected_automation_run_lifecycle WHERE id = 'retired';
+        INSERT INTO protected_usage_daily VALUES ('synthetic','2020-01-01',2,3,'[]',0,0,0);
+      `);
+      if (previousVersion < PROTECTED_RUN_FAILURE_SCHEMA_VERSION) {
+        expect(() =>
+          migrated.exec(
+            "UPDATE protected_automation_run_lifecycle SET error_code = 'personal_read_needs_review'",
+          ),
+        ).toThrow(/CHECK constraint/u);
+      }
+      if (previousVersion === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+        migrated.exec(`
         DROP TABLE protected_usage_coverage;
         DROP TABLE protected_automation_usage_daily;
-        INSERT INTO protected_usage_daily VALUES ('synthetic','2020-01-01',2,3,'[]',0,0,0);
         ALTER TABLE protected_automations DROP COLUMN pacing_min_ms;
         ALTER TABLE protected_automations DROP COLUMN pacing_max_ms;
         ALTER TABLE protected_automation_run_chats DROP COLUMN pacing_revision;
@@ -358,9 +545,39 @@ it("preserves v21 rows and refuses a pruning predecessor after protected startup
         ALTER TABLE protected_automation_run_chats DROP COLUMN pacing_reason;
         ALTER TABLE protected_automation_run_chats DROP COLUMN pacing_failures;
         UPDATE grogu_protected_shared_state SET cleanup_pending = 1;
-      `);
+        `);
+      }
       oldDefinition = migrated.prepare("SELECT * FROM protected_automations").get();
       oldChat = migrated.prepare("SELECT * FROM protected_automation_run_chats").get();
+      if (previousVersion === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
+        migrated.exec(`
+          INSERT INTO protected_automation_runs
+            (id, automation_id, central_owner_profile_id, job_id, run_at_ms, native_run_id,
+             version, definition_revision, completed_at_ms, payload_json, charged_bytes)
+            VALUES ('00000000-0000-4000-8000-000000000003', 'automation', 'member', 'job',
+                    30, 'finished-run', 'fixture', 1, 31, '"synthetic result"', 1);
+        `);
+        registerSqliteStorageValueEncryption(
+          migrated,
+          createStorageValueEncryption(Buffer.alloc(32, 7)),
+        );
+        expect(assertSupportedStateSchemaVersion(migrated, pathname)).toBe(27);
+        assertCurrentStateRuntimeSchema(migrated, pathname);
+        migrated.exec(`
+          BEGIN IMMEDIATE;
+          CREATE TEMP TRIGGER reject_version_publication BEFORE UPDATE ON schema_meta
+          BEGIN
+            SELECT RAISE(ABORT, 'synthetic publication failure');
+          END;
+        `);
+        expect(() =>
+          migrateExistingProtectedSharedStateInTransaction(migrated, previousVersion),
+        ).toThrow(/synthetic publication failure/u);
+        migrated.exec("ROLLBACK");
+        expect(assertSupportedStateSchemaVersion(migrated, pathname)).toBe(27);
+        assertCurrentStateRuntimeSchema(migrated, pathname);
+        disposeSqliteStorageValueEncryption(migrated);
+      }
     } finally {
       migrated.close();
     }
@@ -370,7 +587,7 @@ it("preserves v21 rows and refuses a pruning predecessor after protected startup
     expect(refused.status).not.toBe(0);
     const resumed = runStartup();
     expect(resumed.status, resumed.stderr).toBe(0);
-    const reader = new DatabaseSync(pathname, { readOnly: true });
+    const reader = new DatabaseSync(pathname);
     try {
       expect(
         reader.prepare("SELECT cleanup_pending FROM grogu_protected_shared_state").get(),
@@ -378,15 +595,98 @@ it("preserves v21 rows and refuses a pruning predecessor after protected startup
       expect(reader.prepare("PRAGMA user_version").get()).toEqual({
         user_version: PROTECTED_SHARED_STATE_SCHEMA_VERSION,
       });
+      expect(reader.prepare("SELECT * FROM protected_seats_aero_usage").all()).toEqual([]);
       const predecessor = inspectStateDatabaseSchema(reader, {
         pathname,
-        supportedVersion: LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+        supportedVersion: previousVersion,
         inspectOwnProtectedFormats: false,
         scope: "state",
         purpose: "runtime",
       });
       expect(predecessor.schemas.incompatible).toEqual([
         expect.objectContaining({ foundVersion: PROTECTED_SHARED_STATE_SCHEMA_VERSION }),
+      ]);
+      expect(reader.prepare("SELECT chat_id FROM protected_owner_private_chats").all()).toEqual(
+        previousVersion >= PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION
+          ? [{ chat_id: "kept-main" }]
+          : [],
+      );
+      expect(reader.prepare("SELECT * FROM protected_main_messages_consent").all()).toEqual(
+        previousVersion >= PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
+          ? [
+              {
+                owner_profile_id: "member",
+                chat_id: "kept-main",
+                admission_id: "admission",
+                admission_revision: 1,
+                lifecycle_revision: "lifecycle",
+                enabled: 1,
+                generation: "generation",
+              },
+            ]
+          : [],
+      );
+      if (previousVersion === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION) {
+        expect(reader.prepare("SELECT share_id FROM protected_chat_shares").all()).toEqual([
+          { share_id: "a".repeat(43) },
+        ]);
+        expect(
+          reader.prepare("SELECT recipient_profile_id FROM protected_chat_share_grants").all(),
+        ).toEqual([{ recipient_profile_id: "recipient" }]);
+        expect(reader.prepare("SELECT pin_json FROM protected_chat_share_pins").all()).toEqual([]);
+      }
+      if (previousVersion === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
+        expect(
+          reader
+            .prepare("SELECT payload_json, disclosure_class FROM protected_automation_runs")
+            .all(),
+        ).toEqual([{ payload_json: '"synthetic result"', disclosure_class: "normal" }]);
+        for (const table of ["protected_automation_run_lifecycle", "protected_automation_runs"]) {
+          expect(() => reader.exec(`UPDATE ${table} SET disclosure_class = 'owner-only'`)).toThrow(
+            /CHECK constraint failed: disclosure_class/u,
+          );
+        }
+      }
+      expect(
+        reader.prepare("SELECT run_id, read_at_ms FROM protected_automation_owner_inbox").all(),
+      ).toEqual([{ run_id: "kept-run", read_at_ms: null }]);
+      expect(
+        reader
+          .prepare("SELECT automation_id, automation_run_id FROM protected_feedback_reports")
+          .all(),
+      ).toEqual([]);
+      expect(
+        reader
+          .prepare(
+            "SELECT sequence, id, status, error_code, disclosure_class FROM protected_automation_run_lifecycle",
+          )
+          .all(),
+      ).toEqual([
+        {
+          sequence: 2,
+          id: "old",
+          status: "failed",
+          error_code: "provider_busy",
+          disclosure_class: "normal",
+        },
+      ]);
+      expect(
+        reader
+          .prepare(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'protected_automation_run_lifecycle'",
+          )
+          .get(),
+      ).toEqual({ seq: 20 });
+      expect(
+        reader
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE tbl_name = 'protected_automation_run_lifecycle' AND sql IS NOT NULL AND type = 'index' ORDER BY name",
+          )
+          .all(),
+      ).toEqual([
+        { name: "idx_protected_automation_lifecycle_active" },
+        { name: "idx_protected_automation_lifecycle_history" },
+        { name: "idx_protected_automation_lifecycle_scheduled" },
       ]);
       expect(reader.prepare("SELECT messages, tokens FROM protected_usage_daily").get()).toEqual({
         messages: 2,

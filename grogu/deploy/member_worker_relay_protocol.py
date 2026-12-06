@@ -28,12 +28,24 @@ PORT = 4051
 FRAME_BYTES = 96 * 1024
 CHUNK_BYTES = 48 * 1024
 FRAME_SECONDS = 5
+COPILOT_EVENT_LIMIT = 32
+COPILOT_TEXT_BYTES = 512
 IDLE_SECONDS = 600
+OWNER_RESEARCH_TOOL = "research_topics"
+OWNER_MEMBER_CONTEXT_TOOL = "member_context"
+OWNER_DOCUMENT_TOOL = "attachment_read"
+OWNER_WEB_FETCH_TOOL = "web_fetch"
+OWNER_PUBLIC_WEB_TOOLS = (OWNER_WEB_FETCH_TOOL, "browser_open", "browser_snapshot",
+                          "browser_follow_link", "browser_back")
 HANDLE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 FIELDS = {
     "readiness": set(),
+    "readiness.networkless": set(),
+    "readiness.orchestration": set(),
+    "readiness.owner": set(),
+    "readiness.native": set(),
     "workspace.open": {"workspaceId", "memberKey"},
     "workspace.write": {
         "workspaceId", "path", "transferId", "offset", "totalBytes", "sha256", "data",
@@ -41,6 +53,21 @@ FIELDS = {
     "workspace.read": {"workspaceId", "path", "offset", "limit"},
     "workspace.edit": {"workspaceId", "path", "start", "end", "data"},
     "workspace.execute": {"workspaceId", "jobId", "language", "path"},
+    "workspace.executeLocal": {"workspaceId", "jobId", "language", "path"},
+    "orchestration.start": {"workspaceId", "jobId"},
+    "orchestration.exchange": {"workspaceId", "jobId", "afterSequence"},
+    "readiness.ownerScripts": set(),
+    "readiness.ownerSkills": set(),
+    "readiness.ownerScheduled": set(),
+    "readiness.ownerResearch": set(),
+    "readiness.ownerMemberContext": set(),
+    "readiness.ownerDocuments": set(),
+    "readiness.ownerWeb": set(),
+    "readiness.ownerFetch": set(),
+    "owner.start": {"workspaceId", "jobId", "prompt", "model"},
+    "owner.inference": {"workspaceId", "jobId", "action"},
+    "native.start": {"workspaceId", "jobId"},
+    "native.exchange": {"workspaceId", "jobId", "frame"},
     "workspace.status": {"workspaceId", "jobId"},
     "workspace.cancel": {"workspaceId", "jobId"},
     "workspace.output": {"workspaceId", "jobId", "offset", "limit"},
@@ -102,11 +129,40 @@ def validate_request(value):
     op = value.get("op")
     if not isinstance(op, str) or op not in FIELDS:
         raise Refused("unknown_operation")
-    if set(value) != {"version", "requestId", "op"} | FIELDS[op]:
+    optional = {key for key in ("webSearch", "skillsRead") if value.get(key) is True} if op == "owner.start" else set()
+    if op == "owner.start" and "scriptTools" in value:
+        optional.add("scriptTools")
+        tools = value["scriptTools"]
+        if (not isinstance(tools, list) or len(tools) != 2
+                or not all(isinstance(tool, dict) and set(tool) == {"name", "description", "parameters"}
+                           and isinstance(tool["description"], str) and isinstance(tool["parameters"], dict)
+                           for tool in tools)
+                or [tool["name"] for tool in tools] != ["temporary_file_write", "script_execute"]):
+            raise Refused("invalid-request")
+    if op == "owner.start" and "automationTools" in value:
+        optional.add("automationTools")
+        tools = value["automationTools"]
+        if (not isinstance(tools, list) or not 1 <= len(tools) <= 12
+                or not all(isinstance(tool, dict) and set(tool) == {"name", "description", "parameters"}
+                           and tool["name"] in ("notification_decision", "next_check",
+                                                "automation_complete", "sessions_send",
+                                                OWNER_RESEARCH_TOOL, OWNER_MEMBER_CONTEXT_TOOL,
+                                                OWNER_DOCUMENT_TOOL, *OWNER_PUBLIC_WEB_TOOLS,
+                                                "gmail_search_threads", "recent_messages")
+                           and isinstance(tool["description"], str) and isinstance(tool["parameters"], dict)
+                           for tool in tools)
+                or len({tool["name"] for tool in tools}) != len(tools)):
+            raise Refused("invalid-request")
+    if op == "workspace.open" and "parentWorkspaceId" in value:
+        optional.add("parentWorkspaceId")
+        if value["parentWorkspaceId"] == value.get("workspaceId"):
+            raise Refused("invalid-request")
+    if set(value) != {"version", "requestId", "op"} | FIELDS[op] | optional:
         raise Refused("invalid_fields")
     if value["version"] != VERSION:
         raise Refused("invalid_version")
-    for name in ("requestId", "workspaceId", "memberKey", "jobId", "transferId", "channelId"):
+    for name in ("requestId", "workspaceId", "memberKey", "jobId", "transferId", "channelId",
+                 "parentWorkspaceId"):
         if name in value:
             handle(value[name])
     if "path" in value:
@@ -127,12 +183,91 @@ def validate_request(value):
         raise Refused("invalid_range")
     if op == "workspace.execute" and value["language"] not in ("bash", "python", "node", "browser"):
         raise Refused("invalid_language")
+    if op == "workspace.executeLocal" and value["language"] not in ("bash", "python", "node"):
+        raise Refused("invalid_language")
+    if op == "orchestration.exchange":
+        integer(value["afterSequence"], 0, COPILOT_EVENT_LIMIT)
+    if op == "owner.start":
+        if (not isinstance(value["prompt"], str) or not value["prompt"].strip()
+                or not isinstance(value["model"], str)
+                or not re.fullmatch(r"[a-zA-Z0-9._/-]{1,128}", value["model"])):
+            raise Refused("invalid-request")
+        owner_input(value)
+    if op == "owner.inference":
+        action = value["action"]
+        if not isinstance(action, dict):
+            raise Refused("invalid-request")
+        phase = action.get("phase")
+        if phase in ("poll", "finish", "continue") and set(action) == {"phase"}:
+            pass
+        elif phase == "status" and set(action) == {"phase", "status"}:
+            if type(action["status"]) is not int or action["status"] != 200:
+                raise Refused("invalid-request")
+        elif phase == "data" and set(action) == {"phase", "data"}:
+            if not decode_chunk(action["data"]):
+                raise Refused("invalid-request")
+        else:
+            raise Refused("invalid-request")
+    if op == "native.exchange":
+        frame = value["frame"]
+        if frame is not None:
+            if not isinstance(frame, dict) or not isinstance(frame.get("type"), str):
+                raise Refused("invalid-request")
+            fields = {
+                "open": {"sessionId", "model", "github", "sparky"},
+                "turn": {"turnId", "model", "prompt", "tools"},
+                "imageChunk": {"turnId", "mimeType", "data", "last"},
+                "sparkyResponse": {"turnId", "requestId", "phase"},
+                "toolResult": {"turnId", "callId", "text"},
+                "close": set(),
+            }.get(frame["type"])
+            optional = {"reasoningEffort", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
+            if frame["type"] == "sparkyResponse":
+                phase = frame.get("phase")
+                if phase == "status":
+                    fields |= {"status", "contentType"}
+                    optional = {"retryAfter"}
+                    integer(frame.get("status"), 200, 599)
+                    if (frame.get("contentType") not in ("text/event-stream", "application/json")
+                            or ("retryAfter" in frame and (not isinstance(frame["retryAfter"], str)
+                                or len(frame["retryAfter"]) > 128))):
+                        raise Refused("invalid-request")
+                elif phase == "data":
+                    fields |= {"data"}
+                    if not decode_chunk(frame.get("data")):
+                        raise Refused("invalid-request")
+                elif phase != "end":
+                    raise Refused("invalid-request")
+                handle(frame.get("requestId"))
+            required = {"type"} | (fields or set())
+            if fields is None or not required <= set(frame) <= required | optional:
+                raise Refused("invalid-request")
+            if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse"):
+                handle(frame["turnId"])
+            if "imageCount" in frame:
+                integer(frame["imageCount"], 1, 10)
+            if frame["type"] == "imageChunk" and (
+                    frame["mimeType"] not in ("image/png", "image/jpeg", "image/webp", "image/gif")
+                    or type(frame["last"]) is not bool or not decode_chunk(frame["data"])):
+                raise Refused("invalid-request")
     if op == "network.exchange":
         if value["networkVersion"] != NETWORK_VERSION:
             raise Refused("invalid-request")
         integer(value["maxMessages"], 1, 8)
         validate_host_packets(value["messages"], handle, integer, Refused)
     return value
+
+
+def owner_input(request):
+    try:
+        keys = ("model", "prompt", "webSearch", "skillsRead", "scriptTools", "automationTools")
+        body = json.dumps({key: request[key] for key in keys if key in request},
+                          ensure_ascii=False, separators=(",", ":")).encode()
+    except UnicodeEncodeError:
+        raise Refused("invalid-request") from None
+    if len(body) > 32 * 1024:
+        raise Refused("invalid-request")
+    return body
 
 
 def validate_boot_request(value):
@@ -155,9 +290,37 @@ def validate_boot_request(value):
     return value
 
 
+BOOT_FAILURE_PHASES = {"bootstrap", "media", "image-import", "engine"}
+BOOT_FAILURE_REASONS = {"refused", "no-space"}
+
+
 def validate_boot_response(request, value):
+    fields = BOOT_RESPONSE_FIELDS[request["op"]]
+    if (request["op"] == "ready" and not request["control"]
+            and isinstance(value, dict) and "failure" in value):
+        failure = value["failure"]
+        if (value.get("ready") is not False or not isinstance(failure, dict)
+                or set(failure) != {"phase", "reason"}
+                or not isinstance(failure["phase"], str)
+                or failure["phase"] not in BOOT_FAILURE_PHASES
+                or not isinstance(failure["reason"], str)
+                or failure["reason"] not in BOOT_FAILURE_REASONS):
+            raise Refused("invalid_fields")
+        fields = fields | {"failure"}
+    if (request["op"] == "ready" and not request["control"]
+            and isinstance(value, dict) and "maintenance" in value):
+        maintenance = value["maintenance"]
+        if (value.get("ready") is not True or not isinstance(maintenance, dict)
+                or set(maintenance) != {"sequence", "result", "freeBytes"}
+                or maintenance["result"] not in ("pending", "ok", "busy", "failed")):
+            raise Refused("invalid_fields")
+        integer(maintenance["sequence"], 0, 9223372036854775807)
+        integer(maintenance["freeBytes"], 0, 9223372036854775807)
+        if (maintenance["sequence"] == 0) != (maintenance["result"] == "pending"):
+            raise Refused("invalid_fields")
+        fields = fields | {"maintenance"}
     if (not isinstance(value, dict)
-            or set(value) != set(request) | BOOT_RESPONSE_FIELDS[request["op"]]
+            or set(value) != set(request) | fields
             or any(type(value[name]) is not type(expected) or value[name] != expected
                    for name, expected in request.items())):
         raise Refused("invalid_fields")

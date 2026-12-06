@@ -20,12 +20,12 @@ import {
   submitProtectedAccessRequest,
   withdrawProtectedAccessRequest,
 } from "./protected-access-requests.js";
+import { isProtectedAdmissionCurrent } from "./protected-admission-current.js";
 import {
   migrateProtectedSubjects,
   setProtectedRequestStatus,
   bindProtectedAdmission,
   listProtectedAdmissions,
-  isProtectedAdmissionCurrent,
   bindProtectedProfile,
   removeProtectedAdmission,
   addProtectedSubject,
@@ -47,6 +47,7 @@ import {
   listProtectedAdminTelemetryPage,
   readProtectedFeedbackStoredData,
 } from "./protected-feedback-telemetry.js";
+import { readProtectedOwnerReportTelemetry } from "./protected-owner-report-telemetry.worker.js";
 import {
   beginProtectedPolicy,
   listPendingProtectedPolicy,
@@ -61,6 +62,7 @@ import {
 import {
   listProtectedUsage,
   listProtectedUsageHistory,
+  recordProtectedAutomationPrecheckSkip,
   recordProtectedUsage,
 } from "./protected-usage.js";
 import { executeUserChannelIdentityChange } from "./user-channel-identities.worker.js";
@@ -434,6 +436,8 @@ export const userProfileOperations = {
     },
     { open },
   ) => recordProtectedUsage(open(), input),
+  "protectedUsage.automationPrecheckSkip": (input: { profileId: string; now: number }, { open }) =>
+    recordProtectedAutomationPrecheckSkip(open(), input),
   "protectedUsage.list": (input: { profileId: string; now: number }, { open }) =>
     listProtectedUsage(open(), input),
   "protectedUsage.history": (input: { profileId: string; now: number }, { open }) =>
@@ -462,8 +466,12 @@ export const userProfileOperations = {
     input: Parameters<typeof listProtectedFeedbackReports>[1],
     { open },
   ) => listProtectedFeedbackReports(open(), input),
-  "protectedFeedback.readReport": (input: { id: string }, { open }) =>
-    readProtectedFeedbackReport(open(), input.id),
+  "protectedFeedback.readReport": (input: { id: string; ownerProfileId?: string }, { open }) =>
+    readProtectedFeedbackReport(open(), input.id, input.ownerProfileId),
+  "protectedFeedback.ownerReportTelemetry": (
+    input: Parameters<typeof readProtectedOwnerReportTelemetry>[1],
+    { open },
+  ) => readProtectedOwnerReportTelemetry(open(), input),
   "protectedFeedback.setReportStatus": (
     input: Parameters<typeof setProtectedFeedbackReportStatus>[1],
     { open },

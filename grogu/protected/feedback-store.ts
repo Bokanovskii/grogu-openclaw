@@ -12,6 +12,7 @@ import type {
   ProtectedStoredDataEntry,
   ProtectedTurnTelemetryInput,
 } from "../../src/state/protected-feedback.js";
+import type { ProtectedReportTelemetryQuery } from "../../src/state/protected-owner-report-telemetry.worker.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 export type {
@@ -81,6 +82,7 @@ export function submitProtectedFeedbackReport(
     description: string;
     now: number;
     storageOverheadBytes: number;
+    automation?: ProtectedReportRecord["automation"];
     chatReference?: ProtectedReportChatReference;
   },
 ) {
@@ -96,6 +98,7 @@ export function listProtectedFeedbackReports(
     status: "open" | "all";
     now: number;
     allTime?: { cursor?: { at: number; id: string } };
+    ownerProfileId?: string;
   },
 ) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
@@ -111,10 +114,20 @@ export function expireProtectedReportEvidence(stateDir: string, now: number) {
   });
 }
 
-export function readProtectedFeedbackReport(stateDir: string, id: string) {
+export function readProtectedFeedbackReport(stateDir: string, id: string, ownerProfileId?: string) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedFeedback.readReport",
-    input: { id },
+    input: { id, ownerProfileId },
+  });
+}
+
+export function readProtectedOwnerReportTelemetry(
+  stateDir: string,
+  input: ProtectedReportTelemetryQuery,
+) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedFeedback.ownerReportTelemetry",
+    input,
   });
 }
 

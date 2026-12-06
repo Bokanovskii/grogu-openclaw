@@ -151,8 +151,10 @@ def job_policy(name, capacity_trial=False, browser=False):
     return ({**LEAF_LIMITS, "pids.max": str(BROWSER_TASKS)} if browser else LEAF_LIMITS), 64
 
 
-def create_leaf(name, capacity_trial=False):
-    limits, _ = job_policy(name, capacity_trial)
+def create_leaf(name, capacity_trial=False, *, browser=False):
+    if browser and not name.startswith("grogu-proof-"):
+        raise ValueError("Member workspaces must acquire their browser task budget at launch.")
+    limits, _ = job_policy(name, capacity_trial, browser=browser)
     group = CGROUP / name
     group.mkdir()
     for key, value in limits.items():

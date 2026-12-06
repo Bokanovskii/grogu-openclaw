@@ -1,11 +1,14 @@
 """Fixed operator bootstrap/build/proof. No member input or root-shell RPC."""
 
+import errno
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import selectors
+import shutil
 import signal
 import socket
 import stat
@@ -34,10 +37,16 @@ BASE_REF = "docker.io/library/ubuntu@" + BASE_DIGEST
 MEDIA = Path("/mnt/grogu-inputs")
 ARTIFACT_LIMIT = 2 * 1024**3
 CHUNK_LIMIT = 1024**2
+SERVICE_FREE_BYTES = 256 * 1024**2
+NATIVE_JOB_NETWORK = "grogu-native-jobs"
+SERVICE_TMPFILES = "/etc/grogu-member-worker-tmpfiles.conf"
+RUNTIME_IMAGE_NAME = "docker.io/library/grogu-runtime"
 END = 0
 DAEMONS = []
 EVIDENCE = {}
 IMAGE_DIGEST = None
+COPILOT_CONTROL_PROOF = False
+OWNER_COPILOT = False
 BROWSER_PROOF_BYTES = 32910
 BROWSER_PROOF_SHA256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048"
 ACTIVE = set()
@@ -50,17 +59,26 @@ STOP_EXECUTION = threading.Event()
 BOOT = None
 
 
-def sha(path):
+def stream_sha(stream):
     hasher = hashlib.sha256()
-    with path.open("rb") as stream:
-        while chunk := stream.read(CHUNK_LIMIT):
-            hasher.update(chunk)
+    while chunk := stream.read(CHUNK_LIMIT):
+        hasher.update(chunk)
     return hasher.hexdigest()
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return stream_sha(stream)
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def require_service_space():
+    if shutil.disk_usage("/").free < SERVICE_FREE_BYTES:
+        raise OSError(errno.ENOSPC, "Guest runtime disk is below its startup space floor.")
 
 
 def execute(args, seconds=120, limit=256 * 1024, check=True):
@@ -118,6 +136,21 @@ def execute(args, seconds=120, limit=256 * 1024, check=True):
             COMMANDS.discard(process)
 
 
+def archive_entries(archive, limit):
+    entries = {}
+    total = 0
+    for entry in archive:
+        path = Path(entry.name)
+        require(not path.is_absolute() and ".." not in path.parts
+                and (entry.isfile() or entry.isdir()) and path not in entries
+                and 0 <= entry.size <= limit and len(entry.name.encode()) <= 1024
+                and len(entries) < 20000, "Unsafe or excessive archive entry.")
+        total += entry.size
+        require(total <= limit, "Expanded archive exceeds its budget.")
+        entries[path] = entry
+    return entries
+
+
 def extract(archive_path, destination, limit=ARTIFACT_LIMIT, reuse=False):
     installed = reuse and destination.exists()
     if installed:
@@ -125,39 +158,39 @@ def extract(archive_path, destination, limit=ARTIFACT_LIMIT, reuse=False):
     else:
         destination.mkdir(mode=0o755)
     with tarfile.open(archive_path) as archive:
-        names = set()
-        total = 0
-        entries = []
-        for entry in archive:
-            path = Path(entry.name)
-            require(not path.is_absolute() and ".." not in path.parts
-                    and (entry.isfile() or entry.isdir()) and entry.name not in names
-                    and 0 <= entry.size <= limit
-                    and len(entry.name.encode()) <= 1024
-                    and len(entries) < 20000, "Unsafe or excessive archive entry.")
-            names.add(entry.name)
-            total += entry.size
-            require(total <= limit, "Expanded archive exceeds its budget.")
-            entries.append(entry)
+        entries = {destination / name: entry
+                   for name, entry in archive_entries(archive, limit).items()}
         if installed:
-            parents = {parent for entry in entries
-                       for parent in (destination / entry.name).parents
+            parents = {parent for path in entries for parent in path.parents
                        if parent != destination and parent.is_relative_to(destination)}
             for parent in parents:
                 require_root_path(parent, directory=True, mode=0o755)
-        installed_paths = set()
-        for entry in entries:
-            path = destination / entry.name
-            installed_paths.add(path)
-            installed_paths.update(parent for parent in path.parents if parent.is_relative_to(destination))
-            if installed:
+            require(set(destination.rglob("*")) == (entries.keys() | parents) - {destination},
+                    "Installed engine contains unknown paths or is incomplete.")
+            for path, entry in entries.items():
                 require_root_path(path, directory=entry.isdir(),
                                   mode=0o755 if entry.isdir() or entry.mode & 0o111 else 0o644)
-                if entry.isfile():
-                    require(path.stat().st_size == entry.size, "Installed engine bytes changed.")
-                    with archive.extractfile(entry) as source, path.open("rb") as current:
-                        while chunk := source.read(CHUNK_LIMIT):
-                            require(current.read(len(chunk)) == chunk, "Installed engine bytes changed.")
+        for path, entry in entries.items():
+            if installed:
+                if entry.isdir():
+                    continue
+                with archive.extractfile(entry) as source:
+                    if path.stat().st_size == entry.size:
+                        with path.open("rb") as current:
+                            while chunk := source.read(CHUNK_LIMIT):
+                                if current.read(len(chunk)) != chunk:
+                                    break
+                            else:
+                                continue
+                    # The verified media owns these cache bytes, not the retained disk.
+                    # No engine is running; an interrupted repair can be repeated at the next boot.
+                    source.seek(0)
+                    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_TRUNC)
+                    with os.fdopen(fd, "wb") as output:
+                        shutil.copyfileobj(source, output, CHUNK_LIMIT)
+                        output.flush()
+                        os.fsync(output.fileno())
+                    print(f"Restored retained engine cache file: {entry.name}", file=sys.stderr)
                 continue
             if entry.isdir():
                 path.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -168,9 +201,6 @@ def extract(archive_path, destination, limit=ARTIFACT_LIMIT, reuse=False):
                     while chunk := source.read(CHUNK_LIMIT):
                         output.write(chunk)
                 path.chmod(0o755 if entry.mode & 0o111 else 0o644)
-        if installed:
-            require(set(destination.rglob("*")) == installed_paths - {destination},
-                    "Installed engine contains unknown paths.")
 
 
 def require_root_path(path, directory=False, mode=None):
@@ -201,7 +231,7 @@ def send_result(connection, report, artifact=None):
 
 
 def verify_media():
-    global IMAGE_DIGEST
+    global IMAGE_DIGEST, COPILOT_CONTROL_PROOF, OWNER_COPILOT
     production = OPERATION == "service"
     MEDIA.mkdir(mode=0o700, exist_ok=production)
     if production:
@@ -211,7 +241,14 @@ def verify_media():
     require(manifest.stat().st_size <= TEXT_LIMIT and sha(manifest) == MANIFEST_SHA,
             "Read-only manifest differs from the trusted seed pin.")
     data = json.loads(manifest.read_bytes())
+    COPILOT_CONTROL_PROOF = (OPERATION in ("relay-proof", "service")
+                             and data.get("copilotControlProof") is True)
+    OWNER_COPILOT = production and data.get("ownerCopilot") is True
     keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service") else set())
+    if COPILOT_CONTROL_PROOF:
+        keys.add("copilotControlProof")
+    if OWNER_COPILOT:
+        keys.add("ownerCopilot")
     require(set(data) == keys
             and data["kind"] == ("member-worker-service-v1" if production else "grogu-trusted-build-v1")
             and data["operation"] == OPERATION,
@@ -227,6 +264,7 @@ def verify_media():
                 and all(c in "0123456789abcdef" for c in IMAGE_DIGEST[7:]),
                 "Proof media lacks its exact image digest.")
     if OPERATION == "relay-proof" and "browser.mjs" in data["files"]:
+        require(not COPILOT_CONTROL_PROOF, "The Copilot control proof cannot carry a browser artifact.")
         require(data["files"]["browser.mjs"] == {
             "bytes": BROWSER_PROOF_BYTES, "sha256": BROWSER_PROOF_SHA256},
             "The browser proof artifact differs from its fixed size/hash admission.")
@@ -247,11 +285,29 @@ def verify_media():
 
 def launch(args, ready):
     process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, start_new_session=True)
+                               stderr=subprocess.PIPE, start_new_session=True)
     DAEMONS.append(process)
+    tail = b""
+
+    def drain():
+        nonlocal tail
+        with process.stderr as stream:
+            while chunk := os.read(stream.fileno(), 4096):
+                tail = (tail + chunk)[-1024:]
+
+    # Keep draining after readiness so a long-lived daemon cannot block on stderr.
+    logs = threading.Thread(target=drain, daemon=True)
+    logs.start()
     deadline = min(END, time.monotonic() + 30)
     while time.monotonic() < deadline:
-        require(process.poll() is None, f"Trusted daemon exited: {args[0]}.")
+        status = process.poll()
+        if status is not None:
+            logs.join(timeout=0.25)
+            detail = " ".join(
+                "".join(chr(byte) if 32 <= byte <= 126 else " " for byte in tail).split()
+            )
+            suffix = f": {detail}" if detail else ""
+            raise ValueError(f"Trusted daemon exited: {args[0]} (status {status}){suffix}.")
         code, _ = execute(ready, seconds=2, check=False)
         if code == 0:
             return
@@ -261,6 +317,41 @@ def launch(args, ready):
 
 def ctr(*args):
     return ["ctr", "--address", "/run/grogu/containerd.sock", "--namespace", "grogu", *args]
+
+
+def native_network_requested():
+    return ("grogu.member_network=nat" in Path("/proc/cmdline").read_text().split()
+            and globals().get("OPERATION") == "service")
+
+
+def install_native_job_network():
+    bridge = "grogu-native0"
+    bridge_option = "com.docker.network.bridge.name"
+    icc_option = "com.docker.network.bridge.enable_icc"
+    inspect = docker("network", "inspect", NATIVE_JOB_NETWORK)
+    result, data = execute(inspect, check=False)
+    if result:
+        execute(docker("network", "create", "--driver=bridge", "--ipv6=false",
+                       "--opt", f"{bridge_option}={bridge}",
+                       "--opt", f"{icc_option}=false", NATIVE_JOB_NETWORK))
+        _, data = execute(inspect)
+    networks = json.loads(data)
+    require(isinstance(networks, list) and len(networks) == 1, "Unexpected native network inventory.")
+    network = networks[0]
+    require(network["Name"] == NATIVE_JOB_NETWORK and network["Driver"] == "bridge"
+            and network["EnableIPv6"] is False and network["Internal"] is False
+            and network["Options"][bridge_option] == bridge
+            and network["Options"][icc_option] == "false",
+            "The retained native network does not match its admitted isolation policy.")
+    execute(["iptables", "-I", "INPUT", "1", "-i", bridge, "-j", "DROP"])
+    for target in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+                   "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15",
+                   "224.0.0.0/3"):
+        execute(["iptables", "-I", "DOCKER-USER", "1", "-i", bridge, "-d", target, "-j", "DROP"])
+    execute(["iptables", "-I", "DOCKER-USER", "1", "-i", bridge, "!", "-o", "eth0", "-j", "DROP"])
+    execute(["iptables", "-I", "DOCKER-USER", "1", "-o", bridge, "-m", "conntrack",
+             "!", "--ctstate", "ESTABLISHED,RELATED", "-j", "DROP"])
+    return NATIVE_JOB_NETWORK
 
 
 def bootstrap():
@@ -311,13 +402,21 @@ def bootstrap():
     Path("/run/grogu").mkdir(mode=0o700)
     launch(["containerd", "--root", str(ROOT / "containerd"), "--state", "/run/grogu/containerd",
             "--address", "/run/grogu/containerd.sock"], ctr("version"))
+    networked = native_network_requested()
+    if networked:
+        require({p.name for p in Path("/sys/class/net").iterdir()} == {"lo", "eth0"},
+                "Native networking requires the admitted NAT device.")
+        execute(["/lib/systemd/systemd-networkd-wait-online", "--interface=eth0:routable",
+                 "--ipv4", "--timeout=30"], seconds=35)
     launch(["dockerd", "--host=unix:///run/grogu/docker.sock",
             "--data-root=" + str(ROOT / "docker-state"), "--exec-root=/run/grogu/docker",
             "--pidfile=/run/grogu/docker.pid", "--containerd=/run/grogu/containerd.sock",
             "--containerd-namespace=grogu", "--containerd-plugins-namespace=grogu-plugins",
             "--feature=containerd-snapshotter=true", "--exec-opt=native.cgroupdriver=cgroupfs",
-            "--bridge=none", "--iptables=false", "--ip6tables=false",
-            "--ip-forward=false", "--ip-masq=false", "--log-driver=none"], docker("info"))
+            "--bridge=none", "--ip6tables=false",
+            *(["--iptables=true", "--ip-forward=true", "--ip-masq=true"] if networked
+              else ["--iptables=false", "--ip-forward=false", "--ip-masq=false"]),
+            "--log-driver=none"], docker("info"))
     if not production:
         launch(["buildkitd", "--addr", "unix:///run/grogu/buildkit.sock",
                 "--root", str(ROOT / "buildkit-state"), "--oci-worker=false",
@@ -376,29 +475,24 @@ def install_browser_profile():
     EVIDENCE["browserSeccompSHA256"] = sha(browser_seccomp)
 
 
-def inspect_oci(layout, expected=None):
-    def document(path, limit):
-        require(path.stat().st_size <= limit, "OCI metadata exceeds its byte budget.")
-        return json.loads(path.read_bytes())
-
+def inspect_oci_content(document, size, verified_blobs, expected):
     def blob(descriptor):
         digest = descriptor["digest"]
         require(isinstance(digest, str) and len(digest) == 71 and digest.startswith("sha256:")
                 and all(c in "0123456789abcdef" for c in digest[7:]),
                 "OCI descriptor has an unsafe digest.")
-        path = layout / "blobs/sha256" / digest[7:]
+        path = Path("blobs/sha256") / digest[7:]
         require(type(descriptor["size"]) is int and descriptor["size"] >= 0
-                and path.stat().st_size == descriptor["size"], "OCI descriptor byte count differs.")
+                and path in verified_blobs and size(path) == descriptor["size"],
+                "OCI descriptor byte count differs.")
         return path
 
-    require(document(layout / "oci-layout", 256) == {"imageLayoutVersion": "1.0.0"},
+    require(document(Path("oci-layout"), 256) == {"imageLayoutVersion": "1.0.0"},
             "Unknown OCI layout version.")
-    index = document(layout / "index.json", TEXT_LIMIT)
+    index = document(Path("index.json"), TEXT_LIMIT)
     descriptors = index["manifests"]
     if expected:
         require(len(descriptors) == 1 and descriptors[0]["digest"] == expected, "The base digest changed.")
-    for path in (layout / "blobs/sha256").iterdir():
-        require(path.is_file() and not path.is_symlink() and sha(path) == path.name, "OCI content digest mismatch.")
     descriptor = next(d for d in descriptors if d.get("platform", {}).get("os", "linux") == "linux"
                       and d.get("platform", {}).get("architecture", "arm64") == "arm64")
     digest = descriptor["digest"]
@@ -408,6 +502,42 @@ def inspect_oci(layout, expected=None):
     for item in manifest["layers"]:
         blob(item)
     return digest
+
+
+def inspect_oci(layout, expected=None):
+    def document(path, limit):
+        require((layout / path).stat().st_size <= limit, "OCI metadata exceeds its byte budget.")
+        return json.loads((layout / path).read_bytes())
+
+    blobs = set()
+    for path in (layout / "blobs/sha256").iterdir():
+        require(path.is_file() and not path.is_symlink() and sha(path) == path.name,
+                "OCI content digest mismatch.")
+        blobs.add(path.relative_to(layout))
+    return inspect_oci_content(document, lambda path: (layout / path).stat().st_size, blobs, expected)
+
+
+def inspect_service_oci(archive_path, expected):
+    # Production control media is read-only and pinned; do not retain another OCI on the VM disk.
+    with tarfile.open(archive_path, "r:") as archive:
+        entries = archive_entries(archive, ARTIFACT_LIMIT)
+
+        def document(path, limit):
+            entry = entries[path]
+            require(entry.isfile() and entry.size <= limit, "OCI metadata exceeds its byte budget.")
+            with archive.extractfile(entry) as stream:
+                return json.loads(stream.read())
+
+        blobs = set()
+        for path, entry in entries.items():
+            if path.parent != Path("blobs/sha256"):
+                continue
+            require(entry.isfile(), "OCI content digest mismatch.")
+            with archive.extractfile(entry) as stream:
+                require(stream_sha(stream) == path.name,
+                        "OCI content digest mismatch.")
+            blobs.add(path)
+        return inspect_oci_content(document, lambda path: entries[path].size, blobs, expected)
 
 
 def import_oci(archive, name):
@@ -420,7 +550,10 @@ def build():
     extract(MEDIA / "recipe.tar", context, limit=2 * 1024**2)
     require({p.name for p in context.iterdir()} == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256",
-        "browser-process.mjs", "browser-process.test.mjs",
+        "browser-process.mjs", "browser-process.test.mjs", "copilot-control-proof.mjs",
+        "copilot-native-auth.test.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
+        "copilot-owner-turn.mjs", "copilot-owner-turn.test.mjs",
+        "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
         "requirements.txt", "smoke.mjs", "smoke.py", "ubuntu.sources"
     }, "The reviewed recipe has unknown or missing files.")
@@ -453,6 +586,8 @@ def build():
                "--opt", f"target={target}", "--output", exporter]
     _, log = execute(command, seconds=900)
     EVIDENCE["buildLog"] = log[-16000:].decode(errors="replace")
+    # BuildKit has finished reading the context. Reclaim it before image unpack.
+    shutil.rmtree(context)
     if target == "apt-plan":
         plan = output / "apt-plan.txt"
         require(0 < plan.stat().st_size <= TEXT_LIMIT, "APT plan exceeds its bounded text contract.")
@@ -462,20 +597,37 @@ def build():
     layout = ROOT / "runtime-layout"
     extract(output, layout)
     image_digest = inspect_oci(layout)
+    shutil.rmtree(layout)
     EVIDENCE["imageDigest"] = image_digest
     EVIDENCE["artifactSHA256"] = sha(output)
     return output
 
 
 def import_runtime(archive, image_digest, inventory=True):
-    import_oci(archive, "docker.io/library/grogu-runtime")
-    image_ref = "docker.io/library/grogu-runtime@" + image_digest
+    import_oci(archive, RUNTIME_IMAGE_NAME)
+    image_ref = RUNTIME_IMAGE_NAME + "@" + image_digest
     execute(docker("image", "inspect", image_ref))
     EVIDENCE["imageRef"] = image_ref
     if inventory:
         EVIDENCE["systemPackages"] = job(image_ref, ["cat", "/opt/system-packages.tsv"])
         require(EVIDENCE["systemPackages"]["exit"] == 0, "Installed image package inventory failed.")
     return image_ref
+
+
+def prune_service_images(current):
+    # An interrupted boot can leave stored containers referencing an older image.
+    if (execute(docker("ps", "--all", "--quiet"))[1].strip()
+            or execute(ctr("containers", "list", "--quiet"))[1].strip()):
+        return False
+    pattern = re.escape(RUNTIME_IMAGE_NAME.encode()) + rb"@sha256:[0-9a-f]{64}"
+    obsolete = [
+        ref.decode("ascii")
+        for ref in execute(ctr("images", "list", "--quiet"))[1].splitlines()
+        if re.fullmatch(pattern, ref) and ref != current.encode("ascii")
+    ]
+    if obsolete:
+        execute(ctr("images", "rm", "--sync", *obsolete), seconds=30)
+    return True
 
 
 def job(image, command, browser=False):
@@ -489,11 +641,13 @@ def job(image, command, browser=False):
         ACTIVE_BROWSER |= browser
     # This fixed, trusted predeployment measurement never changes the member/default policy.
     capacity_trial = browser and OPERATION == "capacity"
-    limits, shm_mib = job_policy(name, capacity_trial)
+    browser_policy = browser and not capacity_trial
+    limits, shm_mib = job_policy(name, capacity_trial, browser=browser_policy)
     task_limit = int(limits["pids.max"])
-    group = create_leaf(name, capacity_trial)
+    group = create_leaf(name, capacity_trial, browser=browser_policy)
     args = container_args(name, name, image, ROOT / "browser-seccomp.json" if browser
-                          else ROOT / "seccomp.json", capacity_trial=capacity_trial)
+                          else ROOT / "seccomp.json", capacity_trial=capacity_trial,
+                          browser=browser_policy)
     args += [image, "bash", "-c", 'mkdir -m 700 /work/home && exec "$@"',
              "grogu-synthetic", *command]
     created = False
@@ -706,7 +860,78 @@ def prove_jobs(image, sandbox_only=False):
     prove_browser()
 
 
-def prove_relay(image):
+def prove_copilot_control(engine, evidence, connection):
+    from member_worker_relay import Relay, Service
+    from member_worker_relay_proof import Client
+    from member_worker_relay_protocol import receive_exact
+
+    relay = Relay(engine, copilot_proof=True)
+    client = Client(Service(relay), evidence)
+    marker = b"grogu-copilot-proof-event-v1\n"
+    evidence.update({"transport": "real framed socketpair, synthetic host CID", "completed": False})
+    try:
+        for cancel in (False, True):
+            client.stage("orchestration-cancel" if cancel else "orchestration-complete")
+            workspace, job, member = (str(uuid.uuid4()) for _ in range(3))
+            fields = {"workspaceId": workspace, "jobId": job}
+            exchange = {**fields, "afterSequence": 0}
+            require(client.call("workspace.open", workspaceId=workspace, memberKey=member).get("opened"),
+                    "Disposable control workspace did not open.")
+            require(client.call("orchestration.start", **fields).get("accepted"),
+                    "Fixed Copilot job was not admitted.")
+            wrong = {**exchange, "jobId": str(uuid.uuid4())}
+            require(client.call("orchestration.exchange", **wrong).get("error") == "not-found",
+                    "A different job ID was admitted to exchange.")
+            if cancel:
+                require(client.call("workspace.cancel", **fields).get("cancelRequested"),
+                        "Disposable cancellation was not accepted.")
+                status = client.wait(workspace, job)
+                require(status["state"] == "cancelled" and status["workspaceClosed"]
+                        and status["exitCode"] is None, "Cancellation did not settle without launch.")
+            else:
+                require(client.call("orchestration.exchange", **exchange).get("complete") is False,
+                        "First exchange did not activate its accepted job.")
+                text = ""
+                deadline = min(END, time.monotonic() + 40)
+                while time.monotonic() < deadline:
+                    result = client.call("orchestration.exchange", **exchange)
+                    if result.get("complete") is True:
+                        break
+                    if result.get("complete") is False:
+                        time.sleep(0.05)
+                        continue
+                    event = result.get("event")
+                    require(isinstance(event, dict), "The SDK event exchange failed.")
+                    require(event["sequence"] == exchange["afterSequence"] + 1,
+                            "SDK events were out of order.")
+                    request = {key: result[key] for key in
+                               ("version", "op", "requestId", "workspaceId", "jobId")}
+                    frame(connection, marker)
+                    frame(connection, json.dumps({**request, **exchange}).encode())
+                    frame(connection, json.dumps(result).encode())
+                    receipt_deadline = min(deadline, time.monotonic() + 5)
+                    size = struct.unpack("!I", receive_exact(connection, 4, receipt_deadline))[0]
+                    require(size == len(marker)
+                            and receive_exact(connection, size, receipt_deadline) == marker,
+                            "Swift did not acknowledge the forwarded event.")
+                    exchange["afterSequence"] = event["sequence"]
+                    text += event["text"]
+                else:
+                    raise ValueError("The fixed SDK stream did not settle.")
+                require(text == "Worker complete.", "The complete SDK text was not transferred.")
+                evidence["hostEventsForwarded"] = exchange["afterSequence"]
+                require(client.call("workspace.output", **fields, offset=0, limit=1).get("error")
+                        == "not-ready", "The host could mistake stdout for an orchestration result.")
+                client.close(workspace)
+            require(client.call("orchestration.exchange", **exchange).get("error") == "not-found",
+                    "A retired job was allowed to exchange.")
+        evidence.update({"successfulExecution": True, "cancelledBeforeLaunch": True,
+                         "lateExchangeRefused": True, "completed": True})
+    finally:
+        require(relay.shutdown(), "Disposable relay proof did not settle.")
+
+
+def prove_relay(image, connection):
     source_hashes = {name: sha(Path(__file__).with_name(name)) for name in RELAY_SOURCE_SHA256}
     require(source_hashes == RELAY_SOURCE_SHA256, "The guest relay sources differ from the seed pins.")
     EVIDENCE["relaySourceSHA256"] = source_hashes
@@ -715,14 +940,20 @@ def prove_relay(image):
     from member_worker_relay_protocol import Refused
     from member_worker_relay_proof import run
 
-    require(PRODUCTION_PINS is None, "The operator proof must not enable production pins.")
+    if COPILOT_CONTROL_PROOF:
+        require(PRODUCTION_PINS is None or image != PRODUCTION_PINS["image"],
+                "The Copilot control proof requires a separate candidate image.")
+    else:
+        require(PRODUCTION_PINS is None, "The operator proof must not enable production pins.")
     engine = None
     try:
         engine = Engine(image, ROOT / "seccomp.json", sha(MEDIA / "seccomp.json"))
         EVIDENCE["relaySourceRevision"] = RELAY_SOURCE_REVISION
         EVIDENCE["relay"] = {}
         wrapper = MEDIA / "browser.mjs"
-        if wrapper.exists():
+        if COPILOT_CONTROL_PROOF:
+            prove_copilot_control(engine, EVIDENCE["relay"], connection)
+        elif wrapper.exists():
             from member_worker_relay_proof import run_mcp
             run_mcp(engine, wrapper.read_bytes(), EVIDENCE["relay"])
         else:
@@ -744,10 +975,43 @@ class GuestBoot:
         self.boot_id = None
         self.sample = None
         self.phase = "hello"
+        self.failure = None
         self.lock = threading.RLock()
         self.relay = None
         self.thread = None
+        self.cleanup_due = False
+        self.cleanup_thread = None
+        self.cleanup_sequence = 0
+        self.cleanup_result = "pending"
         self.deadline = time.monotonic() + 120
+
+    def maintenance_tick(self):
+        if not self.cleanup_due or self.phase != "ready":
+            return
+        if self.cleanup_thread is not None and self.cleanup_thread.is_alive():
+            return
+        self.cleanup_due = False
+        self.cleanup_thread = threading.Thread(target=self.maintain)
+        self.cleanup_thread.start()
+
+    def maintain(self):
+        result = "ok"
+        for args in (
+                ["systemd-tmpfiles", "--clean", SERVICE_TMPFILES],
+                ["apt-get", "clean"]):
+            try:
+                execute(args, seconds=20)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                result = "failed"
+        try:
+            if not self.relay.prune_idle_images(lambda: prune_service_images(self.pins["image"])):
+                if result == "ok":
+                    result = "busy"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            result = "failed"
+        with self.lock:
+            self.cleanup_sequence += 1
+            self.cleanup_result = result
 
     def initializing(self):
         with self.lock:
@@ -762,7 +1026,7 @@ class GuestBoot:
 
     def reply(self, request):
         with self.lock:
-            require(os.geteuid() == 0 and self.phase not in ("failed", "stopping"),
+            require(os.geteuid() == 0 and self.phase != "stopping",
                     "Guest boot custody is unavailable.")
             require(self.phase == "ready" or time.monotonic() < self.deadline,
                     "Guest initialization exceeded its cold-start deadline.")
@@ -773,6 +1037,11 @@ class GuestBoot:
                 return {**request, "guestBootId": self.guest_id}
             require(request["bootId"] == self.boot_id and request["guestBootId"] == self.guest_id,
                     "Guest boot generation changed.")
+            if self.phase == "failed":
+                require(op == "ready" and request["control"] is False and self.failure is not None,
+                        "Guest boot custody is unavailable.")
+                return {**request, "ready": False, "failure": self.failure,
+                        "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": time.time_ns()}
             if op == "clock":
                 require(self.phase == "hello" and self.boot_id is not None, "Guest clock was already consumed.")
                 self.phase = "clock-consumed"
@@ -794,8 +1063,12 @@ class GuestBoot:
             readback = time.time_ns()
             require(type(readback) is int and 0 < readback <= 2**63 - 1,
                     "Guest clock readback is unavailable.")
-            return {**request, "ready": self.phase == "ready",
-                    "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": readback}
+            result = {**request, "ready": self.phase == "ready",
+                      "sampledUnixTimeNs": self.sample, "readbackUnixTimeNs": readback}
+            if result["ready"] and not request["control"]:
+                result["maintenance"] = {"sequence": self.cleanup_sequence, "result": self.cleanup_result,
+                                         "freeBytes": shutil.disk_usage("/").free}
+            return result
 
     def reply_sent(self, request):
         if request["op"] != "clock":
@@ -821,30 +1094,55 @@ class GuestBoot:
         from member_worker_relay_engine import Engine
         from member_worker_relay_protocol import Refused
         engine = None
+        phase = "bootstrap"
         try:
             END = self.deadline
+            execute(["systemctl", "restart", "systemd-journald.service"], seconds=10)
+            execute(["systemd-tmpfiles", "--remove", SERVICE_TMPFILES], seconds=10)
             bootstrap()
+            phase = "media"
             require(IMAGE_DIGEST == self.pins["image"].split("@", 1)[1]
                     and EVIDENCE["seccompSHA256"] == self.pins["seccompSha256"],
                     "Guest media differs from production admission.")
+            require(COPILOT_CONTROL_PROOF == (self.pins.get("copilotControlProof") is True),
+                    "The production seed and control media disagree about the fixed Copilot fixture.")
+            require(OWNER_COPILOT == (self.pins.get("ownerCopilot") is True),
+                    "The production seed and control media disagree about owner Copilot.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
-            layout = ROOT / "service-layout"
-            extract(MEDIA / "inputs.tar", layout, reuse=True)
-            inspect_oci(layout, IMAGE_DIGEST)
+            inspect_service_oci(MEDIA / "inputs.tar", IMAGE_DIGEST)
             require(self.initializing(), "Guest initialization lost its boot authority.")
+            phase = "image-import"
+            pruned = prune_service_images(self.pins["image"])
+            if pruned:
+                require_service_space()
             image = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST, inventory=False)
             require(image == self.pins["image"], "Imported image differs from production admission.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
-            engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"])
+            phase = "engine"
+            native_network = install_native_job_network() if native_network_requested() else None
+            engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"],
+                            **({"native_network": native_network} if native_network else {}))
+            if not pruned:
+                prune_service_images(image)
+            require_service_space()
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
-                self.relay = Relay(engine)
+                if OWNER_COPILOT:
+                    self.relay = Relay(engine, copilot_proof=True, owner_turn=True)
+                elif COPILOT_CONTROL_PROOF:
+                    self.relay = Relay(engine, copilot_proof=True)
+                else:
+                    self.relay = Relay(engine)
+                END = float("inf")
                 self.phase = "ready"
                 engine = None
         except (OSError, ValueError, RuntimeError, Refused, subprocess.SubprocessError,
                 tarfile.TarError, KeyError, StopIteration) as error:
+            no_space = (isinstance(error, OSError) and error.errno == errno.ENOSPC
+                        or isinstance(error, ValueError) and "no space left on device" in str(error).lower())
             with self.lock:
                 if self.phase != "stopping":
+                    self.failure = {"phase": phase, "reason": "no-space" if no_space else "refused"}
                     self.phase = "failed"
             print(f"Private guest initialization refused: {error}", file=sys.stderr)
         finally:
@@ -870,6 +1168,11 @@ class GuestBoot:
             self.thread.join(timeout=15)
             if self.thread.is_alive():
                 print("Private guest initializer remains unsettled.", file=sys.stderr)
+                return False
+        if self.cleanup_thread is not None:
+            self.cleanup_thread.join(timeout=10)
+            if self.cleanup_thread.is_alive():
+                print("Private guest maintenance remains unsettled.", file=sys.stderr)
                 return False
         relay = self.relay
         if relay is not None:
@@ -928,10 +1231,17 @@ def service():
     from member_worker_relay import PRODUCTION_PINS, Service
     require(isinstance(PRODUCTION_PINS, dict),
             "Production guest admission is absent. Member execution remains disabled.")
-    BOOT = GuestBoot(PRODUCTION_PINS)
+    pins = globals().get("SERVICE_PROOF_PINS", PRODUCTION_PINS)
+    require((pins.get("ownerCopilot") is True) ==
+            ("member_worker_owner_inference.py" in source_hashes),
+            "Owner Copilot requires its exact relay closure.")
+    BOOT = GuestBoot(pins)
     listener = Service(None, bootstrap=BOOT)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: listener.stop.set())
+    def request_maintenance(*_):
+        BOOT.cleanup_due = True
+    signal.signal(signal.SIGUSR1, request_maintenance)
     listener.run()
 
 
@@ -950,12 +1260,17 @@ def main():
         with connection:
             require(peer[0] == socket.VMADDR_CID_HOST, "Control peer is not the host.")
             request = f"grogu-trusted-build-v1:{OPERATION}\n".encode()
+            copilot = b"grogu-trusted-build-v1:relay-proof:copilot-control\n"
             count = struct.unpack("!I", health.receive_exact(connection, 4, END))[0]
-            require(count == len(request) and count <= 256, "Unknown control request length.")
-            require(health.receive_exact(connection, count, END) == request, "Unknown control request or mode.")
+            require(0 < count <= 256, "Unknown control request length.")
+            received = health.receive_exact(connection, count, END)
+            require(received == request or (OPERATION == "relay-proof" and received == copilot),
+                    "Unknown control request or mode.")
             artifact = None
             try:
                 bootstrap()
+                require(COPILOT_CONTROL_PROOF == (received == copilot),
+                        "The SDK proof media and host mode must match.")
                 if OPERATION in ("apt-plan", "runtime"):
                     artifact = build()
                     if artifact:
@@ -967,7 +1282,7 @@ def main():
                     EVIDENCE["inputArchiveSHA256"] = sha(MEDIA / "inputs.tar")
                     image_ref = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST)
                     if OPERATION == "relay-proof":
-                        prove_relay(image_ref)
+                        prove_relay(image_ref, connection)
                     else:
                         prove_jobs(image_ref, sandbox_only=OPERATION != "proof")
                 report = {"ok": True, "operation": OPERATION, "evidence": EVIDENCE}

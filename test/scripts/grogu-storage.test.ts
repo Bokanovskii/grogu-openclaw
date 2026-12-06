@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -139,6 +140,66 @@ async function artifact(root: string, name: string, kind: "backup" | "release", 
 }
 
 describe("Grogu small-disk storage policy", () => {
+  it("prunes only the configured package caches and records one successful pass per UTC day", async () => {
+    const { profile } = await fixture();
+    const home = await fs.realpath(path.dirname(profile.profileFile));
+    const storeDir = path.join(home, "package-store");
+    const cacheDir = path.join(home, "package-cache");
+    const entry = path.join(home, "pnpm.mjs");
+    const calls = path.join(home, "package-calls.jsonl");
+    await fs.mkdir(storeDir);
+    await fs.mkdir(cacheDir);
+    await fs.writeFile(
+      entry,
+      `import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify([args, process.env.PNPM_CONFIG_CACHE_DIR]) + "\\n");
+if (args[0] === "cache" && !existsSync("failed-once")) {
+  writeFileSync("failed-once", "");
+  process.exitCode = 1;
+}`,
+    );
+    profile.pnpmCachePrune = { entry, storeDir, cacheDir };
+    vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: home });
+    expect((await cleanupGroguStorage(profile)).packageCaches).toBe("due");
+    await expect(fs.stat(calls)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(cleanupGroguStorage(profile, true)).rejects.toThrow("pnpm cache prune failed");
+    expect((await cleanupGroguStorage(profile, true)).packageCaches).toBe("pruned");
+    expect((await cleanupGroguStorage(profile, true)).packageCaches).toBe("already-pruned");
+    expect(
+      (await fs.readFile(calls, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
+    ).toEqual(
+      ["store", "cache", "cache"].map((kind) => [
+        [kind, "prune", "--store-dir", storeDir],
+        cacheDir,
+      ]),
+    );
+  });
+
+  it("warns only if space remains below 20 GB after the sweep", async () => {
+    const { profile } = await fixture();
+    const stats = await fs.statfs(profile.stateDir, { bigint: true });
+    const reading = (bavail: bigint) => ({ ...stats, bsize: 1n, bavail });
+    const statfs = vi.spyOn(fs, "statfs");
+    statfs
+      .mockResolvedValueOnce(reading(19_000_000_000n))
+      .mockResolvedValueOnce(reading(20_000_000_000n))
+      .mockResolvedValueOnce(reading(19_000_000_000n))
+      .mockResolvedValueOnce(reading(19_999_999_999n));
+
+    expect((await cleanupGroguStorage(profile)).diskSpace).toEqual({
+      beforeBytes: "19000000000",
+      afterBytes: "20000000000",
+      warningBelowBytes: "20000000000",
+      lowSpace: false,
+    });
+    expect((await cleanupGroguStorage(profile, true)).diskSpace.lowSpace).toBe(true);
+    expect(statfs).toHaveBeenCalledWith(profile.stateDir, { bigint: true });
+  });
+
   it("sweeps only the native configuration backup ring, preserving other recovery artifacts", async () => {
     const { profile } = await fixture();
     const original = '{"gateway":{"mode":"local"}}\n';

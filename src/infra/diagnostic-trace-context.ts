@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 const TRACEPARENT_VERSION = "00";
 const DEFAULT_TRACE_FLAGS = "01";
@@ -10,6 +11,19 @@ const SPAN_ID_RE = /^[0-9a-f]{16}$/;
 const TRACE_FLAGS_RE = /^[0-9a-f]{2}$/;
 const TRACEPARENT_VERSION_RE = /^[0-9a-f]{2}$/;
 const DIAGNOSTIC_TRACE_SCOPE_STATE_KEY = Symbol.for("openclaw.diagnosticTraceScope.state.v1");
+const captureSuppression = resolveGlobalSingleton(
+  Symbol.for("openclaw.diagnosticCaptureSuppression"),
+  () => new AsyncLocalStorage<true>(),
+);
+
+export function isDiagnosticCaptureSuppressed(): boolean {
+  return captureSuppression.getStore() === true;
+}
+
+/** Suppress capture for this async operation, including nested or replacement traces. */
+export function runWithoutDiagnosticCapture<T>(callback: () => T): T {
+  return captureSuppression.run(true, callback);
+}
 
 export type DiagnosticTraceContext = {
   /** W3C trace id, 32 lowercase hex chars. */

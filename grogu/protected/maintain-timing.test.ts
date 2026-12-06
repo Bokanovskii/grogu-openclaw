@@ -1,13 +1,151 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createProtectedDeploymentControl } from "./deployment-control.js";
 import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 
-void test("maintenance returns only recent numeric turn timing fields", async (t) => {
+void test("Copilot maintenance accepts no selection and prints only a closed status", async (t) => {
+  const cleanupState: { closeControl?: () => Promise<void> } = {};
+  const home = useAutoCleanupTempDirTracker((cleanup) =>
+    t.after(async () => {
+      await cleanupState.closeControl?.();
+      cleanup();
+    }),
+  ).make("gproof-");
+  const config = path.join(home, "config");
+  await mkdir(config, { mode: 0o700 });
+  let result: unknown = "qualified";
+  let calls = 0;
+  const control = await createProtectedDeploymentControl(
+    path.join(config, "runtime-control.sock"),
+    async (action) => {
+      assert.equal(action, "qualify-owner-copilot");
+      calls++;
+      return result;
+    },
+  );
+  cleanupState.closeControl = () => control.close();
+  const run = (...args: string[]) =>
+    new Promise<{ code: string | number | undefined; stdout: string; stderr: string }>(
+      (resolve) => {
+        execFile(
+          process.execPath,
+          [
+            "--import",
+            "./scripts/tsx.mjs",
+            "grogu/protected/maintain.ts",
+            "qualify-owner-copilot",
+            ...args,
+          ],
+          {
+            env: {
+              ...process.env,
+              HOME: home,
+              OPENCLAW_STATE_DIR: path.join(home, "state"),
+              OPENCLAW_CONFIG_PATH: path.join(config, "openclaw.json"),
+              OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets", "storage-key"),
+            },
+          },
+          (error, stdout, stderr) => resolve({ code: error?.code, stdout, stderr }),
+        );
+      },
+    );
+  const qualified = await run();
+  assert.equal(qualified.code, undefined, qualified.stderr);
+  assert.equal(qualified.stdout, '{"status":"qualified"}\n');
+  result = "unavailable";
+  const unavailable = await run();
+  assert.equal(unavailable.code, 1, unavailable.stderr);
+  assert.equal(unavailable.stdout, '{"status":"unavailable"}\n');
+  result = { status: "qualified", details: "synthetic-private-diagnostic" };
+  const invalid = await run();
+  assert.equal(invalid.code, 1);
+  assert.equal(invalid.stdout, "");
+  assert.match(invalid.stderr, /qualification status is invalid/u);
+  assert.doesNotMatch(invalid.stderr, /synthetic-private-diagnostic/u);
+  const selection = await run("another-owner");
+  assert.equal(selection.code, 1);
+  assert.equal(selection.stdout, "");
+  assert.equal(calls, 3);
+});
+
+void test("worker maintenance emits bounded settlement failure evidence and refuses raw output", async (t) => {
+  const cleanupState: { closeControl?: () => Promise<void> } = {};
+  const home = useAutoCleanupTempDirTracker((cleanup) =>
+    t.after(async () => {
+      await cleanupState.closeControl?.();
+      cleanup();
+    }),
+  ).make("gproof-");
+  const config = path.join(home, "config");
+  await mkdir(config, { mode: 0o700 });
+  const status = {
+    state: "failed",
+    settled: true,
+    executionSettled: true,
+    workspaceClosed: false,
+    exitCode: null,
+    textBytes: 43,
+    textTruncated: false,
+  };
+  const settlementFailure = { failedChecks: ["state", "exitCode"], status };
+  let includeRawOutput = false;
+  const control = await createProtectedDeploymentControl(
+    path.join(config, "runtime-control.sock"),
+    async () => ({
+      ownership: "operator-synthetic",
+      scope: "ordinary-runtime-clock-idle-expiry",
+      evidence: {
+        outcome: "failed",
+        failure: "program-settlement",
+        settlementFailure: includeRawOutput
+          ? { ...settlementFailure, status: { ...status, output: "never-export" } }
+          : settlementFailure,
+      },
+    }),
+  );
+  cleanupState.closeControl = () => control.close();
+  const run = () =>
+    new Promise<{ code: string | number | undefined; stdout: string; stderr: string }>(
+      (resolve) => {
+        execFile(
+          process.execPath,
+          [
+            "--import",
+            "./scripts/tsx.mjs",
+            "grogu/protected/maintain.ts",
+            "member-worker-acceptance",
+          ],
+          {
+            env: {
+              ...process.env,
+              HOME: home,
+              OPENCLAW_STATE_DIR: path.join(home, "state"),
+              OPENCLAW_CONFIG_PATH: path.join(config, "openclaw.json"),
+              OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets", "storage-key"),
+            },
+          },
+          (error, stdout, stderr) => resolve({ code: error?.code ?? undefined, stdout, stderr }),
+        );
+      },
+    );
+  const refusal = await run();
+  assert.equal(refusal.code, 1, refusal.stderr);
+  assert.deepEqual(JSON.parse(refusal.stdout).evidence.settlementFailure, settlementFailure);
+  includeRawOutput = true;
+  const invalid = await run();
+  assert.equal(invalid.code, 1);
+  assert.equal(invalid.stdout, "");
+  assert.match(invalid.stderr, /settlement evidence is invalid/u);
+  assert.doesNotMatch(invalid.stderr, /never-export/u);
+});
+
+void test("maintenance returns only recent timing fields and allowlisted script evidence", async (t) => {
   const home = path.resolve(".artifacts", `protected-timing-${randomUUID()}`);
   const stateDir = path.join(home, "state");
   await mkdir(path.join(stateDir, "logs"), { recursive: true });
@@ -29,6 +167,17 @@ void test("maintenance returns only recent numeric turn timing fields", async (t
             turnOrdinal: 7,
             finishedAtSec: 1_800_000_000,
             activeTurns: 2,
+            admissionSteps: {
+              storedAccount: { wallMs: 42, loopStallMs: 9, raw: "do-not-export" },
+              copilotCatalog: { wallMs: 3, loopStallMs: "private text" },
+              "private-step": { wallMs: 1, loopStallMs: 0 },
+            },
+            scripts: {
+              offered: ["script_execute", "private-tool", "temporary_file_write"],
+              called: ["script_execute", "path:synthetic"],
+              workerOutcome: "exited",
+              payload: "do-not-export",
+            },
             marks: {
               identityVerified: 3,
               "private-step": 4,
@@ -99,21 +248,78 @@ void test("maintenance returns only recent numeric turn timing fields", async (t
     completionMs: 5,
     outcome: "complete",
     turnOrdinal: 7,
+    admissionSteps: { storedAccount: { wallMs: 42, loopStallMs: 9 } },
     finishedAtSec: 1_800_000_000,
     activeTurns: 2,
     marks: { identityVerified: 3, runnerStarting: 40 },
+    scripts: {
+      offered: ["script_execute", "temporary_file_write"],
+      called: ["script_execute"],
+      workerOutcome: "exited",
+    },
   });
   assert.deepEqual(Object.keys(record(19)).slice(timingKeys.length), [
     "outcome",
     "turnOrdinal",
     "finishedAtSec",
     "activeTurns",
+    "admissionSteps",
     "marks",
+    "scripts",
   ]);
   await writeFile(path.join(stateDir, "logs", "runtime.stdout.log"), "unrelated log text\n");
   const empty = run();
   assert.equal(empty.status, 0, empty.stderr);
   assert.equal(empty.stdout, "");
+});
+
+void test("owner route maintenance merges daily counters and does not print private log data", async (t) => {
+  const home = useAutoCleanupTempDirTracker((cleanup) => t.after(cleanup)).make("gproof-");
+  const stateDir = path.join(home, "state");
+  await mkdir(path.join(stateDir, "logs"), { recursive: true });
+  await writeFile(
+    path.join(stateDir, "logs", "runtime.stdout.log"),
+    [
+      "private text outside the aggregate",
+      '[protected-owner-route-counts] {"day":"2026-12-01","counts":{"sdk":2,"specialist":1,"private text":99}}',
+      '[protected-owner-route-counts] {"day":"2026-12-01","counts":{"sdk":3,"worker-unavailable":2,"worker-broker-missing":1,"worker-scheduled-not-ready":1,"worker-documents-not-ready":1,"scheduled-bindings-missing":1,"managed-member-research-embedded":1}}',
+      '[protected-owner-route-counts] {"day":"2026-12-02","counts":{"specialist":4,"sdk":"private text"}}',
+      '[protected-owner-route-counts] {"day":"2026-12-02","counts":{"sdk":99}}',
+    ].join("\n"),
+  );
+  const result = spawnSync(
+    process.execPath,
+    ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "owner-route-counts"],
+    {
+      env: {
+        ...process.env,
+        HOME: home,
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: path.join(home, "config", "openclaw.json"),
+      },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    truncated: false,
+    days: [
+      {
+        day: "2026-12-01",
+        counts: {
+          sdk: 5,
+          specialist: 1,
+          "worker-unavailable": 2,
+          "worker-broker-missing": 1,
+          "worker-scheduled-not-ready": 1,
+          "worker-documents-not-ready": 1,
+          "scheduled-bindings-missing": 1,
+          "managed-member-research-embedded": 1,
+        },
+      },
+      { day: "2026-12-02", counts: { specialist: 4 } },
+    ],
+  });
 });
 
 void test("enable-fresh-browser leaves protected.json unchanged when the download fails", async (t) => {
@@ -163,10 +369,10 @@ void test("member script maintenance reports only its setting and restores each 
     otherOwnerSetting: { value: "synthetic-preserved" },
     storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },
   };
-  const run = (setting: string) =>
+  const run = (setting: string, command = "member-scripts") =>
     spawnSync(
       process.execPath,
-      ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "member-scripts", setting],
+      ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", command, setting],
       {
         env: {
           ...process.env,
@@ -196,6 +402,26 @@ void test("member script maintenance reports only its setting and restores each 
     assert.equal(restored.status, 0, restored.stderr);
     assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), original);
   }
+  for (const previous of [undefined, false, true]) {
+    const original = {
+      ...configuration,
+      ...(previous === undefined ? {} : { localPersonalConnections: previous }),
+    };
+    await writeFile(configPath, `${JSON.stringify(original)}\n`, { mode: 0o600 });
+    const status = run("status", "personal-connections");
+    assert.equal(status.status, 0, status.stderr);
+    assert.equal(status.stdout, `${previous === undefined ? "none" : String(previous)}\n`);
+    const enabled = run("true", "personal-connections");
+    assert.equal(enabled.status, 0, enabled.stderr);
+    assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), {
+      ...configuration,
+      localPersonalConnections: true,
+    });
+    const restored = run(status.stdout.trim(), "personal-connections");
+    assert.equal(restored.status, 0, restored.stderr);
+    assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), original);
+  }
+  await writeFile(configPath, `${JSON.stringify(configuration)}\n`, { mode: 0o600 });
   const original = await readFile(configPath, "utf8");
   const invalid = run("yes");
   assert.notEqual(invalid.status, 0);

@@ -77,9 +77,11 @@ export function createGatewayStartupTrace(
   log: GatewayLogger,
   startedAt = performance.now(),
   updateCanary = false,
+  reporting?: { logPhases?: boolean },
 ) {
   const progressEnabled = updateCanary && supportsUpdateCanaryProgress(process.argv);
-  const logEnabled = isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
+  const logEnabled =
+    reporting?.logPhases === true || isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
   let timelineConfig: OpenClawConfig | undefined;
   let eventLoopDelay: ReturnType<typeof monitorEventLoopDelay> | undefined;
   let closed = false;

@@ -1,8 +1,11 @@
+import { joinOwnedWorkerTasks } from "@openclaw/worker-runtime";
+import { SQLITE_IDLE_HANDLE_TTL_MS } from "../../infra/sqlite-handle-lifecycle.js";
 import {
   resolveWorkerPoolSize,
   SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
 } from "../../infra/worker-pool-sizing.js";
 import type { SensitiveTextRedactionSnapshot } from "../../logging/redact.js";
+import { registerOpenClawStateDatabaseAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import type { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import type { SessionContextMessagesWorkerInput } from "./session-history-read.types.js";
@@ -23,7 +26,9 @@ const modelContextReads = createSessionTranscriptReadPool<
   | SessionContextMessagesWorkerInput
 >({
   maxWorkers: SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
-  idleTimeoutMs: 5 * 60_000,
+  // Keep one reader until the native idle budget in the isolated protected runtime.
+  idleTimeoutMs:
+    process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1" ? SQLITE_IDLE_HANDLE_TTL_MS : 5 * 60_000,
   burstIdleTimeoutMs: 60_000,
 });
 
@@ -31,6 +36,15 @@ const modelContextReads = createSessionTranscriptReadPool<
 const sessionEntries = createSessionTranscriptReadPool<
   SessionEntryWorkerInput | SessionResetRecallWorkerInput
 >({ maxWorkers: resolveWorkerPoolSize("singleton"), sharedCompute: true });
+
+registerOpenClawStateDatabaseAsyncResource({
+  phase: "after-resources",
+  async close(identity) {
+    if (!identity) {
+      await joinOwnedWorkerTasks([modelContextReads.rotate(), sessionEntries.rotate()]);
+    }
+  },
+});
 
 export async function readSessionTranscriptModelContextInWorker(
   target: SessionTranscriptRuntimeTarget,

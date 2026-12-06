@@ -9,6 +9,7 @@ import {
   runSqliteReadOperationSync,
 } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
+import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
 import type { ProtectedAutomationLifecycleDatabase } from "./protected-automation-lifecycle.types.js";
 import {
   admitResults,
@@ -18,13 +19,12 @@ import {
 } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import { readProtectedAutomationFollowerGrant } from "./protected-automation-sharing.js";
-import { readProtectedAutomation } from "./protected-automations.js";
 import { admitTopicOutcomes, topicOutcomeDatabase } from "./protected-topic-outcomes.js";
 
 /** Owner-only retained history, newest first. Foreign, unknown, or revoked ids return undefined. */
 export function listProtectedAutomationRuns(
   database: OpenClawStateDatabase,
-  input: { profileId: string; automationId: string; id?: string },
+  input: { profileId: string; automationId: string; id?: string; ordinaryOnly?: true },
 ): ProtectedAutomationFinishedRun[] | undefined {
   admitResults(database);
   if (!isOwner(database, input.profileId, input.automationId)) {
@@ -39,6 +39,9 @@ export function listProtectedAutomationRuns(
     .orderBy("sequence", "desc");
   if (input.id) {
     query = query.where("id", "=", input.id);
+  }
+  if (input.ordinaryOnly && hasProtectedScheduledDisclosure(database.db)) {
+    query = query.where("disclosure_class", "=", "normal");
   }
   return executeSqliteQuerySync(database.db, query).rows.map((row) =>
     privateRecord(database.db, row),
@@ -60,13 +63,6 @@ export function listProtectedPublicAutomationRuns(
       if (!grant) {
         return undefined;
       }
-      const automation = readProtectedAutomation(database, {
-        profileId: grant.ownerProfileId,
-        automationId: input.automationId,
-      });
-      if (automation?.definition.contextAccess !== "isolated") {
-        return undefined;
-      }
       let query = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db)
         .selectFrom("protected_automation_runs as result")
         .innerJoin("protected_automation_run_lifecycle as run", (join) =>
@@ -86,6 +82,11 @@ export function listProtectedPublicAutomationRuns(
         .orderBy("result.sequence", "desc");
       if (input.id) {
         query = query.where("result.id", "=", input.id);
+      }
+      if (hasProtectedScheduledDisclosure(db)) {
+        query = query
+          .where("run.disclosure_class", "=", "normal")
+          .where("result.disclosure_class", "=", "normal");
       }
       return executeSqliteQuerySync(db, query).rows.map((row) => {
         const { id, runAtMs, completedAtMs, text } = privateRecord(db, row);

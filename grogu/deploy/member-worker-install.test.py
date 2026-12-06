@@ -72,10 +72,21 @@ class WorkerCustodyTest(unittest.TestCase):
 
     def test_cli_never_accepts_paths_services_programs_or_pin_overrides(self):
         for args in (["start", "/bin/sh"], ["stop", "ai.grogu.protected"],
-                     ["bootstrap", "--sha256", "0" * 64], ["restart"], []):
+                     ["bootstrap", "--sha256", "0" * 64],
+                     ["replace-guest-media", "--sha256", "0" * 64], ["restart"], []):
             with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
                 with self.assertRaisesRegex(worker.Refused, "Usage"):
                     worker.main(args)
+
+    def test_guest_media_requires_a_reviewed_transition_before_the_host_lock(self):
+        with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", None), \
+                    self.assertRaisesRegex(worker.Refused, "reviewed prior installation"):
+                worker.main(["replace-guest-media"])
+            previous = {**worker.PRODUCTION_PINS, "control.iso": "0" * 64, "root.img": "1" * 64}
+            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous):
+                with self.assertRaisesRegex(worker.Refused, "change only"):
+                    worker.main(["replace-guest-media"])
 
     def test_regular_file_admission_refuses_links_permissions_and_special_files(self):
         original = self.file("original")
@@ -357,6 +368,7 @@ class WorkerCustodyTest(unittest.TestCase):
         calls = []
         extra_group = False
         service_loaded = False
+        service_disabled = False
 
         @contextlib.contextmanager
         def synthetic_directory(path):
@@ -397,11 +409,18 @@ class WorkerCustodyTest(unittest.TestCase):
                 if "--display" in args:
                     output = plistlib.dumps({"com.apple.security.virtualization": True})
             elif args[0] == "/bin/launchctl":
-                nonlocal service_loaded
+                nonlocal service_loaded, service_disabled
                 if args[1] == "print":
                     if not service_loaded:
                         return subprocess.CompletedProcess(args, 113, b"", b"Could not find service")
+                elif args[1] == "print-disabled":
+                    state = "disabled" if service_disabled else "enabled"
+                    output = f'disabled services = {{\n "{worker.LABEL}" => {state}\n}}\n'.encode()
+                elif args[1] in ("disable", "enable"):
+                    service_disabled = args[1] == "disable"
                 else:
+                    if args[1] == "bootstrap":
+                        self.assertFalse(service_disabled)
                     service_loaded = args[1] == "bootstrap"
             else:
                 self.fail("Bootstrap/admission cannot run another native program: " + repr(args))
@@ -466,12 +485,14 @@ class WorkerCustodyTest(unittest.TestCase):
             self.assertNotEqual((installed / "payload/worker").read_bytes(), replacement)
             # Existing installations predate the socket directory.
             definition = roots["daemons"] / (worker.LABEL + ".plist")
-            definition.write_bytes(worker.daemon(self.peer, worker.LEGACY_SOCKET))
+            definition.write_bytes(worker.daemon(
+                self.peer, worker.LEGACY_SOCKET, process_type="Background"))
             socket_dir.rmdir()
             repaired = {**pins, "worker": changed["worker"]}
             with patch.object(worker, "PRODUCTION_PINS", repaired):
                 worker.replace_worker()
                 self.assertEqual(definition.read_bytes(), worker.daemon(self.peer))
+                self.assertEqual(plistlib.loads(definition.read_bytes())["ProcessType"], "Standard")
                 self.assertEqual(oct(socket_dir.stat().st_mode & 0o7777), "0o731")
                 self.assertTrue(service_loaded)
                 self.assertEqual((installed / "payload/worker").read_bytes(), replacement)
@@ -482,6 +503,76 @@ class WorkerCustodyTest(unittest.TestCase):
                              SOURCE.read_bytes())
             self.assertEqual(set((installed / "payload").iterdir()),
                              {installed / "payload" / name for name in pins if name != "root.img"})
+
+            for entry in roots["inputs"].iterdir():
+                entry.unlink()
+            candidate = {**repaired}
+            for name in ("seed.iso", "control.iso"):
+                data = ("replacement " + name).encode()
+                path = roots["inputs"] / name
+                path.write_bytes(data)
+                path.chmod(0o600)
+                candidate[name] = hashlib.sha256(data).hexdigest()
+            control = roots["inputs"] / "control.iso"
+            original_control = control.read_bytes()
+            old_receipt = (installed / "receipt.plist").read_bytes()
+            native_definition = definition.read_bytes()
+            socket_before = socket_dir.stat().st_ino
+            old_installer = (roots["helpers"] / (worker.LABEL + "-install.py")).read_bytes()
+            (roots["adopted"] / SOURCE.name).write_bytes(old_installer + b"\n# Candidate\n")
+            write = worker.write_replacement
+
+            def refuse_candidate_receipt(parent, name, data, mode):
+                if name == "receipt.plist" and plistlib.loads(data)["pins"] == candidate:
+                    raise OSError("synthetic receipt failure")
+                write(parent, name, data, mode)
+
+            with patch.object(worker, "PRODUCTION_PINS", candidate), \
+                    patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", repaired):
+                control.write_bytes(b"wrong control")
+                with self.assertRaisesRegex(worker.Refused, "source pin"):
+                    worker.replace_guest_media()
+                self.assertTrue(service_loaded)
+                self.assertFalse((installed / worker.MEDIA_STAGE).exists())
+                control.write_bytes(original_control)
+                verify_disk = worker.verify_disk
+
+                def refuse_lost_headroom(fd, headroom=0):
+                    if headroom and (installed / worker.MEDIA_STAGE / "control.iso").exists():
+                        raise worker.Refused("synthetic staged disk headroom failure")
+                    verify_disk(fd, headroom)
+
+                with patch.object(worker, "verify_disk", side_effect=refuse_lost_headroom):
+                    with self.assertRaisesRegex(worker.Refused, "staged disk headroom"):
+                        worker.replace_guest_media()
+                self.assertTrue(service_loaded)
+                self.assertFalse(service_disabled)
+                self.assertFalse((installed / worker.MEDIA_STAGE).exists())
+                with patch.object(worker, "write_replacement", side_effect=refuse_candidate_receipt):
+                    with self.assertRaisesRegex(worker.Refused, "previous custody restored"):
+                        worker.replace_guest_media()
+                self.assertTrue(service_loaded)
+                self.assertFalse(service_disabled)
+                self.assertEqual((installed / "receipt.plist").read_bytes(), old_receipt)
+                self.assertEqual((roots["helpers"] / (worker.LABEL + "-install.py")).read_bytes(),
+                                 old_installer)
+                self.assertFalse((installed / worker.MEDIA_STAGE).exists())
+                worker.replace_guest_media()
+                self.assertFalse(service_loaded)
+                self.assertTrue(service_disabled)
+                self.assertFalse((installed / worker.MEDIA_STAGE).exists())
+                after = worker.admission()
+                self.assertEqual(after["pins"], candidate)
+                self.assertEqual(after["userUUID"], receipt["userUUID"])
+                self.assertEqual(after["groupUUID"], receipt["groupUUID"])
+                self.assertEqual(after["protectedPeer"], self.peer)
+                self.assertEqual(definition.read_bytes(), native_definition)
+                self.assertEqual(socket_dir.stat().st_ino, socket_before)
+                self.assertEqual((installed / "state/disk.img").stat().st_ino, disk_before)
+                worker.lifecycle("start")
+                self.assertTrue(service_loaded)
+                self.assertFalse(service_disabled)
+                self.assertFalse((installed / worker.MEDIA_START).exists())
 
 
 if __name__ == "__main__":

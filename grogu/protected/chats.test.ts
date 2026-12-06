@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { createInitialSubagentSession } from "../../src/agents/subagents/spawn/subagent-spawn-session-patch.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
@@ -12,10 +13,13 @@ import {
   createSessionEntryWithTranscript,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
+  patchSessionEntryCore,
+  replaceTranscriptEvents,
 } from "../../src/config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
 import { readSessionEntryReadOnlyInWorker } from "../../src/config/sessions/session-entry-read-runtime.js";
+import { readSessionTranscriptWatermarkAsync } from "../../src/config/sessions/session-transcript-watermark.js";
 import {
   historyLane,
   projectionLane,
@@ -24,24 +28,25 @@ import {
 import type { SessionTranscriptAssistantMessage } from "../../src/config/sessions/transcript.js";
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
+import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import {
   isTranscriptOnlyOpenClawAssistantMessage,
   OPENCLAW_DELIVERY_MIRROR_MODEL,
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
+import { protectedUserMessage } from "./attachments.js";
 import { createProtectedAutomationConversations } from "./automation-conversations.js";
-import { createProtectedChats } from "./chats.js";
+import { createProtectedChatDisclosures } from "./chat-disclosures.js";
+import { chatTitleFromFirstInput, createProtectedChats, protectedConversationId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
+import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
+import { captureProtectedReportChatReference } from "./report-chat.js";
 import { sideReturnTextLimit, sideReturnTruncationMarker } from "./side-return.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { projectActivity } from "./tool-events.js";
+import { digestTranscriptRecords } from "./transcript-prefix.js";
 
 async function createChats(t: TestContext) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-chat-"));
@@ -63,117 +68,514 @@ async function createChats(t: TestContext) {
     agentCatalog: createProtectedAgentCatalog([protectedResearchAgent]),
     usersRoot: await root(usersDir),
     maxFileBytes: 64_000,
+    chatDisclosures: createProtectedChatDisclosures(),
   };
   return Object.assign(createProtectedChats(options), {
+    disclosures: options.chatDisclosures,
     reopen: () => createProtectedChats(options),
+    usersRoot: options.usersRoot,
   });
 }
 
-void test("an automatic title uses the current owned chat and never replaces a manual name", async (t) => {
+function holdNextNativeAppendReply(t: TestContext, chatId: string) {
+  return holdNextNativeReply(
+    t,
+    (command) =>
+      command.type === "session.turn.commit" &&
+      isRecord(command.input) &&
+      isRecord(command.input.options) &&
+      command.input.options.expectedSessionId === chatId,
+  );
+}
+
+for (const kind of ["Main", "ordinary"] as const) {
+  void test(`${kind} metadata PATCH holds the native write through settlement`, (t) =>
+    proveMetadataCustody(t, kind));
+  void test(`${kind} file actions drain under the lifecycle lock and reuse the admitted turn`, (t) =>
+    proveFileCustody(t, kind));
+}
+
+async function proveMetadataCustody(t: TestContext, kind: "Main" | "ordinary") {
+  const chats = await createChats(t);
+  const authority = { profileId: "metadata-owner", assertCurrent() {} };
+  const otherAuthority = { ...authority, profileId: "other-metadata-owner" };
+  const main = (owner: typeof authority) =>
+    chats.create(owner, "Main", "grogu", undefined, undefined, {
+      chatId: protectedConversationId(owner.profileId, "main"),
+      kind: "main",
+    });
+  const chat = kind === "Main" ? await main(authority) : await chats.create(authority);
+  const other = await main(otherAuthority);
+  const ordinary = await chats.create(authority, "Ordinary");
+  const heldReply = holdNextNativeReply(
+    t,
+    (command) =>
+      command.type === "session.entry.patch.commit" &&
+      isRecord(command.input) &&
+      command.input.sessionKey === chats.scope(authority, chat.id).sessionKey,
+  );
+  const rename = chats.rename(authority, chat.id, chat.version, "Renamed chat");
+  const releaseReply = await Promise.race([
+    heldReply,
+    rename.then(() => assert.fail("Expected the real native metadata write")),
+  ]);
+  const target = { ownerProfileId: authority.profileId, chatId: chat.id };
+  let drained = false;
+  const closing = chats.disclosures
+    .closeTrackedAdmission(target, AbortSignal.timeout(10_000))
+    .then((closure) => {
+      drained = true;
+      return closure;
+    });
+  const [renamed, closed] = await Promise.all([
+    (async () => {
+      try {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        assert.equal(drained, false);
+      } finally {
+        releaseReply();
+      }
+      return rename;
+    })(),
+    closing,
+  ]);
+  assert.equal(closed.status, "closed");
+  try {
+    assert.equal((await chats.read(authority, chat.id)).title, "Renamed chat");
+    await assert.rejects(chats.rename(authority, chat.id, renamed.version, "Refused"), {
+      status: 503,
+    });
+    await assert.rejects(chats.selectAgent(authority, chat.id, renamed.version, "research"), {
+      status: 503,
+    });
+    assert.equal(
+      (await chats.selectAgent(otherAuthority, other.id, other.version, "research"))
+        .selectedAgentId,
+      "research",
+    );
+    assert.equal(
+      (await chats.rename(authority, ordinary.id, ordinary.version, "Still open")).title,
+      "Still open",
+    );
+  } finally {
+    closed.reopen();
+  }
+}
+
+async function proveFileCustody(t: TestContext, kind: "Main" | "ordinary") {
+  const chats = await createChats(t);
+  const authority = { profileId: "file-owner", assertCurrent() {} };
+  const chat =
+    kind === "Main"
+      ? await chats.create(authority, "Main", "grogu", undefined, undefined, {
+          chatId: protectedConversationId(authority.profileId, "main"),
+          kind: "main",
+        })
+      : await chats.create(authority);
+  const other = await chats.create(authority);
+  const files = await createAuthorizedUserFiles({
+    usersRoot: chats.usersRoot,
+    profileId: authority.profileId,
+    assertCurrent: authority.assertCurrent,
+    maxBytes: 64_000,
+  });
+  t.after(() => files.dispose());
+  const target = { ownerProfileId: authority.profileId, chatId: chat.id };
+  const location = `chats/${chat.id}/report.txt`;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const running = chats.withFileAction(authority, chat.id, async () => {
+    entered.resolve();
+    await release.promise;
+    await files.create(location, "Synthetic report");
+  });
+  await Promise.race([
+    entered.promise,
+    running.then(() => assert.fail("Expected held file action")),
+  ]);
+  let drained = false;
+  const closing = chats.disclosures
+    .closeTrackedAdmission(target, AbortSignal.timeout(10_000))
+    .then((closure) => {
+      drained = true;
+      return closure;
+    });
+  try {
+    assert.equal(await chats.withFileAction(authority, other.id, async () => "open"), "open");
+    assert.equal(drained, false);
+  } finally {
+    release.resolve();
+  }
+  await running;
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  try {
+    assert.equal((await files.read(location)).toString(), "Synthetic report");
+    await assert.rejects(
+      chats.withFileAction(authority, chat.id, async () => assert.fail("No new file action")),
+      { status: 503 },
+    );
+  } finally {
+    closed.reopen();
+  }
+
+  const turn = chats.disclosures.admitTranscriptWrite(target);
+  const closeDuringTurn = chats.disclosures.closeTrackedAdmission(
+    target,
+    AbortSignal.timeout(10_000),
+  );
+  const refused = assert.rejects(closeDuringTurn, { status: 503 });
+  const unknown = new SqliteWorkerError("Synthetic lost file write outcome", "outcome-unknown");
+  const nested = chats.withFileAction(
+    authority,
+    chat.id,
+    async () => {
+      turn.release();
+      throw unknown;
+    },
+    turn,
+  );
+  try {
+    await assert.rejects(nested, (error) => error === unknown);
+  } finally {
+    turn.release();
+  }
+  await refused;
+  await assert.rejects(
+    chats.disclosures.closeTrackedAdmission(target, AbortSignal.timeout(10_000)),
+    {
+      status: 503,
+    },
+  );
+}
+
+void test("the exact Main fence waits for a specialist reply's native writer settlement", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "reply-owner", assertCurrent() {} };
+  const otherAuthority = { ...authority, profileId: "another-reply-owner" };
+  const main = (owner: typeof authority) =>
+    chats.create(owner, "Main", "grogu", undefined, undefined, {
+      chatId: protectedConversationId(owner.profileId, "main"),
+      kind: "main",
+    });
+  const chat = await main(authority);
+  const other = await main(otherAuthority);
+  const target = { ownerProfileId: authority.profileId, chatId: chat.id };
+  const entry = await chats.readEntry(authority, chat.id);
+  const otherEntry = await chats.readEntry(otherAuthority, other.id);
+  const result = {
+    runId: randomUUID(),
+    agentId: "research",
+    text: "Synthetic specialist reply.",
+    timestamp: Date.now(),
+    parentLifecycleRevision: entry.lifecycleRevision ?? null,
+  };
+  const heldReply = holdNextNativeAppendReply(t, chat.id);
+  const saved = chats.saveChildResult(authority, chat.id, result);
+  const releaseReply = await Promise.race([
+    heldReply,
+    saved.then(() => assert.fail("Expected the real native commit reply")),
+  ]);
+  const signal = new AbortController().signal;
+  let drained = false;
+  const closing = chats.disclosures.closeTrackedAdmission(target, signal).then((closure) => {
+    drained = true;
+    return closure;
+  });
+  try {
+    const otherClosed = await chats.disclosures.closeTrackedAdmission(
+      { ownerProfileId: otherAuthority.profileId, chatId: other.id },
+      signal,
+    );
+    assert.equal(otherClosed.status, "closed");
+    otherClosed.reopen();
+    assert.equal(drained, false);
+  } finally {
+    releaseReply();
+  }
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  try {
+    await saved;
+    assert.deepEqual(
+      (await chats.read(authority, chat.id)).messages.map(({ text }) => text),
+      [result.text],
+    );
+    await assert.rejects(
+      chats.saveChildResult(authority, chat.id, { ...result, runId: randomUUID() }),
+      { status: 503, code: "unavailable" },
+    );
+    await chats.saveChildResult(otherAuthority, other.id, {
+      ...result,
+      runId: randomUUID(),
+      parentLifecycleRevision: otherEntry.lifecycleRevision ?? null,
+    });
+  } finally {
+    closed.reopen();
+  }
+  await chats.saveChildResult(authority, chat.id, { ...result, runId: randomUUID() });
+});
+
+void test("canonical Main alert and Research appends share the exact native writer fence", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "notice-owner", assertCurrent() {}, async revalidate() {} };
+  const otherAuthority = { ...authority, profileId: "other-notice-owner" };
+  const automationId = randomUUID();
+  const resultId = randomUUID();
+  const alert = { automationId, resultId, audience: "owner" as const, runId: randomUUID() };
+  const alertText = "The synthetic trail forecast changed.";
+  const conversations = createProtectedAutomationConversations({
+    chats,
+    chatDisclosures: chats.disclosures,
+    async readResult() {
+      return { alert, text: `[[GROGU_NOTIFICATION]]\n${alertText}\n[[/GROGU_NOTIFICATION]]` };
+    },
+    async assertPublicationSource() {
+      return undefined;
+    },
+    withStorage: (_authority, _kind, operation) => operation(),
+    assertIdle() {},
+  });
+  const { chatId } = await conversations.main(authority);
+  const otherMain = await conversations.main(otherAuthority);
+  const target = { ownerProfileId: authority.profileId, chatId };
+  const publication = {
+    operationId: randomUUID(),
+    automationId: null,
+    runId: randomUUID(),
+    sourceSessionKey: null,
+    sourceSessionId: null,
+    sourceLifecycleRevision: null,
+    topicId: null,
+    topicCreatedAtMs: null,
+    topicRevision: null,
+    completionId: null,
+    kind: "main" as const,
+    sessionKey: chats.scope(authority, chatId).sessionKey,
+    sessionId: chatId,
+    message: "Synthetic Research found a new trail closure.",
+    requestFingerprint: "synthetic",
+    createdAtMs: Date.now(),
+    resultId,
+    receiptJson: null,
+    blockedCode: null,
+    destinationLifecycleRevision:
+      (await chats.readEntry(authority, chatId)).lifecycleRevision ?? null,
+  };
+  const heldReply = holdNextNativeAppendReply(t, chatId);
+  const delivering = conversations.deliver(authority, { alert, text: alertText });
+  const releaseReply = await Promise.race([
+    heldReply,
+    delivering.then(() => assert.fail("Expected the real native commit reply")),
+  ]);
+  const signal = new AbortController().signal;
+  let drained = false;
+  const closing = chats.disclosures.closeTrackedAdmission(target, signal).then((closure) => {
+    drained = true;
+    return closure;
+  });
+  try {
+    const otherClosed = await chats.disclosures.closeTrackedAdmission(
+      { ownerProfileId: otherAuthority.profileId, chatId: otherMain.chatId },
+      signal,
+    );
+    assert.equal(otherClosed.status, "closed");
+    otherClosed.reopen();
+    assert.equal(drained, false);
+  } finally {
+    releaseReply();
+  }
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  try {
+    await delivering;
+    const other = await conversations.deliver(otherAuthority, { alert, text: alertText });
+    assert.equal(other.chatId, otherMain.chatId);
+    await assert.rejects(conversations.deliverResearch(authority, publication), {
+      status: 503,
+      code: "unavailable",
+    });
+  } finally {
+    closed.reopen();
+  }
+  const receipt = await conversations.deliverResearch(authority, publication);
+  assert.equal(receipt.kind, "owner_inbox");
+  assert.deepEqual(
+    (await chats.read(authority, chatId)).messages.map(({ text }) => text),
+    [alertText, publication.message],
+  );
+});
+
+void test("an unconfirmed transcript write refuses an already waiting exact chat fence", async () => {
+  const disclosures = createProtectedChatDisclosures();
+  const target = { ownerProfileId: "reply-owner", chatId: "reply-chat" };
+  const otherTarget = { ...target, chatId: "other-chat" };
+  const signal = new AbortController().signal;
+  const native = Promise.withResolvers<void>();
+  const write = disclosures.withTranscriptWrite(target, () => native.promise);
+  const closing = disclosures.closeTrackedAdmission(target, signal);
+  const failure = new SqliteWorkerError("Synthetic lost native outcome", "outcome-unknown");
+  native.reject(failure);
+  await assert.rejects(write, (error) => error === failure);
+  await assert.rejects(closing, { status: 503, code: "unavailable" });
+  await assert.rejects(disclosures.closeTrackedAdmission(target, signal), { status: 503 });
+  const otherClosed = await disclosures.closeTrackedAdmission(otherTarget, signal);
+  assert.equal(otherClosed.status, "closed");
+  otherClosed.reopen();
+});
+
+void test("an unknown automation save refuses to close its source Main", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "creation-owner", assertCurrent() {}, async revalidate() {} };
+  const entered = Promise.withResolvers<void>();
+  const save = Promise.withResolvers<void>();
+  const conversations = createProtectedAutomationConversations({
+    chats,
+    chatDisclosures: chats.disclosures,
+    readResult: async () => assert.fail("This is an automation creation."),
+    assertPublicationSource: async () => assert.fail("This is an automation creation."),
+    withStorage: (_authority, _kind, operation) => operation(),
+    assertIdle() {},
+    creation: {
+      async save() {
+        entered.resolve();
+        await save.promise;
+      },
+      activate: async () => assert.fail("An unknown save cannot activate."),
+      read: async () => assert.fail("An unknown save cannot emit a receipt."),
+    },
+  });
+  const { chatId } = await conversations.main(authority);
+  const target = { ownerProfileId: authority.profileId, chatId };
+  const starting = conversations.start(authority, {
+    requestId: "uncertain-save",
+    start: true,
+    draft: {
+      name: "Synthetic draft",
+      instructions: "Review synthetic material.",
+      whenToNotify: "Never",
+      agentId: "grogu",
+      model: { provider: "sparky", id: "synthetic" },
+      schedule: { kind: "every", everyMs: 60_000 },
+    },
+  });
+  await Promise.race([entered.promise, starting.then(() => assert.fail("Expected save."))]);
+  const signal = AbortSignal.timeout(10_000);
+  const closing = chats.disclosures.closeTrackedAdmission(target, signal);
+  const error = new SqliteWorkerError("Synthetic lost automation save outcome", "outcome-unknown");
+  const result = assert.rejects(starting, (cause) => cause === error);
+  const refused = assert.rejects(closing, { status: 503, code: "unavailable" });
+  save.reject(error);
+  await Promise.all([result, refused]);
+  await assert.rejects(chats.disclosures.closeTrackedAdmission(target, signal), { status: 503 });
+});
+
+void test("a retained callback can refuse close after its turn has finished", async () => {
+  const disclosures = createProtectedChatDisclosures();
+  const target = { ownerProfileId: "reply-owner", chatId: "reply-chat" };
+  const admission = disclosures.admitTranscriptWrite(target);
+  const native = Promise.withResolvers<void>();
+  admission.observe(native.promise);
+  admission.release();
+  const signal = new AbortController().signal;
+  const closing = disclosures.closeTrackedAdmission(target, signal);
+  const otherClosed = await disclosures.closeTrackedAdmission(
+    { ...target, chatId: "other-chat" },
+    signal,
+  );
+  assert.equal(otherClosed.status, "closed");
+  otherClosed.reopen();
+  native.reject(new SqliteWorkerError("Synthetic lost native outcome", "outcome-unknown"));
+  await assert.rejects(closing, { status: 503, code: "unavailable" });
+  await assert.rejects(disclosures.closeTrackedAdmission(target, signal), { status: 503 });
+});
+
+void test("the first input names an unnamed chat without disturbing a manual name", async (t) => {
   const chats = await createChats(t);
   const authority = { profileId: "title-owner", assertCurrent() {} };
   const pending = await chats.create(authority);
   const original = await chats.readEntry(authority, pending.id);
-  const originalLease = chats.automaticTitleLease(authority, original);
-  assert.ok(originalLease);
-  await chats.saveAutomaticTitle(authority, original, originalLease, "Alpine train trip");
-  const [named] = await chats.list(authority);
-  assert.equal(named?.title, "Alpine train trip");
-  assert.notEqual(named?.version, pending.version);
-  await chats.saveAutomaticTitle(authority, original, originalLease, "Duplicate title");
-  assert.equal((await chats.read(authority, pending.id)).title, "Alpine train trip");
+  await chats.nameFromFirstInput(authority, original, "### Alpine\n\n**train** trip");
+  await chats.nameFromFirstInput(authority, original, "Do not replace the first title");
+  const named = await chats.read(authority, pending.id);
+  assert.equal(named.title, "Alpine train trip");
+  assert.equal(named.version, pending.version);
 
   const manual = await chats.create(authority);
   const before = await chats.readEntry(authority, manual.id);
-  const manualLease = chats.automaticTitleLease(authority, before);
-  assert.ok(manualLease);
   await chats.rename(authority, manual.id, manual.version, "New chat");
-  await chats.saveAutomaticTitle(authority, before, manualLease, "Do not replace the manual title");
+  await chats.nameFromFirstInput(authority, before, "Do not replace the manual title");
   assert.equal((await chats.read(authority, manual.id)).title, "New chat");
-
-  const deleting = await chats.create(authority);
-  const deleteEntry = await chats.readEntry(authority, deleting.id);
-  const deleteLease = chats.automaticTitleLease(authority, deleteEntry);
-  assert.ok(deleteLease);
-  const cleanupStarted = createDeferred();
-  const finishCleanup = createDeferred();
-  const deletion = chats.delete(authority, deleting.id, deleting.version, async () => {
-    cleanupStarted.resolve();
-    await finishCleanup.promise;
-  });
-  let lateTitle: Promise<void> | undefined;
-  try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        cleanupStarted.promise,
-        deletion,
-        "Deletion did not reach cleanup.",
-      ),
-      t.signal,
-    );
-    lateTitle = chats.saveAutomaticTitle(
-      authority,
-      deleteEntry,
-      deleteLease,
-      "Do not interrupt deletion",
-    );
-    // Let the same SQLite writer service another title while the deletion fence is held.
-    await chats.saveAutomaticTitle(
-      authority,
-      original,
-      originalLease,
-      "Still not replacing the first title",
-    );
-  } finally {
-    finishCleanup.resolve();
-    await Promise.all([deletion, lateTitle]);
-  }
-  await assert.rejects(chats.read(authority, deleting.id), { code: "not_found" });
-  const reopened = chats.reopen();
-  assert.equal((await reopened.read(authority, pending.id)).title, "Alpine train trip");
-  assert.equal((await reopened.read(authority, manual.id)).title, "New chat");
-  await assert.rejects(reopened.read(authority, deleting.id), { code: "not_found" });
 });
 
-void test("a fresh title owner cannot overwrite names changed by the predecessor writer", async (t) => {
+void test("default chat titles fit the first 48 characters without splitting words when possible", () => {
+  assert.equal(chatTitleFromFirstInput("  \r\n\t "), "New chat");
+  assert.equal(
+    chatTitleFromFirstInput("## Plan\n\n**a trip** to [Oslo](https://example.test)"),
+    "Plan a trip to Oslo",
+  );
+  assert.equal(
+    chatTitleFromFirstInput("Plan a train trip from London to Edinburgh tomorrow"),
+    "Plan a train trip from London to Edinburgh",
+  );
+  assert.equal(chatTitleFromFirstInput("a".repeat(60)), "a".repeat(48));
+  assert.equal(chatTitleFromFirstInput(`${"a".repeat(47)}🙂`), "a".repeat(47));
+});
+
+void test("a chat saved with the removed Travel agent opens as Grogu", async (t) => {
   const chats = await createChats(t);
-  const authority = { profileId: "rollback-title-owner", assertCurrent() {} };
-  const cases = [];
-  for (const title of ["New chat", "Manual title"]) {
-    const created = await chats.create(authority);
-    const entry = await chats.readEntry(authority, created.id);
-    const lease = chats.automaticTitleLease(authority, entry);
-    assert.ok(lease);
-    cases.push({ entry, lease, title });
-  }
-  for (const { entry, title } of cases) {
-    // The 4f metadata writer advances the version even for a same-name rename.
-    const renamed = await applySessionEntryOperation(
-      chats.scope(authority, entry.sessionId),
-      {
-        kind: "fields",
-        expected: {
-          sessionId: entry.sessionId,
-          createdVia: "plugin",
-          createdActorProfileId: authority.profileId,
-          updatedAt: entry.updatedAt,
-        },
-        patch: { displayName: title, updatedAt: entry.updatedAt + 1 },
-      },
-      { workerGuard: { assertCurrent: authority.assertCurrent }, requireWriteSuccess: true },
-    );
-    assert.equal(renamed?.protectedTitlePending, true);
-    assert.notEqual(renamed?.updatedAt, entry.updatedAt);
-  }
-  const reopened = chats.reopen();
-  for (const { entry, title, lease } of cases) {
-    const current = await reopened.readEntry(authority, entry.sessionId);
-    assert.equal(reopened.automaticTitleLease(authority, current), undefined);
-    await reopened.saveAutomaticTitle(authority, current, lease, "Late generated title");
-    const after = await reopened.read(authority, entry.sessionId);
-    assert.equal(after.title, title);
-    assert.equal(after.version, String(current.updatedAt));
-  }
+  const authority = { profileId: "travel-owner", assertCurrent() {} };
+  const chat = await chats.create(authority, "My travel plan", "travel");
+  assert.equal((await chats.read(authority, chat.id)).selectedAgentId, "grogu");
+  assert.equal((await chats.reopen().read(authority, chat.id)).title, "My travel plan");
+});
+
+void test("an unnamed automation draft is named from its first request until it names itself", async (t) => {
+  const chats = await createChats(t);
+  const authority = { profileId: "draft-owner", assertCurrent() {} };
+  const charge = () => {};
+  const blank = await chats.create(authority, "New automation", undefined, { kind: "automation" });
+  await chats.nameAutomationDraftFromRequest(
+    authority,
+    blank.id,
+    "check the trail conditions near Mount Si every morning.",
+    charge,
+  );
+  assert.equal(
+    (await chats.read(authority, blank.id)).title,
+    "Check the trail conditions near Mount Si every morning",
+  );
+  await chats.nameAutomationDraftFromRequest(authority, blank.id, "Something else", charge);
+  assert.equal(
+    (await chats.read(authority, blank.id)).title,
+    "Check the trail conditions near Mount Si every morning",
+  );
+  const draft = (name: string) => ({
+    name,
+    instructions: "Check the trail.",
+    whenToNotify: "When closed.",
+    agentId: "grogu",
+    model: { provider: "sparky" as const, id: "qwen3.8-flash-next" },
+    schedule: { kind: "every" as const, everyMs: 3_600_000 },
+  });
+  await chats.checkpointDraft(authority, blank.id, null, draft("New automation"), charge);
+  assert.equal(
+    (await chats.read(authority, blank.id)).title,
+    "Check the trail conditions near Mount Si every morning",
+  );
+  await chats.checkpointDraft(authority, blank.id, "1", draft("Mount Si trail watch"), charge);
+  assert.equal((await chats.read(authority, blank.id)).title, "Mount Si trail watch");
+
+  const named = await chats.create(authority, "My own name", undefined, { kind: "automation" });
+  await chats.nameAutomationDraftFromRequest(authority, named.id, "Watch flight prices", charge);
+  assert.equal((await chats.read(authority, named.id)).title, "My own name");
+  const command = await chats.create(authority, "New automation", undefined, {
+    kind: "automation",
+  });
+  await chats.nameAutomationDraftFromRequest(authority, command.id, "/help", charge);
+  assert.equal((await chats.read(authority, command.id)).title, "New automation");
 });
 
 test("automation conversations use private native Main anchors and replay-bound linked chats", async (t) => {
@@ -184,14 +586,46 @@ test("automation conversations use private native Main anchors and replay-bound 
   const automationId = randomUUID();
   const resultId = randomUUID();
   const runId = randomUUID();
+  const invalidNotices = new Map<string, string>([
+    [
+      randomUUID(),
+      "✅ Done: The member has received the morning Seattle weather briefing. — paused. Current NWS Seattle forecast and KBFI observation checked; briefing includes a source link and notify:true decision.\n\nRain is likely in Seattle this morning.",
+    ],
+    [randomUUID(), "A report with no notification markers."],
+    [randomUUID(), "[[GROGU_NOTIFICATION]]\n \n[[/GROGU_NOTIFICATION]]\nPrivate note."],
+    [
+      randomUUID(),
+      "[[GROGU_NOTIFICATION]]\nFirst report.\n[[/GROGU_NOTIFICATION]]\n[[GROGU_NOTIFICATION]]\nSecond report.\n[[/GROGU_NOTIFICATION]]",
+    ],
+  ]);
   const conversations = createProtectedAutomationConversations({
     chats,
-    async readResult(authority) {
+    chatDisclosures: chats.disclosures,
+    async readResult(authority, _automationId, selectedResultId) {
       if (authority.profileId !== member.profileId && authority.profileId !== follower.profileId) {
         throw new ProtectedError(404, "not_found", "Result not found.");
       }
       return {
-        text: "Synthetic automation finding",
+        text:
+          invalidNotices.get(selectedResultId) ??
+          [
+            "Private run note not for Main.",
+            "[[GROGU_NOTIFICATION]]",
+            "✅ Done: The class spot is booked.",
+            "",
+            "- The event moved to Tuesday, but no post was delivered.",
+            "- Main delivery was blocked because no authorized destination was available; a **20-minute** recheck was proposed.",
+            "- I logged the uncertainty; no source provider was budgeted, and the Main post couldn’t be staged without a host-authorized session reference.",
+            "- No research providers were available in `source_list`, so I made no fresh web checks.",
+            "- Consolidation was blocked by missing retirement authorization.",
+            "- No post was delivered.",
+            "- Proposed the next check in 20 minutes.",
+            "- Recorded the notify:true decision.",
+            "**Run summary:** the internal source check finished.",
+            "Paused: completion condition met.",
+            "[[/GROGU_NOTIFICATION]]",
+            "Private tail not for Main.",
+          ].join("\n"),
         alert: {
           automationId,
           resultId,
@@ -205,6 +639,7 @@ test("automation conversations use private native Main anchors and replay-bound 
       if (authority.profileId !== member.profileId || selectedAutomationId !== automationId) {
         throw new ProtectedError(403, "forbidden", "Research delivery requires member ownership.");
       }
+      return { automationName: "Synthetic watch" };
     },
     withStorage: (_authority, _kind, operation) => operation(),
     assertIdle() {},
@@ -215,7 +650,13 @@ test("automation conversations use private native Main anchors and replay-bound 
   assert.notEqual(followerMain.chatId, main.chatId);
   const delivered = await conversations.deliver(member, {
     text: "Never trust supplied delivery text",
-    alert: { automationId, resultId, runId, audience: "owner" },
+    alert: {
+      automationId,
+      resultId,
+      runId,
+      audience: "owner",
+      automationName: "Course watch [winter]",
+    },
   });
   assert.deepEqual(
     await conversations.deliver(member, {
@@ -227,8 +668,22 @@ test("automation conversations use private native Main anchors and replay-bound 
   const messages = (await chats.read(member, main.chatId)).messages;
   assert.equal(messages.length, 1);
   assert.equal(messages[0]?.id, delivered.messageId);
-  assert.equal(messages[0]?.text, "Synthetic automation finding");
+  assert.equal(delivered.text, messages[0]?.text);
+  assert.equal(
+    messages[0]?.text,
+    "**From Course watch \\[winter\\]**\n\n✅ Done: The class spot is booked.\n\n- The event moved to Tuesday.",
+  );
   assert.equal(messages[0]?.automationAlert?.runId, runId);
+  for (const invalidResult of invalidNotices.keys()) {
+    await assert.rejects(
+      conversations.deliver(member, {
+        text: "",
+        alert: { automationId, resultId: invalidResult, runId: randomUUID(), audience: "owner" },
+      }),
+      /There is no member-facing Main update/u,
+    );
+  }
+  assert.equal((await chats.read(member, main.chatId)).messages.length, 1);
   assert.equal((await chats.read(follower, followerMain.chatId)).messages.length, 0);
   await assert.rejects(chats.read(follower, main.chatId), /Chat not found/);
   await assert.rejects(
@@ -273,14 +728,23 @@ test("automation conversations use private native Main anchors and replay-bound 
     mainMessageId: delivered.messageId,
   });
   assert.equal(selected.chatId, main.chatId);
-  assert.equal(
-    (await conversations.resolveReply(member, main.chatId, selected.context.bindingId)).text,
-    "Synthetic automation finding",
-  );
-  await assert.rejects(
-    conversations.resolveReply(member, created.chatId, selected.context.bindingId),
-    /Reply context not found/,
-  );
+  const resolveReply = async (chatId: string) => {
+    let release: (() => void) | undefined;
+    try {
+      return await conversations.resolveReply(
+        member,
+        chatId,
+        selected.context.bindingId,
+        (admission) => {
+          release = admission.release;
+        },
+      );
+    } finally {
+      release?.();
+    }
+  };
+  assert.match((await resolveReply(main.chatId)).text, /The event moved to Tuesday/u);
+  await assert.rejects(resolveReply(created.chatId), /Reply context not found/);
 });
 
 async function seedTransientChild(t: TestContext, inSideChat = false) {
@@ -913,6 +1377,14 @@ void test("chat publication recovers only its committed native run, excluding in
   assert.ok(response);
   const sideSource = { ...source, runId: "side-run" };
   assert.equal(await chats.readRunSource(authority, sideSource), undefined);
+  assert.deepEqual(
+    await chats.readRunSource(authority, { ...sideSource, boundResponseId: response.id }),
+    { responseId: response.id },
+  );
+  await assert.rejects(
+    chats.readRunSource(authority, { ...sideSource, boundResponseId: parentResponse.id }),
+    /reply is unavailable/,
+  );
   await chats.saveRunUsage(authority, side.id, {
     runId: sideSource.runId,
     responseId: response.id,
@@ -928,7 +1400,7 @@ void test("chat publication recovers only its committed native run, excluding in
   });
   assert.deepEqual(await chats.readRunSource(authority, sideSource), { responseId: response.id });
   await assert.rejects(
-    chats.readRunSource(authority, { ...sideSource, responseId: parentResponse.id }),
+    chats.readRunSource(authority, { ...sideSource, boundResponseId: parentResponse.id }),
     /association changed/,
   );
   await assert.rejects(
@@ -1114,7 +1586,13 @@ void test("a side chat forks the parent's completed prefix and projects only its
     ["user", "assistant"],
   );
   assert.deepEqual(
-    (await chats.readReportChatSource(authority, side.id, 1)).chat.messages.map(({ text }) => text),
+    (
+      await chats.readRetainedReportChatSource(
+        authority,
+        side.id,
+        captureProtectedReportChatReference(report.events.slice(0, 1), [], 0, "Detour"),
+      )
+    )?.chat.messages.map(({ text }) => text),
     ["A side question"],
     "a retained report bound counts only the side chat's own events",
   );
@@ -1133,6 +1611,124 @@ void test("a side chat forks the parent's completed prefix and projects only its
       { id: side.id, parentId: parent.id },
     ].toSorted((a, b) => a.id.localeCompare(b.id)),
   );
+});
+
+void test("a retained chat projection excludes an overlapping append and refuses a rewritten prefix", async (t) => {
+  const { chats, authority, parent, append, user, assistant, rawEvents } = await seedSideParent(t);
+  await append(parent.id, [user("Original question"), assistant("Original answer")]);
+  const source = await chats.readReportChatSource(authority, parent.id);
+  const reference = captureProtectedReportChatReference(source.events, [], 0, source.chat.title);
+  await chats.rename(authority, parent.id, source.chat.version, "Later title");
+  const heldReply = holdNextNativeAppendReply(t, parent.id);
+  const writing = append(parent.id, [user("Later question"), assistant("Later derived answer")]);
+  const releaseReply = await Promise.race([
+    heldReply,
+    writing.then(() => assert.fail("Expected the native append receipt")),
+  ]);
+  try {
+    const retained = await chats
+      .reopen()
+      .readRetainedReportChatSource(authority, parent.id, reference);
+    assert.deepEqual(
+      retained?.chat.messages.map(({ text }) => text),
+      ["Original question", "Original answer"],
+    );
+    assert.equal(retained?.chat.title, source.chat.title);
+    assert.equal(
+      (await chats.read(authority, parent.id)).messages.at(-1)?.text,
+      "Later derived answer",
+    );
+  } finally {
+    releaseReply();
+    await writing;
+  }
+
+  const events = await rawEvents(parent.id);
+  const replacedIndex = events.findIndex(
+    (event) =>
+      isRecord(event) &&
+      event.type === "message" &&
+      isRecord(event.message) &&
+      event.message.role === "user",
+  );
+  const original = events[replacedIndex];
+  assert.ok(isRecord(original) && original.type === "message" && isRecord(original.message));
+  events[replacedIndex] = {
+    ...original,
+    message: { ...original.message, content: "Rewritten question" },
+  };
+  await replaceTranscriptEvents(
+    { ...chats.scope(authority, parent.id), sessionId: parent.id },
+    events,
+  );
+  assert.equal(
+    await chats.reopen().readRetainedReportChatSource(authority, parent.id, reference),
+    undefined,
+  );
+});
+
+void test("a pinned shared chat reads only the verified native history, without live metadata or assets", async (t) => {
+  const { chats, authority, parent, append, user, assistant, rawEvents } = await seedSideParent(t);
+  const scope = { ...chats.scope(authority, parent.id), sessionId: parent.id };
+  const attachment = {
+    id: `${parent.id}~attachment-1.txt`,
+    name: "note.txt",
+    mimeType: "text/plain",
+    size: 4,
+    kind: "document" as const,
+  };
+  await append(parent.id, [
+    protectedUserMessage({
+      text: "A shared question",
+      runId: randomUUID(),
+      attachments: [{ metadata: attachment, bytes: Buffer.from("note") }],
+    }),
+    assistant("A shared answer"),
+  ]);
+  const original = await chats.read(authority, parent.id);
+  const events = await rawEvents(parent.id);
+  const { generation } = await readSessionTranscriptWatermarkAsync(scope);
+  assert.ok(generation);
+  const epoch = randomUUID();
+  await patchSessionEntryCore(scope, () => ({ protectedShareDisclosureEpoch: epoch }), {
+    preserveActivity: true,
+  });
+  const reference = {
+    epoch,
+    eventCount: events.length,
+    digest: digestTranscriptRecords(events),
+    generation,
+    title: original.title,
+    updatedAt: original.updatedAt,
+  };
+  assert.deepEqual(original.messages[0]?.attachments, [attachment]);
+  await chats.rename(authority, parent.id, original.version, "Later title");
+  await append(parent.id, [user("Later question"), assistant("Later private answer")]);
+
+  const read = (ref = reference) => chats.reopen().readPinnedSharedChat(authority, parent.id, ref);
+  assert.deepEqual(await read(), {
+    id: original.id,
+    title: original.title,
+    updatedAt: original.updatedAt,
+    version: original.version,
+    messages: [
+      { id: original.messages[0]?.id, role: "user", text: "A shared question" },
+      {
+        id: original.messages[1]?.id,
+        role: "assistant",
+        text: "A shared answer",
+        status: "complete",
+      },
+    ],
+  });
+  const live = await chats.read(authority, parent.id);
+  assert.equal(live.title, "Later title");
+  assert.equal(live.messages.at(-1)?.text, "Later private answer");
+  assert.equal(await read({ ...reference, digest: "0".repeat(64) }), undefined);
+  assert.equal(await read({ ...reference, eventCount: 0 }), undefined);
+
+  await replaceTranscriptEvents(scope, events);
+  assert.equal(await read(), undefined, "the same digest does not authorize a replaced history");
 });
 
 void test("a side chat forked over hidden retry prompts keeps its own messages", async (t) => {
@@ -1361,6 +1957,49 @@ async function seedSideReturn(t: TestContext) {
   );
   return { ...seeded, side, replies, widgetId };
 }
+
+void test("ordinary parent close drains a native side return and refuses new side transfers", async (t) => {
+  const { chats, authority, parent, side, replies } = await seedSideReturn(t);
+  const heldReply = holdNextNativeAppendReply(t, parent.id);
+  const input = { requestId: randomUUID(), messageIds: [replies[0]!.id] };
+  const returning = chats.returnSide(authority, side.id, input);
+  const releaseReply = await Promise.race([
+    heldReply,
+    returning.then(() => assert.fail("Expected the real native side return")),
+  ]);
+  const target = { ownerProfileId: authority.profileId, chatId: parent.id };
+  let drained = false;
+  const closing = chats.disclosures.closeTrackedAdmission(target, t.signal).then((closure) => {
+    drained = true;
+    return closure;
+  });
+  try {
+    const unrelated = await chats.disclosures.closeTrackedAdmission(
+      { ...target, chatId: side.id },
+      t.signal,
+    );
+    assert.equal(unrelated.status, "closed");
+    unrelated.reopen();
+    assert.equal(drained, false);
+  } finally {
+    releaseReply();
+  }
+  const closed = await closing;
+  assert.equal(closed.status, "closed");
+  try {
+    assert.equal((await returning).message.text, "First side reply");
+    await assert.rejects(chats.createSide(authority, parent.id, { requestId: randomUUID() }), {
+      status: 503,
+    });
+    await assert.rejects(chats.returnSide(authority, side.id, input), { status: 503 });
+    assert.equal(
+      (await chats.read(authority, parent.id)).messages.at(-1)?.text,
+      "First side reply",
+    );
+  } finally {
+    closed.reopen();
+  }
+});
 
 void test("sending side replies adds one cited message to the parent without a model call", async (t) => {
   const { chats, authority, parent, side, replies, rawEvents, widgetId } = await seedSideReturn(t);

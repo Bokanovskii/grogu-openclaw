@@ -1,6 +1,9 @@
 import { getRuntimeConfig } from "../../../config/config.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
-import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
+import {
+  getInProcessGatewayRequestContext,
+  withPluginRuntimeRegistryScope,
+} from "../../../plugins/runtime/gateway-request-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { removeInternalSessionEffectsSession } from "../../internal-session-effects.js";
 import {
@@ -14,7 +17,7 @@ import {
   resolveLifecycleOutcomeFromRunOutcome,
 } from "./subagent-registry-completion.js";
 import {
-  loadSubagentRegistryPluginRuntimeHandle,
+  acquireSubagentRegistryPluginRuntime,
   resolveSubagentRegistryContextEngine,
 } from "./subagent-registry-deps.js";
 import { safeRemoveAttachmentsDir } from "./subagent-registry-helpers.js";
@@ -35,6 +38,14 @@ import type {
 } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
+/**
+ * Cleanup runs plugins for a run its admitting Gateway owns. That Gateway's config (a protected
+ * host's own config, not the process default) decides which plugin registrations apply.
+ */
+function resolveCleanupRuntimeConfig() {
+  return getInProcessGatewayRequestContext()?.getRuntimeConfig() ?? getRuntimeConfig();
+}
+
 export function createSubagentRegistryContextCleanup(config: {
   isEndedHookOwnerCurrent: (entry: SubagentRunRecord) => boolean;
   warn: (message: string, meta?: Record<string, unknown>) => void;
@@ -47,13 +58,14 @@ export function createSubagentRegistryContextCleanup(config: {
     params: ContextEngineSubagentEndedParams,
     options?: { isCurrent?: () => boolean; prepareCurrent?: () => Promise<boolean> },
   ): Promise<void> {
-    const cfg = getRuntimeConfig();
-    const registry = await loadSubagentRegistryPluginRuntimeHandle({
+    const cfg = resolveCleanupRuntimeConfig();
+    const runtime = await acquireSubagentRegistryPluginRuntime({
       config: cfg,
       ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
       allowGatewaySubagentBinding: true,
     });
-    await withPluginRuntimeRegistryScope(registry, async () => {
+    await using _ = { [Symbol.asyncDispose]: runtime.release };
+    await withPluginRuntimeRegistryScope(runtime.registry, async () => {
       const engine = await resolveSubagentRegistryContextEngine(cfg, {
         agentDir: params.agentDir,
         workspaceDir: params.workspaceDir,
@@ -226,13 +238,14 @@ export function createSubagentRegistryContextCleanup(config: {
         }
       };
       assertCurrent();
-      const cfg = getRuntimeConfig();
-      const registry = await loadSubagentRegistryPluginRuntimeHandle({
+      const cfg = resolveCleanupRuntimeConfig();
+      const runtime = await acquireSubagentRegistryPluginRuntime({
         config: cfg,
         ...(params.entry.workspaceDir ? { workspaceDir: params.entry.workspaceDir } : {}),
         allowGatewaySubagentBinding: true,
       });
-      await withPluginRuntimeRegistryScope(registry, async () => {
+      await using _ = { [Symbol.asyncDispose]: runtime.release };
+      await withPluginRuntimeRegistryScope(runtime.registry, async () => {
         if (
           (await params.prepareCurrent?.()) === false ||
           entry.endedHookEmittedAt ||

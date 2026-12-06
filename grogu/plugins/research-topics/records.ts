@@ -5,7 +5,7 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { topicDeliveryContextId } from "./member-publication.schema.js";
 import type { LedgerDatabase, SessionRef, Topic } from "./schema.js";
-import { requireResearchTopic } from "./schema.js";
+import { readTopicObservations, requireResearchTopic } from "./schema.js";
 
 type TopicLinks = {
   aliases: string[];
@@ -44,6 +44,7 @@ export const summaryColumns = [
   "topics.origin",
   "topics.notifyBar",
   "topics.nextDueAtMs",
+  "topics.expiresAtMs",
   "topics.lastCheckedAtMs",
   "topics.revision",
   "topics.serviceCount",
@@ -159,9 +160,10 @@ export class Records {
   }
 
   get(id: string) {
-    const topic = this.topic(id);
+    const { observationsJson, ...topic } = this.topic(id);
     return {
       ...topic,
+      observations: readTopicObservations(observationsJson),
       deliveryContextId: topicDeliveryContextId(topic),
       ...this.links(id),
       sources: this.sources(id),
@@ -315,39 +317,47 @@ export class Records {
       .where("status", "=", "active")
       .where((eb) =>
         eb.or([
+          eb("expiresAtMs", "<=", now),
           eb("workState", "=", "ready"),
           eb.and([eb("workState", "=", "monitoring"), eb("nextDueAtMs", "<=", now)]),
         ]),
       )
       .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom("topic_sources as ts")
-              .innerJoin("sources as s", "s.id", "ts.sourceId")
-              .select("s.id")
-              .whereRef("ts.topicId", "=", "topics.id")
-              .where((inner) =>
-                inner.or([
-                  inner("s.backoffUntilMs", ">", now),
-                  inner(
+        eb.or([
+          eb("expiresAtMs", "<=", now),
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("topic_sources as ts")
+                .innerJoin("sources as s", "s.id", "ts.sourceId")
+                .select("s.id")
+                .whereRef("ts.topicId", "=", "topics.id")
+                .where((inner) =>
+                  inner.or([
+                    inner("s.backoffUntilMs", ">", now),
                     inner(
-                      "s.lastAttemptedAtMs",
-                      "+",
-                      inner("s.minimumIntervalMinutes", "*", 60_000),
+                      inner(
+                        "s.lastAttemptedAtMs",
+                        "+",
+                        inner("s.minimumIntervalMinutes", "*", 60_000),
+                      ),
+                      ">",
+                      now,
                     ),
-                    ">",
-                    now,
-                  ),
-                  inner(
-                    inner("s.lastFetchedAtMs", "+", inner("s.minimumIntervalMinutes", "*", 60_000)),
-                    ">",
-                    now,
-                  ),
-                ]),
-              ),
+                    inner(
+                      inner(
+                        "s.lastFetchedAtMs",
+                        "+",
+                        inner("s.minimumIntervalMinutes", "*", 60_000),
+                      ),
+                      ">",
+                      now,
+                    ),
+                  ]),
+                ),
+            ),
           ),
-        ),
+        ]),
       );
   }
 

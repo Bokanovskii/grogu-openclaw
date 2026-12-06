@@ -34,8 +34,7 @@ func inspectPrivate(_ url: URL, directory: Bool) throws {
   )
 }
 
-func reserveDisk(stage: URL) throws -> URL {
-  let url = stage.appendingPathComponent("run/disk.img")
+func reserveDisk(rootImage: URL, at url: URL) throws {
   let fd = open(url.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
   try require(fd >= 0, "Cannot create the exclusive prototype disk.")
   defer { close(fd) }
@@ -46,7 +45,7 @@ func reserveDisk(stage: URL) throws -> URL {
   )
   try require(fcntl(fd, F_PREALLOCATE, &allocation) == 0, "Cannot reserve all 8 GiB on the host.")
   try require(ftruncate(fd, diskBytes) == 0, "Cannot set the fixed disk capacity.")
-  let input = try FileHandle(forReadingFrom: stage.appendingPathComponent("root.img"))
+  let input = try FileHandle(forReadingFrom: rootImage)
   defer { try? input.close() }
   var copied: Int64 = 0
   while let data = try input.read(upToCount: 1024 * 1024), !data.isEmpty {
@@ -66,15 +65,21 @@ func reserveDisk(stage: URL) throws -> URL {
   try require(
     info.st_size == diskBytes && Int64(info.st_blocks) * 512 >= diskBytes,
     "The host did not retain the complete 8 GiB reservation.")
-  return url
 }
 
-func validateIsolation(_ configuration: VZVirtualMachineConfiguration, control: Bool = false)
+func validateIsolation(
+  _ configuration: VZVirtualMachineConfiguration, control: Bool = false,
+  nativeNetwork: Bool = false
+)
   throws
 {
+  let network = configuration.networkDevices
+  let matchesNetwork = nativeNetwork
+    ? network.count == 1 && network[0].attachment is VZNATNetworkDeviceAttachment
+    : network.isEmpty
   try require(
     configuration.cpuCount == 2 && configuration.memorySize == 2 * 1024 * 1024 * 1024
-      && configuration.networkDevices.isEmpty && configuration.directorySharingDevices.isEmpty
+      && matchesNetwork && configuration.directorySharingDevices.isEmpty
       && configuration.socketDevices.count == 1
       && configuration.socketDevices[0] is VZVirtioSocketDeviceConfiguration
       && configuration.storageDevices.count == (control ? 3 : 2)
@@ -100,11 +105,13 @@ func validateIsolation(_ configuration: VZVirtualMachineConfiguration, control: 
 }
 
 func makeConfiguration(
-  stage: URL, disk: URL, console: Pipe, control: Bool = false, production: Bool = false
+  stage: URL, disk: URL, console: Pipe, control: Bool = false, production: Bool = false,
+  nativeNetwork: Bool = false
 ) throws
   -> VZVirtualMachineConfiguration
 {
   try require(!production || control, "Production boot requires read-only control media.")
+  try require(!nativeNetwork || production, "Native job networking requires production boot.")
   let configuration = VZVirtualMachineConfiguration()
   let boot = VZLinuxBootLoader(kernelURL: stage.appendingPathComponent("kernel"))
   boot.initialRamdiskURL = stage.appendingPathComponent("initrd")
@@ -114,11 +121,19 @@ func makeConfiguration(
   if production {
     boot.commandLine +=
       " systemd.mask=dpkg-db-backup.service systemd.mask=dpkg-db-backup.timer"
+      + " systemd.mask=grogu-member-worker.service"
+      + " systemd.mask=grogu-member-runtime.service"
   }
   configuration.bootLoader = boot
   configuration.cpuCount = 2
   configuration.memorySize = 2 * 1024 * 1024 * 1024
   configuration.networkDevices = []
+  if nativeNetwork {
+    boot.commandLine += " grogu.member_network=nat"
+    let network = VZVirtioNetworkDeviceConfiguration()
+    network.attachment = VZNATNetworkDeviceAttachment()
+    configuration.networkDevices = [network]
+  }
   configuration.directorySharingDevices = []
   configuration.socketDevices = [VZVirtioSocketDeviceConfiguration()]
   configuration.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
@@ -140,7 +155,7 @@ func makeConfiguration(
   serial.attachment = VZFileHandleSerialPortAttachment(
     fileHandleForReading: nil, fileHandleForWriting: console.fileHandleForWriting)
   configuration.serialPorts = [serial]
-  try validateIsolation(configuration, control: control)
+  try validateIsolation(configuration, control: control, nativeNetwork: nativeNetwork)
   return configuration
 }
 
@@ -220,17 +235,19 @@ final class Prototype: VMOwner {
   let deadline: Int
   let console: Pipe
   let operation: String?
+  let copilotProof: Bool
   var consoleTail = Data()
   var connection: VZVirtioSocketConnection?
 
   init(
     configuration: VZVirtualMachineConfiguration, stage: URL, deadline: Int, console: Pipe,
-    operation: String? = nil
+    operation: String? = nil, copilotProof: Bool = false
   ) {
     self.stage = stage
     self.deadline = deadline
     self.console = console
     self.operation = operation
+    self.copilotProof = copilotProof
     super.init(configuration: configuration)
   }
 
@@ -276,7 +293,7 @@ final class Prototype: VMOwner {
             self.operation.map {
               exchangeControl(
                 fd: connection.fileDescriptor, stage: self.stage, operation: $0,
-                seconds: self.deadline)
+                seconds: self.deadline, copilotProof: self.copilotProof)
             } ?? exchangeHealth(fd: connection.fileDescriptor)
           DispatchQueue.main.async {
             self.finish(
@@ -385,12 +402,44 @@ struct VirtioFrames {
   }
 }
 
-func exchangeControl(fd: Int32, stage: URL, operation: String, seconds: Int) -> Bool {
+func exchangeControl(
+  fd: Int32, stage: URL, operation: String, seconds: Int, copilotProof: Bool = false
+) -> Bool {
   do {
     let frames = try VirtioFrames(fd: fd, seconds: seconds)
-    let request = Data("grogu-trusted-build-v1:\(operation)\n".utf8)
+    let mode = copilotProof ? "\(operation):copilot-control" : operation
+    let request = Data("grogu-trusted-build-v1:\(mode)\n".utf8)
     try frames.send(request)
-    let report = try frames.receive(limit: 65536)
+    var report = try frames.receive(limit: 65536)
+    var forwardedText = ""
+    var sequence = 0
+    var streamScope: [String]?
+    let eventMarker = Data("grogu-copilot-proof-event-v1\n".utf8)
+    while copilotProof && report == eventMarker {
+      let request = try ControlRequest(frames.receive(limit: 4096))
+      let response = try frames.receive(limit: 4096)
+      let scope = ["workspaceId", "jobId"].compactMap { request.object[$0] as? String }
+      try require(
+        request.op == "orchestration.exchange" && scope.count == 2
+          && (streamScope == nil || streamScope == scope)
+          && boundedInteger(request.object["afterSequence"], maximum: 32) == sequence,
+        "Unexpected native stream proof request.")
+      streamScope = scope
+      var pair = [Int32](repeating: -1, count: 2)
+      try require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0, "Proof receiver is unavailable.")
+      defer { close(pair[0]); close(pair[1]) }
+      let sender = try FramedSocket(pair[0], seconds: 2)
+      let receiver = try FramedSocket(pair[1], seconds: 2)
+      try request.forwardResponse(response, to: sender)
+      let delivered = try privateJSONObject(receiver.readFrame(maximum: 4096))
+      guard let event = delivered["event"] as? [String: Any],
+        let text = event["text"] as? String
+      else { return false }
+      forwardedText += text
+      sequence += 1
+      try frames.send(eventMarker)
+      report = try frames.receive(limit: 65536)
+    }
     guard let object = try JSONSerialization.jsonObject(with: report) as? [String: Any],
       let value = object["ok"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID(),
       let ok = object["ok"] as? Bool, object["operation"] as? String == operation,
@@ -399,6 +448,15 @@ func exchangeControl(fd: Int32, stage: URL, operation: String, seconds: Int) -> 
       Set(object.keys)
         == (ok ? ["ok", "operation", "evidence"] : ["ok", "operation", "evidence", "error"])
     else { return false }
+    if ok && copilotProof {
+      guard let evidence = object["evidence"] as? [String: Any],
+        let relay = evidence["relay"] as? [String: Any]
+      else { return false }
+      let count = try boundedInteger(relay["hostEventsForwarded"], maximum: 32, minimum: 1)
+      try require(
+        count == sequence && forwardedText == "Worker complete.",
+        "Swift did not forward the complete SDK proof stream.")
+    }
     let reportURL = stage.appendingPathComponent("run/control-report.json")
     let artifactURL = stage.appendingPathComponent("run/runtime.oci.tar")
     let fd = open(artifactURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
@@ -451,8 +509,11 @@ func exchangeHealth(fd: Int32) -> Bool {
   enum MemberWorker {
     static func main() {
       let arguments = CommandLine.arguments
-      let operation = arguments.count == 5 && arguments[3] == "--control" ? arguments[4] : nil
+      let copilotProof = arguments.count == 6 && arguments[5] == "--copilot-control-proof"
+      let operation = (arguments.count == 5 || copilotProof) && arguments[3] == "--control"
+        ? arguments[4] : nil
       guard arguments.count == 3 || operation != nil,
+        !copilotProof || operation == "relay-proof",
         operation == nil
           || ["bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof"]
             .contains(
@@ -461,7 +522,7 @@ func exchangeHealth(fd: Int32) -> Bool {
       else {
         FileHandle.standardError.write(
           Data(
-            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|capacity|relay-proof]\n"
+            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|capacity|relay-proof [--copilot-control-proof]]\n"
               .utf8))
         exit(64)
       }
@@ -518,7 +579,8 @@ func exchangeHealth(fd: Int32) -> Bool {
             mkdir(stage.appendingPathComponent("run").path, 0o700) == 0,
             "A prototype run already owns this stage. Inspect it instead of replacing it.")
           ownsRun = true
-          let disk = try reserveDisk(stage: stage)
+          let disk = stage.appendingPathComponent("run/disk.img")
+          try reserveDisk(rootImage: stage.appendingPathComponent("root.img"), at: disk)
           let console = Pipe()
           let configuration = try makeConfiguration(
             stage: stage, disk: disk, console: console, control: operation != nil)
@@ -528,7 +590,7 @@ func exchangeHealth(fd: Int32) -> Bool {
           fflush(stdout)
           let prototype = Prototype(
             configuration: configuration, stage: stage, deadline: deadline, console: console,
-            operation: operation)
+            operation: operation, copilotProof: copilotProof)
           activePrototype = prototype
           prototype.run()
           if let pendingSignal {

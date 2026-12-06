@@ -1,11 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { Value } from "typebox/value";
-import {
-  isValidProtectedAutomationPacing,
-  ProtectedAutomationDraftSchema,
-  type ProtectedAutomationDraft,
-} from "../../packages/gateway-protocol/src/protected.js";
+import type { ProtectedAutomationDraft } from "../../packages/gateway-protocol/src/protected.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
   deferSqliteWorkerCommitReceipt,
@@ -17,6 +12,10 @@ import {
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
 import {
+  isProtectedAdmissionCurrent,
+  type ProtectedAdmissionIdentity,
+} from "./protected-admission-current.js";
+import {
   ensureProtectedAdmissionSchema,
   type ProtectedAdmissionDatabase,
 } from "./protected-admission.js";
@@ -24,9 +23,11 @@ import {
   assertIsolatedAutomationCreation,
   automationHasActiveRun,
 } from "./protected-automation-lifecycle-retention.js";
+import { retireProtectedAutomationPersonalReadGrants } from "./protected-automation-personal-read-grants.js";
 import {
+  assertValidDraft,
   assertStoredDefinitionBytes,
-  readStoredDefinition,
+  parseProtectedAutomationDefinition,
   storedDefinition,
   storedDefinitionBytes,
   storedDefinitionCharge,
@@ -138,50 +139,11 @@ type AutomationRow = ProtectedAutomationDatabase["protected_automations"] & {
   member_role: "owner" | "follower" | null;
 };
 
-function typedDatabase(db: DatabaseSync) {
-  return getNodeSqliteKysely<ProtectedAutomationDatabase>(db);
-}
+const typedDatabase = getNodeSqliteKysely<ProtectedAutomationDatabase>;
 
 function ensureSchema(database: OpenClawStateDatabase): void {
   ensureProtectedAdmissionSchema(database);
   ensureAutomationSchema({ database, path: database.path });
-}
-
-function assertValidDraft(draft: ProtectedAutomationDraft): void {
-  if (!Value.Check(ProtectedAutomationDraftSchema, draft)) {
-    throw new TypeError("Protected automation definition does not match its schema.");
-  }
-  if (draft.pacing && !isValidProtectedAutomationPacing(draft.schedule, draft.pacing)) {
-    throw new TypeError("Protected automation pacing range must contain its fallback interval.");
-  }
-}
-
-export function parseProtectedAutomationDefinition(
-  db: DatabaseSync,
-  row: Pick<
-    ProtectedAutomationDatabase["protected_automations"],
-    "id" | "definition_json" | "pacing_min_ms" | "pacing_max_ms"
-  >,
-): ProtectedAutomationDraft {
-  const definitionJson = readStoredDefinition(db, row);
-  let definition: unknown;
-  try {
-    definition = JSON.parse(definitionJson);
-  } catch {
-    throw new Error("Stored protected automation definition is invalid JSON.");
-  }
-  if (!Value.Check(ProtectedAutomationDraftSchema, definition) || definition.pacing !== undefined) {
-    throw new Error("Stored protected automation definition does not match its schema.");
-  }
-  if (row.pacing_min_ms === null && row.pacing_max_ms === null) {
-    return definition;
-  }
-  if (row.pacing_min_ms === null || row.pacing_max_ms === null) {
-    throw new Error("Stored protected automation pacing bounds are incomplete.");
-  }
-  const paced = { ...definition, pacing: { minMs: row.pacing_min_ms, maxMs: row.pacing_max_ms } };
-  assertValidDraft(paced);
-  return paced;
 }
 
 function toStorageRecord(db: DatabaseSync, row: AutomationRow): ProtectedAutomationStorageRecord {
@@ -415,18 +377,6 @@ export function readProtectedAutomation(
   return selectOwnedAutomations(database.db, input.profileId, input.automationId)[0];
 }
 
-export type PatchProtectedAutomationResult =
-  | { status: "updated"; automation: ProtectedAutomationStorageRecord }
-  | {
-      status:
-        | "member_inactive"
-        | "automation_not_found"
-        | "owner_mismatch"
-        | "version_mismatch"
-        | "automation_busy"
-        | "scheduler_required";
-    };
-
 export function patchProtectedAutomation(
   database: OpenClawStateDatabase,
   input: {
@@ -436,9 +386,13 @@ export function patchProtectedAutomation(
     /** Omitted for a pause or resume, which leaves the stored definition unchanged. */
     definition?: ProtectedAutomationDraft;
     enabled?: boolean;
+    reviewedEnable?: {
+      pausedUpdatedAt: number;
+      member: ProtectedAdmissionIdentity;
+    };
     now: number;
   },
-): PatchProtectedAutomationResult {
+) {
   ensureSchema(database);
   if (input.definition) {
     assertValidDraft(input.definition);
@@ -450,6 +404,7 @@ export function patchProtectedAutomation(
     automationId: input.automationId,
     expectedRevision: input.expectedRevision,
     enabled: input.enabled,
+    reviewedEnable: input.reviewedEnable,
   };
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
@@ -517,6 +472,15 @@ export function patchProtectedAutomation(
         definition || !activeRun || input.expectedRevision === 1
           ? input.expectedRevision + 1
           : input.expectedRevision;
+      const review = input.reviewedEnable;
+      const enabledFromReview =
+        review !== undefined &&
+        !definition &&
+        input.enabled === true &&
+        !current.enabled &&
+        current.updatedAt === review.pausedUpdatedAt &&
+        review.member.profileId === input.profileId &&
+        isProtectedAdmissionCurrent(database, review.member);
       requestSqliteWorkerOperationAdmission({
         stage: "transaction",
         facts: { ...admissionFacts, storage },
@@ -535,6 +499,7 @@ export function patchProtectedAutomation(
           .where("central_owner_profile_id", "=", input.profileId)
           .where("definition_revision", "=", input.expectedRevision),
       );
+      retireProtectedAutomationPersonalReadGrants(db, input.automationId);
       const automation = selectOwnedAutomations(db, input.profileId, input.automationId)[0];
       if (!automation || automation.definitionRevision !== nextRevision) {
         throw new Error("Updated protected automation was not visible at its new revision.");
@@ -549,7 +514,11 @@ export function patchProtectedAutomation(
         ...admissionFacts,
         storage: { ...storage, committedStoredBytes },
       });
-      return { status: "updated" as const, automation };
+      return {
+        status: "updated" as const,
+        automation,
+        ...(enabledFromReview ? { enabledFromReview: true as const } : {}),
+      };
     },
     { path: database.path },
     { operationLabel: "protected.automations.patch" },

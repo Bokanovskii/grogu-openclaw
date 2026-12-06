@@ -3,9 +3,24 @@ import {
   CRON_JOB_SCRATCH_MAX_BYTES,
   CRON_JOB_SCRATCH_PROTECTED_MAX_STORED_BYTES,
 } from "../cron/scratch-contract.js";
+import {
+  assertSqliteSchemaContains,
+  createSqliteTableContractReader,
+  getCanonicalSqliteNamedIndexContracts,
+} from "../infra/sqlite-schema-contract.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encryption.js";
-import { PROTECTED_SHARED_STATE_ENCRYPTION_TABLE } from "./openclaw-state-protected-marker.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
+import {
+  PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
+  PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
+  PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
+  PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
+  PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
+  PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
+  PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+} from "./openclaw-state-protected-marker.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const scratchSchema = extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "cron_job_scratch", {
@@ -20,7 +35,7 @@ const protectedScratchSchema = scratchSchema.replace(
   `length(CAST(content AS BLOB)) <= ${CRON_JOB_SCRATCH_PROTECTED_MAX_STORED_BYTES}`,
 );
 
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${OPENCLAW_STATE_SCHEMA_SQL.replace(
+const predecessorSchema = `${OPENCLAW_STATE_SCHEMA_SQL.replace(
   scratchSchema,
   protectedScratchSchema,
 )}
@@ -30,11 +45,194 @@ CREATE TABLE IF NOT EXISTS ${PROTECTED_SHARED_STATE_ENCRYPTION_TABLE} (
   cleanup_pending INTEGER NOT NULL CHECK (cleanup_pending IN (0, 1))
 ) STRICT;
 `;
+const lifecycleTable = "protected_automation_run_lifecycle";
+const predecessorLifecycle = extractSqliteTableSchema(predecessorSchema, lifecycleTable);
+const protectedLifecycle = predecessorLifecycle.replace(
+  "'turn_failed', 'result_failed'\n  ))",
+  "'turn_failed', 'result_failed'\n  ) OR (trigger = 'scheduled' AND status = 'failed' AND started_at_ms IS NOT NULL AND error_code IN (\n" +
+    "    'personal_read_needs_review', 'personal_read_connection_unavailable',\n" +
+    "    'personal_read_reauthorization_required'\n  )))",
+);
+const runFailureSchema = predecessorSchema.replace(predecessorLifecycle, protectedLifecycle);
+export const PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS protected_owner_private_chats (
+  owner_profile_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  PRIMARY KEY (owner_profile_id, chat_id)
+) STRICT;
+`;
+export const PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS protected_main_messages_consent (
+  owner_profile_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  admission_id TEXT NOT NULL,
+  admission_revision INTEGER NOT NULL,
+  lifecycle_revision TEXT NOT NULL,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  generation TEXT NOT NULL,
+  PRIMARY KEY (owner_profile_id, chat_id)
+) STRICT;
+`;
+const feedbackAutomationSchema = `${runFailureSchema}\n${PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA}`;
+const mainMessagesConsentSchema = `${feedbackAutomationSchema}\n${PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA}`;
+
+const disclosureTables = [lifecycleTable, "protected_automation_runs"] as const;
+const disclosureClassColumn =
+  "disclosure_class TEXT NOT NULL DEFAULT 'normal' CHECK (disclosure_class IN ('normal', 'owner-private'))";
+function disclosureColumns(table: (typeof disclosureTables)[number]) {
+  return table === lifecycleTable
+    ? [
+        disclosureClassColumn,
+        `private_target_json TEXT CHECK (
+    (disclosure_class = 'normal' AND private_target_json IS NULL) OR
+    (disclosure_class = 'owner-private' AND trigger = 'scheduled' AND started_at_ms IS NOT NULL
+      AND private_target_json IS NOT NULL AND json_valid(private_target_json)
+      AND json_type(private_target_json, '$.chatId') IS 'text'
+      AND json_type(private_target_json, '$.sessionKey') IS 'text'
+      AND json_type(private_target_json, '$.lifecycleRevision') IS 'text'
+      AND (json_extract(private_target_json, '$.phase') IS 'pending'
+        OR json_extract(private_target_json, '$.phase') IS 'confirmed'))
+  )`,
+      ]
+    : [disclosureClassColumn];
+}
+const scheduledDisclosureSchema = disclosureTables.reduce<string>((schema, table) => {
+  const definition = extractSqliteTableSchema(schema, table);
+  const lastColumn = "  charged_bytes INTEGER NOT NULL CHECK (charged_bytes >= 0),";
+  if (!definition.includes(lastColumn)) {
+    throw new Error(`Canonical disclosure column position is missing for ${table}.`);
+  }
+  return schema.replace(
+    definition,
+    definition.replace(lastColumn, `${lastColumn}\n  ${disclosureColumns(table).join(",\n  ")},`),
+  );
+}, mainMessagesConsentSchema);
+export const PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS protected_chat_share_pins (
+  owner_profile_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  pin_json TEXT NOT NULL CHECK (
+    length(CAST(pin_json AS BLOB)) BETWEEN 1 AND 2048 AND substr(pin_json, 1, 8) = 'OCSEAL1:'
+  ),
+  PRIMARY KEY (owner_profile_id, chat_id),
+  FOREIGN KEY (owner_profile_id, chat_id)
+    REFERENCES protected_chat_shares(owner_profile_id, chat_id) ON DELETE CASCADE
+) STRICT;
+`;
+const chatSharePinsSchema = `${scheduledDisclosureSchema}\n${PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA}`;
+export const PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS protected_seats_aero_usage (
+  day INTEGER NOT NULL,
+  profile_id TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  request_count INTEGER NOT NULL CHECK (request_count > 0),
+  PRIMARY KEY (day, profile_id, tool)
+) STRICT;
+`;
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${chatSharePinsSchema}\n${PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA}`;
+
+export function installProtectedScheduledDisclosureInTransaction(db: DatabaseSync): void {
+  if (!db.isTransaction) {
+    throw new Error("Protected scheduled disclosure migration requires a transaction.");
+  }
+  for (const table of disclosureTables) {
+    if (tableExists(db, table)) {
+      // sqlite-allow-raw -- Apply the same column definition used for canonical first-use DDL.
+      for (const column of disclosureColumns(table)) {
+        db.exec(`ALTER TABLE main.${table} ADD COLUMN ${column}`);
+      }
+    }
+  }
+}
 
 export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
-  return isSqliteStorageValueEncryptionStrict(db)
-    ? PROTECTED_SHARED_STATE_SCHEMA_SQL
-    : OPENCLAW_STATE_SCHEMA_SQL;
+  if (!isSqliteStorageValueEncryptionStrict(db)) {
+    return OPENCLAW_STATE_SCHEMA_SQL;
+  }
+  const version = getAdmittedStateSchemaVersion(db);
+  if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+    return PROTECTED_SHARED_STATE_SCHEMA_SQL;
+  }
+  if (version === PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION) {
+    return chatSharePinsSchema;
+  }
+  if (version === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION) {
+    return scheduledDisclosureSchema;
+  }
+  if (version === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
+    return mainMessagesConsentSchema;
+  }
+  if (version === PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION) {
+    return feedbackAutomationSchema;
+  }
+  return version === PROTECTED_RUN_FAILURE_SCHEMA_VERSION ? runFailureSchema : predecessorSchema;
+}
+
+export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
+  const version = getAdmittedStateSchemaVersion(db);
+  return (
+    version === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION ||
+    version === PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ||
+    version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
+  );
+}
+
+export function widenProtectedAutomationRunFailuresInDatabase(
+  db: DatabaseSync,
+  existing: boolean,
+): void {
+  if (!db.isTransaction || protectedLifecycle === predecessorLifecycle) {
+    throw new Error("Protected automation run failures require canonical migration DDL.");
+  }
+  const previous = `${lifecycleTable}_pre_v23`;
+  const contracts = getCanonicalSqliteNamedIndexContracts(predecessorSchema).filter(
+    (index) => index.tableName === lifecycleTable,
+  );
+  const indexes = contracts
+    .map(
+      (index) => `CREATE ${index.unique ? "UNIQUE " : ""}INDEX ${index.name} ${index.definition};`,
+    )
+    .join("\n");
+  if (existing) {
+    const readTable = createSqliteTableContractReader(db);
+    assertSqliteSchemaContains(
+      db,
+      "Protected run history",
+      `${predecessorLifecycle}\n${indexes}`,
+      {},
+      readTable,
+    );
+    if (
+      readTable(lifecycleTable)?.indexes.some(
+        (index) =>
+          index.origin === "c" && !contracts.some((contract) => contract.name === index.name),
+      )
+    ) {
+      throw new Error("Protected run history has a noncanonical index; migration would drop it.");
+    }
+  }
+  // sqlite-allow-raw: SQLite cannot alter an existing CHECK constraint in place.
+  db.exec(`
+    ${existing ? `ALTER TABLE ${lifecycleTable} RENAME TO ${previous};` : ""}
+    ${protectedLifecycle}
+    ${
+      existing
+        ? `INSERT INTO ${lifecycleTable}
+             SELECT sequence, id, automation_id, profile_id, definition_revision, trigger,
+                    scheduled_at_ms, queued_at_ms, status, started_at_ms, finished_at_ms,
+                    error_code, result_id, delivered_at_ms, charged_bytes FROM ${previous};
+           INSERT INTO sqlite_sequence (name, seq)
+             SELECT '${lifecycleTable}', seq FROM sqlite_sequence WHERE name = '${previous}'
+               AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = '${lifecycleTable}');
+           UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE(
+             (SELECT seq FROM sqlite_sequence WHERE name = '${previous}'), seq))
+             WHERE name = '${lifecycleTable}';
+           DROP TABLE ${previous};`
+        : ""
+    }
+    ${indexes}
+  `);
+  assertSqliteSchemaContains(db, "Protected run history", `${protectedLifecycle}\n${indexes}`);
 }
 
 /** Rebuild the protected-only constraint without changing personal v20's canonical schema. */

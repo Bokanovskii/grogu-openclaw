@@ -21,20 +21,50 @@ const subagentRegistryRuntimeLoader = createLazyPromiseLoader(() =>
 const subagentRegistryPluginRuntimeLoader = createLazyPromiseLoader(
   () => import("../../runtime-plugins.js"),
 );
+const preparedModelRuntimeLoader = createLazyPromiseLoader(
+  () => import("../../prepared-model-runtime.js"),
+);
+const preparedPluginLifetimeLoader = createLazyPromiseLoader(
+  () => import("../../prepared-model-runtime.plugin-lifetime.js"),
+);
 
 export const loadSubagentAnnounceModule = subagentAnnounceLoader.load;
 export const loadSubagentBrowserCleanupModule = browserCleanupLoader.load;
 export const callSubagentRegistryGateway: typeof callGateway = (request) =>
   bindGatewayLifecycleRequest()(request);
 
-export async function loadSubagentRegistryPluginRuntimeHandle(params: {
+export type SubagentRegistryPluginRuntime = {
+  registry: PluginRegistry | undefined;
+  release: () => Promise<void>;
+};
+
+export async function acquireSubagentRegistryPluginRuntime(params: {
   config: OpenClawConfig;
   workspaceDir?: string;
   allowGatewaySubagentBinding?: boolean;
-}): Promise<PluginRegistry | undefined> {
-  return (await subagentRegistryPluginRuntimeLoader.load()).loadAgentRuntimePluginRegistryHandle(
-    params,
-  );
+}): Promise<SubagentRegistryPluginRuntime> {
+  const [runtimePlugins, preparedRuntime, pluginLifetime] = await Promise.all([
+    subagentRegistryPluginRuntimeLoader.load(),
+    preparedModelRuntimeLoader.load(),
+    preparedPluginLifetimeLoader.load(),
+  ]);
+  // Cleanup runs after the turn: the current bindable registry already holds its hooks and
+  // context engines, so a full reload (tens of seconds of plugin capture) is avoided. Selection
+  // and retention are synchronous, so a republish cannot dispose the borrowed generation first.
+  const published = preparedRuntime.listPublishedBindablePluginGenerations();
+  const registry = runtimePlugins.loadAgentRuntimePluginRegistryHandle({
+    ...params,
+    reuseBindableRegistry: {
+      published: published.flatMap(({ pluginRegistry }) =>
+        pluginRegistry ? [pluginRegistry] : [],
+      ),
+    },
+  });
+  const borrowed = published.find(({ pluginRegistry }) => pluginRegistry === registry);
+  return {
+    registry,
+    release: borrowed ? pluginLifetime.retainPreparedPluginGeneration(borrowed) : async () => {},
+  };
 }
 
 export async function resolveSubagentRegistryContextEngine(
@@ -51,6 +81,8 @@ export async function resolveSubagentRegistryContextEngine(
 export function resetSubagentRegistryRuntimeLoadersForTests() {
   subagentRegistryRuntimeLoader.clear();
   subagentRegistryPluginRuntimeLoader.clear();
+  preparedModelRuntimeLoader.clear();
+  preparedPluginLifetimeLoader.clear();
   subagentAnnounceLoader.clear();
   browserCleanupLoader.clear();
 }

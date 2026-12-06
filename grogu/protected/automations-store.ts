@@ -24,13 +24,25 @@ import {
 } from "./automation-storage-leases.js";
 import {
   applyProtectedAutomationPatch,
+  protectedAutomationAgentId,
   validateProtectedAutomationDraft,
   type AutomationValidationCatalog,
 } from "./automations.js";
 import type { StorageAdmission } from "./capacity.js";
 import { ProtectedError } from "./errors.js";
+import type { SyntheticScheduledPersonalReadOwner } from "./personal-mcp-scheduled-grant.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
+type SyntheticPatch = NonNullable<ReturnType<SyntheticScheduledPersonalReadOwner["beginPatch"]>>;
+type ScheduledReadPatchOwner = {
+  beginPatch(
+    profileId: string,
+    id: string,
+  ):
+    | (Pick<SyntheticPatch, "retire" | "finish"> &
+        Partial<Pick<SyntheticPatch, "prepareEnable">> & { onCommitted?(): void })
+    | undefined;
+};
 function context(stateDir: string) {
   return captureProtectedStateWorkerContext(stateDir);
 }
@@ -339,30 +351,92 @@ async function patchProtectedAutomationRecord(
     StorageAdmission,
     "chargeAutomationPatch" | "settleAutomationPatch" | "assertResult"
   >,
+  scheduledRead?: ScheduledReadPatchOwner,
 ) {
-  const current = await readProtectedAutomationRecord(
-    stateDir,
-    { profileId: input.profileId, automationId: input.automationId },
-    authority,
-  );
-  if (!current) {
-    return { status: "automation_not_found" as const };
+  const patch = scheduledRead?.beginPatch(input.profileId, input.automationId);
+  let native:
+    | {
+        admission: SqliteWorkerOperationAdmission;
+        operation: RetainedWorkerTransactionAdmission;
+      }
+    | undefined;
+  let storageCommitted = false;
+  try {
+    const current = await readOwnedProtectedAutomationStorageRecord(
+      stateDir,
+      input.automationId,
+      authority,
+    );
+    if (!current) {
+      return { status: "automation_not_found" as const };
+    }
+    if (current.definitionRevision !== input.expectedRevision) {
+      return { status: "version_mismatch" as const };
+    }
+    const workerContext = context(stateDir);
+    const review =
+      input.enabled === true && !input.definition
+        ? patch?.prepareEnable?.(current, input.now)
+        : undefined;
+    const result = await patchProtectedAutomationWithAdmission(
+      workerContext,
+      { ...input, ...(review ? { reviewedEnable: review.review } : {}) },
+      {
+        ...authority,
+        admitStorage: ({ currentStoredBytes, nextStoredBytes }) =>
+          storage.chargeAutomationPatch(currentStoredBytes, nextStoredBytes),
+        onStorageCommitted: ({ currentStoredBytes, committedStoredBytes }) => {
+          patch?.onCommitted?.();
+          if (input.enabled === false) {
+            patch?.retire();
+          }
+          storage.settleAutomationPatch(currentStoredBytes, committedStoredBytes, true);
+          storageCommitted = true;
+        },
+        onStorageAborted: ({ currentStoredBytes, nextStoredBytes }) =>
+          storage.settleAutomationPatch(currentStoredBytes, nextStoredBytes, false),
+        ...(patch && {
+          onNativeAdmission: (admission, operation) => {
+            native = { admission, operation };
+          },
+        }),
+      },
+    );
+    storage.assertResult();
+    if (patch && result.status === "updated") {
+      if (
+        !native ||
+        (await native.operation.settled).kind !== "completed" ||
+        !native.admission.committed ||
+        !storageCommitted
+      ) {
+        patch.retire();
+        throw new Error(
+          "Protected automation grant mutation did not settle with a commit receipt.",
+        );
+      }
+      assertCurrent(workerContext, authority);
+      storage.assertResult();
+      if (result.enabledFromReview) {
+        review?.bind(result.automation);
+      }
+    }
+    return result.status === "updated"
+      ? projectProtectedAutomationRecord(result.automation)
+      : result;
+  } catch (error) {
+    if (
+      patch &&
+      native &&
+      ((await native.operation.settled).kind === "unknown" ||
+        (native.admission.committed && !storageCommitted))
+    ) {
+      patch.retire();
+    }
+    throw error;
+  } finally {
+    patch?.finish();
   }
-  if (current.version !== String(input.expectedRevision)) {
-    return { status: "version_mismatch" as const };
-  }
-  const workerContext = context(stateDir);
-  const result = await patchProtectedAutomationWithAdmission(workerContext, input, {
-    ...authority,
-    admitStorage: ({ currentStoredBytes, nextStoredBytes }) =>
-      storage.chargeAutomationPatch(currentStoredBytes, nextStoredBytes),
-    onStorageCommitted: ({ currentStoredBytes, committedStoredBytes }) =>
-      storage.settleAutomationPatch(currentStoredBytes, committedStoredBytes, true),
-    onStorageAborted: ({ currentStoredBytes, nextStoredBytes }) =>
-      storage.settleAutomationPatch(currentStoredBytes, nextStoredBytes, false),
-  });
-  storage.assertResult();
-  return result.status === "updated" ? projectProtectedAutomationRecord(result.automation) : result;
 }
 
 export type SaveProtectedAutomationPatchResult =
@@ -388,6 +462,7 @@ export async function saveProtectedAutomationPatch(
   authority: ProtectedAutomationMutationAuthority,
   deps: {
     revalidate: () => Promise<void>;
+    scheduledRead?: ScheduledReadPatchOwner;
     schedulerAvailable?: boolean;
     provision?: () => Promise<void>;
     admitStorage?: () => Promise<
@@ -446,16 +521,25 @@ export async function saveProtectedAutomationPatch(
           schedule: { ...input.catalog.schedule, pacing: protectedAutomationPacingLimits },
         }
       : input.catalog;
-  // Older clients can pause a stored intraday schedule, but cannot resubmit it.
   const pauseOnly = input.patch.enabled === false && Object.keys(input.patch).length === 1;
-  const validation = validateProtectedAutomationDraft(
-    applyProtectedAutomationPatch(current, input.patch),
-    catalog,
-    input.retainedAgent(current.agentId),
-    { intraday: pauseOnly },
-  );
-  if (!validation.valid) {
-    return { status: "invalid", validation };
+  let definition: ProtectedAutomationDraft | undefined;
+  // Pausing preserves the stored definition, even if its model or schedule is no longer selectable.
+  if (!pauseOnly) {
+    const retainedAgent = input.retainedAgent(current.agentId);
+    const candidate = applyProtectedAutomationPatch(
+      retainedAgent ? current : { ...current, agentId: protectedAutomationAgentId },
+      input.patch,
+    );
+    const validation = validateProtectedAutomationDraft(candidate, catalog, retainedAgent);
+    if (!validation.valid) {
+      return { status: "invalid", validation };
+    }
+    if (Object.keys(input.patch).some((key) => key !== "enabled")) {
+      definition = {
+        ...validation.draft,
+        schedule: input.patch.schedule ? validation.draft.schedule : current.schedule,
+      };
+    }
   }
   if (!deps.admitStorage) {
     return { status: "storage_unavailable" };
@@ -471,20 +555,13 @@ export async function saveProtectedAutomationPatch(
         profileId: authority.profileId,
         automationId: input.automationId,
         expectedRevision: Number(input.expectedVersion),
-        // Pause and resume leave the stored definition untouched and are accepted during a run.
-        ...(Object.keys(input.patch).every((key) => key === "enabled")
-          ? {}
-          : {
-              definition: {
-                ...validation.draft,
-                schedule: input.patch.schedule ? validation.draft.schedule : current.schedule,
-              },
-            }),
+        ...(definition ? { definition } : {}),
         enabled: input.patch.enabled ?? current.enabled,
         now: Date.now(),
       },
       authority,
       storage,
+      deps.scheduledRead,
     );
     if (!("status" in updated)) {
       authority.assertCurrent();

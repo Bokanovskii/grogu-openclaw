@@ -2,6 +2,8 @@ import { Type, type Static } from "typebox";
 import { id, node } from "./protected-fields.js";
 import { ProtectedScriptActivitySchema } from "./protected-scripts.js";
 
+export const PROTECTED_ACTIVITY_CONNECTOR_FAILURE_CAPABILITY = "activity-connector-failure-v1";
+
 /** The `file` tool actions, in the same words as `ProtectedFileActionSchema`. */
 export const ProtectedActivityFileActionSchema = Type.Union([
   Type.Literal("list"),
@@ -26,7 +28,8 @@ export const ProtectedActivityDetailSchema = node({
   httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
   // activity-files-v1 only: the changed file's base name, removed once that file is gone.
   file: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })),
-  failure: Type.Optional(Type.Literal("interrupted")),
+  // "unavailable" also requires activity-connector-failure-v1.
+  failure: Type.Optional(Type.Union([Type.Literal("interrupted"), Type.Literal("unavailable")])),
 });
 
 export const ProtectedActivitySchema = node({

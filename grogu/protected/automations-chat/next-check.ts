@@ -19,7 +19,9 @@ function isNextCheckBindings(value: unknown): value is NextCheckBindings {
   );
 }
 
-export function createNextCheckTool(context: OpenClawPluginToolContext<2>) {
+export function createNextCheckTool(
+  context: Pick<OpenClawPluginToolContext<2>, "toolRuntimeBindings" | "assertInvocationCurrent">,
+) {
   const bindings = context.toolRuntimeBindings?.[AUTOMATIONS_CHAT_PLUGIN_ID];
   if (!isNextCheckBindings(bindings)) {
     return null;

@@ -84,7 +84,7 @@ socketCase(
   [0, 0, 0, UInt8(response.count)] + [UInt8](repeating: 65, count: response.count), expected: false)
 socketCase([0, 0], expected: false)
 
-func controlCase(_ incoming: Data, expected: Bool) throws {
+func controlCase(_ incoming: Data, expected: Bool, copilotProof: Bool = false) throws {
   let directory = stage.appendingPathComponent("control-frame-test")
   try FileManager.default.createDirectory(
     at: directory.appendingPathComponent("run"), withIntermediateDirectories: true)
@@ -103,13 +103,15 @@ func controlCase(_ incoming: Data, expected: Bool) throws {
   let completed = DispatchSemaphore(value: 0)
   let host = pair[0]
   let guest = pair[1]
+  let operation = copilotProof ? "relay-proof" : "bootstrap"
+  let mode = copilotProof ? "\(operation):copilot-control" : operation
   DispatchQueue.global().async {
     var header = [UInt8](repeating: 0, count: 4)
     precondition(read(guest, &header, 4) == 4)
     let count = header.reduce(0) { ($0 << 8) | Int($1) }
     var body = [UInt8](repeating: 0, count: count)
     precondition(read(guest, &body, count) == count)
-    precondition(String(bytes: body, encoding: .utf8) == "grogu-trusted-build-v1:bootstrap\n")
+    precondition(String(bytes: body, encoding: .utf8) == "grogu-trusted-build-v1:\(mode)\n")
     incoming.withUnsafeBytes { bytes in
       precondition(write(guest, bytes.baseAddress, bytes.count) == bytes.count)
     }
@@ -118,7 +120,9 @@ func controlCase(_ incoming: Data, expected: Bool) throws {
     completed.signal()
   }
   precondition(
-    exchangeControl(fd: host, stage: directory, operation: "bootstrap", seconds: 5) == expected)
+    exchangeControl(
+      fd: host, stage: directory, operation: operation, seconds: 5, copilotProof: copilotProof
+    ) == expected)
   precondition(
     FileManager.default.fileExists(
       atPath: directory.appendingPathComponent("run/control-report.json").path) == expected)
@@ -139,6 +143,9 @@ try controlCase(Data([0, 1, 0, 1]), expected: false)
 try controlCase(
   Data(controlFrame("{\"ok\":true,\"operation\":\"bootstrap\",\"evidence\":{}}").dropLast(4)),
   expected: false)
+try controlCase(
+  controlFrame("{\"ok\":true,\"operation\":\"relay-proof\",\"evidence\":{\"relay\":{\"completed\":true}}}"),
+  expected: false, copilotProof: true)
 print("Native device refusal and fragmented/invalid/truncated frame tests passed.")
 
 let production = try makeConfiguration(
@@ -147,18 +154,30 @@ let production = try makeConfiguration(
 guard let productionBoot = production.bootLoader as? VZLinuxBootLoader,
   let prototypeBoot = configuration.bootLoader as? VZLinuxBootLoader
 else { fatalError("Linux boot loader is absent.") }
-let backupMasks = [
+let productionMasks = [
   "systemd.mask=dpkg-db-backup.service", "systemd.mask=dpkg-db-backup.timer",
+  "systemd.mask=grogu-member-worker.service",
+  "systemd.mask=grogu-member-runtime.service",
 ]
 let productionArguments = productionBoot.commandLine.split(separator: " ").map(String.init)
-precondition(backupMasks.allSatisfy { productionArguments.contains($0) })
-precondition(backupMasks.allSatisfy { !prototypeBoot.commandLine.contains($0) })
+precondition(productionMasks.allSatisfy { productionArguments.contains($0) })
+precondition(productionMasks.allSatisfy { !prototypeBoot.commandLine.contains($0) })
 let operatorConfiguration = try makeConfiguration(
   stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true)
 guard let operatorBoot = operatorConfiguration.bootLoader as? VZLinuxBootLoader else {
   fatalError("Operator boot loader is absent.")
 }
 precondition(operatorBoot.commandLine == prototypeBoot.commandLine)
+let nativeProduction = try makeConfiguration(
+  stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
+  production: true, nativeNetwork: true)
+try validateIsolation(nativeProduction, control: true, nativeNetwork: true)
+expectRefusal { try validateIsolation(nativeProduction, control: true) }
+expectRefusal {
+  _ = try makeConfiguration(
+    stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
+    nativeNetwork: true)
+}
 expectRefusal {
   _ = try makeConfiguration(
     stage: stage, disk: stage.appendingPathComponent("root.img"), console: console,
@@ -199,6 +218,117 @@ for language in ["bash", "python", "node", "browser"] {
       "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
     ]))
 }
+let continueInference: [String: Any] = [
+  "version": workerVersion, "op": "owner.inference", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "action": ["phase": "continue"],
+]
+let continued = try ControlRequest(json(continueInference))
+try continued.validateResponse(
+  json([
+    "version": workerVersion, "op": "owner.inference", "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
+  ]))
+expectRefusal {
+  var invalid = continueInference
+  invalid["action"] = ["phase": "continue", "limit": 256]
+  _ = try ControlRequest(json(invalid))
+}
+let pairedOpen: [String: Any] = [
+  "version": workerVersion, "op": "workspace.open", "requestId": requestID,
+  "workspaceId": workspaceID, "memberKey": requestID, "parentWorkspaceId": jobID,
+]
+let paired = try ControlRequest(json(pairedOpen))
+precondition(paired.requiresOwnerAdmission)
+expectRefusal {
+  var invalid = pairedOpen
+  invalid["parentWorkspaceId"] = workspaceID
+  _ = try ControlRequest(json(invalid))
+}
+let localProbe = try ControlRequest(
+  json(["version": workerVersion, "op": "readiness.networkless", "requestId": requestID]))
+try localProbe.validateResponse(
+  json([
+    "version": workerVersion, "op": "readiness.networkless", "requestId": requestID, "ready": true,
+  ]))
+try localProbe.validateResponse(localProbe.notReady())
+let skillsProbe = try ControlRequest(
+  json(["version": workerVersion, "op": "readiness.ownerSkills", "requestId": requestID]))
+precondition(skillsProbe.isOptionalReadiness)
+try skillsProbe.validateResponse(
+  json(["version": workerVersion, "op": "readiness.ownerSkills", "requestId": requestID,
+    "ready": true]))
+try skillsProbe.validateResponse(skillsProbe.notReady())
+let ownerStart: [String: Any] = [
+  "version": workerVersion, "op": "owner.start", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "model": "fixture", "prompt": "Hello",
+  "skillsRead": true,
+]
+let skillStart = try ControlRequest(json(ownerStart))
+precondition(skillStart.requiresOwnerAdmission)
+expectRefusal {
+  var invalid = ownerStart
+  invalid["skillsRead"] = false
+  _ = try ControlRequest(json(invalid))
+}
+for hasPartialHeader in [false, true] {
+  var pair: [Int32] = [0, 0]
+  precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+  let host = pair[0]
+  let guest = pair[1]
+  defer { close(host) }
+  let framed = try FramedSocket(host, seconds: 1)
+  if hasPartialHeader {
+    var byte: UInt8 = 0
+    precondition(write(guest, &byte, 1) == 1)
+  }
+  close(guest)
+  do {
+    _ = try framed.readFrame()
+    fatalError("An incomplete capability frame was accepted.")
+  } catch FramedSocket.EndOfStream.beforeFrame {
+    precondition(!hasPartialHeader)
+  } catch {
+    precondition(hasPartialHeader, "Clean EOF reported as \(error).")
+  }
+}
+var localExecuteObject = executeObject
+localExecuteObject["op"] = "workspace.executeLocal"
+let localExecute = try ControlRequest(json(localExecuteObject))
+try localExecute.validateResponse(
+  json([
+    "version": workerVersion, "op": "workspace.executeLocal", "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID, "accepted": true,
+  ]))
+localExecuteObject["language"] = "browser"
+expectRefusal { _ = try ControlRequest(json(localExecuteObject)) }
+for (op, key) in [("orchestration.start", "accepted"), ("orchestration.exchange", "complete")] {
+  var object: [String: Any] = [
+    "version": workerVersion, "op": op, "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID,
+  ]
+  let binding = object
+  if op == "orchestration.exchange" { object["afterSequence"] = 0 }
+  let request = try ControlRequest(json(object))
+  try request.validateResponse(json(binding.merging([key: true]) { _, new in new }))
+  expectRefusal { _ = try ControlRequest(json(object.merging(["path": "tool.mjs"]) { _, new in new })) }
+  expectRefusal {
+    try request.validateResponse(json(binding.merging([key: "true"]) { _, new in new }))
+  }
+  if op == "orchestration.exchange" {
+    let response: [String: Any] = binding.merging([
+      "event": ["sequence": 1, "text": "Worker "],
+    ]) { _, new in new }
+    try request.validateResponse(json(response))
+    for fields: [String: Any] in [
+      ["event": ["sequence": 2, "text": "out of order"]],
+      ["event": ["sequence": 1, "text": String(repeating: "a", count: 513)]],
+      ["complete": true],
+      ["jobId": requestID],
+    ] {
+      expectRefusal { try request.validateResponse(json(response.merging(fields) { _, new in new })) }
+    }
+  }
+}
 let run = try ControlRequest(json(executeObject))
 for change in [
   ["jobId": "not-a-uuid"], ["language": "/bin/sh"], ["language": "Browser"],
@@ -235,6 +365,22 @@ try status.validateResponse(
     statusResponse.merging([
       "state": "cancelled", "settled": false,
     ]) { _, new in new }))
+let outputObject: [String: Any] = [
+  "version": workerVersion, "op": "workspace.output", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "offset": 0, "limit": 16,
+]
+let outputRequest = try ControlRequest(json(outputObject))
+let outputResponse: [String: Any] = [
+  "version": workerVersion, "op": "workspace.output", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "data": "", "totalBytes": 0, "eof": false,
+]
+try outputRequest.validateResponse(json(outputResponse))
+try outputRequest.validateResponse(
+  json(outputResponse.merging(["data": "YQ==", "totalBytes": 1]) { _, new in new }))
+expectRefusal {
+  try outputRequest.validateResponse(
+    json(outputResponse.merging(["data": "YQ==", "totalBytes": 2, "eof": true]) { _, new in new }))
+}
 expectRefusal {
   _ = try ControlRequest(
     Data(
@@ -449,10 +595,46 @@ var bootReadyReply: [String: Any] = [
 let pendingToken = try startup.begin(now: 20_000_000_000)
 let pendingProof = try readyExchange.validate(
   json(bootReadyReply), sent: readySent, received: readyReceived)
+let maintenance: [String: Any] = ["sequence": 1, "result": "ok", "freeBytes": 900 * 1024 * 1024]
+let maintenanceReply = bootReadyReply.merging(
+  ["ready": true, "maintenance": maintenance]) { _, new in new }
+let observedMaintenance = try readyExchange.validate(
+  json(maintenanceReply), sent: readySent, received: readyReceived).maintenance
+precondition(observedMaintenance?.freeBytes == 900 * 1024 * 1024)
+for status in [
+  maintenance.merging(["result": "private text"]) { _, new in new },
+  maintenance.merging(["freeBytes": true]) { _, new in new },
+  maintenance.merging(["sequence": 0]) { _, new in new },
+] {
+  let badReply = maintenanceReply.merging(["maintenance": status]) { _, new in new }
+  expectRefusal {
+    _ = try readyExchange.validate(json(badReply), sent: readySent, received: readyReceived)
+  }
+}
+let failedBootReply = bootReadyReply.merging(
+  ["failure": ["phase": "image-import", "reason": "no-space"]]) { _, new in new }
+do {
+  _ = try readyExchange.validate(json(failedBootReply), sent: readySent, received: readyReceived)
+  fatalError("A terminal failure was admitted.")
+} catch WorkerError.refused(let reason) {
+  precondition(reason == "Guest initialization failed in image-import (disk_full).")
+}
+for change in [
+  ["ready": true], ["bootId": requestID], ["control": true],
+  ["failure": ["phase": "private detail", "reason": "refused"]],
+] as [[String: Any]] {
+  do {
+    _ = try readyExchange.validate(
+      json(failedBootReply.merging(change) { _, new in new }), sent: readySent, received: readyReceived)
+    fatalError("An invalid failure frame was admitted.")
+  } catch WorkerError.refused(let reason) {
+    precondition(reason != "Guest initialization failed in image-import (disk_full).")
+  }
+}
 try require(
   try startup.accept(pendingProof, token: pendingToken, now: 21_000_000_101),
   "Cold readiness was not recorded.")
-precondition(!startup.admitted && startup.deadline == 120_000_000_000)
+precondition(!startup.admitted)
 startup.retire(pendingToken)
 try require(
   !(try startup.accept(pendingProof, token: pendingToken, now: 21_000_000_102)),
@@ -485,18 +667,18 @@ expectRefusal {
     received: HostClockSample(
       unixNs: epoch + 5_000_000_000, monotonicNs: clockReceived.monotonicNs))
 }
-let admissionToken = try startup.begin(now: 119_000_000_000)
+let admissionToken = try startup.begin(now: 599_000_000_000)
 expectRefusal {
-  _ = try startup.accept(admittedProof, token: admissionToken, now: 119_000_000_000)
+  _ = try startup.accept(admittedProof, token: admissionToken, now: 599_000_000_000)
 }
-let freshSent = HostClockSample(unixNs: epoch + 118_000_000_000, monotonicNs: 119_000_000_000)
+let freshSent = HostClockSample(unixNs: epoch + 598_000_000_000, monotonicNs: 599_000_000_000)
 let freshReceived = HostClockSample(
-  unixNs: epoch + 118_000_000_100, monotonicNs: 119_000_000_100)
-bootReadyReply["readbackUnixTimeNs"] = epoch + 118_000_000_000
+  unixNs: epoch + 598_000_000_100, monotonicNs: 599_000_000_100)
+bootReadyReply["readbackUnixTimeNs"] = epoch + 598_000_000_000
 let freshProof = try readyExchange.validate(
   json(bootReadyReply), sent: freshSent, received: freshReceived)
 try require(
-  try startup.accept(freshProof, token: admissionToken, now: 119_000_000_101),
+  try startup.accept(freshProof, token: admissionToken, now: 599_000_000_101),
   "Fresh readiness before deadline was not admitted.")
 precondition(startup.admitted)
 coldWorker.vmStartPending = false
@@ -504,13 +686,26 @@ precondition(coldWorker.starting)
 coldWorker.startup = startup
 precondition(!coldWorker.starting)
 _ = try startup.exchange(control: true)
+var unqualifiedPair: [Int32] = [0, 0]
+precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &unqualifiedPair) == 0)
+let proofStart = try ControlRequest(
+  json([
+    "version": workerVersion, "op": "orchestration.start", "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID,
+  ]))
+coldWorker.dispatch(proofStart, client: unqualifiedPair[0])
+let unqualifiedRefusal = try FramedSocket(unqualifiedPair[1], seconds: 1).readFrame()
+try require(unqualifiedRefusal == proofStart.notReady() && !coldWorker.finishing,
+  "An ordinary ready reply enabled orchestration.")
+close(unqualifiedPair[0])
+close(unqualifiedPair[1])
 var expiredStartup = WorkerStartup(now: 0)
-expectRefusal { _ = try expiredStartup.begin(now: 120_000_000_000) }
+expectRefusal { _ = try expiredStartup.begin(now: 600_000_000_000) }
 expiredStartup.close()
 expectRefusal { _ = try expiredStartup.exchange() }
 startup.close()
 try require(
-  !(try startup.accept(admittedProof, token: admissionToken, now: 119_999_999_999)),
+  !(try startup.accept(admittedProof, token: admissionToken, now: 599_999_999_999)),
   "Closed startup admitted a callback.")
 precondition(!startup.admitted)
 let rebooted = WorkerStartup(now: 0)

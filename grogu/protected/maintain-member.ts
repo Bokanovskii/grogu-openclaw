@@ -1,5 +1,9 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  createAuthorizedUserFiles,
+  type AuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
@@ -41,10 +45,11 @@ export function maintenanceEmail(input: string) {
  */
 export async function withOfflineProtectedMember<T>(
   settings: ReturnType<typeof parseRuntimeSettings>,
-  email: string,
+  selector: string | { configuredOwner: true },
   purpose: string,
   use: (member: {
     profileId: string;
+    owner: boolean;
     authority: { profileId: string; assertCurrent(): void; revalidate(): Promise<void> };
     assertCurrent(): void;
     revalidate(): Promise<void>;
@@ -54,6 +59,7 @@ export async function withOfflineProtectedMember<T>(
       storage: ReturnType<typeof createStorageAdmission>;
       limit(): ReturnType<typeof protectedStorageLimitFor>;
     }>;
+    withFiles<R>(use: (files: AuthorizedUserFiles) => Promise<R>): Promise<R>;
   }) => Promise<T>,
 ): Promise<T> {
   const { stateDir } = settings;
@@ -72,8 +78,10 @@ export async function withOfflineProtectedMember<T>(
     const workerContext = captureProtectedStateWorkerContext(stateDir);
     context = workerContext;
     await prepareProtectedSharedState(stateDir, owner.assertCurrent);
-    const candidates = (await listProtectedAdmissions(stateDir)).filter(
-      (entry) => entry.email !== null && normalizeProtectedEmail(entry.email) === email,
+    const candidates = (await listProtectedAdmissions(stateDir)).filter((entry) =>
+      typeof selector === "string"
+        ? entry.email !== null && normalizeProtectedEmail(entry.email) === selector
+        : Boolean(settings.ownerSubject) && entry.subject === settings.ownerSubject,
     );
     owner.assertCurrent();
     const [candidate] = candidates;
@@ -88,7 +96,7 @@ export async function withOfflineProtectedMember<T>(
     ) {
       refuseMaintenance(
         "member_unavailable",
-        "Exactly one active, bound human member must match the email.",
+        "Exactly one active, bound human member must match the maintenance target.",
       );
     }
     const member = { ...candidate, profileId: candidate.profileId, subject: candidate.subject };
@@ -136,8 +144,10 @@ export async function withOfflineProtectedMember<T>(
       assertCurrent();
     };
     await revalidate();
+    const isOwner = member.subject === settings.ownerSubject;
     return await use({
       profileId: member.profileId,
+      owner: isOwner,
       authority: { profileId: member.profileId, assertCurrent, revalidate },
       assertCurrent,
       revalidate,
@@ -164,10 +174,24 @@ export async function withOfflineProtectedMember<T>(
         const limit = () =>
           protectedStorageLimitFor(
             settings,
-            { id: member.profileId, owner: member.subject === settings.ownerSubject },
+            { id: member.profileId, owner: isOwner },
             assertCurrent,
           );
         return { chats, storage, limit };
+      },
+      async withFiles(useFiles) {
+        const files = await createAuthorizedUserFiles({
+          usersRoot: await root(path.join(stateDir, "users")),
+          profileId: member.profileId,
+          assertCurrent,
+          maxBytes: protectedMaxFileBytes,
+          encryption: storageEncryption,
+        });
+        try {
+          return await useFiles(files);
+        } finally {
+          files.dispose();
+        }
       },
     });
   } finally {

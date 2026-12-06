@@ -3,6 +3,7 @@ import { setImmediate as yieldControl, setTimeout as pause } from "node:timers/p
 import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
+import { wrapExternalContent } from "../../src/security/external-content.js";
 import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
 import { ProtectedError } from "./errors.js";
 import type { AlcoveFileBindings } from "./files/contract.js";
@@ -15,7 +16,13 @@ import { createScriptBufferBudget, type ScriptBufferReservation } from "./member
 import {
   MEMBER_WORKER_VERSION as version,
   MEMBER_WORKER_CHUNK_BYTES as chunkBytes,
+  MEMBER_WORKER_ORCHESTRATION_PROOF_MS,
   MEMBER_WORKER_TEXT_BYTES as maxTextBytes,
+  OWNER_MEMBER_CONTEXT_TOOL,
+  OWNER_RESEARCH_TOOL,
+  OWNER_WEB_FETCH_TOOL,
+  isOwnerPublicWebTool,
+  OWNER_WORKER_EXTENDED_PROMPT,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
   decodeMemberWorkerChunk,
@@ -26,6 +33,13 @@ import {
   type MemberWorkerRequest,
   type WorkspaceRequest,
 } from "./member-worker-contract.js";
+import { openMemberWorkerNativeSession } from "./member-worker-native-session.js";
+import {
+  createOwnerWorkerInference,
+  type OwnerAutomationTool,
+} from "./member-worker-owner-inference.js";
+import { exchangeOwnerWorkerTurn } from "./member-worker-owner-turn.js";
+import { ownerSdkConnectorDefinitions } from "./owner-sdk-connectors.js";
 import {
   isScriptExecute,
   isScriptInput,
@@ -34,6 +48,8 @@ import {
   isTemporaryEdit,
   isTemporaryRead,
   isTemporaryWrite,
+  ownerScriptTools,
+  type OwnerScriptToolName,
   type ScriptBindings,
   type ScriptStatus,
   type ScriptText,
@@ -46,6 +62,7 @@ export type ScriptInvocation = {
   sessionId: string;
   runId: string;
   parentRunId?: string;
+  networkless?: true;
   signal: AbortSignal;
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
@@ -53,10 +70,12 @@ export type ScriptInvocation = {
   inputs: readonly { id: string; bytes: Uint8Array }[];
   files?: AlcoveFileBindings;
 };
+export type OwnerScriptEvent = {
+  name: OwnerScriptToolName;
+  callId: string;
+} & ({ phase: "start" } | { phase: "result"; status?: ScriptStatus; failed: boolean });
 type Job = {
-  id: string;
-  input: { language: "bash" | "python" | "node" | "browser"; path: string };
-  browser: boolean;
+  request: Extract<WorkspaceRequest, { op: "workspace.execute" | "workspace.executeLocal" }>;
   scope: Scope;
   status: ScriptStatus;
   startedAt?: number;
@@ -72,10 +91,12 @@ type Scope = {
   invocation: ScriptInvocation;
   workspaceId: string;
   memberKey: string;
+  parent?: Scope;
   inputs: Map<string, Buffer>;
   inputReservation: ScriptBufferReservation;
   opened: boolean;
   opening?: Promise<void>;
+  ownerReplySettled?: boolean;
   closed: boolean;
   closing?: Promise<void>;
   busy: boolean;
@@ -111,6 +132,7 @@ function conflict(message: string): never {
 export function createProtectedScriptBroker(options: {
   control?: MemberWorkerControl;
   enabled?: boolean;
+  ownerCopilotEnabled?: boolean;
   loadBrowserModule?: () => Promise<Uint8Array>;
   /** Cleanup failures stay visible and retain custody. The listener records these failures. */
   onCleanupError: (error: unknown) => void;
@@ -124,24 +146,19 @@ export function createProtectedScriptBroker(options: {
   const networkPolicy = createMemberNetworkPolicy();
   let closed = false;
   let ready = false;
+  let scriptsReady = false;
   let dispatching = false;
   let failure: unknown;
+  let browserFailure: unknown;
   let preparationFailurePhase: MemberWorkerAdmissionFailure["phase"] = "native-readiness";
   let browserModule: Buffer | undefined;
   let testAdmission: object | undefined;
+  let networklessReady = false;
 
-  async function prepare(assertCurrent: () => void, signal?: AbortSignal) {
-    assertCurrent();
-    if (closed || !options.control || failure) {
-      unavailable();
-    }
-    if (ready) {
-      return;
-    }
+  async function waitForNativeReadiness(assertCurrent: () => void, signal?: AbortSignal) {
     const boot = new AbortController();
     const deadline = setTimeout(() => boot.abort(new MemberWorkerFailure("not-ready")), 120_000);
     const readinessSignal = signal ? AbortSignal.any([signal, boot.signal]) : boot.signal;
-    let phase: MemberWorkerAdmissionFailure["phase"] = "native-readiness";
     try {
       // Only a bound readiness refusal is replayable. Never replay a Job or uncertain transport.
       for (;;) {
@@ -154,7 +171,7 @@ export function createProtectedScriptBroker(options: {
             readinessSignal,
           );
           readinessSignal.throwIfAborted();
-          break;
+          return;
         } catch (error) {
           if (!(error instanceof MemberWorkerFailure) || error.reason !== "not-ready") {
             throw error;
@@ -163,20 +180,44 @@ export function createProtectedScriptBroker(options: {
           assertCurrent();
         }
       }
-      if (options.loadBrowserModule) {
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  async function prepare(
+    assertCurrent: () => void,
+    preparation?: { signal: AbortSignal; refreshReadiness: true },
+  ) {
+    assertCurrent();
+    if (closed || !options.control || failure || browserFailure) {
+      unavailable();
+    }
+    if (scriptsReady && !preparation?.refreshReadiness) {
+      return;
+    }
+    let phase: MemberWorkerAdmissionFailure["phase"] = "native-readiness";
+    try {
+      if (!ready || preparation?.refreshReadiness) {
+        await waitForNativeReadiness(assertCurrent, preparation?.signal);
+        ready = true;
+      }
+      if (options.loadBrowserModule && !scriptsReady) {
         phase = "browser-module";
         const bytes = await options.loadBrowserModule();
         assertCurrent();
         browserModule = validateGuestBrowserModule(bytes);
       }
       assertCurrent();
-      ready = true;
+      scriptsReady = true;
     } catch (error) {
-      failure = error;
+      if (phase === "browser-module") {
+        browserFailure = error;
+      } else {
+        failure = error;
+      }
       preparationFailurePhase = phase;
       throw error;
-    } finally {
-      clearTimeout(deadline);
     }
   }
 
@@ -207,6 +248,9 @@ export function createProtectedScriptBroker(options: {
     if (scope.closed || !scopes.has(scope) || revokedTurns.has(turnKey(scope.invocation))) {
       unavailable();
     }
+    if (scope.parent) {
+      owned(scope.parent);
+    }
   };
   const turnKey = (invocation: Pick<ScriptInvocation, "memberId" | "runId" | "parentRunId">) =>
     JSON.stringify([invocation.memberId, invocation.parentRunId ?? invocation.runId]);
@@ -228,6 +272,7 @@ export function createProtectedScriptBroker(options: {
     operation: WorkspaceRequest,
     fields: T,
     cleanup = false,
+    assertReleaseCurrent?: () => void,
   ) {
     const operationPromise = request(
       {
@@ -243,7 +288,10 @@ export function createProtectedScriptBroker(options: {
               unavailable();
             }
           }
-        : () => owned(scope),
+        : () => {
+            owned(scope);
+            assertReleaseCurrent?.();
+          },
       cleanup ? undefined : scope.lifetime.signal,
     );
     return track(scope, operationPromise);
@@ -251,6 +299,18 @@ export function createProtectedScriptBroker(options: {
 
   async function open(scope: Scope) {
     await check(scope);
+    if (!scope.opened && !scope.opening) {
+      const pendingCleanup = [...scopes]
+        .filter((item) => item.closed && item.opened && item.ownerReplySettled)
+        .map((item) => close(item).catch(options.onCleanupError));
+      if (
+        pendingCleanup.length &&
+        [...scopes].filter((item) => item.opened || item.opening).length >= 2
+      ) {
+        await Promise.all(pendingCleanup);
+        await check(scope);
+      }
+    }
     if (!ready || failure) {
       unavailable();
     }
@@ -263,7 +323,11 @@ export function createProtectedScriptBroker(options: {
           try {
             await command(
               scope,
-              { op: "workspace.open", memberKey: scope.memberKey },
+              {
+                op: "workspace.open",
+                memberKey: scope.memberKey,
+                ...(scope.parent && { parentWorkspaceId: scope.parent.workspaceId }),
+              },
               {
                 opened: Type.Literal(true),
               },
@@ -272,7 +336,9 @@ export function createProtectedScriptBroker(options: {
           } catch (error) {
             // An unknown open outcome still owns a possible workspace until close settles it.
             scope.opened = true;
-            failure = error;
+            if (!scope.parent || !scope.closed) {
+              failure = error;
+            }
             throw error;
           } finally {
             scope.opening = undefined;
@@ -462,7 +528,7 @@ export function createProtectedScriptBroker(options: {
     const refreshing = (async () => {
       const result = await command(
         job.scope,
-        { op: "workspace.status", jobId: job.id },
+        { op: "workspace.status", jobId: job.request.jobId },
         statusFields,
       );
       await check(job.scope);
@@ -573,7 +639,7 @@ export function createProtectedScriptBroker(options: {
           return true;
         },
       },
-      { workspaceId: scope.workspaceId, jobId: job.id, channelId: randomUUID() },
+      { workspaceId: scope.workspaceId, jobId: job.request.jobId, channelId: randomUUID() },
       {
         signal: controller.signal,
         async exchange(operation, signal) {
@@ -705,32 +771,49 @@ export function createProtectedScriptBroker(options: {
         if ([...active].some((item) => item.scope.memberKey === job.scope.memberKey)) {
           break;
         }
-        if (job.browser && [...active].some((item) => item.browser)) {
+        if (
+          job.request.language === "browser" &&
+          [...active].some((item) => item.request.language === "browser")
+        ) {
           break;
         }
         pending.shift();
         try {
           await check(job.scope);
+          if (job.request.op === "workspace.executeLocal" && !networklessReady) {
+            await close(job.scope);
+            continue;
+          }
           active.add(job);
           job.status = emptyStatus("running");
           job.startedAt = Date.now();
-          bindNetwork(job);
-          await command(
-            job.scope,
-            {
-              op: "workspace.execute",
-              jobId: job.id,
-              ...job.input,
-            },
-            { accepted: Type.Literal(true) },
-          );
+          if (job.request.op === "workspace.execute") {
+            bindNetwork(job);
+          }
+          try {
+            await command(job.scope, job.request, { accepted: Type.Literal(true) });
+          } catch (error) {
+            if (
+              job.request.op === "workspace.executeLocal" &&
+              error instanceof MemberWorkerFailure &&
+              error.reason === "not-ready"
+            ) {
+              networklessReady = false;
+              await close(job.scope);
+              continue;
+            }
+            throw error;
+          }
           await check(job.scope);
-          if (job.browser) {
+          if (job.request.language === "browser") {
             job.network?.job.grantBrowser();
           }
           void watch(job);
+          if (!job.network) {
+            continue;
+          }
           try {
-            await job.network?.exchange();
+            await job.network.exchange();
           } catch (error) {
             if (
               !(error instanceof NetworkFailure) ||
@@ -752,6 +835,10 @@ export function createProtectedScriptBroker(options: {
             });
           }
         } catch (error) {
+          if (job.scope.parent && job.scope.closed) {
+            await close(job.scope);
+            continue;
+          }
           job.status = emptyStatus("unknown");
           failure = error;
           options.onCleanupError(error);
@@ -800,7 +887,7 @@ export function createProtectedScriptBroker(options: {
           try {
             await command(
               scope,
-              { op: "workspace.cancel", jobId: scope.job.id },
+              { op: "workspace.cancel", jobId: scope.job.request.jobId },
               { cancelRequested: Type.Literal(true), settled: Type.Boolean() },
               true,
             );
@@ -810,18 +897,26 @@ export function createProtectedScriptBroker(options: {
         }
         let settled = false;
         for (let attempt = 0; attempt < 3; attempt++) {
-          const result = await command(
-            scope,
-            { op: "workspace.close" },
-            {
-              closing: Type.Literal(true),
-              settled: Type.Boolean(),
-            },
-            true,
-          );
-          if (result.settled) {
-            settled = true;
-            break;
+          try {
+            const result = await command(
+              scope,
+              { op: "workspace.close" },
+              {
+                closing: Type.Literal(true),
+                settled: Type.Boolean(),
+              },
+              true,
+            );
+            if (result.settled) {
+              settled = true;
+              break;
+            }
+          } catch (error) {
+            if (attempt === 2 || !(error instanceof MemberWorkerFailure)) {
+              throw error;
+            }
+            options.onCleanupError(error);
+            continue;
           }
           await pause(250);
         }
@@ -847,7 +942,9 @@ export function createProtectedScriptBroker(options: {
       }
       await dispatch();
     })().catch((error: unknown) => {
-      failure = error;
+      if (!scope.ownerReplySettled) {
+        failure = error;
+      }
       throw error;
     });
     scope.closing = closing;
@@ -863,10 +960,14 @@ export function createProtectedScriptBroker(options: {
   }
 
   const broker = {
-    availability() {
+    availability(networkless = false) {
       const reason: "disabled" | "unavailable" | "ready" = !options.enabled
         ? "disabled"
-        : ready && !closed && !failure
+        : scriptsReady &&
+            !closed &&
+            !failure &&
+            !browserFailure &&
+            (!networkless || networklessReady)
           ? "ready"
           : "unavailable";
       return { available: reason === "ready", reason };
@@ -875,11 +976,19 @@ export function createProtectedScriptBroker(options: {
       if (!options.enabled) {
         return { available: false, reason: "disabled" as const };
       }
-      await prepare(() => {
+      const assertCurrent = () => {
         if (closed) {
           unavailable();
         }
-      });
+      };
+      await prepare(assertCurrent);
+      if (options.control?.supportsNetworklessExecution) {
+        networklessReady = false;
+        networklessReady = await options.control.supportsNetworklessExecution(
+          assertCurrent,
+          AbortSignal.timeout(15_000),
+        );
+      }
       return { available: true, reason: "ready" as const };
     },
     async admitTest(owner: { signal: AbortSignal; assertCurrent: () => void }) {
@@ -892,6 +1001,7 @@ export function createProtectedScriptBroker(options: {
       const lifetime = new AbortController();
       const signal = AbortSignal.any([owner.signal, lifetime.signal]);
       let retiring = false;
+      let orchestrationAttempted = false;
       const assertCurrent = () => {
         owner.assertCurrent();
         signal.throwIfAborted();
@@ -910,11 +1020,12 @@ export function createProtectedScriptBroker(options: {
       });
       testAdmission = token;
       try {
-        await prepare(assertCurrent, signal);
+        // The native service can restart independently while this listener stays up.
+        await prepare(assertCurrent, { signal, refreshReadiness: true });
       } catch (error) {
         lifetime.abort();
         testAdmission = undefined;
-        if (error === failure) {
+        if (error === failure || error === browserFailure) {
           throw new MemberWorkerAdmissionFailure(preparationFailurePhase, error);
         }
         throw error;
@@ -932,6 +1043,83 @@ export function createProtectedScriptBroker(options: {
             signal: AbortSignal.any([signal, abort]),
           });
         },
+        async runOrchestrationProof(abort: AbortSignal) {
+          assertCurrent();
+          if (orchestrationAttempted) {
+            unavailable();
+          }
+          orchestrationAttempted = true;
+          const proofSignal = AbortSignal.any([
+            signal,
+            abort,
+            AbortSignal.timeout(MEMBER_WORKER_ORCHESTRATION_PROOF_MS),
+          ]);
+          const admitted = await options.control?.supportsOrchestrationProof?.(
+            assertCurrent,
+            proofSignal,
+          );
+          assertCurrent();
+          proofSignal.throwIfAborted();
+          if (!admitted) {
+            return { outcome: "unavailable" } as const;
+          }
+          const scope = openScope({ ...invocation, signal: proofSignal });
+          let afterSequence = 0;
+          try {
+            await open(scope);
+            const jobId = randomUUID();
+            await command(
+              scope,
+              { op: "orchestration.start", jobId },
+              { accepted: Type.Literal(true) },
+            );
+            let text = "";
+            for (;;) {
+              await check(scope);
+              const { complete, event } = await command(
+                scope,
+                { op: "orchestration.exchange", jobId, afterSequence },
+                {
+                  complete: Type.Optional(Type.Boolean()),
+                  event: Type.Optional(
+                    Type.Object(
+                      {
+                        sequence: Type.Integer({ minimum: 1, maximum: 32 }),
+                        text: Type.String({ minLength: 1, maxLength: 512 }),
+                      },
+                      { additionalProperties: false },
+                    ),
+                  ),
+                },
+              );
+              if (event) {
+                if (
+                  complete !== undefined ||
+                  event.sequence !== afterSequence + 1 ||
+                  Buffer.byteLength(event.text) > 512
+                ) {
+                  throw new MemberWorkerFailure("invalid-request");
+                }
+                afterSequence = event.sequence;
+                text += event.text;
+              } else if (complete === true) {
+                if (text !== "Worker complete.") {
+                  throw new MemberWorkerFailure("execution-failed");
+                }
+                break;
+              } else if (complete === false) {
+                await pause(50, undefined, { signal: proofSignal });
+              } else {
+                throw new MemberWorkerFailure("invalid-request");
+              }
+            }
+          } finally {
+            await close(scope);
+          }
+          assertCurrent();
+          proofSignal.throwIfAborted();
+          return { outcome: "passed", events: afterSequence } as const;
+        },
         async retire() {
           retiring = true;
           lifetime.abort();
@@ -944,18 +1132,365 @@ export function createProtectedScriptBroker(options: {
       });
     },
     openSession(invocation: ScriptInvocation) {
-      if (!options.enabled) {
+      if (!options.enabled || !scriptsReady || browserFailure) {
         unavailable();
       }
       return openSession(invocation);
+    },
+    async openNativeCopilot(
+      invocation: Pick<
+        ScriptInvocation,
+        "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
+      >,
+      opening: Parameters<typeof openMemberWorkerNativeSession>[0]["opening"],
+      sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
+    ) {
+      const control = options.control;
+      if (!control || closed || failure || testAdmission) {
+        unavailable();
+      }
+      const { assertCurrent, signal } = invocation;
+      if (!ready) {
+        await waitForNativeReadiness(assertCurrent, signal);
+        if (closed || failure || testAdmission) {
+          unavailable();
+        }
+        ready = true;
+      }
+      await request(
+        { version, requestId: randomUUID(), op: "readiness.native" },
+        { ready: Type.Literal(true) },
+        assertCurrent,
+        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      );
+      if (testAdmission) {
+        unavailable();
+      }
+      const scope = openScope({ ...invocation, runId: randomUUID(), inputs: [] });
+      try {
+        await open(scope);
+      } catch (error) {
+        try {
+          await close(scope);
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
+            cause: cleanupError,
+          });
+        }
+        throw error;
+      }
+      return openMemberWorkerNativeSession({
+        opening,
+        sparky,
+        workspaceId: scope.workspaceId,
+        authority: { ...invocation, signal: scope.lifetime.signal },
+        settleWorkspace: () => close(scope),
+        control: {
+          exchange(operation, assertOperationCurrent, operationSignal) {
+            const assertOwned = () => {
+              owned(scope);
+              assertOperationCurrent();
+            };
+            assertOwned();
+            return track(scope, control.exchange(operation, assertOwned, operationSignal));
+          },
+        },
+      });
+    },
+    async supportsOwnerScheduled(
+      assertCurrent: () => void,
+      signal: AbortSignal,
+      research = false,
+      memberContext = false,
+    ) {
+      if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
+        return false;
+      }
+      const control = options.control;
+      const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+      const researchReady =
+        !research || (await control?.supportsOwnerResearch?.(assertCurrent, readySignal)) === true;
+      const supported =
+        researchReady &&
+        (memberContext
+          ? await control?.supportsOwnerMemberContext?.(assertCurrent, readySignal)
+          : research || (await control?.supportsOwnerScheduled?.(assertCurrent, readySignal)));
+      assertCurrent();
+      signal.throwIfAborted();
+      return supported === true && !closed && !failure && !testAdmission;
+    },
+    async supportsOwnerDocuments(assertCurrent: () => void, signal: AbortSignal) {
+      if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
+        return false;
+      }
+      const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+      const supported = await options.control?.supportsOwnerDocuments?.(assertCurrent, readySignal);
+      assertCurrent();
+      signal.throwIfAborted();
+      return supported === true && !closed && !failure && !testAdmission;
+    },
+    async supportsOwnerWeb(assertCurrent: () => void, signal: AbortSignal, fetch = false) {
+      if (!options.ownerCopilotEnabled || closed || failure || testAdmission) {
+        return false;
+      }
+      const readySignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+      const supported = fetch
+        ? await options.control?.supportsOwnerFetch?.(assertCurrent, readySignal)
+        : await options.control?.supportsOwnerWeb?.(assertCurrent, readySignal);
+      assertCurrent();
+      signal.throwIfAborted();
+      return supported === true && !closed && !failure && !testAdmission;
+    },
+    async runOwnerCopilotTurn(
+      invocation: ScriptInvocation,
+      input: Pick<Parameters<typeof exchangeOwnerWorkerTurn>[0], "model" | "prompt" | "onEvent"> &
+        Pick<
+          Parameters<typeof createOwnerWorkerInference>[0],
+          | "provider"
+          | "baseUrl"
+          | "reasoningEffort"
+          | "onReasoningSummary"
+          | "onProviderUsage"
+          | "onProviderFailure"
+          | "resolveCredential"
+          | "webSearch"
+          | "skills"
+          | "images"
+          | "imageHistory"
+          | "automationTools"
+          | "mainConnectors"
+        > & {
+          scripts?: { observe: (event: OwnerScriptEvent) => Promise<void> };
+          documentTool?: OwnerAutomationTool;
+          publicWebTools?: readonly OwnerAutomationTool[];
+          extendedContext?: { size: number; maxOutputTokens: number };
+        },
+    ) {
+      if (!options.ownerCopilotEnabled || testAdmission) {
+        unavailable();
+      }
+      const { signal, assertCurrent } = invocation;
+      const {
+        webSearch,
+        skills,
+        scripts,
+        documentTool,
+        publicWebTools,
+        images,
+        imageHistory,
+        extendedContext,
+        automationTools,
+        mainConnectors,
+        ...turnInput
+      } = input;
+      if (
+        ((webSearch ||
+          skills ||
+          documentTool ||
+          publicWebTools?.length ||
+          images?.length ||
+          imageHistory ||
+          extendedContext ||
+          automationTools ||
+          mainConnectors) &&
+          input.provider !== "github-copilot") ||
+        (documentTool && automationTools) ||
+        publicWebTools?.some(({ name }) => !isOwnerPublicWebTool(name))
+      ) {
+        invalid();
+      }
+      if (closed || failure) {
+        unavailable();
+      }
+      if (!ready) {
+        await waitForNativeReadiness(assertCurrent, signal);
+        if (closed || failure) {
+          unavailable();
+        }
+        ready = true;
+      }
+      signal.throwIfAborted();
+      const admitted = await options.control?.supportsOwnerCopilot?.(
+        assertCurrent,
+        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      );
+      assertCurrent();
+      signal.throwIfAborted();
+      if (!admitted || testAdmission) {
+        unavailable();
+      }
+      if (automationTools?.length) {
+        const supported = await broker.supportsOwnerScheduled(
+          assertCurrent,
+          signal,
+          automationTools.some(({ name }) => name === OWNER_RESEARCH_TOOL),
+          automationTools.some(({ name }) => name === OWNER_MEMBER_CONTEXT_TOOL),
+        );
+        if (!supported) {
+          unavailable();
+        }
+      }
+      if (documentTool && !(await broker.supportsOwnerDocuments(assertCurrent, signal))) {
+        unavailable();
+      }
+      const hostTools = [
+        ...(documentTool ? [documentTool] : (automationTools ?? [])),
+        ...(publicWebTools ?? []),
+      ];
+      if (
+        publicWebTools?.length &&
+        !(await broker.supportsOwnerWeb(
+          assertCurrent,
+          signal,
+          publicWebTools.some(({ name }) => name === OWNER_WEB_FETCH_TOOL),
+        ))
+      ) {
+        unavailable();
+      }
+      const scope = openScope({
+        ...invocation,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+        inputs: [],
+      });
+      let paired: ProtectedScriptSession | undefined;
+      try {
+        await open(scope);
+        const admittedSkills =
+          skills?.catalog.length &&
+          (await options.control?.supportsOwnerSkills?.(() => owned(scope), scope.lifetime.signal))
+            ? skills
+            : undefined;
+        const scriptTool =
+          scripts &&
+          input.provider === "github-copilot" &&
+          broker.availability(true).available &&
+          (await options.control?.supportsOwnerScripts?.(() => owned(scope), scope.lifetime.signal))
+            ? async (
+                name: OwnerScriptToolName,
+                callId: string,
+                args: unknown,
+                toolSignal: AbortSignal,
+              ) => {
+                await check(scope);
+                toolSignal.throwIfAborted();
+                await scripts.observe({ phase: "start", name, callId });
+                let status: ScriptStatus | undefined;
+                let failed = true;
+                try {
+                  toolSignal.throwIfAborted();
+                  paired ??= openSession(
+                    {
+                      ...scope.invocation,
+                      networkless: true,
+                      signal: toolSignal,
+                      files: undefined,
+                    },
+                    scope,
+                  );
+                  const bindings = paired.bindings;
+                  if (name === "temporary_file_write" && isTemporaryWrite(args)) {
+                    const written = await bindings.write(args);
+                    failed = false;
+                    return JSON.stringify(written);
+                  }
+                  if (
+                    name !== "script_execute" ||
+                    !isScriptExecute(args) ||
+                    args.language === "browser"
+                  ) {
+                    invalid();
+                  }
+                  status = await bindings.execute(args);
+                  if (!status.settled) {
+                    status = await bindings.status();
+                  }
+                  while (!status.settled) {
+                    if (status.state === "unknown") {
+                      unavailable();
+                    }
+                    await pause(250, undefined, { signal: toolSignal });
+                    status = await bindings.status();
+                  }
+                  if (!status.executionSettled) {
+                    unavailable();
+                  }
+                  const output = await bindings.output({ limit: 4096 });
+                  failed = status.state !== "exited" || status.exitCode !== 0;
+                  return `${JSON.stringify({
+                    ...status,
+                    outputTruncated: status.textTruncated || output.nextOffset !== undefined,
+                  })}\n${wrapExternalContent(output.text, { source: "api" })}`;
+                } finally {
+                  await scripts.observe({ phase: "result", name, callId, status, failed });
+                }
+              }
+            : undefined;
+        const infer = createOwnerWorkerInference({
+          authority: {
+            signal: scope.lifetime.signal,
+            assertCurrent: () => owned(scope),
+            revalidate: () => check(scope),
+          },
+          model: input.model,
+          provider: input.provider,
+          baseUrl: input.baseUrl,
+          reasoningEffort: input.reasoningEffort,
+          onReasoningSummary: input.onReasoningSummary,
+          onProviderUsage: input.onProviderUsage,
+          onProviderFailure: input.onProviderFailure,
+          resolveCredential: input.resolveCredential,
+          webSearch,
+          skills: admittedSkills,
+          scriptTool,
+          images,
+          imageHistory,
+          ...(extendedContext && { extendedContext: { ...extendedContext, prompt: input.prompt } }),
+          automationTools: hostTools,
+          mainConnectors,
+        });
+        const toolDefinitions = [
+          ...hostTools.map(({ name, description, parameters }) => ({
+            name,
+            description,
+            parameters,
+          })),
+          ...ownerSdkConnectorDefinitions(mainConnectors),
+        ];
+        const reply = await exchangeOwnerWorkerTurn({
+          ...turnInput,
+          ...(extendedContext && { prompt: OWNER_WORKER_EXTENDED_PROMPT }),
+          ...(webSearch && { webSearch: true }),
+          ...(admittedSkills && { skillsRead: true }),
+          ...(scriptTool && { scriptTools: ownerScriptTools }),
+          ...(toolDefinitions.length && { automationTools: toolDefinitions }),
+          infer,
+          jobId: randomUUID(),
+          signal: scope.lifetime.signal,
+          command: (operation, fields, assertReleaseCurrent) =>
+            command(scope, operation, fields, false, assertReleaseCurrent),
+        });
+        scope.ownerReplySettled = !paired;
+        return reply;
+      } finally {
+        try {
+          await paired?.close();
+        } finally {
+          if (scope.ownerReplySettled) {
+            // The validated reply is independent of deletion; the broker still owns the workspace.
+            await close(scope).catch(options.onCleanupError);
+          } else {
+            await close(scope);
+          }
+        }
+      }
     },
     closeTurn,
     releaseTurn,
     shutdown,
   };
 
-  function openSession(invocation: ScriptInvocation) {
-    if (!ready || closed || failure) {
+  function openScope(invocation: ScriptInvocation, parent?: Scope) {
+    if (!ready || closed || failure || (invocation.networkless && !networklessReady)) {
       unavailable();
     }
     invocation.assertCurrent();
@@ -1001,6 +1536,7 @@ export function createProtectedScriptBroker(options: {
       invocation: Object.freeze({ ...invocation, inputs: [] }),
       workspaceId,
       memberKey,
+      parent,
       inputs,
       inputReservation,
       opened: false,
@@ -1016,11 +1552,16 @@ export function createProtectedScriptBroker(options: {
     };
     invocation.signal.addEventListener("abort", abort, { once: true });
     scope.removeAbort = () => invocation.signal.removeEventListener("abort", abort);
+    return scope;
+  }
+
+  function openSession(invocation: ScriptInvocation, parent?: Scope) {
+    const scope = openScope(invocation, parent);
     let executions = 0;
     const bindings: ScriptBindings = {
       version: 1,
-      browserAvailable: Boolean(browserModule),
-      ...(scope.invocation.files
+      browserAvailable: !scope.invocation.networkless && Boolean(browserModule),
+      ...(!scope.invocation.networkless && scope.invocation.files
         ? {
             async publish(input: ScriptPublish) {
               if (!isScriptPublish(input)) {
@@ -1095,6 +1636,13 @@ export function createProtectedScriptBroker(options: {
           invalid();
         }
         await check(scope);
+        if (scope.invocation.networkless && input.language === "browser") {
+          throw new ProtectedError(
+            422,
+            "script_browser_unavailable",
+            "Browser scripts are unavailable in private Main.",
+          );
+        }
         if (scope.busy || (scope.job && !scope.job.status.settled)) {
           conflict("Wait for this run's current script or file operation to settle.");
         }
@@ -1106,8 +1654,7 @@ export function createProtectedScriptBroker(options: {
           await open(scope);
           await check(scope);
           const jobId = randomUUID();
-          const browser = input.language === "browser";
-          let executable: Job["input"];
+          let jobRequest: Job["request"];
           if (input.language === "browser") {
             if (!browserModule) {
               throw new ProtectedError(
@@ -1138,16 +1685,24 @@ export function createProtectedScriptBroker(options: {
             await write(scope, GUEST_BROWSER_MODULE_PATH, browserModule);
             await write(scope, codePath, Buffer.from(code.text, "utf8"));
             await write(scope, launcherPath, Buffer.from(guestBrowserLauncher(codePath), "utf8"));
-            executable = { language: "browser", path: launcherPath };
+            jobRequest = {
+              op: "workspace.execute",
+              jobId,
+              language: "browser",
+              path: launcherPath,
+            };
           } else {
-            executable = { language: input.language, path: input.path };
+            jobRequest = {
+              op: scope.invocation.networkless ? "workspace.executeLocal" : "workspace.execute",
+              jobId,
+              language: input.language,
+              path: input.path,
+            };
           }
           await check(scope);
           executions++;
           const job: Job = {
-            id: jobId,
-            input: executable,
-            browser,
+            request: jobRequest,
             scope,
             status: emptyStatus("queued"),
           };
@@ -1184,7 +1739,7 @@ export function createProtectedScriptBroker(options: {
         if (!scope.job?.status.settled) {
           conflict("Wait for this run's script to settle.");
         }
-        const jobId = scope.job.id;
+        const jobId = scope.job.request.jobId;
         return fileOperation(scope, () =>
           readText(scope, {
             op: "workspace.output",
@@ -1238,6 +1793,7 @@ export function createProtectedScriptBroker(options: {
   async function shutdown() {
     closed = true;
     ready = false;
+    scriptsReady = false;
     const results = await Promise.allSettled([...scopes].map((scope) => close(scope)));
     const network = await Promise.allSettled([networkPolicy.restart()]);
     results.push(...network);

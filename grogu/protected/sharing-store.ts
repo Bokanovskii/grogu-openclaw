@@ -1,4 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ProtectedChatShare } from "@openclaw/gateway-protocol/protected-sharing";
+import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
+import { createSqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import type { ProtectedAutomationReadAccess } from "../../src/state/protected-automation-sharing.js";
 import type { ProtectedChatShareRecord } from "../../src/state/protected-sharing.js";
@@ -32,10 +35,101 @@ export async function runProtectedSharing<Key extends keyof Operations>(
         context.admission.assertCurrent();
         assertCurrent();
       },
+      ...(type === "protectedSharing.reserveOwnerPrivateChat" ||
+      type === "protectedSharing.markExistingChatPrivate" ||
+      type === "protectedSharing.disableMainMessagesConsent" ||
+      type === "protectedSharing.refreshPin" ||
+      type === "protectedSharing.create"
+        ? {
+            createAdmission: () => ({
+              nativeLocations: [context.admission.databasePath],
+              admission: createSqliteWorkerOperationAdmission((request, grant) => {
+                if (
+                  (request.stage !== "transaction" && request.stage !== "commit") ||
+                  !isDeepStrictEqual(request.facts, input)
+                ) {
+                  throw new Error("Protected sharing write admission is invalid.");
+                }
+                context.admission.assertCurrent();
+                assertCurrent();
+                if (!grant()) {
+                  throw new Error("Protected sharing write admission expired.");
+                }
+              }),
+            }),
+          }
+        : {}),
     },
   );
   assertCurrent();
   return result;
+}
+
+export function createMainMessagesConsent(stateDir: string) {
+  const pending = new Set<string>();
+  const epochs = new Map<string, { blocked: boolean }>();
+  const unavailable = () => new Error("Main Messages consent is no longer current.");
+  return {
+    async change<T>(profileId: string, enable: boolean, write: () => Promise<T>): Promise<T> {
+      if (pending.has(profileId)) {
+        throw new ProtectedError(409, "busy", "A Main Messages consent change is in progress.");
+      }
+      pending.add(profileId);
+      // Only Off retires releases before writing. A refused On must not disturb a live turn.
+      if (!enable) {
+        epochs.set(profileId, { blocked: true });
+      }
+      try {
+        const result = await write();
+        epochs.set(profileId, { blocked: false });
+        return result;
+      } catch (error) {
+        if (hasSqliteWorkerOutcomeUnknown(error)) {
+          epochs.set(profileId, { blocked: true });
+        }
+        throw error;
+      } finally {
+        pending.delete(profileId);
+      }
+    },
+    async bind(
+      input: Operations["protectedSharing.readMainMessagesConsent"]["input"],
+      assertAuthority: () => void,
+    ) {
+      const current = epochs.get(input.ownerProfileId);
+      const isCurrent = () => epochs.get(input.ownerProfileId) === current && !current?.blocked;
+      if (!isCurrent()) {
+        return undefined;
+      }
+      const assertCurrent = () => {
+        assertAuthority();
+        if (!isCurrent()) {
+          throw unavailable();
+        }
+      };
+      const read = () =>
+        runProtectedSharing(
+          stateDir,
+          "protectedSharing.readMainMessagesConsent",
+          input,
+          assertAuthority,
+        );
+      const generation = await read();
+      if (!generation || !isCurrent()) {
+        return undefined;
+      }
+      return {
+        assertCurrent,
+        async revalidate() {
+          assertCurrent();
+          if ((await read()) !== generation) {
+            throw unavailable();
+          }
+          assertCurrent();
+        },
+      };
+    },
+  };
 }
 
 export function projectProtectedChatShare(share: ProtectedChatShareRecord): ProtectedChatShare {
@@ -67,14 +161,18 @@ export async function authorizeProtectedChatRead(
       { profileId: member.profileId, ...chat },
       member.assertCurrent,
     );
-  if (!(await access())) {
+  const initial = await access();
+  if (initial?.view.kind !== "live") {
     return undefined;
   }
   try {
-    await options.chats.readEntry(
+    const entry = await options.chats.readEntry(
       { profileId: chat.ownerProfileId, assertCurrent: member.assertCurrent },
       chat.chatId,
     );
+    if (entry.protectedShareDisclosureEpoch !== undefined) {
+      return undefined;
+    }
   } catch (error) {
     if (error instanceof ProtectedError && error.status === 404) {
       return undefined;
@@ -82,7 +180,8 @@ export async function authorizeProtectedChatRead(
     throw error;
   }
   // Grants and chats live in separate databases; the grant may have changed during the chat read.
-  return access();
+  const current = await access();
+  return current?.view.kind === "live" ? current : undefined;
 }
 
 export async function canMemberReadChat(

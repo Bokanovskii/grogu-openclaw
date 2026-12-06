@@ -47,6 +47,7 @@ import {
 } from "./diagnostic-tool-execution-liveness.js";
 import {
   getActiveDiagnosticTraceContext,
+  isDiagnosticCaptureSuppressed,
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
@@ -1245,6 +1246,9 @@ function emitDiagnosticEventWithTrust(
   trusted: boolean,
   options: EmitDiagnosticEventOptions = {},
 ) {
+  if (isDiagnosticCaptureSuppressed()) {
+    return;
+  }
   const state = getDiagnosticEventsState();
   if (trusted && isToolExecutionEventInput(event)) {
     dispatchTrustedToolExecutionEvent(state, event);
@@ -1375,7 +1379,7 @@ export function emitTrustedDiagnosticEvent(event: DiagnosticEventInput) {
 export function createQueuedDiagnosticPhaseEmitter() {
   const state = getDiagnosticEventsState();
   const interested = () => {
-    if (!state.enabled) {
+    if (!state.enabled || isDiagnosticCaptureSuppressed()) {
       return false;
     }
     for (const interest of state.trustedListeners.values()) {
@@ -1414,6 +1418,9 @@ export function emitTrustedSkillUsedDiagnosticEvent(
   event: TrustedSkillUsedEventInput,
   privateData?: DiagnosticEventPrivateData,
 ) {
+  if (isDiagnosticCaptureSuppressed()) {
+    return;
+  }
   const state = getDiagnosticEventsState();
   if (state.enabled) {
     emitDiagnosticEventWithTrust(event, true, { privateData });

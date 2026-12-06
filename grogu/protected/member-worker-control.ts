@@ -1,8 +1,16 @@
+import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createConnection } from "node:net";
 import process from "node:process";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { ProtectedError } from "./errors.js";
-import type { MemberWorkerControl } from "./member-worker-contract.js";
+import {
+  MEMBER_WORKER_VERSION,
+  MemberWorkerFailure,
+  parseMemberWorkerResponse,
+  type MemberWorkerControl,
+} from "./member-worker-contract.js";
 
 // launchd creates the socket only where the worker account (498) may create files.
 // That directory is root-owned, worker-group writable, and traversable by the client.
@@ -12,6 +20,10 @@ const workerGroup = 498;
 const frameLimit = 96 * 1024;
 const phaseMilliseconds = 5000;
 const responseMilliseconds = 3 * phaseMilliseconds;
+const legacyControlRefusal = Type.Object(
+  { version: Type.Literal(MEMBER_WORKER_VERSION), error: Type.Literal("invalid-request") },
+  { additionalProperties: false },
+);
 
 function unavailable(message: string): never {
   throw new ProtectedError(503, "script_transport_unavailable", message);
@@ -112,7 +124,59 @@ export function createMemberWorkerControl(): MemberWorkerControl {
   const uid = process.getuid?.();
   const gid = process.getgid?.();
   let active = 0;
-  return {
+  async function supports(
+    op:
+      | "readiness.networkless"
+      | "readiness.orchestration"
+      | "readiness.owner"
+      | "readiness.ownerScripts"
+      | "readiness.ownerSkills"
+      | "readiness.ownerScheduled"
+      | "readiness.ownerResearch"
+      | "readiness.ownerMemberContext"
+      | "readiness.ownerDocuments"
+      | "readiness.ownerWeb"
+      | "readiness.ownerFetch",
+    assertCurrent: () => void,
+    signal: AbortSignal,
+  ) {
+    const request = { version: MEMBER_WORKER_VERSION, requestId: randomUUID(), op } as const;
+    const reply = await control.exchange(request, assertCurrent, signal);
+    if (Value.Check(legacyControlRefusal, reply)) {
+      return false;
+    }
+    try {
+      return parseMemberWorkerResponse(request, { ready: Type.Literal(true) }, reply).ready;
+    } catch (error) {
+      if (error instanceof MemberWorkerFailure && error.reason === "not-ready") {
+        return false;
+      }
+      throw error;
+    }
+  }
+  const control: MemberWorkerControl = {
+    supportsNetworklessExecution: (assertCurrent, signal) =>
+      supports("readiness.networkless", assertCurrent, signal),
+    supportsOrchestrationProof: (assertCurrent, signal) =>
+      supports("readiness.orchestration", assertCurrent, signal),
+    supportsOwnerCopilot: (assertCurrent, signal) =>
+      supports("readiness.owner", assertCurrent, signal),
+    supportsOwnerScripts: (assertCurrent, signal) =>
+      supports("readiness.ownerScripts", assertCurrent, signal),
+    supportsOwnerSkills: (assertCurrent, signal) =>
+      supports("readiness.ownerSkills", assertCurrent, signal),
+    supportsOwnerScheduled: (assertCurrent, signal) =>
+      supports("readiness.ownerScheduled", assertCurrent, signal),
+    supportsOwnerResearch: (assertCurrent, signal) =>
+      supports("readiness.ownerResearch", assertCurrent, signal),
+    supportsOwnerMemberContext: (assertCurrent, signal) =>
+      supports("readiness.ownerMemberContext", assertCurrent, signal),
+    supportsOwnerDocuments: (assertCurrent, signal) =>
+      supports("readiness.ownerDocuments", assertCurrent, signal),
+    supportsOwnerWeb: (assertCurrent, signal) =>
+      supports("readiness.ownerWeb", assertCurrent, signal),
+    supportsOwnerFetch: (assertCurrent, signal) =>
+      supports("readiness.ownerFetch", assertCurrent, signal),
     async exchange(request, assertCurrent, signal) {
       const admitted = () => {
         signal?.throwIfAborted();
@@ -255,6 +319,12 @@ export function createMemberWorkerControl(): MemberWorkerControl {
                 throw new Error("The script worker closed before confirming the operation.");
               }
               const result = parseFrame(response);
+              if (
+                request.op === "workspace.executeLocal" &&
+                Value.Check(legacyControlRefusal, result)
+              ) {
+                throw new MemberWorkerFailure("not-ready");
+              }
               admitted();
               if (finished) {
                 return;
@@ -286,4 +356,5 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       }
     },
   };
+  return control;
 }

@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "dependencies": {
+    "@microsoft/copilot-sdk": "2.0.4",
     "@playwright/mcp": "0.0.86",
     "playwright": "1.66.0-alpha-2026-11-18"
   }

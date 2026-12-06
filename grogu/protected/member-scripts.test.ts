@@ -1,14 +1,22 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
+import { ATTACHMENT_TOOL_NAME, AttachmentReadSchema } from "./attachment-tools/contract.js";
+import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
+import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
 import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
 import { loadGuestBrowserModule, validateGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
-import type { MemberWorkerControl, MemberWorkerRequest } from "./member-worker-contract.js";
+import {
+  OWNER_WORKER_EXTENDED_PROMPT,
+  type MemberWorkerControl,
+  type MemberWorkerRequest,
+} from "./member-worker-contract.js";
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import scriptPlugin from "./script-tools/index.js";
 import { projectToolResult } from "./tool-events.js";
@@ -16,11 +24,27 @@ import { projectToolResult } from "./tool-events.js";
 function fixture(
   reply?: (request: MemberWorkerRequest) => Promise<object | undefined>,
   makeBroker = createProtectedScriptBroker,
+  supportsNetworklessExecution?: MemberWorkerControl["supportsNetworklessExecution"],
+  ownerCopilot?: {
+    ready: boolean;
+    scriptsReady?: boolean;
+    scheduledReady?: boolean;
+    researchReady?: boolean;
+    memberContextReady?: boolean;
+    documentsReady?: boolean;
+  },
 ) {
   const calls: MemberWorkerRequest[] = [];
   const statuses = new Map<string, "running" | "exited">();
   const errors: unknown[] = [];
   const control: MemberWorkerControl = {
+    supportsNetworklessExecution,
+    supportsOwnerCopilot: ownerCopilot ? async () => ownerCopilot.ready : undefined,
+    supportsOwnerScripts: ownerCopilot ? async () => ownerCopilot.scriptsReady === true : undefined,
+    supportsOwnerScheduled: ownerCopilot?.scheduledReady ? async () => true : undefined,
+    supportsOwnerResearch: ownerCopilot?.researchReady ? async () => true : undefined,
+    supportsOwnerMemberContext: ownerCopilot?.memberContextReady ? async () => true : undefined,
+    supportsOwnerDocuments: ownerCopilot?.documentsReady ? async () => true : undefined,
     async exchange(request, assertCurrent) {
       assertCurrent();
       calls.push(request);
@@ -31,6 +55,7 @@ function fixture(
       } else {
         switch (request.op) {
           case "readiness":
+          case "readiness.networkless":
             result = { ready: true };
             break;
           case "workspace.open":
@@ -53,6 +78,7 @@ function fixture(
             result = { writtenBytes: 3 };
             break;
           case "workspace.execute":
+          case "workspace.executeLocal":
             result = { accepted: true };
             break;
           case "workspace.status":
@@ -75,6 +101,8 @@ function fixture(
           case "network.exchange":
             result = { messages: [] };
             break;
+          default:
+            assert.fail(`Unexpected worker operation: ${request.op}`);
         }
       }
       assertCurrent();
@@ -93,11 +121,433 @@ function fixture(
   };
   const broker = makeBroker({
     enabled: true,
+    ownerCopilotEnabled: ownerCopilot !== undefined,
     control,
     onCleanupError: (error) => errors.push(error),
   });
   return { broker, calls, statuses, errors };
 }
+
+test("the broker declines member Research when either worker capability is missing", async () => {
+  const { signal, assertCurrent } = invocation().scope;
+  for (const [researchReady, memberContextReady] of [
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const) {
+    const { broker, calls } = fixture(undefined, undefined, undefined, {
+      ready: true,
+      scheduledReady: true,
+      researchReady,
+      memberContextReady,
+    });
+    assert.equal(await broker.supportsOwnerScheduled(assertCurrent, signal), true);
+    assert.equal(await broker.supportsOwnerScheduled(assertCurrent, signal, true), researchReady);
+    assert.equal(
+      await broker.supportsOwnerScheduled(assertCurrent, signal, true, true),
+      researchReady && memberContextReady,
+    );
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("native Sparky keeps authorization on the host and refuses a different upstream model", async (t) => {
+  const { scope } = invocation();
+  const requestId = randomUUID();
+  const secret = "synthetic-host-credential";
+  let requestedModel = "fixture";
+  let upstreamDisconnect = false;
+  const statuses: number[] = [];
+  let response = "";
+  const provider = t.mock.method(
+    globalThis,
+    "fetch",
+    async (...[url, init]: Parameters<typeof fetch>) => {
+      assert.equal(String(url), "https://provider.test/v1/chat/completions");
+      assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${secret}`);
+      assert.equal(JSON.parse(String(init?.body)).model, "fixture");
+      const body = upstreamDisconnect
+        ? new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError("Synthetic upstream disconnect after headers."));
+            },
+          })
+        : "data: synthetic\n\n";
+      return new Response(body, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+  );
+  const { broker } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op === "native.exchange") {
+      const frame = request.frame;
+      if (frame?.type === "open") {
+        assert.deepEqual(frame.sparky, { model: "fixture" });
+        return { admitted: true, frame: { type: "ready" } };
+      }
+      if (frame?.type === "turn") {
+        return {
+          admitted: true,
+          frame: {
+            type: "sparkyRequest",
+            turnId: frame.turnId,
+            requestId,
+            data: Buffer.from(JSON.stringify({ model: requestedModel, messages: [] })).toString(
+              "base64",
+            ),
+            last: true,
+          },
+        };
+      }
+      if (frame?.type === "sparkyResponse") {
+        assert.equal(frame.requestId, requestId);
+        if (frame.phase === "status") {
+          statuses.push(frame.status);
+        } else if (frame.phase === "data") {
+          response += Buffer.from(frame.data, "base64").toString();
+        } else if (frame.phase === "end") {
+          return {
+            admitted: true,
+            frame: { type: "complete", turnId: frame.turnId, text: "Relayed." },
+          };
+        }
+      }
+      return { admitted: true, frame: null };
+    }
+    if (request.op === "workspace.close") {
+      return { closing: true, settled: true };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  const session = await broker.openNativeCopilot(
+    scope,
+    {
+      type: "open",
+      sessionId: "sparky-relay",
+      model: "sparky/fixture",
+      github: null,
+      sparky: { model: "fixture" },
+    },
+    {
+      baseUrl: "https://provider.test/v1",
+      model: "fixture",
+      resolveCredential: async () => secret,
+    },
+  );
+  const input = {
+    authority: scope,
+    turn: { model: "sparky/fixture", prompt: "Relay this.", tools: [] },
+    onEvent() {},
+    onTool: async () => assert.fail("Unexpected tool call."),
+  };
+  assert.deepEqual(await session.send(input), { type: "complete", text: "Relayed." });
+  assert.equal(response, "data: synthetic\n\n");
+  upstreamDisconnect = true;
+  await session.send(input);
+  assert.deepEqual(statuses, [200, 502]);
+  assert.equal(response, "data: synthetic\n\n");
+  requestedModel = "not-authorized";
+  await assert.rejects(session.send(input), /Invalid native Sparky request/u);
+  assert.equal(provider.mock.callCount(), 2);
+});
+
+test("native turns relay named activity and retire before handing off a private read", async () => {
+  const { scope } = invocation();
+  const closing = Promise.withResolvers<void>();
+  const reachedClose = Promise.withResolvers<void>();
+  let turnId: string | undefined;
+  let turns = 0;
+  let activityPending = false;
+  const image = Buffer.alloc(64 * 1024, 0xab);
+  const imageChunks: Buffer[] = [];
+  let imageTurnId: string | undefined;
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        if (request.frame?.type === "open") {
+          return { admitted: true, frame: { type: "ready" } };
+        }
+        if (request.frame?.type === "imageChunk") {
+          imageTurnId ??= request.frame.turnId;
+          assert.equal(request.frame.turnId, imageTurnId);
+          assert.equal(request.frame.mimeType, "image/png");
+          const data = Buffer.from(request.frame.data, "base64");
+          assert.ok(data.length <= 48 * 1024);
+          imageChunks.push(data);
+          assert.equal(request.frame.last, imageChunks.length === 2);
+          return { admitted: true, frame: null };
+        }
+        if (request.frame?.type === "turn") {
+          turnId = request.frame.turnId;
+          if (++turns === 1) {
+            assert.equal(request.frame.imageCount, 1);
+            assert.equal(turnId, imageTurnId);
+            assert.deepEqual(Buffer.concat(imageChunks), image);
+            activityPending = true;
+            return {
+              admitted: true,
+              frame: {
+                type: "activity",
+                turnId,
+                callId: "search_1",
+                name: "web_search",
+                status: "running",
+              },
+            };
+          }
+          assert.equal(request.frame.imageCount, undefined);
+          return {
+            admitted: true,
+            frame: {
+              type: "tool",
+              turnId,
+              callId: "private_1",
+              name: "recent_messages",
+              arguments: {},
+            },
+          };
+        }
+        assert.equal(request.frame, null, "No private tool result may go back to the worker.");
+        if (activityPending) {
+          activityPending = false;
+          return { admitted: true, frame: { type: "complete", turnId, text: "Public reply." } };
+        }
+        return { admitted: true, frame: null };
+      case "workspace.close":
+        reachedClose.resolve();
+        await closing.promise;
+        return { closing: true, settled: true };
+      default:
+        return undefined;
+    }
+  });
+  const session = await broker.openNativeCopilot(
+    scope,
+    {
+      type: "open",
+      sessionId: "fixture",
+      model: "sparky/fixture",
+      github: null,
+      sparky: { model: "fixture" },
+    },
+    {
+      baseUrl: "https://provider.test/v1",
+      model: "fixture",
+      resolveCredential: async () => "synthetic",
+    },
+  );
+  const activity: string[] = [];
+  const argumentsForTurn = {
+    authority: scope,
+    onEvent(event: { type: string; name?: string }) {
+      if (event.type === "activity" && event.name) {
+        activity.push(event.name);
+      }
+    },
+  };
+  assert.deepEqual(
+    await session.send({
+      ...argumentsForTurn,
+      turn: { model: "sparky/fixture", prompt: "Read a public page.", tools: [] },
+      images: [{ mimeType: "image/png", bytes: image }],
+      onTool: async () => assert.fail("Unexpected bridge call."),
+    }),
+    { type: "complete", text: "Public reply." },
+  );
+  assert.deepEqual(activity, ["web_search"]);
+  let retired = false;
+  let custody: { jobId: string; workspaceId: string } | undefined;
+  const pending = session
+    .send({
+      ...argumentsForTurn,
+      turn: {
+        model: "sparky/fixture",
+        prompt: "Read private context.",
+        tools: [{ name: "recent_messages", description: "Read", parameters: {} }],
+      },
+      async onTool(event, _signal, expected) {
+        assert.equal(event.name, "recent_messages");
+        custody = expected;
+        return { type: "retire" };
+      },
+    })
+    .then((result) => {
+      retired = true;
+      return result;
+    });
+  await Promise.race([
+    reachedClose.promise,
+    pending.then(() => assert.fail("The native window returned without closing.")),
+  ]);
+  assert.equal(retired, false);
+  closing.resolve();
+  const result = await pending;
+  assert.ok(custody);
+  assert.deepEqual(result, {
+    type: "retired",
+    turnId,
+    callId: "private_1",
+    ...custody,
+  });
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);
+  assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
+  await broker.shutdown();
+});
+
+test("native backpressure retries on an independently prepared fallback only before output", async (t) => {
+  for (const mode of ["recover", "streamed", "revoked"] as const) {
+    const streamed = mode === "streamed";
+    await t.test(
+      {
+        recover: "opens the admitted fallback",
+        streamed: "does not replay a streamed turn",
+        revoked: "holds original turn authority during separate fallback admission",
+      }[mode],
+      async (subtest) => {
+        const { scope, revoke } = invocation();
+        const fallbackScope = invocation().scope;
+        let primaryTurnId: string | undefined;
+        let primarySettled = false;
+        const { broker, calls } = fixture(async (request) => {
+          switch (request.op) {
+            case "readiness.native":
+              return { ready: true };
+            case "native.start":
+              return { accepted: true };
+            case "workspace.close":
+              primarySettled = true;
+              return { closing: true, settled: true };
+            case "native.exchange": {
+              const frame = request.frame;
+              if (frame === null && !primaryTurnId) {
+                return { admitted: true, frame: null };
+              }
+              if (frame?.type === "open") {
+                return { admitted: true, frame: { type: "ready" } };
+              }
+              if (frame?.type === "turn" && frame.model === "fallback") {
+                assert.equal(primarySettled, true);
+                assert.equal(frame.reasoningEffort, "low");
+                assert.equal(frame.contextSize, 32_768);
+                assert.equal(frame.prompt, "Fallback-sized prompt.");
+                return {
+                  admitted: true,
+                  frame: { type: "complete", turnId: frame.turnId, text: "Recovered." },
+                };
+              }
+              if (frame?.type === "turn") {
+                primaryTurnId = frame.turnId;
+                if (streamed) {
+                  return {
+                    admitted: true,
+                    frame: { type: "delta", turnId: primaryTurnId, text: "Partial" },
+                  };
+                }
+              }
+              const turnId = primaryTurnId;
+              primaryTurnId = undefined;
+              return {
+                admitted: true,
+                frame: {
+                  type: "requestFailed",
+                  turnId,
+                  reason: "overloaded",
+                  status: 503,
+                  replaySafe: true,
+                },
+              };
+            }
+            default:
+              return undefined;
+          }
+        });
+        subtest.after(() => broker.shutdown());
+        const open = (model: string, authority: ScriptInvocation = scope) =>
+          broker.openNativeCopilot(authority, {
+            type: "open",
+            sessionId: randomUUID(),
+            model,
+            github: { kind: "member-oauth", token: "gho_synthetic" },
+            sparky: null,
+          });
+        const primary = await open("primary");
+        const observed: unknown[] = [];
+        const callbacks = {
+          authority: scope,
+          onEvent() {},
+          onTool: async () => assert.fail("Unexpected tool call."),
+        };
+        const result = primary.send(
+          { ...callbacks, turn: { model: "primary", prompt: "Primary prompt.", tools: [] } },
+          {
+            async prepare() {
+              return {
+                session: await open("fallback", fallbackScope),
+                input: {
+                  ...callbacks,
+                  authority: {
+                    ...fallbackScope,
+                    async revalidate() {
+                      await fallbackScope.revalidate();
+                      if (mode === "revoked") {
+                        revoke();
+                      }
+                    },
+                  },
+                  turn: {
+                    model: "fallback",
+                    prompt: "Fallback-sized prompt.",
+                    reasoningEffort: "low",
+                    contextSize: 32_768,
+                    tools: [],
+                  },
+                },
+              };
+            },
+            onAttempt: (event) => observed.push(event),
+          },
+        );
+        if (streamed) {
+          await assert.rejects(result, { replaySafe: false });
+          assert.deepEqual(observed, []);
+        } else if (mode === "revoked") {
+          await assert.rejects(result, /Current invocation revoked/u);
+          assert.equal(
+            calls.some(
+              (request) =>
+                request.op === "native.exchange" &&
+                request.frame?.type === "turn" &&
+                request.frame.model === "fallback",
+            ),
+            false,
+          );
+        } else {
+          assert.deepEqual(await result, { type: "complete", text: "Recovered." });
+          assert.deepEqual(observed, [
+            {
+              reason: "overloaded",
+              status: 503,
+              primaryModel: "primary",
+              fallbackModel: "fallback",
+            },
+          ]);
+        }
+        assert.equal(calls.filter(({ op }) => op === "native.start").length, streamed ? 1 : 2);
+      },
+    );
+  }
+});
 
 function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = []) {
   const controller = new AbortController();
@@ -122,6 +572,474 @@ function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = 
       revalidate: async () => assertCurrent(),
     } satisfies ScriptInvocation,
   };
+}
+
+test("owner Copilot refuses old worker media before sending input or resolving credentials", async () => {
+  const { broker, calls } = fixture(undefined, undefined, undefined, { ready: false });
+  const { scope } = invocation();
+  await assert.rejects(
+    broker.runOwnerCopilotTurn(scope, {
+      model: "sparky/example",
+      prompt: "Owner turn",
+      baseUrl: "https://provider.test/v1",
+      resolveCredential: async () => assert.fail("Unadmitted worker requested a credential"),
+      onEvent: () => assert.fail("Unadmitted worker emitted output"),
+    }),
+    { code: "script_unavailable" },
+  );
+  assert.deepEqual(
+    calls.map(({ op }) => op),
+    ["readiness"],
+  );
+});
+
+test("owner automation decisions require matching media before opening a workspace", async () => {
+  const { broker, calls } = fixture(undefined, undefined, undefined, { ready: true });
+  const { scope } = invocation();
+  const tool = createNotificationDecisionTool({
+    assertInvocationCurrent: scope.assertCurrent,
+    toolRuntimeBindings: {
+      [AUTOMATIONS_CHAT_PLUGIN_ID]: {
+        decideNotification: () => assert.fail("Unexpected decision"),
+      },
+    },
+  });
+  assert.ok(tool);
+  await assert.rejects(
+    broker.runOwnerCopilotTurn(scope, {
+      provider: "github-copilot",
+      model: "fixture-model",
+      prompt: "Record an automation decision.",
+      baseUrl: "https://api.individual.githubcopilot.com",
+      resolveCredential: async () => assert.fail("Unexpected credential request"),
+      onEvent: () => assert.fail("Unexpected worker event"),
+      automationTools: [tool],
+    }),
+    { code: "script_unavailable" },
+  );
+  assert.deepEqual(
+    calls.map(({ op }) => op),
+    ["readiness"],
+  );
+});
+
+test("owner document reads dispatch only with matching media", async () => {
+  for (const documentsReady of [false, true]) {
+    const stop = new Error("Stopped at owner.start.");
+    const { broker, calls } = fixture(
+      async (request) => {
+        if (request.op === "owner.start") {
+          assert.deepEqual(
+            request.automationTools?.map(({ name }) => name),
+            [ATTACHMENT_TOOL_NAME],
+          );
+          throw stop;
+        }
+        return undefined;
+      },
+      undefined,
+      undefined,
+      { ready: true, documentsReady },
+    );
+    const { scope } = invocation();
+    const run = broker.runOwnerCopilotTurn(scope, {
+      provider: "github-copilot",
+      model: "fixture-model",
+      prompt: "Read the attached document.",
+      baseUrl: "https://api.individual.githubcopilot.com",
+      resolveCredential: async () => assert.fail("Unexpected credential request"),
+      onEvent: () => assert.fail("Unexpected worker event"),
+      documentTool: {
+        name: ATTACHMENT_TOOL_NAME,
+        description: "Read an admitted document.",
+        parameters: AttachmentReadSchema,
+        execute: async () => assert.fail("Unexpected document read"),
+      },
+    });
+    if (documentsReady) {
+      await assert.rejects(run, (error) => error === stop);
+    } else {
+      await assert.rejects(run, { code: "script_unavailable" });
+    }
+    assert.deepEqual(
+      calls.map(({ op }) => op),
+      documentsReady
+        ? ["readiness", "workspace.open", "owner.start", "workspace.close"]
+        : ["readiness"],
+    );
+  }
+});
+
+test("owner Copilot keeps provider backpressure authoritative and closes the worker workspace", async (t) => {
+  const model = "sparky/example";
+  const body = Buffer.from(
+    JSON.stringify({ model, stream: true, messages: [{ role: "user", content: "Owner turn" }] }),
+  );
+  const provider = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(null, { status: 429, headers: { "retry-after": "120" } }),
+  );
+  const { broker, calls } = fixture(
+    async (call) => {
+      switch (call.op) {
+        case "owner.start":
+          return { accepted: true };
+        case "owner.inference":
+          assert.equal(call.action.phase, "poll");
+          return { data: body.toString("base64"), offset: 0, totalBytes: body.length };
+        case "workspace.output":
+          return { data: "", eof: false, totalBytes: 0 };
+        default:
+          return undefined;
+      }
+    },
+    (options) =>
+      createProtectedScriptBroker({
+        ...options,
+        loadBrowserModule: async () => assert.fail("Owner chat must not load the browser module."),
+      }),
+    undefined,
+    { ready: true },
+  );
+  const { scope } = invocation();
+  await assert.rejects(
+    broker.runOwnerCopilotTurn(scope, {
+      model,
+      prompt: "Owner turn",
+      baseUrl: "https://provider.test/v1",
+      resolveCredential: async () => "synthetic-credential",
+      onEvent: () => assert.fail("Rejected turn emitted output"),
+    }),
+    { code: "provider_busy" },
+  );
+  assert.equal(provider.mock.callCount(), 1);
+  assert.equal(calls.at(-1)?.op, "workspace.close");
+});
+
+test("settled owner replies survive cleanup refusal without releasing the workspace", async (t) => {
+  const model = "sparky/example";
+  const request = Buffer.from(
+    JSON.stringify({ model, stream: true, messages: [{ role: "user", content: "Owner turn" }] }),
+  );
+  const response = "data: [DONE]\n\n";
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(response, { headers: { "content-type": "text/event-stream" } }),
+  );
+  const text = "Caf\u00e9";
+  const output = Buffer.from(
+    JSON.stringify({ type: "delta", text }) +
+      "\n" +
+      JSON.stringify({ type: "usage", outputTokens: 2 }) +
+      "\n" +
+      JSON.stringify({ type: "complete", text }) +
+      "\n",
+  );
+  const split = output.indexOf(0xc3) + 1;
+  let finished = false;
+  let recoverCleanup = false;
+  const { broker, calls, errors } = fixture(
+    async (call) => {
+      switch (call.op) {
+        case "owner.start":
+          finished = false;
+          return { accepted: true };
+        case "workspace.close":
+          return recoverCleanup ? undefined : { error: "internal-error" };
+        case "owner.inference":
+          switch (call.action.phase) {
+            case "poll":
+              return { offset: 0, totalBytes: request.length, data: request.toString("base64") };
+            case "data":
+              assert.equal(Buffer.from(call.action.data, "base64").toString(), response);
+              break;
+            case "finish":
+              finished = true;
+              break;
+          }
+          return { accepted: true };
+        case "workspace.output": {
+          const end = call.offset === 0 ? split : output.length;
+          return {
+            data: finished ? output.subarray(call.offset, end).toString("base64") : "",
+            totalBytes: finished ? output.length : 0,
+            eof: finished && end === output.length,
+          };
+        }
+        case "workspace.status":
+          return {
+            state: "exited",
+            settled: true,
+            executionSettled: true,
+            workspaceClosed: false,
+            exitCode: 0,
+            textBytes: output.length,
+            textTruncated: false,
+          };
+        default:
+          return undefined;
+      }
+    },
+    undefined,
+    undefined,
+    { ready: true },
+  );
+  const { scope } = invocation();
+  const events: unknown[] = [];
+  const run = (actor: typeof scope) =>
+    broker.runOwnerCopilotTurn(actor, {
+      model,
+      prompt: "Owner turn",
+      baseUrl: "https://provider.test/v1",
+      resolveCredential: async () => "synthetic-credential",
+      onEvent: (event) => {
+        events.push(event);
+      },
+    });
+  assert.equal(await run(scope), text);
+  assert.deepEqual(events, [
+    { type: "delta", text },
+    { type: "usage", outputTokens: 2 },
+  ]);
+  assert.deepEqual(
+    calls.slice(-4).map(({ op }) => op),
+    ["workspace.status", "workspace.close", "workspace.close", "workspace.close"],
+  );
+  assert.ok(
+    errors.some((error) => error instanceof Error && /internal-error/u.test(error.message)),
+  );
+  assert.equal(await run(invocation().scope), text);
+  recoverCleanup = true;
+  assert.equal(await run(invocation().scope), text);
+  await broker.shutdown();
+});
+
+async function provePairedSdkScript(
+  t: TestContext,
+  stopAt?: "workspace.open" | "workspace.executeLocal",
+  extended = false,
+) {
+  const model = "fixture-model";
+  const path = "proof.py";
+  const prompt = "Run the fixture.";
+  const fullPrompt = `Extended history: ${"Earlier turn. ".repeat(24_000)}\n${prompt}`;
+  const sdkPrefix = "<current_datetime>2026-01-01T00:00:00Z</current_datetime>\n\n";
+  const tool = (id: string, name: string, args: object) => ({
+    type: "function_call",
+    status: "completed",
+    call_id: id,
+    name,
+    arguments: JSON.stringify(args),
+  });
+  const write = tool("call_write", "temporary_file_write", { path, text: "print(42)" });
+  const execute = tool("call_run", "script_execute", { path, language: "python" });
+  const input = {
+    model,
+    stream: true,
+    messages: [
+      { role: "user", content: extended ? sdkPrefix + OWNER_WORKER_EXTENDED_PROMPT : prompt },
+    ],
+  };
+  const runTool = (call: typeof write) => ({
+    type: "alcove.tool",
+    id: call.call_id,
+    name: call.name,
+    arguments: JSON.parse(call.arguments),
+  });
+  const follow = (call: typeof write) => ({
+    ...input,
+    messages: [...input.messages, { role: "tool", tool_call_id: call.call_id, content: "forged" }],
+  });
+  const requests = [input, runTool(write), follow(write), runTool(execute), follow(execute)];
+  let round = 0;
+  let nativeFinished = false;
+  let ownerId: string | undefined;
+  const reply = Buffer.from('{"type":"complete","text":"Done."}\n');
+  const scriptOutput = Buffer.from("42\n");
+  const { scope, controller } = invocation();
+  const { broker, calls, errors } = fixture(
+    async (call) => {
+      if (
+        (stopAt === "workspace.open" && call.op === stopAt && call.parentWorkspaceId) ||
+        (stopAt === "workspace.executeLocal" && call.op === stopAt)
+      ) {
+        controller.abort();
+      }
+      switch (call.op) {
+        case "owner.start":
+          ownerId = call.workspaceId;
+          return { accepted: true };
+        case "owner.inference":
+          if (call.action.phase === "poll") {
+            const bytes = Buffer.from(JSON.stringify(requests[round]));
+            return { offset: 0, totalBytes: bytes.length, data: bytes.toString("base64") };
+          }
+          if (call.action.phase === "continue") {
+            round++;
+          } else if (call.action.phase === "finish") {
+            nativeFinished = true;
+          }
+          return { accepted: true };
+        case "workspace.output": {
+          const bytes =
+            call.workspaceId !== ownerId ? scriptOutput : nativeFinished ? reply : Buffer.alloc(0);
+          return {
+            data: bytes.toString("base64"),
+            totalBytes: bytes.length,
+            eof: call.workspaceId !== ownerId || nativeFinished,
+          };
+        }
+        case "workspace.status":
+          return {
+            state: "exited",
+            settled: true,
+            executionSettled: true,
+            workspaceClosed: false,
+            exitCode: 0,
+            textBytes: call.workspaceId === ownerId ? reply.length : scriptOutput.length,
+            textTruncated: false,
+          };
+        default:
+          return undefined;
+      }
+    },
+    undefined,
+    async () => true,
+    { ready: true, scriptsReady: true },
+  );
+  await broker.start();
+  const payloads: Record<string, unknown>[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    payloads.push(JSON.parse(String(init.body)));
+    if (!stopAt && !extended) {
+      assert.equal(new Headers(init.headers).get("Copilot-Vision-Request"), "true");
+    }
+    const call = round === 0 ? write : round === 2 ? execute : undefined;
+    const response = {
+      type: "response.completed",
+      response: { status: "completed", output: call ? [call] : [] },
+    };
+    return new Response(`data: ${JSON.stringify(response)}\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+  const result = broker.runOwnerCopilotTurn(scope, {
+    model,
+    prompt: extended ? fullPrompt : prompt,
+    provider: "github-copilot",
+    baseUrl: "https://api.individual.githubcopilot.com",
+    resolveCredential: async () => "synthetic",
+    scripts: { observe: async () => {} },
+    ...(extended && { extendedContext: { size: 872_000, maxOutputTokens: 1024 } }),
+    ...(!stopAt &&
+      !extended && {
+        images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
+        imageHistory: [
+          {
+            role: "user",
+            text: "Earlier user image.",
+            images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
+          },
+          { role: "assistant", text: "Earlier assistant answer." },
+        ],
+      }),
+    onEvent() {},
+  });
+  if (stopAt) {
+    await assert.rejects(result, { name: "AbortError" });
+    await broker.closeTurn(scope);
+    const [owner, pair] = calls.filter((call) => call.op === "workspace.open");
+    assert.ok(owner && pair);
+    assert.deepEqual(
+      new Set(
+        calls.filter((call) => call.op === "workspace.close").map((call) => call.workspaceId),
+      ),
+      new Set([owner.workspaceId, pair.workspaceId]),
+    );
+    const next = broker.openSession(invocation("member-b").scope);
+    await next.bindings.write({ path, text: "print(43)" });
+    await next.close();
+    assert.deepEqual(errors, []);
+    return;
+  }
+  assert.equal(await result, "Done.");
+  assert.equal(payloads.length, 3);
+  for (const { input: providerInput } of payloads) {
+    assert.ok(Array.isArray(providerInput));
+    const conversation = providerInput.filter(
+      ({ role }) => role === "user" || role === "assistant",
+    );
+    const visionPart = {
+      type: "input_image",
+      image_url: `data:image/png;base64,${INLINE_PNG_BASE64}`,
+      detail: "auto",
+    };
+    assert.deepEqual(
+      conversation,
+      extended
+        ? [{ role: "user", content: sdkPrefix + fullPrompt }]
+        : [
+            {
+              role: "user",
+              content: [{ type: "input_text", text: "Earlier user image." }, visionPart],
+            },
+            { role: "assistant", content: "Earlier assistant answer." },
+            {
+              role: "user",
+              content: [{ type: "input_text", text: "Run the fixture." }, visionPart],
+            },
+          ],
+    );
+  }
+  assert.ok(calls.some(({ op }) => op === "owner.start"));
+  assert.ok(!JSON.stringify(calls).includes(INLINE_PNG_BASE64));
+  assert.ok(!JSON.stringify(calls).includes("Earlier user image."));
+  if (extended) {
+    assert.ok(
+      calls.some(
+        (call) => call.op === "owner.start" && call.prompt === OWNER_WORKER_EXTENDED_PROMPT,
+      ),
+    );
+    assert.ok(!JSON.stringify(calls).includes("Extended history:"));
+    assert.ok(payloads.every((payload) => payload.max_output_tokens === 1024));
+  }
+  const continued = JSON.stringify(payloads[2]?.input);
+  assert.match(continued, /"exitCode\\":0/u);
+  assert.match(continued, /42/u);
+  assert.doesNotMatch(continued, /forged/u);
+  const [owner, pair] = calls.filter((call) => call.op === "workspace.open");
+  assert.ok(owner && pair);
+  assert.equal(pair.parentWorkspaceId, owner.workspaceId);
+  assert.equal(pair.memberKey, owner.memberKey);
+  const staged = calls.find((call) => call.op === "workspace.write");
+  assert.ok(staged);
+  assert.equal(staged.workspaceId, pair.workspaceId);
+  assert.equal(Buffer.from(staged.data, "base64").toString(), "print(42)");
+  const runs = calls.filter((call) => call.op === "workspace.executeLocal");
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0]?.workspaceId, pair.workspaceId);
+  assert.equal(
+    calls.some((call) => call.op === "workspace.execute" || call.op === "network.exchange"),
+    false,
+  );
+  assert.deepEqual(
+    calls.filter((call) => call.op === "workspace.close").map((call) => call.workspaceId),
+    [pair.workspaceId, owner.workspaceId],
+  );
+  assert.deepEqual(errors, []);
+}
+
+test("owner SDK stages and executes a script in one paired networkless workspace", (t) =>
+  provePairedSdkScript(t));
+
+test("owner SDK keeps extended context on the host through tool continuations", (t) =>
+  provePairedSdkScript(t, undefined, true));
+
+for (const stopAt of ["workspace.open", "workspace.executeLocal"] as const) {
+  test(`stopping a paired SDK script during ${stopAt} leaves the broker ready`, (t) =>
+    provePairedSdkScript(t, stopAt));
 }
 
 function tools(bindings: unknown, assertInvocationCurrent = () => {}) {
@@ -433,6 +1351,108 @@ test("owned jobs bind the network and revoke it before native cancellation", asy
   );
   const cancellation = f.calls.findIndex((call) => call.op === "workspace.cancel");
   assert.ok(revocation > binding && cancellation > revocation);
+  assert.deepEqual(f.errors, []);
+});
+
+test("private script jobs stage only admitted bytes, execute locally, and revoke their own workspace", async (t) => {
+  const f = fixture(undefined, createProtectedScriptBroker, async () => true);
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const source = Buffer.from('console.log("local fixture")');
+  const actor = invocation("private-member", [{ id: "current-script", bytes: source }]);
+  const session = f.broker.openSession({ ...actor.scope, networkless: true });
+  const registered = tools(session.bindings);
+  assert.ok(Array.isArray(registered));
+  assert.ok(!registered.some((tool) => tool.name === "script_publish"));
+  const execute = registered.find((tool) => tool.name === "script_execute");
+  assert.ok(execute);
+  await assert.rejects(
+    execute.execute("foreign-policy", { language: "node", path: "script.js", networkless: false }),
+    /Invalid/u,
+  );
+  await assert.rejects(
+    session.bindings.execute({ language: "browser", path: "script.js" }),
+    /Browser scripts are unavailable in private Main/u,
+  );
+  await assert.rejects(
+    session.bindings.input({ attachmentId: "foreign-script", path: "script.js" }),
+    /not an admitted current/u,
+  );
+  await session.bindings.input({ attachmentId: "current-script", path: "script.js" });
+  const staged = f.calls.find((call) => call.op === "workspace.write");
+  assert.ok(staged);
+  assert.deepEqual(Buffer.from(staged.data, "base64"), source);
+  assert.equal(
+    (await session.bindings.execute({ language: "node", path: "script.js" })).state,
+    "running",
+  );
+  const execution = f.calls.find((call) => call.op === "workspace.executeLocal");
+  assert.ok(execution);
+  assert.equal(execution.workspaceId, staged.workspaceId);
+  assert.equal(execution.path, staged.path);
+  f.statuses.set(execution.jobId, "exited");
+  assert.equal((await session.bindings.status()).settled, true);
+  assert.match((await session.bindings.output({})).text, /alert\("inert"\)/u);
+
+  await session.bindings.execute({ language: "node", path: "script.js" });
+  assert.equal((await session.bindings.stop()).workspaceClosed, true);
+  await f.broker.closeTurn(actor.scope);
+  assert.throws(() => f.broker.openSession({ ...actor.scope, networkless: true }), /unavailable/u);
+  actor.revoke();
+  await assert.rejects(
+    session.bindings.execute({ language: "node", path: "script.js" }),
+    /revoked/u,
+  );
+  const executions = f.calls.filter((call) => call.op === "workspace.executeLocal");
+  assert.equal(executions.length, 2);
+  assert.ok(
+    f.calls.some((call) => call.op === "workspace.cancel" && call.jobId === executions[1]?.jobId),
+  );
+  assert.ok(
+    f.calls.some(
+      (call) => call.op === "workspace.close" && call.workspaceId === execution.workspaceId,
+    ),
+  );
+  assert.ok(
+    !f.calls.some((call) => call.op === "network.exchange" || call.op === "workspace.execute"),
+  );
+  assert.deepEqual(f.errors, []);
+});
+
+test("an older worker refuses private execution without disabling ordinary scripts", async (t) => {
+  const f = fixture(undefined, createProtectedScriptBroker, async () => false);
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  assert.equal(f.broker.availability().available, true);
+  const actor = invocation();
+  assert.throws(() => f.broker.openSession({ ...actor.scope, networkless: true }), /unavailable/u);
+  const ordinary = f.broker.openSession(actor.scope);
+  await ordinary.bindings.execute({ language: "node", path: "script.js" });
+  assert.ok(f.calls.some((call) => call.op === "network.exchange"));
+});
+
+test("a native downgrade refuses a previously admitted private script without falling back", async (t) => {
+  const f = fixture(
+    async (request) =>
+      request.op === "workspace.executeLocal" ? { error: "not-ready" } : undefined,
+    createProtectedScriptBroker,
+    async () => true,
+  );
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession({ ...invocation().scope, networkless: true });
+  await assert.rejects(
+    session.bindings.execute({ language: "bash", path: "script.sh" }),
+    /unavailable/u,
+  );
+  assert.equal(f.broker.availability(true).available, false);
+  assert.deepEqual(
+    f.calls.map((call) => call.op),
+    ["readiness", "workspace.open", "workspace.executeLocal", "workspace.close"],
+  );
+  const ordinary = f.broker.openSession(invocation().scope);
+  await ordinary.bindings.execute({ language: "bash", path: "script.sh" });
+  assert.ok(f.calls.some((call) => call.op === "network.exchange"));
   assert.deepEqual(f.errors, []);
 });
 

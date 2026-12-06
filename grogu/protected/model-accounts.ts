@@ -34,14 +34,11 @@ export function createProtectedModelAccounts(
     }
     return { context: captureProtectedStateWorkerContext(stateDir) };
   };
+  const readSelected = (profileId: string, storage = options()) =>
+    readSelectedUserModelAccountAsync(profileId, "github-copilot", storage, true);
   const selected = async (authority: Authority) => {
     await authority.revalidate();
-    const account = await readSelectedUserModelAccountAsync(
-      authority.profileId,
-      "github-copilot",
-      options(),
-      true,
-    );
+    const account = await readSelected(authority.profileId);
     await authority.revalidate();
     return account;
   };
@@ -81,6 +78,9 @@ export function createProtectedModelAccounts(
   return {
     available,
     status,
+    async selectedAccountId(authority: Authority) {
+      return (await selected(authority))?.id;
+    },
     async listGrants(authority: Authority, cursor?: string) {
       await authority.revalidate();
       const page = await listUserModelAccountGrantsAsync(
@@ -196,7 +196,10 @@ export function createProtectedModelAccounts(
         context.admission,
         accountProfileId,
       );
-      const account = delegated?.account ?? (await selected(authority));
+      const account = delegated?.account ?? (await readSelected(authority.profileId, { context }));
+      if (!grantId) {
+        await authority.revalidate();
+      }
       if (
         !account ||
         account.credential.type !== "token" ||
@@ -209,7 +212,7 @@ export function createProtectedModelAccounts(
           "Connect and permit your server GitHub Copilot account in Model accounts.",
         );
       }
-      const expiresAt = account.credential.expires;
+      const { token, expires: expiresAt } = account.credential;
       const assertCurrent = () => {
         authority.assertCurrent();
         assertMemberCurrent(accountProfileId);
@@ -231,6 +234,24 @@ export function createProtectedModelAccounts(
             401,
             "model_account_reconnect_required",
             "Your server account permission changed. Reconnect or choose another model.",
+          );
+        }
+      };
+      const revalidateOwnSelection = async () => {
+        assertCurrent();
+        const current = await selected(authority);
+        assertCurrent();
+        if (
+          grantId ||
+          current?.id !== account.id ||
+          current.credential.type !== "token" ||
+          current.credential.token !== token ||
+          current.credential.expires !== expiresAt
+        ) {
+          throw new ProtectedError(
+            401,
+            "model_account_reconnect_required",
+            "Your server account changed. Reconnect or choose another model.",
           );
         }
       };
@@ -257,7 +278,11 @@ export function createProtectedModelAccounts(
           }
         }
       };
-      await revalidate();
+      if (grantId) {
+        await revalidate();
+      } else {
+        assertCurrent();
+      }
       return {
         requestProfileId: authority.profileId,
         authProfileId: account.id,
@@ -269,6 +294,7 @@ export function createProtectedModelAccounts(
             : { expiresAt: account.credential.expires }),
         },
         assertCurrent,
+        revalidateOwnSelection,
         async invalidate() {
           await revalidate();
           await expireSelectedUserModelAccountAsync(

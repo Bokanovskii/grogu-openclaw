@@ -12,9 +12,12 @@ import type {
   ScriptInvocation,
 } from "./member-scripts.js";
 import {
+  MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES as outputBytes,
+  MEMBER_WORKER_ORCHESTRATION_PROOF_MS,
   MemberWorkerAdmissionFailure,
   MemberWorkerFailure,
   memberWorkerAdmissionCode,
+  type MemberWorkerAcceptanceSettlement,
   type MemberWorkerAdmissionCode,
 } from "./member-worker-contract.js";
 
@@ -23,7 +26,6 @@ const probeMilliseconds = 90_000;
 const expiryMilliseconds = 45_000;
 const cleanupMilliseconds = 180_000;
 const evidenceMilliseconds = 5_000;
-const outputBytes = 2048;
 const probePath = "installed_acceptance.py";
 const idleNanoseconds = BigInt(idleMilliseconds) * 1_000_000n;
 const runtimeResultPath = "runtime-result.txt";
@@ -91,8 +93,10 @@ const runtimePrograms = [
   },
 ] as const;
 const runtimeMilliseconds = runtimePrograms.length * (probeMilliseconds + cleanupMilliseconds);
+const orchestrationMilliseconds = MEMBER_WORKER_ORCHESTRATION_PROOF_MS + cleanupMilliseconds;
 export const memberWorkerAcceptanceControlMs =
   runtimeMilliseconds +
+  orchestrationMilliseconds +
   idleMilliseconds +
   2 * probeMilliseconds +
   3 * cleanupMilliseconds +
@@ -113,6 +117,7 @@ export type MemberWorkerAcceptanceEvidence = {
   outcome: "passed" | "failed";
   stage: string;
   runtimeChecks: (typeof runtimePrograms)[number]["check"][];
+  orchestrationProof?: Awaited<ReturnType<ProtectedScriptTestAdmission["runOrchestrationProof"]>>;
   before?: Probe;
   after?: Probe;
   idleElapsedNs?: string;
@@ -121,6 +126,8 @@ export type MemberWorkerAcceptanceEvidence = {
   scopesRetired: boolean;
   retention: "pending" | "confirmed" | "unconfirmed";
   failure?: string;
+  failedStageBeforeRetirement?: string;
+  settlementFailure?: MemberWorkerAcceptanceSettlement;
   admissionFailure?: {
     phase: "broker-admission" | "current-authority" | "native-readiness" | "browser-module";
     code: MemberWorkerAdmissionCode | "authority-lost" | "aborted";
@@ -235,6 +242,9 @@ export function createProtectedMemberWorkerAcceptance(options: {
           await admission.retire();
           admission = undefined;
         } catch {
+          if (evidence.outcome === "failed") {
+            evidence.failedStageBeforeRetirement = evidence.stage;
+          }
           evidence.outcome = "failed";
           evidence.stage = "admission-retirement";
           evidence.cleanup = "unconfirmed";
@@ -330,24 +340,35 @@ function probeSource(nonce: string) {
 }
 
 function parseProbe(text: string, nonce: string, start: bigint, end: bigint): Probe {
-  const value: unknown = JSON.parse(text);
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
+    fail("probe-format");
+  }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    fail("invalid-probe");
+    fail("probe-format");
   }
   if (JSON.stringify(value) !== text.trim()) {
-    fail("invalid-probe");
+    fail("probe-format");
   }
   const fields = Object.keys(value);
   if (
     fields.length !== 4 ||
     !fields.every((field) => ["nonce", "timeNs", "monotonicNs", "kernelBootId"].includes(field)) ||
     !("nonce" in value) ||
-    value.nonce !== nonce ||
+    typeof value.nonce !== "string" ||
     !("timeNs" in value) ||
     !("monotonicNs" in value) ||
     !("kernelBootId" in value)
   ) {
-    fail("invalid-probe");
+    fail("probe-fields");
+  }
+  if (value.nonce !== nonce) {
+    fail("probe-nonce");
   }
   const { timeNs, monotonicNs, kernelBootId } = value;
   if (
@@ -359,12 +380,18 @@ function parseProbe(text: string, nonce: string, start: bigint, end: bigint): Pr
     BigInt(timeNs) > 9223372036854775807n ||
     BigInt(monotonicNs) > 9223372036854775807n ||
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(kernelBootId) ||
-    kernelBootId === "00000000-0000-0000-0000-000000000000" ||
-    end < start ||
-    BigInt(timeNs) < start ||
-    BigInt(timeNs) >= end
+    kernelBootId === "00000000-0000-0000-0000-000000000000"
   ) {
-    fail("invalid-probe");
+    fail("probe-fields");
+  }
+  if (end < start) {
+    fail("probe-host-clock-reversed");
+  }
+  if (BigInt(timeNs) < start) {
+    fail("probe-clock-before-window");
+  }
+  if (BigInt(timeNs) >= end) {
+    fail("probe-clock-after-window");
   }
   return {
     nonce,
@@ -400,6 +427,7 @@ export async function runMemberWorkerAcceptance(options: {
   const deadline = setTimeout(
     () => lifetime.abort(),
     runtimeMilliseconds +
+      orchestrationMilliseconds +
       idleMilliseconds +
       2 * probeMilliseconds +
       2 * cleanupMilliseconds +
@@ -467,14 +495,38 @@ export async function runMemberWorkerAcceptance(options: {
           await assertCurrent();
           status = await session.bindings.status();
         }
-        if (
-          status.state !== "exited" ||
-          status.exitCode !== 0 ||
-          !status.executionSettled ||
-          status.workspaceClosed ||
-          status.textTruncated ||
-          status.textBytes > outputBytes
-        ) {
+        const failedChecks: MemberWorkerAcceptanceSettlement["failedChecks"] = [];
+        if (status.state !== "exited") {
+          failedChecks.push("state");
+        }
+        if (status.exitCode !== 0) {
+          failedChecks.push("exitCode");
+        }
+        if (!status.executionSettled) {
+          failedChecks.push("executionSettled");
+        }
+        if (status.workspaceClosed) {
+          failedChecks.push("workspaceClosed");
+        }
+        if (status.textTruncated) {
+          failedChecks.push("textTruncated");
+        }
+        if (status.textBytes > outputBytes) {
+          failedChecks.push("textBytes");
+        }
+        if (failedChecks.length > 0) {
+          evidence.settlementFailure = {
+            failedChecks,
+            status: {
+              state: status.state,
+              settled: status.settled,
+              executionSettled: status.executionSettled,
+              workspaceClosed: status.workspaceClosed,
+              exitCode: status.exitCode,
+              textBytes: status.textBytes,
+              textTruncated: status.textTruncated,
+            },
+          };
           fail("program-settlement");
         }
         const output = await session.bindings.output({ offset: 0, limit: outputBytes });
@@ -547,6 +599,10 @@ export async function runMemberWorkerAcceptance(options: {
       fail("admission");
     }
     options.admission?.assertCurrent();
+    if (options.admission) {
+      evidence.stage = "orchestration-proof";
+      evidence.orchestrationProof = await options.admission.runOrchestrationProof(signal);
+    }
     for (const program of runtimePrograms) {
       evidence.stage = `runtime-${program.check}`;
       const { session } = await runProgram(program);

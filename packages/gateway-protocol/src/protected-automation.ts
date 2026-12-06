@@ -5,6 +5,7 @@ import { MAX_DATE_TIMESTAMP_MS } from "./schema/cron-shared.js";
 
 export const ProtectedAutomationCapabilitiesSchema = node({
   models: Type.Optional(Type.Boolean()),
+  modelSettings: Type.Optional(Type.Literal(true)),
   catalog: Type.Boolean(),
   draftValidation: Type.Boolean(),
   list: Type.Boolean(),
@@ -15,6 +16,7 @@ export const ProtectedAutomationCapabilitiesSchema = node({
   run: Type.Boolean(),
   sharing: Type.Boolean(),
   notifications: Type.Boolean(),
+  quietHours: Type.Optional(Type.Literal(true)),
   contextAccess: Type.Optional(Type.Boolean()),
   chat: Type.Optional(
     node({
@@ -99,6 +101,13 @@ export const ProtectedAutomationModelSchema = node({
   id,
   accountGrantId: Type.Optional(id),
 });
+export const PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY = "automations-model-settings-v1";
+const contextSize = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+const fallbackModel = node({
+  ...ProtectedAutomationModelSchema.properties,
+  thinking: Type.Optional(ProtectedThinkLevelSchema),
+  contextSize: Type.Optional(contextSize),
+});
 export const PROTECTED_AUTOMATION_INTRADAY_CAPABILITY = "automations-intraday-v1";
 export const protectedAutomationIntradayLimits = {
   minuteList: { minimum: 0, maximum: 59 },
@@ -111,6 +120,46 @@ export const ProtectedIntradayAutomationScheduleCatalogSchema = node({
   cron: ProtectedAutomationCronCatalogSchema,
   intraday: node({ minuteList: intradayBounds, step: intradayBounds, hourRange: intradayBounds }),
 });
+const quietHoursTime = Type.String({ pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" });
+/** Local push-silence window; alerts still land in Main. `start` is inclusive, `end` exclusive. */
+export const ProtectedAutomationQuietHoursSchema = node({
+  start: quietHoursTime,
+  end: quietHoursTime,
+  tz: Type.String({ minLength: 1, maxLength: 64 }),
+});
+export type ProtectedAutomationQuietHours = Static<typeof ProtectedAutomationQuietHoursSchema>;
+const quietHoursMinute = (value: string) =>
+  Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+export function isValidProtectedAutomationQuietHours(quietHours: ProtectedAutomationQuietHours) {
+  if (quietHours.start === quietHours.end) {
+    return false;
+  }
+  try {
+    return Boolean(
+      new Intl.DateTimeFormat("en-US", { timeZone: quietHours.tz }).resolvedOptions().timeZone,
+    );
+  } catch {
+    return false;
+  }
+}
+/** A window whose end is earlier than its start crosses midnight. */
+export function isWithinProtectedAutomationQuietHours(
+  quietHours: ProtectedAutomationQuietHours,
+  nowMs: number,
+) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: quietHours.tz,
+    hourCycle: "h23",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).formatToParts(nowMs);
+  const part = (type: "hour" | "minute") =>
+    Number(parts.find((entry) => entry.type === type)?.value);
+  const minute = part("hour") * 60 + part("minute");
+  const start = quietHoursMinute(quietHours.start);
+  const end = quietHoursMinute(quietHours.end);
+  return start < end ? minute >= start && minute < end : minute >= start || minute < end;
+}
 const protectedAutomationDraftFields = {
   name: Type.String({ minLength: 1, maxLength: 80, pattern: "\\S" }),
   instructions: Type.String({ minLength: 1, maxLength: 16_384, pattern: "\\S" }),
@@ -118,14 +167,20 @@ const protectedAutomationDraftFields = {
   doneWhen: Type.Optional(Type.String({ minLength: 1, maxLength: 2_000, pattern: "\\S" })),
   agentId: protectedAgentId,
   model: ProtectedAutomationModelSchema,
-  fallbackModel: Type.Optional(ProtectedAutomationModelSchema),
+  fallbackModel: Type.Optional(fallbackModel),
   thinking: Type.Optional(ProtectedThinkLevelSchema),
+  contextSize: Type.Optional(contextSize),
   contextAccess: Type.Optional(Type.Union([Type.Literal("isolated"), Type.Literal("member")])),
   schedule: ProtectedAutomationScheduleSchema,
   pacing: Type.Optional(protectedAutomationPacing),
+  quietHours: Type.Optional(ProtectedAutomationQuietHoursSchema),
 };
 export const ProtectedAutomationDraftSchema = node(protectedAutomationDraftFields);
-export const ProtectedAutomationCreateRequestSchema = ProtectedAutomationDraftSchema;
+// Automations always run as Grogu; an omitted agentId resolves to `grogu`.
+export const ProtectedAutomationCreateRequestSchema = node({
+  ...protectedAutomationDraftFields,
+  agentId: Type.Optional(protectedAgentId),
+});
 export const ProtectedAutomationPatchRequestSchema = node({
   name: Type.Optional(protectedAutomationDraftFields.name),
   instructions: Type.Optional(protectedAutomationDraftFields.instructions),
@@ -135,10 +190,12 @@ export const ProtectedAutomationPatchRequestSchema = node({
   ),
   agentId: Type.Optional(protectedAgentId),
   model: Type.Optional(protectedAutomationDraftFields.model),
-  fallbackModel: Type.Optional(Type.Union([ProtectedAutomationModelSchema, Type.Null()])),
+  fallbackModel: Type.Optional(Type.Union([fallbackModel, Type.Null()])),
   thinking: Type.Optional(Type.Union([ProtectedThinkLevelSchema, Type.Null()])),
+  contextSize: Type.Optional(Type.Union([contextSize, Type.Null()])),
   schedule: Type.Optional(ProtectedAutomationScheduleSchema),
   pacing: Type.Optional(Type.Union([protectedAutomationPacing, Type.Null()])),
+  quietHours: Type.Optional(Type.Union([ProtectedAutomationQuietHoursSchema, Type.Null()])),
   enabled: Type.Optional(Type.Boolean()),
 });
 export const ProtectedAutomationRecordSchema = node({
@@ -202,6 +259,53 @@ export const ProtectedAutomationDraftValidationSchema = Type.Union([
     ),
   }),
 ]);
+/** Owner-only inventory of every approved person's automations: metadata only, never content. */
+export const PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY = "owner-automation-inventory-v1";
+const ownerAutomationCount = Type.Integer({ minimum: 0 });
+export const ProtectedOwnerAutomationInventoryItemSchema = node({
+  id: ProtectedAutomationIdSchema,
+  person: node({
+    id,
+    email: Type.Union([Type.String({ minLength: 3, maxLength: 254 }), Type.Null()]),
+  }),
+  name: Type.String({ minLength: 1 }),
+  enabled: Type.Boolean(),
+  state: Type.Union([Type.Literal("active"), Type.Literal("paused")]),
+  schedule: ProtectedAutomationScheduleSchema,
+  model: node({ provider: ProtectedAutomationModelSchema.properties.provider, id }),
+  nextCheckAt: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  lastRun: Type.Union([
+    node({
+      trigger: Type.Union([Type.Literal("scheduled"), Type.Literal("manual")]),
+      status: Type.Union([
+        Type.Literal("queued"),
+        Type.Literal("running"),
+        Type.Literal("succeeded"),
+        Type.Literal("failed"),
+        Type.Literal("skipped"),
+      ]),
+      scheduledAtMs: Type.Integer({ minimum: 0 }),
+      queuedAtMs: Type.Integer({ minimum: 0 }),
+      startedAtMs: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+      finishedAtMs: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+      errorCode: Type.Union([Type.String({ minLength: 1, maxLength: 64 }), Type.Null()]),
+    }),
+    Type.Null(),
+  ]),
+});
+export const ProtectedOwnerAutomationInventoryResponseSchema = node({
+  total: ownerAutomationCount,
+  active: ownerAutomationCount,
+  paused: ownerAutomationCount,
+  items: Type.Array(ProtectedOwnerAutomationInventoryItemSchema),
+  nextCursor: Type.Union([ProtectedAutomationIdSchema, Type.Null()]),
+});
+export type ProtectedOwnerAutomationInventoryItem = Static<
+  typeof ProtectedOwnerAutomationInventoryItemSchema
+>;
+export type ProtectedOwnerAutomationInventoryResponse = Static<
+  typeof ProtectedOwnerAutomationInventoryResponseSchema
+>;
 export type ProtectedAutomationCapabilities = Static<typeof ProtectedAutomationCapabilitiesSchema>;
 export type ProtectedAutomationId = Static<typeof ProtectedAutomationIdSchema>;
 export type ProtectedAutomationSchedule = Static<typeof ProtectedAutomationScheduleSchema>;

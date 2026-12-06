@@ -18,12 +18,16 @@ const node = <T extends import("typebox").TProperties>(properties: T) =>
 
 export const AUTOMATIONS_CHAT_PLUGIN_ID = "alcove-automations-chat";
 export const AUTOMATIONS_START_TOOL_NAME = "automations_start";
+export const AUTOMATIONS_UPDATE_TOOL_NAME = "automations_update";
+export const AUTOMATIONS_RUN_TOOL_NAME = "automations_run";
 export const AUTOMATIONS_CHAT_TOOL_NAMES = [
   "automations_list",
   "automations_read",
   "automations_propose_create",
   "automations_propose_patch",
   AUTOMATIONS_START_TOOL_NAME,
+  AUTOMATIONS_UPDATE_TOOL_NAME,
+  AUTOMATIONS_RUN_TOOL_NAME,
 ] as const;
 /** These tools are scoped to the current setup draft. */
 export const AUTOMATIONS_AUTHORING_TOOL_NAMES = [
@@ -40,6 +44,25 @@ export function isNotificationDecisionParameters(
 ): value is Static<typeof NotificationDecisionParametersSchema> {
   return Value.Check(NotificationDecisionParametersSchema, value);
 }
+
+export const AUTOMATION_COMPLETE_TOOL_NAME = "automation_complete";
+export const AutomationCompleteParametersSchema = node({
+  reason: Type.String({
+    minLength: 1,
+    maxLength: 500,
+    description: "Concrete evidence that the done-when condition is met.",
+  }),
+});
+export function isAutomationCompleteParameters(
+  value: unknown,
+): value is Static<typeof AutomationCompleteParametersSchema> {
+  return Value.Check(AutomationCompleteParametersSchema, value) && value.reason.trim() !== "";
+}
+export type AutomationCompleteResult = { status: "recorded" };
+/** Host-bound to the current run's automation; the model never names the target. */
+export type AutomationCompleteBindings = {
+  completeAutomation: (reason: string) => Promise<AutomationCompleteResult>;
+};
 
 export const NextCheckParametersSchema = node({
   in: Type.String({ minLength: 1, maxLength: 100, description: 'Relative delay, e.g. "15m".' }),
@@ -62,12 +85,49 @@ export const AutomationsChatListParametersSchema = node({
 export const AutomationsChatReadParametersSchema = node({
   automationId: ProtectedAutomationIdSchema,
 });
+// Quiet hours are set in the automation editor, which negotiates them; chat drafts omit them.
+const AutomationsChatDraftSchema = Type.Omit(ProtectedAutomationDraftSchema, ["quietHours"]);
 export const AutomationsChatProposeCreateParametersSchema = node({
-  draft: ProtectedAutomationDraftSchema,
+  draft: AutomationsChatDraftSchema,
 });
-export const AutomationsChatProposalPatchSchema = Type.Omit(ProtectedAutomationPatchRequestSchema, [
-  "enabled",
-]);
+export const AutomationsChatProposalPatchSchema = Type.Omit(
+  ProtectedAutomationPatchRequestSchema,
+  ["enabled", "quietHours"],
+  { additionalProperties: false },
+);
+export const AutomationsChatUpdateParametersSchema = node({
+  automationId: ProtectedAutomationIdSchema,
+  expectedVersion: Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" }),
+  // Omit drops the source's closed shape, so restate it.
+  patch: Type.Omit(ProtectedAutomationPatchRequestSchema, ["quietHours"], {
+    additionalProperties: false,
+    minProperties: 1,
+  }),
+});
+export type AutomationsChatUpdateParameters = Static<typeof AutomationsChatUpdateParametersSchema>;
+export function isAutomationsChatUpdateParameters(
+  value: unknown,
+): value is AutomationsChatUpdateParameters {
+  return Value.Check(AutomationsChatUpdateParametersSchema, value);
+}
+export const AutomationsChatRunParametersSchema = node({
+  automationId: ProtectedAutomationIdSchema,
+});
+export function isAutomationsChatRunParameters(
+  value: unknown,
+): value is Static<typeof AutomationsChatRunParametersSchema> {
+  return Value.Check(AutomationsChatRunParametersSchema, value);
+}
+/** Server refusals a member can act on; anything else is a tool error. */
+export const AUTOMATIONS_RUN_REFUSALS = [
+  "automation_disabled",
+  "automation_busy",
+  "delivery_pending",
+  "definition_changed",
+  "scheduler_unavailable",
+  "service_maintenance",
+  "storage_unavailable",
+] as const;
 export const AutomationsChatProposePatchParametersSchema = node({
   automationId: ProtectedAutomationIdSchema,
   expectedVersion: Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" }),
@@ -76,7 +136,7 @@ export const AutomationsChatProposePatchParametersSchema = node({
 
 export const AutomationsAuthoringReadParametersSchema = node({});
 export const AutomationsAuthoringUpdateParametersSchema = node({
-  draft: ProtectedAutomationDraftSchema,
+  draft: AutomationsChatDraftSchema,
 });
 export const AutomationsAuthoringSaveParametersSchema = node({
   draftRevision: Type.Optional(
@@ -96,7 +156,7 @@ export type AutomationsChatProposeCreateParameters = Static<
 >;
 export type AutomationsChatProposalPatch = Omit<
   Static<typeof ProtectedAutomationPatchRequestSchema>,
-  "enabled"
+  "enabled" | "quietHours"
 >;
 export type AutomationsChatProposePatchParameters = Static<
   typeof AutomationsChatProposePatchParametersSchema
@@ -106,6 +166,32 @@ type ValidationErrors = Extract<ProtectedAutomationDraftValidation, { valid: fal
 
 export type AutomationsChatBindings = {
   start?: (input: ProtectedAutomationStartRequest) => Promise<ProtectedAutomationCreationReceipt>;
+  /** Queues one member-requested run now through the run owner; results arrive in Main. */
+  run?: (input: { automationId: string }) => Promise<
+    | { status: "queued"; writeApplied: true; runId?: string }
+    | { status: "not_found"; writeApplied: false }
+    | {
+        status: "unavailable";
+        writeApplied: false;
+        reason: (typeof AUTOMATIONS_RUN_REFUSALS)[number];
+      }
+  >;
+  /** Applies a member-requested edit, pause or resume through the PATCH owner. */
+  update?: (input: AutomationsChatUpdateParameters) => Promise<
+    | { status: "updated"; writeApplied: true; automation: ProtectedAutomationRecord }
+    | { status: "invalid"; writeApplied: false; errors: ValidationErrors }
+    | { status: "not_found"; writeApplied: false }
+    | { status: "version_mismatch"; writeApplied: false; currentVersion?: string }
+    | {
+        status: "unavailable";
+        writeApplied: false;
+        reason:
+          | "automation_busy"
+          | "scheduler_unavailable"
+          | "research_managed"
+          | "storage_unavailable";
+      }
+  >;
   list: (input: AutomationsChatListParameters) => Promise<{
     status: "ok";
     writeApplied: false;
@@ -192,7 +278,10 @@ export function automationToolNames({ chat, draft }: AutomationsToolBindings) {
   return [
     ...(chat
       ? AUTOMATIONS_CHAT_TOOL_NAMES.filter(
-          (name) => name !== AUTOMATIONS_START_TOOL_NAME || chat.start !== undefined,
+          (name) =>
+            (name !== AUTOMATIONS_START_TOOL_NAME || chat.start !== undefined) &&
+            (name !== AUTOMATIONS_UPDATE_TOOL_NAME || chat.update !== undefined) &&
+            (name !== AUTOMATIONS_RUN_TOOL_NAME || chat.run !== undefined),
         )
       : []),
     ...(draft ? AUTOMATIONS_AUTHORING_TOOL_NAMES : []),

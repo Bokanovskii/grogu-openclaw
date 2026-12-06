@@ -52,7 +52,11 @@ export type ProtectedBrowserSession = {
 };
 
 export type ProtectedBrowserBroker = {
-  openSession: (input: { signal: AbortSignal }) => ProtectedBrowserSession;
+  openSession: (input: {
+    signal: AbortSignal;
+    snapshotPageChars?: number;
+    assertCurrent?: () => void;
+  }) => ProtectedBrowserSession;
   shutdown: () => Promise<void>;
 };
 
@@ -155,14 +159,14 @@ export function createProtectedBrowserBroker(
   };
 
   return {
-    openSession({ signal }) {
+    openSession({ signal, snapshotPageChars, assertCurrent }) {
       let context: BrowserContext | undefined;
       let page: Page | undefined;
       let opening: Promise<Page> | undefined;
       let sessionClosed = false;
       let queue: Promise<unknown> = Promise.resolve();
       let navigationRevision = 0;
-      const capture = createBrowserCapture();
+      const capture = createBrowserCapture(snapshotPageChars);
       const navigationResults = new WeakMap<Page, DocumentResult>();
       const pageActivity = new WeakMap<Page, PageActivity>();
       const recordResponse = (target: Page, response: Response) => {
@@ -182,22 +186,28 @@ export function createProtectedBrowserBroker(
       };
 
       let holdsSlot = false;
-      const close = async () => {
-        sessionClosed = true;
-        capture.invalidate();
-        signal.removeEventListener("abort", onAbort);
-        await opening?.catch(() => undefined);
-        const current = context;
-        context = undefined;
-        page = undefined;
-        if (holdsSlot) {
-          holdsSlot = false;
-          slots -= 1;
-        }
-        await current?.close().catch(() => undefined);
-        scheduleIdleClose();
-      };
+      let closing: Promise<void> | undefined;
+      const close = () =>
+        (closing ??= (async () => {
+          sessionClosed = true;
+          capture.invalidate();
+          signal.removeEventListener("abort", onAbort);
+          await opening?.catch(() => undefined);
+          const current = context;
+          context = undefined;
+          page = undefined;
+          await current?.close().catch(() => undefined);
+          if (holdsSlot) {
+            holdsSlot = false;
+            slots -= 1;
+          }
+          scheduleIdleClose();
+        })());
       const onAbort = () => void close();
+      const checkCurrent = () => {
+        signal.throwIfAborted();
+        assertCurrent?.();
+      };
       signal.addEventListener("abort", onAbort, { once: true });
       const currentPage = async (): Promise<Page> => {
         if (page && !page.isClosed()) {
@@ -387,6 +397,7 @@ export function createProtectedBrowserBroker(
         return next;
       };
       const navigate = async (raw: string, deadline: number): Promise<AlcoveBrowserResult> => {
+        checkCurrent();
         const url = parseNavigationUrl(raw);
         if (typeof url === "string") {
           return { status: "invalid", reason: url };
@@ -404,6 +415,7 @@ export function createProtectedBrowserBroker(
             : { status: "failed", reason: "The address could not be resolved." };
         }
         const target = await currentPage();
+        checkCurrent();
         capture.invalidate();
         const response = await target.goto(url.href, {
           waitUntil: "commit",
@@ -456,6 +468,7 @@ export function createProtectedBrowserBroker(
               if (!canGoBack) {
                 return { status: "invalid", reason: "No earlier page." };
               }
+              checkCurrent();
               capture.invalidate();
               const previous = await page.goBack({
                 waitUntil: "commit",

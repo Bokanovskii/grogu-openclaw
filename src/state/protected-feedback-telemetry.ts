@@ -20,6 +20,7 @@ import {
   type ProtectedStoredDataEntry,
   type ProtectedTelemetryRun,
 } from "./protected-feedback.js";
+import { isNotProtectedOwnerPrivateChat } from "./protected-sharing.js";
 import { parseProtectedUsageCursor } from "./protected-usage-cursor.js";
 
 export function readProtectedResponseFeedbackStoredData(
@@ -213,34 +214,6 @@ function metrics(rows: readonly MetricRun[]): Metrics {
   };
 }
 
-function toPublicRun(run: MetricRun): ProtectedTelemetryRun {
-  return {
-    id: run.id,
-    at: run.at,
-    personId: run.personId,
-    memberLabel: run.memberLabel,
-    feature: run.feature,
-    agentId: run.agentId,
-    provider: run.provider,
-    model: run.model,
-    status: run.status,
-    chatId: run.chatId,
-    responseId: run.responseId,
-    errorCode: run.errorCode,
-    inputTokens: run.inputTokens,
-    outputTokens: run.outputTokens,
-    cacheReadTokens: run.cacheReadTokens,
-    cacheWriteTokens: run.cacheWriteTokens,
-    totalTokens: run.totalTokens,
-    reasoningSummaryChars: run.reasoningSummaryChars,
-    admissionMs: run.admissionMs,
-    providerStartMs: run.providerStartMs,
-    firstOutputMs: run.firstOutputMs,
-    firstVisibleMs: run.firstVisibleMs,
-    completionMs: run.completionMs,
-  };
-}
-
 function cursorValue(cursor: string | undefined) {
   if (cursor === undefined) {
     return undefined;
@@ -268,7 +241,16 @@ function selectProtectedExtendedTelemetry(
             .toISOString()
             .slice(0, 10),
         );
-  let filtered = k.selectFrom("protected_feedback_runs").where("created_at", "<=", input.now);
+  let filtered = k
+    .selectFrom("protected_feedback_runs")
+    .where(
+      isNotProtectedOwnerPrivateChat(
+        db,
+        "protected_feedback_runs.profile_id",
+        "protected_feedback_runs.chat_id",
+      ),
+    )
+    .where("created_at", "<=", input.now);
   if (rangeStart !== null) {
     filtered = filtered.where("created_at", ">=", rangeStart);
   }
@@ -319,7 +301,7 @@ function readProtectedTelemetryPage(
   const last = page.at(-1);
   return {
     runs: page.map((row) => ({
-      ...toPublicRun({ ...toRun(row), ratingUp: 0, ratingDown: 0, reportCount: 0 }),
+      ...toRun(row),
       feature: row.origin ?? "unclassified",
       ...(row.created_at <= input.now - protectedFeedbackRetentionMs
         ? { chatId: null, responseId: null }
@@ -346,6 +328,7 @@ function listExtendedProtectedAdminTelemetry(
   input: AdminTelemetryQuery,
 ) {
   const { db, rangeStart, eligible, filtered } = selectProtectedExtendedTelemetry(database, input);
+  const visibleReport = isNotProtectedOwnerPrivateChat(db, "report.profile_id", "report.chat_id");
   const aggregate = filtered.select(({ fn }) => [
     fn.countAll<number>().as("runs"),
     fn.countAll<number>().filterWhere("status", "=", "failed").as("errors"),
@@ -367,13 +350,14 @@ function listExtendedProtectedAdminTelemetry(
       ))`.as("ratingsDown"),
     sql<number>`count(*) filter (where exists (
       select 1 from protected_feedback_reports as report
-      where report.run_id = protected_feedback_runs.id
+      where report.run_id = protected_feedback_runs.id and ${visibleReport}
     ) or exists (
       select 1 from protected_feedback_reports as report
       where report.profile_id = protected_feedback_runs.profile_id
         and report.chat_id = protected_feedback_runs.chat_id
         and report.response_id = protected_feedback_runs.response_id
         and report.run_id is null
+        and ${visibleReport}
     ))`.as("reports"),
     fn.min<number | null>("created_at").as("first"),
     fn.sum<number | null>("input_tokens").as("inputTokens"),
@@ -563,6 +547,13 @@ export function listProtectedAdminTelemetry(
   let query = queries
     .selectFrom("protected_feedback_runs")
     .selectAll()
+    .where(
+      isNotProtectedOwnerPrivateChat(
+        database.db,
+        "protected_feedback_runs.profile_id",
+        "protected_feedback_runs.chat_id",
+      ),
+    )
     .where("created_at", ">=", cutoff);
   if (input.member) {
     query = query.where("profile_id", "=", input.member);
@@ -609,8 +600,9 @@ export function listProtectedAdminTelemetry(
     const reportRows = executeSqliteQuerySync(
       database.db,
       queries
-        .selectFrom("protected_feedback_reports")
+        .selectFrom("protected_feedback_reports as report")
         .select(["id", "run_id", "profile_id", "chat_id", "response_id"])
+        .where(isNotProtectedOwnerPrivateChat(database.db, "report.profile_id", "report.chat_id"))
         .where("created_at", ">=", cutoff),
     ).rows;
     for (const row of reportRows) {
@@ -698,7 +690,7 @@ export function listProtectedAdminTelemetry(
           : { key: "unattributed", label: "Not attributed" },
       ),
     },
-    runs: page.map(toPublicRun),
+    runs: page.map(({ ratingUp: _up, ratingDown: _down, reportCount: _reports, ...run }) => run),
     nextCursor:
       hasMore && last ? Buffer.from(`${last.at}:${last.id}`, "utf8").toString("base64url") : null,
     features: [{ id: "chat", label: "Chat" }],

@@ -2,7 +2,7 @@
 
 This standalone MCP server reads Apple Calendar through EventKit, the macOS calendar framework. It uses standard input and output and does not use a network connection.
 
-The server does not request Calendar permission. It does not open Calendar.app or invoke AppleScript. It does not expose writes, prompts, or resources. macOS grants full Calendar access to the process identity, but the server queries only the selected calendars.
+The stdio server does not request Calendar permission. It does not open Calendar.app or invoke AppleScript. It does not expose writes, prompts, or resources. macOS grants full Calendar access to the process identity, but the server queries only the selected calendars. The [Calendar Reader app](../README.md#personal-reader-release-companion) uses the same executable for the user-initiated permission request and for reads. Re-grant Calendar access after replacing an ad-hoc local build; the fixed identifier and path do not carry the old grant to new bytes.
 
 The pinned [Apple-Calendar-MCP source](https://github.com/JonathanRReed/Apple-MCPs/tree/e356e70b71c03642d83a57dc24ab0b2fdcaff7ab/Apple-Calendar-MCP) is a reference, not a dependency. Its standalone server can fall back to Calendar.app, and its native helper can request access and write. This first-party source does not copy or run that code.
 
@@ -24,6 +24,8 @@ The event window starts at `start` and excludes `end`. Use RFC 3339 timestamps w
 
 Each event includes `calendarId`, `title`, `start`, `end`, and `isAllDay`. The timestamps use UTC. Each all-day event also includes `startDate`, `endDateExclusive`, and `timeZone` in the default time zone that EventKit uses. The server returns each matching occurrence of a recurring event that EventKit supplies. It does not expand rules itself or collapse occurrences.
 
+The reviewed `apple-calendar-scheduled-v1` provider launches the same reader with a fixed internal mode. In that mode the reader advertises and accepts only `calendar_list_scheduled_events_v1`, with the same argument schema and limits. It adds `location`, `calendarName`, and `attendeeCount` to an event when available from EventKit. Missing fields are omitted; zero attendees is distinct from an absent count. The reader does not extract notes, event URLs, or attendee identities. Scheduled text and results are bounded; rejected values produce a content-free error. The foreground catalog and event shape are unchanged.
+
 ## Source qualification
 
 From the repository root on macOS, compile the production source without running it. Run the synthetic tests with a fake store. The tests do not link EventKit, query Calendar, or request permission.
@@ -34,7 +36,8 @@ From the repository root on macOS, compile the production source without running
   cd grogu/protected/calendar-mcp
   out=$(mktemp -d)
   trap 'rm -f "$out/calendar-mcp" "$out/calendar-tests"; rmdir "$out"' EXIT
-  swiftc -warnings-as-errors CalendarReader.swift CalendarMCP.swift EventKitStore.swift main.swift \
+  swiftc -warnings-as-errors CalendarReader.swift CalendarMCP.swift EventKitStore.swift \
+    CalendarPermission.swift main.swift \
     -o "$out/calendar-mcp"
   swiftc -warnings-as-errors CalendarReader.swift CalendarMCP.swift CalendarMCPTests.swift \
     -o "$out/calendar-tests"

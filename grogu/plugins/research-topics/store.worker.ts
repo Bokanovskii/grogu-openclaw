@@ -10,7 +10,7 @@ import {
   runSqliteImmediateTransactionSync,
   type SqliteWorkerBackend,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import { handleCompletion } from "./completion.js";
+import { expireResearchTopic, handleCompletion } from "./completion.js";
 import {
   bindPublications,
   confirmPublication,
@@ -26,6 +26,8 @@ import {
   parseLedgerRequest,
   researchReadActions,
   researchReadResult,
+  readTopicObservations,
+  recordTopicObservations,
   type LedgerOperations,
   type Request,
   type SessionRef,
@@ -134,6 +136,8 @@ class Ledger {
     let query = this.records.query.selectFrom("topics");
     if (input.status) {
       query = query.where("status", "=", input.status);
+    } else {
+      query = query.where("status", "!=", "expired");
     }
     if (input.after) {
       query = query.where("id", ">", input.after);
@@ -402,6 +406,7 @@ class Ledger {
           db,
           due
             .select(summaryColumns)
+            .orderBy((eb) => eb.case().when("expiresAtMs", "<=", now).then(0).else(1).end())
             .orderBy("serviceCount")
             .orderBy((eb) =>
               eb
@@ -456,6 +461,12 @@ class Ledger {
           ...schedule({ workState: "ready", monitoringReason: "", nextDueAtMs: null }, request),
           status: "active",
           completionRule: request.completionRule ?? null,
+          expiresAtMs: request.expiresAtMs ?? null,
+          observationsJson: recordTopicObservations(
+            now,
+            evidence.observationSource,
+            request.observation ?? "Created the topic.",
+          ),
           origin: request.origin ?? "owner",
           notifyBar: request.notifyBar ?? "",
           revision: 1,
@@ -489,7 +500,7 @@ class Ledger {
         const topic = r.topic(request.id);
         r.expectRevision(topic, request.expectedRevision);
         r.active(topic);
-        const { aliases, tags, sourceIds, sessionRefs, ...changes } = request.changes;
+        const { aliases, tags, sourceIds, sessionRefs, observation, ...changes } = request.changes;
         const existing = r.links(topic.id);
         let links = { aliases, tags, sourceIds, sessionRefs };
         let merged: Topic | undefined;
@@ -519,6 +530,17 @@ class Ledger {
         const result = r.bump(topic, now, {
           ...changes,
           ...scheduling,
+          ...(observation || merged
+            ? {
+                observationsJson: recordTopicObservations(
+                  now,
+                  evidence.observationSource,
+                  observation,
+                  readTopicObservations(topic.observationsJson),
+                  ...(merged ? [readTopicObservations(merged.observationsJson)] : []),
+                ),
+              }
+            : {}),
           waitingSinceMs: scheduling.workState !== topic.workState ? now : topic.waitingSinceMs,
           ...(merged ? { serviceCount: Math.max(topic.serviceCount, merged.serviceCount) } : {}),
         });
@@ -532,6 +554,15 @@ class Ledger {
         const topic = r.topic(request.id);
         r.expectRevision(topic, request.expectedRevision);
         if (topic.status !== "completion_pending") {
+          if (topic.status === "expired") {
+            return r.bump(topic, now, {
+              status: "active",
+              workState: "ready",
+              expiresAtMs: null,
+              completedAtMs: null,
+              waitingSinceMs: now,
+            });
+          }
           throw new Error("Research topic is not pending completion. Use update for active work.");
         }
         executeSqliteQuerySync(
@@ -586,6 +617,7 @@ class Ledger {
           request.workState ?? null,
           request.monitoringReason ?? null,
           request.nextDueAtMs === undefined ? "unset" : request.nextDueAtMs,
+          ...(request.observation ? [request.observation] : []),
         ]);
         if (topic.lastCheckOperationId === request.operationId) {
           if (topic.lastCheckFingerprint !== signature) {
@@ -594,6 +626,9 @@ class Ledger {
           return { ...r.get(topic.id), replayed: true };
         }
         r.expectRevision(topic, request.expectedRevision);
+        if (topic.expiresAtMs !== null && topic.expiresAtMs <= now) {
+          return expireResearchTopic(r, topic, now);
+        }
         const next = schedule(
           { workState: "ready", monitoringReason: "", nextDueAtMs: null },
           request,
@@ -604,6 +639,16 @@ class Ledger {
             .updateTable("topics")
             .set({
               ...next,
+              ...(request.observation
+                ? {
+                    observationsJson: recordTopicObservations(
+                      now,
+                      evidence.observationSource,
+                      request.observation,
+                      readTopicObservations(topic.observationsJson),
+                    ),
+                  }
+                : {}),
               lastCheckedAtMs: now,
               serviceCount: topic.serviceCount + 1,
               waitingSinceMs: now,

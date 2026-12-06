@@ -18,7 +18,11 @@ const workState = Type.Union([
   Type.Literal("monitoring"),
   Type.Literal("waiting"),
 ]);
-const status = Type.Union([Type.Literal("active"), Type.Literal("completion_pending")]);
+const status = Type.Union([
+  Type.Literal("active"),
+  Type.Literal("completion_pending"),
+  Type.Literal("expired"),
+]);
 const origin = Type.Union([
   Type.Literal("owner"),
   Type.Literal("noticed"),
@@ -30,6 +34,7 @@ const aliases = Type.Array(nonblank(160), { maxItems: 32 });
 const tags = Type.Array(nonblank(80), { maxItems: 32 });
 const sessionRefs = Type.Array(sessionRef, { maxItems: 64 });
 const notesLimit = 2_000;
+const observation = Type.Optional(nonblank(1_000));
 const scheduling = {
   workState: Type.Optional(workState),
   monitoringReason: Type.Optional(text(1_000)),
@@ -42,10 +47,12 @@ const topicFields = {
   // parseRequest enforces notesLimit; a schema maxLength would make the core validator reject the
   // call with union-branch errors before the plugin can name the repair.
   notes: Type.Optional(Type.String()),
+  observation,
   findingsRef: Type.Optional(text(1_000)),
   priority: Type.Optional(priority),
   purpose: Type.Optional(purpose),
   completionRule: Type.Optional(Type.Union([nonblank(2_000), Type.Null()])),
+  expiresAtMs: Type.Optional(nullableTimestamp),
   origin: Type.Optional(origin),
   notifyBar: Type.Optional(text(1_000)),
   aliases: Type.Optional(aliases),
@@ -100,6 +107,7 @@ export const requestSchema = Type.Union([
     id,
     expectedRevision: revision,
     operationId: nonblank(128),
+    observation,
     ...scheduling,
   }),
   object({
@@ -269,6 +277,8 @@ export type Topic = {
   workState: Static<typeof workState>;
   status: Static<typeof status>;
   completionRule: string | null;
+  expiresAtMs: number | null;
+  observationsJson: string;
   monitoringReason: string;
   origin: Static<typeof origin>;
   notifyBar: string;
@@ -306,10 +316,65 @@ export type CompletionDestination = {
   sessionId: string;
   receiptJson: string | null;
 };
-export type TopicRecord = Topic & {
+const topicObservationSource = Type.Union([
+  object({
+    kind: Type.Literal("automation"),
+    automationId: nonblank(128),
+    runId: nonblank(128),
+    automationName: Type.Optional(nonblank(160)),
+  }),
+  object({
+    kind: Type.Union([Type.Literal("chat"), Type.Literal("scheduled-session")]),
+    sessionId: nonblank(128),
+  }),
+]);
+const maxTopicObservations = 8;
+const topicObservations = Type.Array(
+  object({ atMs: timestamp, source: topicObservationSource, text: nonblank(1_000) }),
+  { maxItems: maxTopicObservations },
+);
+export type TopicObservationSource = Static<typeof topicObservationSource>;
+export type TopicObservation = Static<typeof topicObservations>[number];
+
+export function readTopicObservations(json: string): TopicObservation[] {
+  const value: unknown = JSON.parse(json);
+  if (!Check(topicObservations, value)) {
+    throw new Error("Research topic observations are invalid.");
+  }
+  return value;
+}
+
+export function recordTopicObservations(
+  now: number,
+  source: TopicObservationSource | undefined,
+  text: string | undefined,
+  ...history: TopicObservation[][]
+): string {
+  const seen = new Set<string>();
+  const merged = history.flat().toSorted((a, b) => b.atMs - a.atMs);
+  if (source && text) {
+    merged.unshift({ atMs: now, source, text: text.trim() });
+  }
+  const retained = merged
+    .filter((item) => {
+      const key = JSON.stringify(item);
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    })
+    .slice(0, maxTopicObservations);
+  const encoded = JSON.stringify(retained);
+  readTopicObservations(encoded);
+  return encoded;
+}
+export type TopicRecord = Omit<Topic, "observationsJson"> & {
+  observations: TopicObservation[];
   sessionRefs: SessionRef[];
   destinations: (Omit<CompletionDestination, "receiptJson"> & { receipt: unknown })[];
 };
+export type TopicDetailRecord = TopicRecord & { aliases: string[]; tags: string[] };
 export type ResearchPublication = {
   operationId: string;
   automationId: string | null;
@@ -381,8 +446,8 @@ export type LedgerOperations = {
     output: { operations: ResearchPublication[]; hasMore: boolean };
   };
   hostDiscardPublications: {
-    input: { automationId: string | null; runId: string };
-    output: { discarded: number };
+    input: { automationId: string | null; runId: string; requireUnbound?: true };
+    output: { status: "discarded"; discarded: number } | { status: "bound" };
   };
   hostConfirmPublication: {
     input: { operationId: string; resultId: string; receipt: CompletionReceipt };
@@ -455,6 +520,7 @@ export type LedgerOperations = {
       request: Request;
       now: number;
       caller?: Pick<SessionRef, "sessionKey" | "sessionId">;
+      observationSource?: TopicObservationSource;
       mainSession?: Pick<SessionRef, "sessionKey" | "sessionId">;
       verifiedReceipt?: CompletionReceipt;
     };
@@ -632,34 +698,39 @@ export function parseRequest(value: unknown): Request {
 const toolIntroduction =
   "Internal shared Research Topics owner; no routine ledger narration to the user. ";
 const sharedEditingDescription =
-  "Review semantic equivalence in this turn, get the full brief, then add/update/merge. " +
   "add needs a new stable slug id and title. update patches supplied fields inside changes and requires expectedRevision. " +
   "notes is a short lookup summary (max 2,000 characters); each write replaces it, so never append history; details and history go in brief. On conflict reread " +
-  "and reconcile, never blindly replay. merge also requires sourceRevision and reconciled title/brief; ";
-const sharedToolIntroduction =
-  toolIntroduction +
-  "lookup (default 8, max 20) finds bounded candidates by title/aliases/summary; category only filters lookup/due by tag, so label topics with tags. " +
-  sharedEditingDescription;
+  "and reconcile, never blindly replay. ";
 
 const personalSessionsDescription =
-  "it unions links and returns affectedSessionRefs for you to update those sessions. New sessionRefs " +
+  "merge also requires sourceRevision and reconciled title/brief; it unions links and returns affectedSessionRefs for you to update those sessions. New sessionRefs " +
   "must be your current conversation; existing refs survive updates/merges. To receive updates on an existing " +
   "topic your conversation did not add, call link_session with only id after you contribute to it (add already " +
   "links you; scheduled runs cannot link). sourceIds are " +
   "provider budgets, not conversations. No claims: overlapping research is allowed. " +
   "Intake runs bounded new-evidence passes; only the research worker advances old topics. ";
 
-const sharedSchedulingDescription =
+const sharedSchedulingDescription = (observationActions: string) =>
   "due orders least-served first, then priority and oldest waiting. record_check uses expectedRevision " +
   "and a unique operationId per completed unit; it preserves content and keeps unfinished work ready. " +
   "Monitoring is workState monitoring with an actual monitoringReason and nextDueAtMs in the same call; other states take neither, and there is no default timer. " +
-  "Before each fetch use source_attempt; its id is the provider from source_list, never a topic id. If denied do not fetch. Record its attemptId via source_result " +
-  "(ok/throttled/error/skipped, retryAfterMinutes for Retry-After). Saved-info synthesis needs no fetch. ";
+  "When creating or reviewing a time-bound goal, set expiresAtMs to the actual natural deadline (for a one-day follow-up, about 24 hours); leave durable goals without an expiry. " +
+  `Use observation on ${observationActions} to record what this source checked or found and any next useful step. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
+  "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. ";
+
+const sourceBudgetDescription =
+  "For a source with an explicit budget, use source_attempt with the provider id from source_list, never a topic id. If denied do not fetch that source. Record its attemptId via source_result " +
+  "(ok/throttled/error/skipped, retryAfterMinutes for Retry-After). ";
 
 export const toolDescription =
-  sharedToolIntroduction +
+  toolIntroduction +
+  "lookup (default 8, max 20) finds bounded candidates by title/aliases/summary; category only filters lookup/due by tag, so label topics with tags. " +
+  "Review semantic equivalence in this turn, get the full brief, then add/update/merge. " +
+  sharedEditingDescription +
   personalSessionsDescription +
-  sharedSchedulingDescription +
+  sharedSchedulingDescription("add, update, merge, or record_check") +
+  "Use the provider budget before each fetch. " +
+  sourceBudgetDescription +
   "complete freezes the topic with a reason and resolves configured Main itself. " +
   "For an explicit owner correction, reopen with expectedRevision, then update the returned revision; " +
   "this invalidates the old completion. Ordinary producer updates must not reopen automatically. " +
@@ -676,11 +747,14 @@ export const toolDescription =
 export const memberToolDescription =
   toolIntroduction +
   "Encrypted MEMBER lookup supports exact id and text through a transient in-memory index. Use list/get/due; category filters lookup/due by exact tag. " +
+  "Get the full brief before adding a distinct goal or updating a matching goal. If duplicate goals already exist, use the best match, leave the others unchanged, and do not report skipped consolidation. " +
   sharedEditingDescription +
-  "it unions links and returns affectedSessionRefs. New sessionRefs must be the host-bound originating conversation; " +
-  "existing refs survive updates/merges. Scheduled runs cannot link. sourceIds are provider budgets, not conversations. " +
+  "New sessionRefs must be the host-bound originating conversation; existing refs survive updates. " +
+  "Scheduled runs cannot link. sourceIds are provider budgets, not conversations. " +
   "No claims: overlapping research is allowed. " +
-  sharedSchedulingDescription +
+  sharedSchedulingDescription("add, update, or record_check") +
+  "Use the shared web tools directly for public search and fetch. They need no Research source budget. " +
+  sourceBudgetDescription +
   "When sessions_send provides mode=post, use it to stage results for main or an exact recorded linked-chat reference. " +
   "For topic updates, pass the current topic's deliveryContextId as contextId; never invent native destination identities. " +
   "A staged pending-source-commit result is not a delivery receipt and starts no model turn. " +
@@ -689,13 +763,16 @@ export const memberToolDescription =
   "and leave the topic active or pending. For an explicit owner correction, reopen with expectedRevision, " +
   "then update the returned revision; this invalidates the old completion. Ordinary producer updates must not reopen automatically. " +
   "forget is unavailable in MEMBER mode; only the host's confirmed Close operation can remove a goal without completion. " +
-  "Finalize and merge require host result-retirement admission before deletion. " +
   "No archives, source fetches, or per-topic jobs are created.";
 
 export const memberProducerToolDescription =
   "Bounded intake into this member's encrypted Research lane. Use lookup/get for likely matching goals, then add a distinct goal or update its current revision with new evidence, sources, and uncertainty. " +
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
-  "Use source_list, source_attempt and source_result for admitted provider budgets. Record actual outcomes, never invent evidence. " +
+  "Set expiresAtMs for goals with a natural deadline, and leave open-ended goals without a deadline. " +
+  "Use observation to record what this run checked, what it found, and when Research might usefully check again. The host records the automation identity and time. " +
+  "Use the shared web tools directly for public search and fetch. " +
+  sourceBudgetDescription +
+  "Record actual outcomes, never invent evidence. " +
   "Leave unfinished goals ready for managed Research. This producer cannot select the Research queue, record useful-work counters, change source budgets, complete goals, or retire topics. " +
   "When supplied, sessions_send mode=post requests host-owned Main or linked delivery without granting these Research actions. " +
   "Make one bounded source-intake pass, not another deep research loop. Native automation settlement owns the run result and any alert.";

@@ -2,10 +2,10 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { parsePackageMetadata } from "../../grogu/package-metadata.js";
 import {
   admitReleaseManifest,
   createToolchainEnvironment,
-  parsePackageMetadata,
   resolveToolchainPnpm,
 } from "../../grogu/release.js";
 

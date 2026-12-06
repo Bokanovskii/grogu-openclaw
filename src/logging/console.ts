@@ -4,6 +4,10 @@ import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
 import { exitAfterSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { isVerbose } from "../global-state.js";
+import {
+  isDiagnosticCaptureSuppressed,
+  runWithoutDiagnosticCapture,
+} from "../infra/diagnostic-trace-context.js";
 import { readLoggingConfig } from "./config.js";
 import { resolveEnvLogLevelOverride } from "./env-log-level.js";
 import { formatJsonConsoleLine } from "./json-console-line.js";
@@ -216,6 +220,9 @@ function writeFormattedConsoleOutput(params: {
 
 /** Writes a root logger line to the pre-capture console sink without re-entering file capture. */
 export function writeRootConsoleLine(method: "log" | "error", line: string): boolean {
+  if (isDiagnosticCaptureSuppressed()) {
+    return true;
+  }
   const rawConsole = loggingState.rawConsole;
   if (!rawConsole) {
     return false;
@@ -231,6 +238,22 @@ export function writeRootConsoleLine(method: "log" | "error", line: string): boo
     write: rawConsole[method],
   });
   return true;
+}
+
+/** Also fence SDKs that write to the console without enabling OpenClaw console capture. */
+export function withPrivateLogScope<T>(work: () => T): T {
+  if (!loggingState.consolePatched && !loggingState.consoleCaptureGuardInstalled) {
+    loggingState.consoleCaptureGuardInstalled = true;
+    for (const method of ["log", "info", "warn", "error", "debug", "trace"] as const) {
+      const original = console[method];
+      console[method] = (...args: unknown[]) => {
+        if (!isDiagnosticCaptureSuppressed()) {
+          original.apply(console, args);
+        }
+      };
+    }
+  }
+  return runWithoutDiagnosticCapture(work);
 }
 
 /**
@@ -284,6 +307,9 @@ export function enableConsoleCapture(): void {
     orig: (...args: unknown[]) => void,
   ) => {
     const forwardedConsoleCall = (...args: unknown[]) => {
+      if (isDiagnosticCaptureSuppressed()) {
+        return;
+      }
       const formatted = util.format(...args);
       let routedLevel = level;
       if (

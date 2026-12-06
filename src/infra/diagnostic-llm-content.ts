@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isDiagnosticCaptureSuppressed } from "./diagnostic-trace-context.js";
 
 /** Per-field policy for diagnostic traces that may include model-visible content. */
 export type DiagnosticModelContentCapturePolicy = {
@@ -47,7 +48,7 @@ export function cloneDiagnosticContentValue(value: unknown): unknown {
 export function resolveDiagnosticModelContentCapturePolicy(
   config: unknown,
 ): DiagnosticModelContentCapturePolicy {
-  if (!isRecord(config)) {
+  if (isDiagnosticCaptureSuppressed() || !isRecord(config)) {
     return NO_MODEL_CONTENT_CAPTURE;
   }
   const diagnostics = config.diagnostics;

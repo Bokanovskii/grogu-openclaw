@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   ProtectedActivitySchema,
   ProtectedAnsweringModelSchema,
@@ -17,6 +18,7 @@ import {
   type ProtectedAuthoringDraft,
 } from "@openclaw/gateway-protocol/protected-authoring";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
 import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
@@ -40,6 +42,10 @@ import {
 } from "../../src/agents/sessions/transcript-write-budget.js";
 import { retireTransientSubagentRun } from "../../src/agents/subagents/registry/subagent-registry-transient-recovery.js";
 import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
+import {
+  boundConversationTitleSource,
+  normalizeConversationTitle,
+} from "../../src/auto-reply/reply/conversation-title.js";
 import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
 import {
   createSessionEntryWithTranscript,
@@ -56,9 +62,12 @@ import {
 import { sessionCreatorProfileId } from "../../src/config/sessions/session-entry-provenance.js";
 import {
   readSessionEntrySummariesInWorker,
+  withSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
 } from "../../src/config/sessions/session-entry-read-runtime.js";
+import { readDurableTranscriptPrefix } from "../../src/config/sessions/session-transcript-events.js";
 import { readTranscriptStatsAsync } from "../../src/config/sessions/session-transcript-stats.js";
+import { readSessionTranscriptWatermarkAsync } from "../../src/config/sessions/session-transcript-watermark.js";
 import { readSessionTransientLifetime } from "../../src/config/sessions/session-transient-lifetime.js";
 import {
   inspectTransientSessionEntries,
@@ -80,22 +89,32 @@ import {
   runExclusiveSessionLifecycleMutation,
 } from "../../src/sessions/session-lifecycle-admission.js";
 import { createUserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
+import { escapeMarkdownText } from "../../src/shared/text/escape-markdown.js";
+import { stripMarkdown } from "../../src/shared/text/strip-markdown.js";
 import {
   isTranscriptOnlyOpenClawAssistantMessage,
   OPENCLAW_DELIVERY_MIRROR_MODEL,
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
+import type { ProtectedAutomationLifecycleWrite } from "../../src/state/protected-automation-lifecycle.types.js";
+import type { ProtectedChatSharePin } from "../../src/state/protected-chat-share-view.js";
 import { PROTECTED_STORAGE_KEY_FILE_ENV } from "../../src/storage/sqlite-encryption.js";
-import { legacyDefaultProtectedAgentId, type ProtectedAgentCatalog } from "./agents.js";
+import type { ProtectedAgentCatalog } from "./agents.js";
 import {
   protectedSavedAttachments,
   protectedUserMessage,
   type PreparedAttachment,
 } from "./attachments.js";
+import { extractAutomationNotice } from "./automation-notification-text.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
+import type {
+  createProtectedChatDisclosures,
+  ProtectedChatWriteAdmission,
+} from "./chat-disclosures.js";
 import { removeChatFilesDirectory } from "./chat-files.js";
-import { ProtectedError, publicError } from "./errors.js";
+import { ProtectedError, publicError, unavailable } from "./errors.js";
+import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
 import {
   collectSpecialistTasks,
@@ -110,6 +129,7 @@ import {
   createWidgetChain,
   mergeActivityDetail,
   projectActivity,
+  projectConnectorFailure,
   projectFileOutcome,
   projectToolCallId,
   projectToolInput,
@@ -120,16 +140,42 @@ import {
   withActivityFile,
   type Widget,
 } from "./tool-events.js";
+import {
+  digestTranscriptRecords,
+  readVerifiedTranscriptPrefix,
+  type TranscriptPrefix,
+} from "./transcript-prefix.js";
 
 export type ProtectedChatAuthority = { profileId: string; assertCurrent: () => void };
 
-function hasPendingProtectedChatTitle(entry: SessionEntry): boolean {
-  return (
-    entry.protectedTitlePending === true &&
-    !entry.protectedSideParentId &&
-    !entry.protectedAutomationRunId &&
-    !entry.protectedAuthoringKind
-  );
+type PrivateScheduledOccurrence = NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
+type PrivateScheduledTarget = { chatId: string; sessionKey: string; lifecycleRevision: string };
+const settledPrivateScheduledTargets = new WeakMap<
+  () => void,
+  {
+    stateDir: string;
+    occurrence: PrivateScheduledOccurrence;
+    target: PrivateScheduledTarget;
+    assertResearchCurrent: () => void;
+  }
+>();
+
+export function requirePrivateScheduledNativeHandoff(
+  stateDir: string,
+  occurrence: PrivateScheduledOccurrence,
+  target: PrivateScheduledTarget,
+  assertNativeCurrent: () => void,
+) {
+  const handoff = settledPrivateScheduledTargets.get(assertNativeCurrent);
+  if (
+    !handoff ||
+    handoff.stateDir !== stateDir ||
+    !isDeepStrictEqual(handoff.occurrence, occurrence) ||
+    !isDeepStrictEqual(handoff.target, target)
+  ) {
+    throw new Error("Private scheduled custody requires the exact settled native target.");
+  }
+  return handoff.assertResearchCurrent;
 }
 
 function missing(): never {
@@ -165,6 +211,62 @@ function transcriptText(content: unknown): string {
       : "";
 }
 
+function memberFacingAlertText(text: string, allowRoutine = false): string {
+  const notice = extractAutomationNotice(text);
+  if (!notice) {
+    return "";
+  }
+  const internalCopy =
+    /\b(?:main (?:post|delivery) (?:was blocked|couldn['’]t be staged|could not be staged|remains pending)|no (?:authorized|host-authorized) (?:session reference|destination) was available|no source(?: or)? provider was budgeted|no research (?:sources|providers) were available|source_list|I made no fresh web checks|(?:recheck|next check) was proposed|proposed the next check|I logged the uncertainty|(?:missing|no) retirement (?:authorization|admission)|no (?:Main )?post was (?:delivered|staged|sent)|(?:notify|notification_decision)\s*:\s*(?:true|false))\b/iu;
+  const body = notice
+    .split(/\r?\n/u)
+    .map((line) => {
+      const heading = line.replace(/^[^\p{L}\p{N}]+/u, "").replace(/[*_`]/gu, "");
+      if (
+        /^(?:paused|run summary|run status|delivery status|source budget)\s*:/iu.test(heading) ||
+        /^done\s*:.* — paused\./iu.test(heading)
+      ) {
+        return "";
+      }
+      if (!internalCopy.test(line)) {
+        return line;
+      }
+      const retained = line
+        .split(/;\s+|(?<=[.!?])\s+|,\s+(?:and|but|so)\s+/iu)
+        .filter((part) => !internalCopy.test(part));
+      const clause = retained.join("; ").trim();
+      return clause && !/[.!?]$/u.test(clause) ? `${clause}.` : clause;
+    })
+    .join("\n")
+    .trim();
+  const routine =
+    /^(?:no (?:new |material |significant )?(?:updates?|changes?|findings?)(?: (?:yet|today))?|(?:routine )?check complete(?:d)?|(?:a new )?(?:result|alert) (?:is )?ready)[.!]?$/iu;
+  return stripMarkdown(body, { linkStyle: "label", stripHtml: true })
+    .split(/\n|(?<=[.!?;])\s+/u)
+    .some((line) => {
+      const subject = line.replace(/^[^\p{L}\p{N}]+/u, "").trim();
+      return subject && (allowRoutine || !routine.test(subject));
+    })
+    ? body
+    : "";
+}
+
+export function hasMemberFacingMainAlert(text: string, allowRoutine = false): boolean {
+  return Boolean(memberFacingAlertText(text, allowRoutine));
+}
+
+function mainAlertText(
+  text: string,
+  alert: ProtectedAutomationAlert,
+  allowRoutine: boolean,
+): string {
+  const body = memberFacingAlertText(text, allowRoutine);
+  const literal = (label: string) => escapeMarkdownText(label.trim().replace(/\s+/gu, " "));
+  const name = alert.automationName && literal(alert.automationName);
+  const topic = alert.topicTitle && literal(alert.topicTitle);
+  return body && name ? `**From ${name}${topic ? `: ${topic}` : ""}**\n\n${body}` : body;
+}
+
 export function readAuthoringDraft(entry: SessionEntry): ProtectedAuthoringDraft | undefined {
   const value = entry.pluginExtensions?.[AUTOMATIONS_CHAT_PLUGIN_ID]?.draft;
   if (value === undefined) {
@@ -174,6 +276,38 @@ export function readAuthoringDraft(entry: SessionEntry): ProtectedAuthoringDraft
     throw new ProtectedError(500, "invalid_draft", "The stored automation draft cannot be read.");
   }
   return value;
+}
+
+export const blankAutomationDraftName = "New automation";
+
+export function chatTitleFromFirstInput(text: string): string {
+  const plain = stripMarkdown(text, { stripHtml: true, linkStyle: "label" })
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!plain) {
+    return "New chat";
+  }
+  const prefix = truncateUtf16Safe(plain, 48);
+  if (prefix === plain || plain.charAt(prefix.length) === " ") {
+    return prefix.trimEnd();
+  }
+  const space = prefix.lastIndexOf(" ");
+  return space > 0 ? prefix.slice(0, space) : prefix;
+}
+
+/** A local name for an unnamed automation draft from the member's first request; no model call. */
+export function automationNameFromRequest(text: string): string | null {
+  const source = boundConversationTitleSource(text);
+  if (!source || source.startsWith("/")) {
+    return null;
+  }
+  const title = normalizeConversationTitle(source)?.replace(/[\s.,;:!?]+$/u, "");
+  return title ? title.charAt(0).toUpperCase() + title.slice(1) : null;
+}
+
+function requestNameOf(entry: SessionEntry): string | undefined {
+  const value = entry.pluginExtensions?.[AUTOMATIONS_CHAT_PLUGIN_ID]?.requestName;
+  return typeof value === "string" ? value : undefined;
 }
 
 function draftBytes(snapshot: ProtectedAuthoringDraft | undefined) {
@@ -220,6 +354,15 @@ function conversationOf(entry: SessionEntry) {
   return entry.pluginExtensions?.[conversationPluginId];
 }
 
+function isOrdinaryProtectedChat(entry: SessionEntry) {
+  return (
+    !entry.protectedSideParentId &&
+    !entry.protectedAutomationRunId &&
+    !entry.protectedAuthoringKind &&
+    !conversationOf(entry)
+  );
+}
+
 /** A parent-chat message that a member sent back from one of its side chats. */
 function sideReturnOf(message: Record<string, unknown>) {
   const note = message.protectedSideNote;
@@ -235,7 +378,84 @@ function sideReturnOf(message: Record<string, unknown>) {
     : undefined;
 }
 
-function summary(entry: SessionEntry): ProtectedChatSummary {
+/** Main is a system conversation each member gets once; it never uses a chat-budget slot. */
+export function isProtectedMainChat(entry: SessionEntry) {
+  return conversationOf(entry)?.kind === "main";
+}
+
+// UUID v4 form is required by the native chat owner; callers cannot choose the identity.
+export function protectedConversationId(profileId: string, operation: string) {
+  const bytes = createHash("sha256")
+    .update(JSON.stringify([profileId, operation]))
+    .digest();
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function isExactProtectedMainChat(entry: SessionEntry, profileId: string) {
+  return (
+    isProtectedMainChat(entry) &&
+    entry.sessionId === protectedConversationId(profileId, "main") &&
+    entry.createdVia === "plugin" &&
+    sessionCreatorProfileId(entry.createdActor) === profileId &&
+    !entry.protectedSideParentId &&
+    !entry.protectedAutomationRunId &&
+    !entry.protectedAuthoringKind
+  );
+}
+
+export function isExactProtectedOrdinaryChat(
+  entry: InternalSessionEntry,
+  profileId: string,
+  chatId: string,
+  lifecycleRevision: string,
+) {
+  return (
+    entry.sessionId === chatId &&
+    entry.lifecycleRevision === lifecycleRevision &&
+    entry.archivedAt === undefined &&
+    entry.createdVia === "plugin" &&
+    sessionCreatorProfileId(entry.createdActor) === profileId &&
+    chatId !== protectedConversationId(profileId, "main") &&
+    conversationOf(entry) === undefined &&
+    entry.protectedAutomationId === undefined &&
+    entry.protectedSideParentId === undefined &&
+    entry.protectedSideRequestId === undefined &&
+    entry.protectedSideForkedAt === undefined &&
+    entry.protectedAutomationRunId === undefined &&
+    entry.protectedAuthoringKind === undefined &&
+    entry.transientLifetime === undefined &&
+    entry.parentSessionKey === undefined &&
+    entry.spawnedBy === undefined &&
+    entry.spawnedBySessionId === undefined
+  );
+}
+
+export function tracksProtectedChatAdmission(entry: SessionEntry, profileId: string) {
+  return isOrdinaryProtectedChat(entry) || isExactProtectedMainChat(entry, profileId);
+}
+
+function chargesChatBudget(entry: SessionEntry) {
+  return !isProtectedMainChat(entry);
+}
+
+function readRunUsageReceipt(message: Record<string, unknown>) {
+  const receipt = message.protectedRunUsage;
+  if (
+    message.role === "assistant" &&
+    message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+    message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+    message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
+    isRecord(receipt)
+  ) {
+    return receipt;
+  }
+  return undefined;
+}
+
+function summarizeChat(entry: SessionEntry, selectedAgentId: string): ProtectedChatSummary {
   const side = sideOf(entry);
   const conversation = conversationOf(entry);
   return {
@@ -243,11 +463,7 @@ function summary(entry: SessionEntry): ProtectedChatSummary {
     title: entry.displayName ?? "New chat",
     version: String(entry.updatedAt),
     updatedAt: entry.updatedAt,
-    selectedAgentId:
-      typeof entry.protectedAgentId === "string" &&
-      /^[a-z][a-z0-9-]{0,47}$/u.test(entry.protectedAgentId)
-        ? entry.protectedAgentId
-        : legacyDefaultProtectedAgentId,
+    selectedAgentId,
     ...(entry.protectedAutomationRunId
       ? { automationRun: { automationId: entry.protectedAutomationRunId } }
       : {}),
@@ -260,7 +476,7 @@ function summary(entry: SessionEntry): ProtectedChatSummary {
         }
       : {}),
     ...(side ? { side } : {}),
-    ...(conversation?.kind === "main" ? { main: true as const } : {}),
+    ...(isProtectedMainChat(entry) ? { main: true as const } : {}),
     ...(Value.Check(ProtectedAutomationReplyContextSchema, conversation?.context)
       ? { automationReply: conversation!.context as ProtectedAutomationReplyContext }
       : {}),
@@ -274,6 +490,7 @@ export function createProtectedChats(options: {
   agentCatalog: ProtectedAgentCatalog;
   usersRoot: Parameters<typeof createAuthorizedUserFiles>[0]["usersRoot"];
   maxFileBytes: number | null;
+  chatDisclosures?: Pick<ReturnType<typeof createProtectedChatDisclosures>, "withTranscriptWrite">;
 }) {
   if (!path.isAbsolute(options.stateDir) || options.maxChatsPerUser < 1) {
     throw new TypeError("Protected chats require an isolated absolute state directory and budget.");
@@ -291,6 +508,36 @@ export function createProtectedChats(options: {
     "openclaw-agent.sqlite",
   );
   const prefix = (profileId: string) => `agent:${agentId}:family:${profileId}:`;
+  const isOwnerPrivate = (
+    authority: ProtectedChatAuthority,
+    chatId: string,
+    requireUnshared?: true,
+  ) =>
+    runProtectedSharing(
+      options.stateDir,
+      "protectedSharing.isOwnerPrivateChat",
+      { ownerProfileId: authority.profileId, chatId, requireUnshared },
+      authority.assertCurrent,
+    );
+  const assertUnmarkedPublicationChat = async (authority: ProtectedChatAuthority, id: string) => {
+    if (await isOwnerPrivate(authority, id)) {
+      throw new ProtectedError(409, "delivery_pending", "This chat is private.");
+    }
+    authority.assertCurrent();
+  };
+  const withTrackedChatWrite = <T>(
+    authority: ProtectedChatAuthority,
+    entry: SessionEntry,
+    write: (admission?: ProtectedChatWriteAdmission) => Promise<T>,
+    admittedTurn?: ProtectedChatWriteAdmission,
+  ) =>
+    options.chatDisclosures && tracksProtectedChatAdmission(entry, authority.profileId)
+      ? options.chatDisclosures.withTranscriptWrite(
+          { ownerProfileId: authority.profileId, chatId: entry.sessionId },
+          write,
+          admittedTurn,
+        )
+      : write();
   const ownsTransient: Parameters<typeof recoverTransientSessionEntries>[0]["owns"] = ({
     sessionKey,
     entry,
@@ -317,21 +564,8 @@ export function createProtectedChats(options: {
     storePath,
     sessionKey: `${prefix(authority.profileId)}${id}`,
   });
-  // Never recover eligibility from the persisted flag alone. A predecessor can
-  // rename a chat without clearing that flag, including to the same title.
-  const pendingTitleLeases = new Map<string, symbol>();
-  const registerTitleLease = (authority: ProtectedChatAuthority, entry: SessionEntry) => {
-    if (hasPendingProtectedChatTitle(entry)) {
-      pendingTitleLeases.set(
-        scope(authority, entry.sessionId).sessionKey,
-        Symbol("chat-title-lease"),
-      );
-    }
-  };
-  const automaticTitleLease = (authority: ProtectedChatAuthority, entry: SessionEntry) =>
-    hasPendingProtectedChatTitle(entry)
-      ? pendingTitleLeases.get(scope(authority, entry.sessionId).sessionKey)
-      : undefined;
+  const summary = (entry: SessionEntry) =>
+    summarizeChat(entry, options.agentCatalog.resolveStoredAgent(entry.protectedAgentId).id);
   const removeFiles = async (profileId: string, sessionId: string, assertCurrent: () => void) => {
     const files = await createAuthorizedUserFiles({
       usersRoot: options.usersRoot,
@@ -416,25 +650,27 @@ export function createProtectedChats(options: {
       );
     }
     let committed = false;
-    const entry = await applySessionEntryOperation(
-      scope(authority, id),
-      {
-        kind: "fields",
-        expected: {
-          sessionId: id,
-          createdVia: "plugin",
-          createdActorProfileId: authority.profileId,
-          updatedAt: current.updatedAt,
+    const entry = await withTrackedChatWrite(authority, current, () =>
+      applySessionEntryOperation(
+        scope(authority, id),
+        {
+          kind: "fields",
+          expected: {
+            sessionId: id,
+            createdVia: "plugin",
+            createdActorProfileId: authority.profileId,
+            updatedAt: current.updatedAt,
+          },
+          patch: { ...patch, updatedAt: Math.max(Date.now(), current.updatedAt + 1) },
         },
-        patch: { ...patch, updatedAt: Math.max(Date.now(), current.updatedAt + 1) },
-      },
-      {
-        workerGuard: { assertCurrent: authority.assertCurrent },
-        requireWriteSuccess: true,
-        onCommitted: () => {
-          committed = true;
+        {
+          workerGuard: { assertCurrent: authority.assertCurrent },
+          requireWriteSuccess: true,
+          onCommitted: () => {
+            committed = true;
+          },
         },
-      },
+      ),
     );
     authority.assertCurrent();
     if (!entry) {
@@ -468,7 +704,7 @@ export function createProtectedChats(options: {
     id: string,
     title: string | undefined,
     selectedAgentId: string,
-    { firstTurn = false, autoTitle = false } = {},
+    { firstTurn = false, budgetExempt = false, needsFirstTitle = false } = {},
   ): Promise<SessionEntry> => {
     const owned = await ownedEntries(authority);
     if (firstTurn && owned.some((entry) => entry.sessionId === id)) {
@@ -478,7 +714,7 @@ export function createProtectedChats(options: {
         "This message was already admitted. Read its first turn.",
       );
     }
-    if (owned.length >= options.maxChatsPerUser) {
+    if (!budgetExempt && owned.filter(chargesChatBudget).length >= options.maxChatsPerUser) {
       throw new ProtectedError(
         413,
         "quota_exceeded",
@@ -492,7 +728,7 @@ export function createProtectedChats(options: {
       updatedAt: now,
       createdAt: now,
       displayName: title ?? "New chat",
-      ...(autoTitle ? { protectedTitlePending: true } : {}),
+      ...(needsFirstTitle ? { protectedTitlePending: true } : {}),
       protectedAgentId: selectedAgentId,
       createdVia: "plugin",
       createdActor: { type: "human", source: "profile", id: authority.profileId },
@@ -621,14 +857,8 @@ export function createProtectedChats(options: {
         }
         continue;
       }
-      const runReceipt = event.message.protectedRunUsage;
-      if (
-        event.message.role === "assistant" &&
-        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-        event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
-        isRecord(runReceipt)
-      ) {
+      const runReceipt = readRunUsageReceipt(event.message);
+      if (runReceipt) {
         if (reply?.id === runReceipt.responseId) {
           // Specialist rows use run-scoped activity ids, so main-run durations never match them.
           for (const message of messages.slice(turnMessageStart)) {
@@ -697,14 +927,18 @@ export function createProtectedChats(options: {
           );
           // A placeholder result records only that the tool never finished; it has no real time.
           const interrupted = isSyntheticMissingToolResult(message);
+          const failure = interrupted
+            ? "interrupted"
+            : projectConnectorFailure(message.toolName, message.details);
+          const failed = Boolean(message.isError) || failure !== undefined;
           const detail = mergeActivityDetail(
             prior.detail,
-            message.isError ? undefined : projectToolOutcome(message.toolName, message.details),
-            interrupted ? { failure: "interrupted" } : undefined,
+            failed ? undefined : projectToolOutcome(message.toolName, message.details),
+            failure ? { failure } : undefined,
           );
           const settled: ProtectedActivity = {
             ...prior,
-            status: message.isError ? "failed" : "done",
+            status: failed ? "failed" : "done",
             ...(script ? { script } : {}),
             ...(!interrupted &&
             typeof message.timestamp === "number" &&
@@ -716,7 +950,7 @@ export function createProtectedChats(options: {
           };
           activity.set(
             prior.id,
-            message.isError
+            failed
               ? settled
               : withActivityFile(settled, projectFileOutcome(message.toolName, message.details)),
           );
@@ -1138,14 +1372,90 @@ export function createProtectedChats(options: {
     const { entry, events } = await readTranscriptSource(authority, id);
     return { ...projectTranscriptSource(entry, events), entry };
   };
+  const readReportTranscript = async (authority: ProtectedChatAuthority, id: string) => {
+    if (await isOwnerPrivate(authority, id)) {
+      return missing();
+    }
+    const source = await readTranscriptSource(authority, id);
+    // Report evidence for a side chat excludes the inherited parent events.
+    return { ...source, inherited: source.entry.protectedSideForkedAt?.eventCount ?? 0 };
+  };
   return {
     env,
     agentId,
     storePath,
     scope,
     readEntry,
+    withExistingPrivacyTarget<T>(
+      authority: ProtectedChatAuthority,
+      chatId: string,
+      target: { kind: "main" } | { kind: "ordinary"; lifecycleRevision: string },
+      signal: AbortSignal,
+      use: (lifecycleRevision: string, assertNativeCurrent: () => void) => Promise<T>,
+    ) {
+      if (!validId(chatId) || (target.kind === "ordinary" && !validId(target.lifecycleRevision))) {
+        return missing();
+      }
+      const { sessionKey } = scope(authority, chatId);
+      return runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [chatId, sessionKey],
+        signal,
+        run: () =>
+          withSessionEntriesFromStoreInWorker(
+            { agentId, env, storePath, projection: "exact", sessionKeys: [sessionKey] },
+            async ({ result, assertCurrent }) => {
+              const entry: InternalSessionEntry = check(
+                authority,
+                chatId,
+                result.entries.find((candidate) => candidate.sessionKey === sessionKey)?.entry,
+              );
+              if (entry.archivedAt !== undefined || !entry.lifecycleRevision) {
+                return missing();
+              }
+              if (target.kind === "main") {
+                if (!isExactProtectedMainChat(entry, authority.profileId)) {
+                  return missing();
+                }
+              } else {
+                if (
+                  !isExactProtectedOrdinaryChat(
+                    entry,
+                    authority.profileId,
+                    chatId,
+                    target.lifecycleRevision,
+                  )
+                ) {
+                  return missing();
+                }
+                // Forks already hold copied bytes. Do not silently convert or remove them.
+                const entries = await readSessionEntrySummariesInWorker(scope(authority, chatId));
+                assertCurrent();
+                authority.assertCurrent();
+                if (
+                  entries.some(
+                    ({ entry: child }: { entry: InternalSessionEntry }) =>
+                      child.protectedSideParentId === chatId ||
+                      child.spawnedBySessionId === chatId ||
+                      child.parentSessionKey === sessionKey ||
+                      child.spawnedBy === sessionKey ||
+                      child.transientLifetime?.parentSessionKey === sessionKey ||
+                      child.transientLifetime?.parentSessionId === chatId,
+                  )
+                ) {
+                  throw new ProtectedError(
+                    409,
+                    "chat_dependencies",
+                    "This chat has dependent content. No privacy change was made.",
+                  );
+                }
+              }
+              return await use(entry.lifecycleRevision, assertCurrent);
+            },
+          ),
+      });
+    },
     prepareNewEntry,
-    automaticTitleLease,
     async admitFirstMessage(
       authority: ProtectedChatAuthority,
       entry: SessionEntry,
@@ -1168,7 +1478,6 @@ export function createProtectedChats(options: {
         throw new ProtectedError(409, "request_conflict", "Read the first turn before retrying.");
       }
       authority.assertCurrent();
-      registerTitleLease(authority, saved.sessionEntry);
       return { recorder, entry: saved.sessionEntry };
     },
     list,
@@ -1193,6 +1502,26 @@ export function createProtectedChats(options: {
     read: async (authority: ProtectedChatAuthority, id: string) =>
       (await readWithUsage(authority, id)).chat,
     readWithUsage,
+    async readOwnerReportChat(authority: ProtectedChatAuthority, id: string, responseId?: string) {
+      const { entry, events } = await readTranscriptSource(authority, id);
+      const runIds = new Set<string>();
+      if (entry.protectedAutomationRunId && responseId !== undefined) {
+        for (const event of events.slice(entry.protectedSideForkedAt?.eventCount ?? 0)) {
+          if (!isRecord(event) || !isRecord(event.message)) {
+            continue;
+          }
+          const receipt = readRunUsageReceipt(event.message);
+          if (receipt?.responseId === responseId && typeof receipt.runId === "string") {
+            runIds.add(receipt.runId);
+          }
+        }
+      }
+      return {
+        ...projectTranscriptSource(entry, events),
+        transcript: events,
+        runId: runIds.size === 1 ? runIds.values().next().value : undefined,
+      };
+    },
     async readSpecialistTasks(authority: ProtectedChatAuthority, id: string) {
       const { entry, events } = await readTranscriptSource(authority, id);
       return collectSpecialistTasks(events.slice(entry.protectedSideForkedAt?.eventCount ?? 0));
@@ -1295,6 +1624,8 @@ export function createProtectedChats(options: {
         operationId: string;
         text: string;
         expectedLifecycleRevision?: string | null;
+        requireUnmarkedDestination?: true;
+        allowRoutineAlert?: true;
         alert?: ProtectedAutomationAlert;
         creationIntent?: ProtectedAutomationStartRequest;
         creationReceipt?: ProtectedAutomationCreationReceipt;
@@ -1304,6 +1635,7 @@ export function createProtectedChats(options: {
           context: ProtectedAutomationReplyContext;
         };
       },
+      admittedTurn?: ProtectedChatWriteAdmission,
     ) {
       const entry = await readEntry(authority, id);
       if (
@@ -1339,14 +1671,37 @@ export function createProtectedChats(options: {
         ...(input.creationReceipt ? { protectedAutomationCreated: input.creationReceipt } : {}),
         ...(input.binding ? { protectedReplyBinding: input.binding } : {}),
       };
-      let committed: { messageId: string; completedAtMs: number } | undefined;
-      const saved = await appendExactAssistantMessageToSessionTranscript({
+      const { alert } = input;
+      let committed: { messageId: string; completedAtMs: number; text: string } | undefined;
+      const appendOptions: Parameters<typeof appendExactAssistantMessageToSessionTranscript>[0] = {
         ...scope(authority, id),
         expectedSessionId: id,
         expectedLifecycleRevision: entry.lifecycleRevision ?? null,
         idempotencyKey: input.operationId,
         assertCurrent: authority.assertCurrent,
         message,
+        ...(alert
+          ? {
+              beforeMessageWrite: ({ message: pendingMessage }) => {
+                if (pendingMessage.role !== "assistant") {
+                  return null;
+                }
+                const text = mainAlertText(
+                  transcriptText(pendingMessage.content),
+                  alert,
+                  input.allowRoutineAlert === true,
+                );
+                if (!text) {
+                  throw new ProtectedError(
+                    409,
+                    "delivery_pending",
+                    "There is no member-facing Main update.",
+                  );
+                }
+                return { ...pendingMessage, content: [{ type: "text", text }] };
+              },
+            }
+          : {}),
         onMessageCommitted: (receipt) => {
           if (
             !isRecord(receipt.message) ||
@@ -1363,9 +1718,21 @@ export function createProtectedChats(options: {
           committed = {
             messageId: receipt.messageId,
             completedAtMs: receipt.message.timestamp,
+            text: transcriptText(receipt.message.content),
           };
         },
-      });
+      };
+      const saved = await withTrackedChatWrite(
+        authority,
+        entry,
+        async () => {
+          if (input.requireUnmarkedDestination) {
+            await assertUnmarkedPublicationChat(authority, id);
+          }
+          return await appendExactAssistantMessageToSessionTranscript(appendOptions);
+        },
+        admittedTurn,
+      );
       authority.assertCurrent();
       if (!saved.ok || !committed || committed.messageId !== saved.messageId) {
         throw new ProtectedError(
@@ -1374,7 +1741,7 @@ export function createProtectedChats(options: {
           "The chat update was not confirmed. Retry the same operation.",
         );
       }
-      return { ...saved, completedAtMs: committed.completedAtMs };
+      return { ...saved, completedAtMs: committed.completedAtMs, text: committed.text };
     },
     async saveRunUsage(
       authority: ProtectedChatAuthority,
@@ -1460,7 +1827,7 @@ export function createProtectedChats(options: {
         sessionId: string;
         lifecycleRevision: string | null;
         runId: string;
-        responseId?: string;
+        boundResponseId?: string;
       },
     ) {
       if (scope(authority, source.sessionId).sessionKey !== source.sessionKey) {
@@ -1470,21 +1837,15 @@ export function createProtectedChats(options: {
       if ((entry.lifecycleRevision ?? null) !== source.lifecycleRevision) {
         throw new ProtectedError(409, "delivery_pending", "The result source was replaced.");
       }
+      await assertUnmarkedPublicationChat(authority, source.sessionId);
       const ownEvents = events.slice(entry.protectedSideForkedAt?.eventCount ?? 0);
       const responses = new Set<string>();
       for (const event of ownEvents) {
-        if (
-          !isRecord(event) ||
-          !isRecord(event.message) ||
-          event.message.role !== "assistant" ||
-          event.message.api !== OPENCLAW_TRANSCRIPT_ARTIFACT_API ||
-          event.message.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER ||
-          event.message.model !== OPENCLAW_DELIVERY_MIRROR_MODEL
-        ) {
+        if (!isRecord(event) || !isRecord(event.message)) {
           continue;
         }
-        const receipt = event.message.protectedRunUsage;
-        if (isRecord(receipt) && receipt.runId === source.runId) {
+        const receipt = readRunUsageReceipt(event.message);
+        if (receipt?.runId === source.runId) {
           if (typeof receipt.responseId !== "string" || !receipt.responseId) {
             throw new ProtectedError(
               409,
@@ -1497,14 +1858,14 @@ export function createProtectedChats(options: {
       }
       if (
         responses.size > 1 ||
-        (source.responseId !== undefined &&
+        (source.boundResponseId !== undefined &&
           responses.size === 1 &&
-          !responses.has(source.responseId))
+          !responses.has(source.boundResponseId))
       ) {
         throw new ProtectedError(409, "delivery_pending", "The result source association changed.");
       }
-      // A bound encrypted intent already records the host's exact committed response.
-      const responseId = source.responseId ?? responses.values().next().value;
+      // Only a persisted host binding can stand in for a pruned run receipt, not the reply.
+      const responseId = source.boundResponseId ?? responses.values().next().value;
       if (responseId === undefined) {
         return undefined;
       }
@@ -1522,18 +1883,158 @@ export function createProtectedChats(options: {
       authority.assertCurrent();
       return { responseId: response.id };
     },
-    async readReportChatSource(authority: ProtectedChatAuthority, id: string, eventCount?: number) {
-      const { entry, events } = await readTranscriptSource(authority, id);
-      // Report evidence for a side chat is its own events; the parent's prefix is not part of it.
-      const inherited = entry.protectedSideForkedAt?.eventCount ?? 0;
-      const own = events.slice(inherited);
+    async readReportChatSource(authority: ProtectedChatAuthority, id: string) {
+      const { entry, events, inherited } = await readReportTranscript(authority, id);
+      return { ...projectTranscriptSource(entry, events), events: events.slice(inherited) };
+    },
+    async readRetainedReportChatSource(
+      authority: ProtectedChatAuthority,
+      id: string,
+      reference: TranscriptPrefix & { title: string },
+    ) {
+      const { entry, events, inherited } = await readReportTranscript(authority, id);
+      const verified = readVerifiedTranscriptPrefix(events, reference, inherited);
+      if (!verified) {
+        return undefined;
+      }
       return {
         ...projectTranscriptSource(
-          entry,
-          eventCount === undefined ? events : events.slice(0, inherited + eventCount),
+          { ...entry, displayName: reference.title },
+          events.slice(0, inherited + verified.length),
         ),
-        events: own,
+        events: verified,
       };
+    },
+    async readPinnedSharedChat(
+      authority: ProtectedChatAuthority,
+      id: string,
+      reference: ProtectedChatSharePin,
+    ): Promise<ProtectedChat | undefined> {
+      const entry = await readEntry(authority, id);
+      if (
+        entry.protectedShareDisclosureEpoch !== reference.epoch ||
+        !isOrdinaryProtectedChat(entry) ||
+        (await isOwnerPrivate(authority, id))
+      ) {
+        return undefined;
+      }
+      const events = await readDurableTranscriptPrefix(
+        { ...scope(authority, id), sessionId: entry.sessionId },
+        reference,
+      );
+      authority.assertCurrent();
+      const verified = events && readVerifiedTranscriptPrefix(events, reference);
+      if (!verified) {
+        return undefined;
+      }
+      const { chat } = projectTranscriptSource(entry, verified);
+      const { title, updatedAt } = reference;
+      // Linked assets need separate version proof. Never enrich this projection from live files.
+      return {
+        id,
+        title,
+        updatedAt,
+        version: String(updatedAt),
+        messages: chat.messages.map(({ id: messageId, role, text, status }) =>
+          status ? { id: messageId, role, text, status } : { id: messageId, role, text },
+        ),
+      };
+    },
+    withRefreshedSharePin<T>(
+      authority: ProtectedChatAuthority,
+      id: string,
+      lifecycleRevision: string,
+      signal: AbortSignal,
+      publish: (pin: ProtectedChatSharePin) => Promise<T>,
+    ): Promise<T> {
+      const target = { ...scope(authority, id), sessionId: id };
+      return runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [id, target.sessionKey],
+        signal,
+        run: async () => {
+          const entry = await readEntry(authority, id);
+          const owns = (current: InternalSessionEntry) =>
+            isExactProtectedOrdinaryChat(current, authority.profileId, id, lifecycleRevision);
+          if (!owns(entry) || (await isOwnerPrivate(authority, id))) {
+            return missing();
+          }
+          const { generation, maxSeq } = await readSessionTranscriptWatermarkAsync(target);
+          const { eventCount, maxSeq: statsSeq } = await readTranscriptStatsAsync(target);
+          const events =
+            generation && maxSeq === statsSeq
+              ? await readDurableTranscriptPrefix(target, { generation, eventCount })
+              : undefined;
+          if (!generation || !events) {
+            throw new ProtectedError(
+              409,
+              "share_cutoff_unavailable",
+              "No committed chat history is available to share.",
+            );
+          }
+          const { title, updatedAt } = summary(entry);
+          const pin = {
+            epoch: randomUUID(),
+            generation,
+            eventCount,
+            digest: digestTranscriptRecords(events),
+            title,
+            updatedAt,
+          };
+          let cutoffCommitted = false;
+          await patchSessionEntryCore(
+            target,
+            (current) =>
+              owns(current) &&
+              current.updatedAt === updatedAt &&
+              current.displayName === entry.displayName &&
+              current.protectedShareDisclosureEpoch === entry.protectedShareDisclosureEpoch
+                ? { protectedShareDisclosureEpoch: pin.epoch }
+                : null,
+            {
+              preserveActivity: true,
+              requireWriteSuccess: true,
+              skipMaintenance: true,
+              workerGuard: {
+                assertCurrent: authority.assertCurrent,
+                shouldCommitIf: {
+                  kind: "transcript",
+                  sessionId: id,
+                  generation,
+                  leafEntryId: null,
+                },
+              },
+              onCommitted: (committed, predicate) => {
+                cutoffCommitted =
+                  committed.protectedShareDisclosureEpoch === pin.epoch &&
+                  predicate?.watermark.maxSeq === maxSeq;
+              },
+            },
+          );
+          if (!cutoffCommitted) {
+            unavailable(
+              "The service could not confirm the committed share cutoff. Try sharing again.",
+            );
+          }
+          authority.assertCurrent();
+          // A failed shared write must leave the native epoch in place: the old view cannot match it.
+          const result = await publish(pin);
+          const current = await readEntry(authority, id);
+          const retained = await readDurableTranscriptPrefix(target, pin);
+          if (
+            !owns(current) ||
+            current.protectedShareDisclosureEpoch !== pin.epoch ||
+            !retained ||
+            !readVerifiedTranscriptPrefix(retained, pin)
+          ) {
+            unavailable(
+              "The service could not verify the refreshed chat share. Try sharing again.",
+            );
+          }
+          authority.assertCurrent();
+          return result;
+        },
+      });
     },
     capacityEntries,
     async saveContextBudget(
@@ -1579,17 +2080,29 @@ export function createProtectedChats(options: {
       }
       return removeFiles(authority.profileId, sessionId, authority.assertCurrent);
     },
-    withFileAction<T>(authority: ProtectedChatAuthority, id: string, use: () => Promise<T>) {
+    async withFileAction<T>(
+      authority: ProtectedChatAuthority,
+      id: string,
+      use: () => Promise<T>,
+      admittedTurn?: ProtectedChatWriteAdmission,
+    ) {
       const target = scope(authority, id);
-      return runExclusiveSessionLifecycle({
-        scope: storePath,
-        identities: [id, target.sessionKey],
-        run: async () => {
-          await readEntry(authority, id);
-          authority.assertCurrent();
-          return await use();
-        },
-      });
+      const run = () =>
+        runExclusiveSessionLifecycle({
+          scope: storePath,
+          identities: [id, target.sessionKey],
+          run: async () => {
+            await readEntry(authority, id);
+            authority.assertCurrent();
+            return await use();
+          },
+        });
+      if (!options.chatDisclosures) {
+        return await run();
+      }
+      // Take custody before waiting for the native lock. The locked read still checks liveness.
+      const entry = await readEntry(authority, id);
+      return await withTrackedChatWrite(authority, entry, run, admittedTurn);
     },
     async saveChildResult(
       authority: ProtectedChatAuthority,
@@ -1606,8 +2119,9 @@ export function createProtectedChats(options: {
         status?: "complete" | "failed";
         usage?: SessionTranscriptUsageSnapshot;
       },
+      admission?: ProtectedChatWriteAdmission,
     ) {
-      await readEntry(authority, id);
+      const entry = await readEntry(authority, id);
       if (
         !options.agentCatalog.get(result.agentId) ||
         (!result.text.trim() && !result.widgets?.length)
@@ -1651,14 +2165,20 @@ export function createProtectedChats(options: {
         protectedChildActivityDurations?: Record<string, number>;
         protectedChildUsage?: SessionTranscriptUsageSnapshot;
       };
-      const saved = await appendExactAssistantMessageToSessionTranscript({
-        ...scope(authority, id),
-        expectedSessionId: id,
-        expectedLifecycleRevision: result.parentLifecycleRevision,
-        idempotencyKey: `protected-child:${result.runId}`,
-        message,
-        assertCurrent: authority.assertCurrent,
-      });
+      const append = () =>
+        appendExactAssistantMessageToSessionTranscript({
+          ...scope(authority, id),
+          expectedSessionId: id,
+          expectedLifecycleRevision: result.parentLifecycleRevision,
+          idempotencyKey: `protected-child:${result.runId}`,
+          message,
+          assertCurrent: authority.assertCurrent,
+        });
+      const target = { ownerProfileId: authority.profileId, chatId: id };
+      const saved =
+        options.chatDisclosures && tracksProtectedChatAdmission(entry, authority.profileId)
+          ? await options.chatDisclosures.withTranscriptWrite(target, append, admission)
+          : await append();
       authority.assertCurrent();
       if (!saved.ok) {
         throw new ProtectedError(500, "save_failed", "The agent result could not be saved.");
@@ -1763,6 +2283,127 @@ export function createProtectedChats(options: {
       });
       return stats.sizeBytes;
     },
+    isOwnerPrivate,
+    assertUnmarkedPublicationChat,
+    withTrackedChatWrite,
+    async withPrivateScheduledTarget(
+      authority: ProtectedChatAuthority,
+      originalOccurrence: PrivateScheduledOccurrence,
+      signal: AbortSignal,
+      reserveTarget: (target: PrivateScheduledTarget) => Promise<void>,
+      recordCreated: (target: { chatId: string; sessionKey: string }) => void,
+      use: (target: PrivateScheduledTarget, assertNativeCurrent: () => void) => Promise<void>,
+    ) {
+      const occurrence = { ...originalOccurrence };
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        authority.assertCurrent();
+      };
+      assertCurrent();
+      if (occurrence.profileId !== authority.profileId || !validId(occurrence.automationId)) {
+        throw new Error("Private scheduled continuation has no matching chat owner.");
+      }
+      const chatId = await runProtectedSharing(
+        options.stateDir,
+        "protectedSharing.reserveOwnerPrivateChat",
+        { ownerProfileId: authority.profileId },
+        assertCurrent,
+      );
+      const target = scope(authority, chatId);
+      await runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [chatId, target.sessionKey],
+        signal,
+        async run() {
+          const entry = await prepareNewEntry(authority, chatId, "Private automation run", "grogu");
+          if (!entry.lifecycleRevision) {
+            throw new Error("Private scheduled target has no native lifecycle revision.");
+          }
+          await reserveTarget({
+            chatId,
+            sessionKey: target.sessionKey,
+            lifecycleRevision: entry.lifecycleRevision,
+          });
+          assertCurrent();
+          const occurrenceKey = "grogu-scheduled-custody";
+          let committed = false;
+          let accountingFailure: { error: unknown } | undefined;
+          const created = await createSessionEntryWithTranscript(
+            target,
+            ({ existingEntry, targetEntry }) =>
+              existingEntry || targetEntry
+                ? { ok: false, error: "Private scheduled target already exists." }
+                : {
+                    ok: true,
+                    entry: {
+                      ...entry,
+                      protectedAutomationRunId: occurrence.automationId,
+                      pluginExtensions: { [occurrenceKey]: occurrence },
+                    },
+                  },
+            {
+              commitGuard: assertCurrent,
+              requireWriteSuccess: true,
+              onLifecycleCommitted: () => {
+                committed = true;
+                try {
+                  recordCreated({ chatId, sessionKey: target.sessionKey });
+                } catch (error) {
+                  accountingFailure = { error };
+                }
+              },
+            },
+          );
+          assertCurrent();
+          if (!created.ok || !committed || created.sessionFile !== target.sessionKey) {
+            throw new Error("Private scheduled target has no confirmed native commit.");
+          }
+          if (accountingFailure) {
+            throw accountingFailure.error;
+          }
+          await withSessionEntriesFromStoreInWorker(
+            { agentId, env, storePath, projection: "exact", sessionKeys: [target.sessionKey] },
+            async ({ result, assertCurrent: assertNativeCurrent }) => {
+              const native = check(
+                authority,
+                chatId,
+                result.entries.find(({ sessionKey }) => sessionKey === target.sessionKey)?.entry,
+              );
+              if (
+                native.archivedAt !== undefined ||
+                !native.lifecycleRevision ||
+                native.lifecycleRevision !== entry.lifecycleRevision ||
+                native.protectedAutomationRunId !== occurrence.automationId ||
+                !isDeepStrictEqual(native.pluginExtensions?.[occurrenceKey], occurrence)
+              ) {
+                throw new Error("Private scheduled target changed before its custody handoff.");
+              }
+              const assert = () => {
+                assertCurrent();
+                assertNativeCurrent();
+              };
+              assert();
+              const settledTarget = {
+                chatId,
+                sessionKey: target.sessionKey,
+                lifecycleRevision: native.lifecycleRevision,
+              };
+              settledPrivateScheduledTargets.set(assert, {
+                stateDir: options.stateDir,
+                occurrence,
+                target: { ...settledTarget },
+                assertResearchCurrent: authority.assertCurrent,
+              });
+              try {
+                await use(settledTarget, assert);
+              } finally {
+                settledPrivateScheduledTargets.delete(assert);
+              }
+            },
+          );
+        },
+      });
+    },
     async create(
       authority: ProtectedChatAuthority,
       title: string | undefined = undefined,
@@ -1776,17 +2417,34 @@ export function createProtectedChats(options: {
         requestId?: string;
         request?: ProtectedAutomationReplyRequest;
       },
+      privacy?: "owner-private",
     ): Promise<ProtectedChat> {
       authority.assertCurrent();
       if (automationRun && (authoring || !validId(automationRun.automationId))) {
         throw new ProtectedError(400, "invalid_request", "The automation identity is invalid.");
       }
-      const id = automationRun?.chatId ?? conversation?.chatId ?? randomUUID();
+      if (privacy === "owner-private" && (automationRun || authoring || conversation)) {
+        throw new ProtectedError(
+          400,
+          "invalid_request",
+          "Only a new ordinary chat can be reserved as owner-private.",
+        );
+      }
+      const id =
+        privacy === "owner-private"
+          ? await runProtectedSharing(
+              options.stateDir,
+              "protectedSharing.reserveOwnerPrivateChat",
+              { ownerProfileId: authority.profileId },
+              authority.assertCurrent,
+            )
+          : (automationRun?.chatId ?? conversation?.chatId ?? randomUUID());
       if (!validId(id)) {
         throw new ProtectedError(400, "invalid_request", "The chat identity is invalid.");
       }
       const entry = await prepareNewEntry(authority, id, title, selectedAgentId, {
-        autoTitle: title === undefined && !authoring && !automationRun,
+        budgetExempt: conversation?.kind === "main",
+        needsFirstTitle: title === undefined && !authoring && !automationRun && !conversation,
       });
       const result = await createSessionEntryWithTranscript(
         scope(authority, id),
@@ -1834,7 +2492,6 @@ export function createProtectedChats(options: {
       if (!result.ok) {
         throw new ProtectedError(500, "save_failed", "The chat could not be saved.");
       }
-      registerTitleLease(authority, result.entry);
       return { ...summary(result.entry), messages: [] };
     },
     /**
@@ -1852,97 +2509,103 @@ export function createProtectedChats(options: {
       const parent = requested.protectedSideParentId
         ? await readEntry(authority, requested.protectedSideParentId)
         : requested;
-      if (parent.protectedAutomationRunId || parent.protectedAuthoringKind) {
-        throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
-      }
-      const owned = await ownedEntries(authority);
-      const replay = owned.find((entry) => entry.protectedSideRequestId === input.requestId);
-      if (replay) {
-        if (replay.protectedSideParentId !== parent.sessionId) {
+      return await withTrackedChatWrite(authority, parent, async () => {
+        if (
+          parent.protectedAutomationRunId ||
+          parent.protectedAuthoringKind ||
+          (await isOwnerPrivate(authority, parent.sessionId))
+        ) {
+          throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
+        }
+        const owned = await ownedEntries(authority);
+        const replay = owned.find((entry) => entry.protectedSideRequestId === input.requestId);
+        if (replay) {
+          if (replay.protectedSideParentId !== parent.sessionId) {
+            throw new ProtectedError(
+              409,
+              "request_conflict",
+              "This request already created a side chat for another chat.",
+            );
+          }
+          return { chat: summary(replay), created: false };
+        }
+        if (owned.filter(chargesChatBudget).length >= options.maxChatsPerUser) {
           throw new ProtectedError(
-            409,
-            "request_conflict",
-            "This request already created a side chat for another chat.",
+            413,
+            "quota_exceeded",
+            "Your chat budget is full. Export or delete a chat.",
           );
         }
-        return { chat: summary(replay), created: false };
-      }
-      if (owned.length >= options.maxChatsPerUser) {
-        throw new ProtectedError(
-          413,
-          "quota_exceeded",
-          "Your chat budget is full. Export or delete a chat.",
+        const parentAgentId = summary(parent).selectedAgentId;
+        const selectedAgentId =
+          input.selectedAgentId ??
+          (parentAgentId && options.agentCatalog.getSelectable(parentAgentId)
+            ? parentAgentId
+            : options.agentCatalog.defaultAgentId);
+        if (!options.agentCatalog.getSelectable(selectedAgentId)) {
+          throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
+        }
+        const parentEvents = await loadTranscriptEvents({
+          ...scope(authority, parent.sessionId),
+          sessionId: parent.sessionId,
+        });
+        authority.assertCurrent();
+        const source = resolveParentForkSourceTranscript(parentEvents, "last-completed");
+        const id = randomUUID();
+        const now = Date.now();
+        const entry: SessionEntry = {
+          sessionId: id,
+          lifecycleRevision: randomUUID(),
+          updatedAt: now,
+          createdAt: now,
+          displayName: input.title ?? "Side chat",
+          protectedAgentId: selectedAgentId,
+          protectedSideParentId: parent.sessionId,
+          protectedSideRequestId: input.requestId,
+          createdVia: "plugin",
+          createdActor: { type: "human", source: "profile", id: authority.profileId },
+        };
+        const forkEvents = source
+          ? buildForkedChildTranscriptEvents({
+              parentSessionFile: formatSqliteSessionFileMarker({
+                agentId,
+                sessionId: parent.sessionId,
+                storePath,
+              }),
+              source,
+              targetSessionId: id,
+            })
+          : [];
+        const inherited = projectTranscriptSource(entry, forkEvents).chat.messages;
+        const last = inherited.at(-1);
+        if (!last) {
+          throw new ProtectedError(
+            422,
+            "side_unavailable",
+            "Send a message in this chat before starting a side chat.",
+          );
+        }
+        entry.protectedSideForkedAt = {
+          messageId: last.id,
+          messageCount: inherited.length,
+          eventCount: forkEvents.length,
+        };
+        const result = await createSessionEntryWithTranscript(
+          scope(authority, id),
+          ({ existingEntry }) => {
+            authority.assertCurrent();
+            return existingEntry
+              ? { ok: false, error: "Chat identity collision" }
+              : { ok: true, entry, transcriptEvents: forkEvents };
+          },
+          { requireWriteSuccess: true, commitGuard: authority.assertCurrent },
         );
-      }
-      const parentAgentId = summary(parent).selectedAgentId;
-      const selectedAgentId =
-        input.selectedAgentId ??
-        (parentAgentId && options.agentCatalog.getSelectable(parentAgentId)
-          ? parentAgentId
-          : options.agentCatalog.defaultAgentId);
-      if (!options.agentCatalog.getSelectable(selectedAgentId)) {
-        throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
-      }
-      const parentEvents = await loadTranscriptEvents({
-        ...scope(authority, parent.sessionId),
-        sessionId: parent.sessionId,
+        authority.assertCurrent();
+        if (!result.ok) {
+          throw new ProtectedError(500, "save_failed", "The chat could not be saved.");
+        }
+        return { chat: summary(result.entry), created: true };
       });
-      authority.assertCurrent();
-      const source = resolveParentForkSourceTranscript(parentEvents, "last-completed");
-      const id = randomUUID();
-      const now = Date.now();
-      const entry: SessionEntry = {
-        sessionId: id,
-        lifecycleRevision: randomUUID(),
-        updatedAt: now,
-        createdAt: now,
-        displayName: input.title ?? "Side chat",
-        protectedAgentId: selectedAgentId,
-        protectedSideParentId: parent.sessionId,
-        protectedSideRequestId: input.requestId,
-        createdVia: "plugin",
-        createdActor: { type: "human", source: "profile", id: authority.profileId },
-      };
-      const forkEvents = source
-        ? buildForkedChildTranscriptEvents({
-            parentSessionFile: formatSqliteSessionFileMarker({
-              agentId,
-              sessionId: parent.sessionId,
-              storePath,
-            }),
-            source,
-            targetSessionId: id,
-          })
-        : [];
-      const inherited = projectTranscriptSource(entry, forkEvents).chat.messages;
-      const last = inherited.at(-1);
-      if (!last) {
-        throw new ProtectedError(
-          422,
-          "side_unavailable",
-          "Send a message in this chat before starting a side chat.",
-        );
-      }
-      entry.protectedSideForkedAt = {
-        messageId: last.id,
-        messageCount: inherited.length,
-        eventCount: forkEvents.length,
-      };
-      const result = await createSessionEntryWithTranscript(
-        scope(authority, id),
-        ({ existingEntry }) => {
-          authority.assertCurrent();
-          return existingEntry
-            ? { ok: false, error: "Chat identity collision" }
-            : { ok: true, entry, transcriptEvents: forkEvents };
-        },
-        { requireWriteSuccess: true, commitGuard: authority.assertCurrent },
-      );
-      authority.assertCurrent();
-      if (!result.ok) {
-        throw new ProtectedError(500, "save_failed", "The chat could not be saved.");
-      }
-      return { chat: summary(result.entry), created: true };
     },
     /** Copies chosen side replies into the parent as one message; no model call. */
     async returnSide(
@@ -1958,96 +2621,102 @@ export function createProtectedChats(options: {
         throw new ProtectedError(422, "side_unavailable", "This chat is not a side chat.");
       }
       const parentId = side.protectedSideParentId;
-      const source = await readTranscriptSource(authority, parentId);
-      const settle = (parent: SessionEntry, events: typeof source.events, messageId: string) => {
-        const message = projectTranscriptSource(parent, events).chat.messages.find(
-          (candidate) => candidate.id === messageId,
+      const parentEntry = await readEntry(authority, parentId);
+      return await withTrackedChatWrite(authority, parentEntry, async () => {
+        if (isOrdinaryProtectedChat(parentEntry) && (await isOwnerPrivate(authority, parentId))) {
+          throw new ProtectedError(422, "side_unavailable", "This chat cannot have side chats.");
+        }
+        const source = await readTranscriptSource(authority, parentId);
+        const settle = (parent: SessionEntry, events: typeof source.events, messageId: string) => {
+          const message = projectTranscriptSource(parent, events).chat.messages.find(
+            (candidate) => candidate.id === messageId,
+          );
+          if (!message?.sideNote || message.sideNote.chatId !== sideId) {
+            throw new ProtectedError(
+              409,
+              "request_conflict",
+              "This request already sent a reply from another chat.",
+            );
+          }
+          return { parent: { id: parentId, version: String(parent.updatedAt) }, message };
+        };
+        const idempotencyKey = `protected-side-return:${input.requestId}`;
+        const prior = source.events.find(
+          (event) =>
+            isRecord(event) &&
+            isRecord(event.message) &&
+            event.message.idempotencyKey === idempotencyKey,
         );
-        if (!message?.sideNote || message.sideNote.chatId !== sideId) {
+        if (prior && isRecord(prior) && typeof prior.id === "string") {
+          return settle(source.entry, source.events, prior.id);
+        }
+        const own = (await readWithUsage(authority, sideId)).chat.messages;
+        const chosen = new Set(input.messageIds);
+        const replies = own.filter((message) => chosen.has(message.id));
+        if (
+          replies.length !== chosen.size ||
+          replies.some(
+            (reply) =>
+              reply.role !== "assistant" ||
+              reply.status !== "complete" ||
+              (!reply.text.trim() && !reply.widgets?.length),
+          )
+        ) {
           throw new ProtectedError(
-            409,
-            "request_conflict",
-            "This request already sent a reply from another chat.",
+            422,
+            "invalid_message",
+            "Choose finished replies from this side chat.",
           );
         }
-        return { parent: { id: parentId, version: String(parent.updatedAt) }, message };
-      };
-      const idempotencyKey = `protected-side-return:${input.requestId}`;
-      const prior = source.events.find(
-        (event) =>
-          isRecord(event) &&
-          isRecord(event.message) &&
-          event.message.idempotencyKey === idempotencyKey,
-      );
-      if (prior && isRecord(prior) && typeof prior.id === "string") {
-        return settle(source.entry, source.events, prior.id);
-      }
-      const own = (await readWithUsage(authority, sideId)).chat.messages;
-      const chosen = new Set(input.messageIds);
-      const replies = own.filter((message) => chosen.has(message.id));
-      if (
-        replies.length !== chosen.size ||
-        replies.some(
-          (reply) =>
-            reply.role !== "assistant" ||
-            reply.status !== "complete" ||
-            (!reply.text.trim() && !reply.widgets?.length),
-        )
-      ) {
-        throw new ProtectedError(
-          422,
-          "invalid_message",
-          "Choose finished replies from this side chat.",
+        const widgets = [
+          ...new Map(
+            replies.flatMap((reply) => reply.widgets ?? []).map((widget) => [widget.id, widget]),
+          ).values(),
+        ]
+          .slice(0, 20)
+          .map((widget) => ({ id: widget.id, title: widget.title }));
+        const title = side.displayName ?? "Side chat";
+        const message = {
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: composeSideReturnText(
+                replies.map((reply) => reply.text),
+                input.note,
+                widgets.map((widget) => widget.title),
+              ),
+            },
+          ],
+          api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+          provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+          model: sideReturnModel,
+          usage: makeZeroUsageSnapshot(),
+          stopReason: "stop",
+          timestamp: Date.now(),
+          protectedSideNote: { chatId: sideId, title },
+          protectedSideWidgets: widgets,
+        } satisfies SessionTranscriptAssistantMessage & {
+          protectedSideNote: { chatId: string; title: string };
+          protectedSideWidgets: Widget[];
+        };
+        const saved = await withStorage(() =>
+          appendExactAssistantMessageToSessionTranscript({
+            ...scope(authority, parentId),
+            expectedSessionId: parentId,
+            expectedLifecycleRevision: source.entry.lifecycleRevision ?? null,
+            idempotencyKey,
+            message,
+            assertCurrent: authority.assertCurrent,
+          }),
         );
-      }
-      const widgets = [
-        ...new Map(
-          replies.flatMap((reply) => reply.widgets ?? []).map((widget) => [widget.id, widget]),
-        ).values(),
-      ]
-        .slice(0, 20)
-        .map((widget) => ({ id: widget.id, title: widget.title }));
-      const title = side.displayName ?? "Side chat";
-      const message = {
-        role: "assistant",
-        content: [
-          {
-            type: "text",
-            text: composeSideReturnText(
-              replies.map((reply) => reply.text),
-              input.note,
-              widgets.map((widget) => widget.title),
-            ),
-          },
-        ],
-        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-        model: sideReturnModel,
-        usage: makeZeroUsageSnapshot(),
-        stopReason: "stop",
-        timestamp: Date.now(),
-        protectedSideNote: { chatId: sideId, title },
-        protectedSideWidgets: widgets,
-      } satisfies SessionTranscriptAssistantMessage & {
-        protectedSideNote: { chatId: string; title: string };
-        protectedSideWidgets: Widget[];
-      };
-      const saved = await withStorage(() =>
-        appendExactAssistantMessageToSessionTranscript({
-          ...scope(authority, parentId),
-          expectedSessionId: parentId,
-          expectedLifecycleRevision: source.entry.lifecycleRevision ?? null,
-          idempotencyKey,
-          message,
-          assertCurrent: authority.assertCurrent,
-        }),
-      );
-      authority.assertCurrent();
-      if (!saved.ok) {
-        throw new ProtectedError(500, "save_failed", "The reply could not be sent.");
-      }
-      const after = await readTranscriptSource(authority, parentId);
-      return settle(after.entry, after.events, saved.messageId);
+        authority.assertCurrent();
+        if (!saved.ok) {
+          throw new ProtectedError(500, "save_failed", "The reply could not be sent.");
+        }
+        const after = await readTranscriptSource(authority, parentId);
+        return settle(after.entry, after.events, saved.messageId);
+      });
     },
     async selectAgent(
       authority: ProtectedChatAuthority,
@@ -2088,12 +2757,17 @@ export function createProtectedChats(options: {
       }
       const snapshot = { draft, draftRevision };
       charge(Math.max(0, draftBytes(snapshot) - draftBytes(previous)));
+      // A name derived from the first request is a placeholder until the draft names itself.
+      const derived = requestNameOf(current);
       await updateMetadata(
         authority,
         id,
         String(current.updatedAt),
         {
-          ...(current.displayName === (previous?.draft.name ?? "New automation")
+          ...(current.displayName === (previous?.draft.name ?? blankAutomationDraftName) ||
+          (derived !== undefined &&
+            current.displayName === derived &&
+            draft.name !== blankAutomationDraftName)
             ? { displayName: draft.name }
             : {}),
           pluginExtensions: draftExtension(current.pluginExtensions, snapshot),
@@ -2101,6 +2775,45 @@ export function createProtectedChats(options: {
         draftMismatch(),
       );
       return snapshot;
+    },
+    /** Names a still-unnamed automation draft from its first request; a member's name is kept. */
+    async nameAutomationDraftFromRequest(
+      authority: ProtectedChatAuthority,
+      id: string,
+      text: string,
+      charge: (bytes: number) => void,
+    ) {
+      const current = await readEntry(authority, id);
+      const name = automationNameFromRequest(text);
+      if (
+        !name ||
+        current.protectedAuthoringKind !== "automation" ||
+        current.protectedAutomationId ||
+        requestNameOf(current) !== undefined ||
+        (readAuthoringDraft(current)?.draft.name ?? blankAutomationDraftName) !==
+          blankAutomationDraftName ||
+        current.displayName !== blankAutomationDraftName
+      ) {
+        return;
+      }
+      charge(Buffer.byteLength(name) * 2);
+      const extensions = current.pluginExtensions;
+      await updateMetadata(
+        authority,
+        id,
+        String(current.updatedAt),
+        {
+          displayName: name,
+          pluginExtensions: {
+            ...extensions,
+            [AUTOMATIONS_CHAT_PLUGIN_ID]: {
+              ...extensions?.[AUTOMATIONS_CHAT_PLUGIN_ID],
+              requestName: name,
+            },
+          },
+        },
+        draftMismatch(),
+      );
     },
     /** Binds an unsaved authoring chat to its first saved automation; idempotent, never rebinds. */
     async bindAutomation(
@@ -2152,53 +2865,40 @@ export function createProtectedChats(options: {
       version: string,
       title: string,
     ): Promise<ProtectedChatSummary> {
-      const renamed = await updateMetadata(
+      return await updateMetadata(
         authority,
         id,
         version,
         { displayName: title, protectedTitlePending: false },
         new ProtectedError(412, "version_conflict", "This chat changed. Reload before renaming."),
       );
-      pendingTitleLeases.delete(scope(authority, id).sessionKey);
-      return renamed;
     },
-    async saveAutomaticTitle(
-      authority: ProtectedChatAuthority,
-      original: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
-      lease: symbol,
-      title: string,
-      signal?: AbortSignal,
-    ) {
-      const target = scope(authority, original.sessionId);
-      // Deletion validates the version before and after removing the chat's files.
-      await runExclusiveSessionLifecycle({
-        scope: storePath,
-        identities: [original.sessionId, target.sessionKey],
-        signal,
-        run: () =>
-          patchSessionEntryCore(
-            target,
-            (current) => {
-              authority.assertCurrent();
-              return automaticTitleLease(authority, current) === lease &&
-                current.sessionId === original.sessionId &&
-                current.lifecycleRevision === original.lifecycleRevision &&
-                current.createdVia === "plugin" &&
-                sessionCreatorProfileId(current.createdActor) === authority.profileId
-                ? {
-                    displayName: title,
-                    protectedTitlePending: false,
-                    updatedAt: Math.max(Date.now(), current.updatedAt + 1),
-                  }
-                : null;
-            },
-            {
-              workerGuard: { assertCurrent: authority.assertCurrent },
-              requireWriteSuccess: true,
-              onCommitted: () => pendingTitleLeases.delete(target.sessionKey),
-            },
-          ),
-      });
+    async nameFromFirstInput(authority: ProtectedChatAuthority, entry: SessionEntry, text: string) {
+      if (!entry.protectedTitlePending || entry.displayName !== "New chat") {
+        return;
+      }
+      await patchSessionEntryCore(
+        scope(authority, entry.sessionId),
+        (current) => {
+          authority.assertCurrent();
+          return current.sessionId === entry.sessionId &&
+            current.lifecycleRevision === entry.lifecycleRevision &&
+            current.createdVia === "plugin" &&
+            sessionCreatorProfileId(current.createdActor) === authority.profileId &&
+            current.protectedTitlePending &&
+            current.displayName === "New chat"
+            ? {
+                displayName: chatTitleFromFirstInput(text),
+                protectedTitlePending: false,
+              }
+            : null;
+        },
+        {
+          workerGuard: { assertCurrent: authority.assertCurrent },
+          requireWriteSuccess: true,
+          preserveActivity: true,
+        },
+      );
     },
     async delete(
       authority: ProtectedChatAuthority,
@@ -2274,7 +2974,6 @@ export function createProtectedChats(options: {
             if (!result.deletedEntry) {
               throw conflict();
             }
-            pendingTitleLeases.delete(selectedTarget.sessionKey);
           }
         },
       });

@@ -487,6 +487,7 @@ export async function handleToolExecutionEnd(
     stream: "tool",
     data: {
       ...createResultData(),
+      executionStarted: terminal.executionStarted,
       result: eventResult,
     },
   });

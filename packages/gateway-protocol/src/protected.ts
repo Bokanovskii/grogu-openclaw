@@ -68,11 +68,17 @@ export * from "./protected-model-accounts.js";
 export * from "./protected-model-defaults.js";
 export {
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
+  PROTECTED_MEMBER_PUSH_CAPABILITY,
   ProtectedPersonalConnectionsStatusSchema,
   isProtectedPersonalConnectionsStatus,
   type ProtectedPersonalConnectionsStatus,
+  ProtectedPersonalConnectionsStatusV2Schema,
+  isProtectedPersonalConnectionsStatusV2,
+  type ProtectedPersonalConnectionsStatusV2,
 } from "./protected-capabilities.js";
+export * from "./protected-personal-connection-read.js";
 
 export {
   ProtectedMemoryNoteSchema,
@@ -490,6 +496,7 @@ export const ProtectedAdminUsageResponseSchema = node({
   lastActiveAt: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
   lastChatActivityAt: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
 });
+// Owner `/admin/push/*` and member `/push/*` routes share these shapes.
 export const ProtectedAdminPushKeySchema = node({ publicKey: Type.String() });
 export const ProtectedAdminPushSubscribeSchema = node({
   endpoint: Type.String({ minLength: 1, maxLength: 2048 }),

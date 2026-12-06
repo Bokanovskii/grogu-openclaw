@@ -6,6 +6,7 @@ import {
   isProtectedAgentSelection,
   isProtectedAutomationPatchRequest,
   PROTECTED_AUTOMATION_INTRADAY_CAPABILITY,
+  PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY,
   protectedAutomationIntradayLimits,
   protectedAutomationPacingLimits,
   isProtectedCreateChat,
@@ -26,12 +27,31 @@ import {
   isProtectedTurnRequest,
   isProtectedChatDeleteRequest,
   isProtectedFileAction,
+  isProtectedForegroundCalendarListInput,
+  isProtectedForegroundMessagesConversationInput,
+  isProtectedForegroundRecentMessagesInput,
+  isProtectedPersonalConnectionRead,
+  isProtectedPersonalConnectionReadAnswer,
   isProtectedPersonalConnectionsStatus,
+  isProtectedPersonalConnectionsSettingsUpdate,
+  isProtectedPersonalConnectionsStatusV2,
   PROTECTED_FILES_CAPABILITY,
+  PROTECTED_ACTIVITY_CONNECTOR_FAILURE_CAPABILITY,
   PROTECTED_ACCESS_INVITES_CAPABILITY,
   PROTECTED_ARTIFACT_RETENTION_CAPABILITY,
+  PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
+  PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
+  PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
+  PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY,
+  PROTECTED_OWNER_GMAIL_CONNECTION_PATH,
+  PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
+  PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
+  PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
-  PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
+  PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
+  PROTECTED_MEMBER_PUSH_CAPABILITY,
   type ProtectedAgentCatalogDto,
   type ProtectedAgentCatalogV1,
   type ProtectedAgentSelectionResponse,
@@ -41,6 +61,7 @@ import {
   type ProtectedAutomationDraft,
   type ProtectedAutomationListResponse,
   type ProtectedAutomationRecord,
+  type ProtectedAutomationPatchRequest,
   type ProtectedAutomationResponse,
   type ProtectedChat,
   type ProtectedChatStorage,
@@ -51,7 +72,8 @@ import {
   type ProtectedMessage,
   type ProtectedModel,
   type ProtectedModelAccountGrant,
-  type ProtectedPersonalConnectionsStatus,
+  type ProtectedPersonalConnectionsStatusV2,
+  type ProtectedPersonalConnectionsSettings,
   type ProtectedReturnSideChatResponse,
   type ProtectedTurnRequest,
   type ProtectedSpecialistRetryRequest,
@@ -80,7 +102,16 @@ import { detectMime } from "@openclaw/media-core/mime";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  isProtectedScheduledPersonalReadFailure,
+  PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY,
+  PROTECTED_AUTOMATION_INBOX_READ_CAPABILITY,
+  PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY,
+  type ProtectedAutomationRunError,
+  type ProtectedScheduledPersonalReadFailure,
+} from "../../packages/gateway-protocol/src/protected-automation-results.js";
+import {
   protectedConversationsCapability,
+  protectedResearchTopicDetailCapability,
   isProtectedAutomationStartRequest,
   isProtectedAutomationReplyRequest,
   isProtectedCloseTopicRequest,
@@ -92,17 +123,14 @@ import {
   isProtectedServerModelCatalogRequest,
   isProtectedModelAccountGrantRequest,
   PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+  PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { ALCOVE_CONTENT_STYLES } from "../../packages/widget-host/src/styles.js";
 import { coerceToFailoverError } from "../../src/agents/failover-error.js";
 import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
 import { buildSandboxHostDocument } from "../../src/agents/sandbox-host.js";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
-import {
-  boundConversationTitleSource,
-  CONVERSATION_TITLE_MAX_CHARS,
-  retryConversationTitleAfterReply,
-} from "../../src/auto-reply/reply/conversation-title.js";
+import { CONVERSATION_TITLE_MAX_CHARS } from "../../src/auto-reply/reply/conversation-title.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
 import {
@@ -110,12 +138,16 @@ import {
   createAuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
+import { withPrivateLogScope } from "../../src/logging/console.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
-import { createDeferredCore } from "../../src/shared/deferred.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
-import type { ProtectedAutomationRunError } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
+import {
+  matchesProtectedChatShare,
+  type ProtectedChatShareView,
+} from "../../src/state/protected-chat-share-view.js";
 import { protectedFeedbackRetentionMs, uuidPattern } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
@@ -139,10 +171,12 @@ import {
 import { createProfileAvatarReader } from "../../src/state/user-profiles-avatar.js";
 import { formatUserProfileAvatarEtag } from "../../src/state/user-profiles.js";
 import { createSqliteStorageValueEncryptionFromEnvironment } from "../../src/storage/sqlite-encryption.js";
+import { runTasksWithConcurrency } from "../../src/utils/run-with-concurrency.js";
 import {
   parseTopicDeliveryContext,
   type HostResultPost,
 } from "../plugins/research-topics/member-publication.schema.js";
+import type { ResearchPublication } from "../plugins/research-topics/schema.js";
 import type { createProtectedAccessInvites } from "./access-invites.js";
 import {
   editProtectedAccessRequest,
@@ -176,16 +210,21 @@ import {
   removeUnattachedFiles,
 } from "./attachments.js";
 import {
-  createProtectedAutomationConversations,
-  protectedConversationId,
   type ConversationAdmission,
+  createProtectedAutomationConversations,
+  ProtectedMarkedMainSourceError,
 } from "./automation-conversations.js";
 import {
+  bindFreshScheduledOccurrence,
+  writeProtectedScheduledCustody,
   canReadProtectedIsolatedAutomationRunChat,
   listProtectedAutomationLifecycleRuns,
   listProtectedAutomationOwnerInbox,
+  markProtectedAutomationInboxRead,
+  readFreshScheduledStart,
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationInterruptedRunForOwner,
+  settleProtectedAutomationInterruptedRunForOwner,
   readProtectedAutomationRunChat,
   readProtectedAutomationCountsByProfile,
   readProtectedAutomationUsage,
@@ -194,6 +233,11 @@ import {
   type ProtectedAutomationLifecycleAuthority,
   type ProtectedAutomationLifecycleOwnerAuthority,
 } from "./automation-lifecycle-store.js";
+import {
+  automationNoticeClose,
+  automationNoticeOpen,
+  withoutAutomationNoticeMarkers,
+} from "./automation-notification-text.js";
 import { handleProtectedAutomationResultsRoute } from "./automation-results-http.js";
 import {
   listProtectedPublicAutomationRunRecords,
@@ -204,12 +248,21 @@ import {
   createProtectedAutomationScheduler,
   type ProtectedScheduledAutomation,
 } from "./automation-scheduler.js";
+import {
+  createProtectedAutomationSourcePrecheck,
+  type ProtectedAutomationSourceCursorReader,
+  type ProtectedAutomationSourcePrecheck,
+} from "./automation-source-precheck.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import {
   createProtectedAutomationAuthoringBindings,
   createProtectedAutomationsChatBindings,
   savesDraft,
 } from "./automations-chat.js";
+import type {
+  AutomationCompleteBindings,
+  AutomationCompleteResult,
+} from "./automations-chat/contract.js";
 import {
   createProtectedAutomationRecord,
   listOwnedProtectedAutomationStorageRecords,
@@ -222,6 +275,8 @@ import {
 import {
   createProtectedAutomationCatalog,
   isProtectedIntradaySchedule,
+  protectedAutomationAgentId,
+  protectedAutomationAgents,
   validateProtectedAutomationDraft,
   type AutomationValidationCatalog,
 } from "./automations.js";
@@ -232,6 +287,15 @@ import {
   type StorageAdmission,
   type StorageLimits,
 } from "./capacity.js";
+import {
+  createProtectedChatDisclosures,
+  kindDisclosureHeader,
+  personalConnectionsSettingsPath,
+  entryFenceReadyKind,
+  type ProtectedChatDisclosureKind,
+  type ProtectedChatTarget,
+  type ProtectedChatWriteAdmission,
+} from "./chat-disclosures.js";
 import {
   chatArtifactsDirectory,
   chatWidgetsDirectory,
@@ -245,14 +309,26 @@ import {
   type ChatPageRequest,
 } from "./chat-pages.js";
 import {
+  chatTitleFromFirstInput,
   createProtectedChats,
-  firstTurnChatId,
   draftMismatch,
+  firstTurnChatId,
+  hasMemberFacingMainAlert,
+  isProtectedMainChat,
+  protectedConversationId,
   readAuthoringDraft,
+  tracksProtectedChatAdmission,
   type ProtectedChatAuthority,
 } from "./chats.js";
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
-import { ProtectedError, publicError } from "./errors.js";
+import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
+import type {
+  createProtectedProxyDisclosureRegistrar,
+  ExistingChatPrivacyAuthority,
+  ExistingChatPrivacySelection,
+  WithClosedProtectedChatAdmission,
+} from "./deployment-control.js";
+import { ProtectedError, publicError, unavailable } from "./errors.js";
 import {
   findProtectedFeedbackSubmission,
   findProtectedFeedbackForResponse,
@@ -261,6 +337,7 @@ import {
   listProtectedTelemetry,
   readProtectedTelemetryPage,
   readProtectedFeedbackReport,
+  readProtectedOwnerReportTelemetry,
   readProtectedFeedbackStorageUsage,
   removeProtectedChatFeedback,
   setProtectedFeedback,
@@ -272,9 +349,15 @@ import {
 } from "./feedback-store.js";
 import {
   beginFirstTurnFiles,
+  hasPendingFirstTurnFiles,
   recoverFirstTurnFiles,
   settleFirstTurnFiles,
 } from "./first-turn-files.js";
+import {
+  createForegroundGmailSearch,
+  type ForegroundGmailSearchSource,
+} from "./gmail-foreground-http.js";
+import { createGmailSearchDiagnostics } from "./gmail-search-diagnostics.js";
 import {
   iconImageMime,
   iconPreference,
@@ -289,14 +372,25 @@ import {
   type ProtectedIdentityVerifier,
 } from "./identity.js";
 import {
+  createMainConnectorGrant,
+  matchesPrivateConnectorChat,
+  PRIVATE_CONNECTOR_COPILOT_MODEL,
+  type LocalMainConnectorHost,
+  type PrivateConnectorCopilotPilot,
+  type SyntheticMainConnectorHost,
+} from "./main-connector-grant.js";
+import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
+import {
   createProtectedMaintenance,
   isProtectedMaintenanceControl,
+  isProtectedUserMutation,
   protectedMaintenanceResponse,
 } from "./maintenance.js";
 import {
   createManagedResearchOwner,
   assertMemberAutomationEditable,
   isManagedResearchAutomation,
+  managedResearchInstructions,
   managedResearchMemberPatchKeys,
   managedResearchRequestId,
 } from "./managed-research.js";
@@ -305,21 +399,56 @@ import type { createProtectedMemberMemory } from "./member-memory.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import {
+  automationModelDefaultPreference,
+  chatModelDefaultPreference,
+} from "./model-default-preferences.js";
+import {
   createProtectedCopilotModelLookup,
   withThinking,
   type ProtectedCopilotModel,
 } from "./models.js";
-import type {
-  createPersonalMcpBroker,
-  ObservedPersonalConnection,
-  PersonalMcpRead,
+import type { createOwnerGmail } from "./owner-gmail.js";
+import { createOwnerRouteCounts } from "./owner-route-counts.js";
+import {
+  createScheduledCalendarRead,
+  type ScheduledCalendarRead,
+} from "./personal-mcp-scheduled-calendar.js";
+import {
+  createSyntheticScheduledPersonalRead,
+  type SyntheticScheduledPersonalRead,
+} from "./personal-mcp-scheduled-grant.js";
+import {
+  createForegroundCalendarList,
+  createForegroundRecentMessages,
+  createForegroundMessagesConversation,
+  type createPersonalMcpBroker,
+  type LocalForegroundCalendarList,
+  type LocalForegroundMessagesReader,
+  type LocalForegroundRecentMessages,
+  type ObservedPersonalConnection,
+  type PrivatePersonalRead,
+  type SyntheticForegroundCalendarList,
+  type SyntheticForegroundMessagesConversation,
+  type SyntheticForegroundRecentMessages,
 } from "./personal-mcp.js";
 import type { createProviderRelay } from "./provider-relay.js";
-import { captureProtectedReportChatReference, projectProtectedReportChat } from "./report-chat.js";
-import { createProtectedResearchStorage, readProtectedResearchTopics } from "./research-storage.js";
+import {
+  captureProtectedReportChatReference,
+  projectProtectedReportChat,
+  projectReportReaderActivity,
+  readReportReaderToolEvents,
+  redactReportReaderResponse,
+} from "./report-chat.js";
+import { maskProtectedReportReaderTokens } from "./report-reader.js";
+import {
+  createProtectedResearchStorage,
+  readProtectedResearchTopic,
+  readProtectedResearchTopics,
+} from "./research-storage.js";
+import type { OnProtectedResponseSettled } from "./server.js";
 import { protectedTurnTimeoutMs, subjectPattern } from "./settings.js";
 import {
-  authorizeProtectedChatRead,
+  createMainMessagesConsent,
   projectProtectedChatShare,
   runProtectedSharing,
 } from "./sharing-store.js";
@@ -337,25 +466,25 @@ import {
 import { protectedStorageLimitFor, protectedStorageMeasurement } from "./storage-measurement.js";
 import {
   activityDetailsCapability,
+  activityDetailForClient,
   activityDurations,
   activityFileId,
   activityFilesCapability,
   activityTimingCapability,
   createWidgetChain,
-  detailWithoutFileName,
   widgetIdPattern,
   withoutActivityDetails,
-  withoutActivityFileName,
   withoutOwnerActivityDetails,
   type Widget,
 } from "./tool-events.js";
-import { listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
+import { getProtectedTopicOutcome, listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
 import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
-import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
+import type { ProtectedHostToolIntent, ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
 import {
   listProtectedUsage,
   listProtectedUsageHistory,
+  recordProtectedAutomationPrecheckSkip,
   recordProtectedUsage,
 } from "./usage-store.js";
 import { buildProtectedWidgetMeasurementDocument } from "./widget-measurement.js";
@@ -364,8 +493,6 @@ const base = "/api/protected/v1";
 const commonHeaders = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const maxBodyBytes = 48_000;
 const directoryPreference = "grogu.protected.directory";
-const chatModelDefaultPreference = "grogu.protected.model-default.chat";
-const automationModelDefaultPreference = "grogu.protected.model-default.automation";
 const loadProtectedPush = createLazyRuntimeModule(() => import("./push.js"));
 const automationsChatCapability = "automations-chat-v1";
 const automationsAuthoringCapability = "automations-authoring-v1";
@@ -374,6 +501,7 @@ const automationResultsCapability = "automation-results-v1";
 const automationRunsCapability = "automation-runs-v1";
 const automationContextCapability = "automations-context-v1";
 const automationPacingCapability = "automations-pacing-v1";
+const automationQuietHoursCapability = "automations-quiet-hours-v1";
 const automationDeleteRunChatsCapability = "automation-delete-run-chats-v1";
 const sideChatsCapability = "side-chats-v1";
 const firstTurnCapability = "first-turn-v1";
@@ -400,14 +528,32 @@ type Run = {
   sessionHash?: string;
   controller: AbortController;
   steering: Map<string, AbortController>;
-  readPersonalConnection?: PersonalMcpRead;
+  chatWrite?: ProtectedChatWriteAdmission;
+  privatePersonalRead?: PrivatePersonalRead;
   releaseUserDrain: () => void;
 };
+const isQualifiedPrivateCopilotModel = (model: ProtectedCopilotModel | undefined, origin: string) =>
+  model?.baseUrl === origin &&
+  model.definition.id === PRIVATE_CONNECTOR_COPILOT_MODEL &&
+  model.definition.api === "openai-responses" &&
+  Boolean(model.qualifiedRuntimeAuth);
 type ProtectedTurnCompletion = {
   runId: string;
   outcome: "complete" | "failed" | "interrupted";
   errorCode: string | null;
   responseId: string | null;
+  hostToolIntent?: ProtectedHostToolIntent;
+  nativeWriteUncertain?: true;
+};
+const settingsUnavailable = () =>
+  unavailable("Personal Connections are unavailable for this Main chat.");
+type MainMessagesSettingsEnable = {
+  confirmMainPrivate: boolean;
+  qualify(
+    owner: LocalMainConnectorHost["owner"],
+    scope: ProtectedChatAuthority & { revalidate(): Promise<void> },
+    signal: AbortSignal,
+  ): Promise<() => void>;
 };
 
 function json(data: unknown, status = 200) {
@@ -429,6 +575,20 @@ function invalid(): never {
 }
 function noContent() {
   return new Response(null, { status: 204, headers: commonHeaders });
+}
+function privatePersonalReadResponse(resultText: string | null) {
+  return resultText === null
+    ? noContent()
+    : new Response(resultText, {
+        headers: { ...commonHeaders, "content-type": "text/plain; charset=utf-8" },
+      });
+}
+function privatePersonalReadError(error: unknown): never {
+  if (error instanceof ProtectedError) {
+    throw error;
+  }
+  // Approval and transport diagnostics can contain private connector data.
+  throw new ProtectedError(403, "read_unavailable", "The personal read was not released.");
 }
 async function listChatArtifactFiles(
   files: Awaited<ReturnType<typeof createAuthorizedUserFiles>>,
@@ -622,6 +782,11 @@ export function createProtectedHttp(options: {
   stateDir: string;
   accessIssuer: string;
   ownerSubject?: string;
+  ownerCopilotChat?: string;
+  ownerCopilotAllChats?: boolean;
+  ownerCopilotScheduled?: boolean;
+  copilotTestSubject?: string;
+  reportReader?: ReturnType<typeof import("./report-reader.js").createProtectedReportReader>;
   onRemoveSubject?: (subject: string) => void;
   onPolicyChanged?: () => void;
   isPolicyInFlight?: (id: string) => boolean;
@@ -632,12 +797,31 @@ export function createProtectedHttp(options: {
   answerAccessProof?: (request: Request) => Promise<Response>;
   usersRoot: Parameters<typeof measureProtectedStorage>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
-  turns: Omit<ProtectedTurns, "generateChatTitle"> &
-    Partial<Pick<ProtectedTurns, "generateChatTitle">>;
+  turns: ProtectedTurns;
   agentExtensions?: readonly ProtectedAgentExtension[];
   providerRelay?: ReturnType<typeof createProviderRelay>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
   bindPrivatePersonalRead?: ReturnType<typeof createPersonalMcpBroker>["bindPrivateRead"];
+  canApprovePrivatePersonalRead?: (profileId: string) => boolean;
+  syntheticForegroundCalendarList?: SyntheticForegroundCalendarList;
+  localForegroundCalendarList?: LocalForegroundCalendarList;
+  syntheticForegroundRecentMessages?: SyntheticForegroundRecentMessages;
+  localForegroundRecentMessages?: Omit<LocalForegroundRecentMessages, "main">;
+  localForegroundMessagesReader?: LocalForegroundMessagesReader;
+  syntheticForegroundMessagesConversation?: SyntheticForegroundMessagesConversation;
+  syntheticForegroundGmailSearch?: ForegroundGmailSearchSource;
+  syntheticMainConnectors?: SyntheticMainConnectorHost;
+  syntheticPrivateReplay?: true;
+  privateConnectorCopilotOrigin?: string;
+  // Trusted source fixtures can bind an exact ordinary or Main target.
+  privateConnectorCopilotPilot?: PrivateConnectorCopilotPilot;
+  // Source composition only. The installed runtime does not admit this host.
+  localMainGmail?: LocalMainConnectorHost;
+  ownerGmail?: ReturnType<typeof createOwnerGmail>;
+  syntheticScheduledPersonalRead?: SyntheticScheduledPersonalRead;
+  localScheduledCalendarRead?: ScheduledCalendarRead;
+  /** Off unless the host injects a reader; unchanged sources skip scheduled model runs. */
+  readAutomationSourceCursor?: ProtectedAutomationSourceCursorReader;
   readPersonalConnectionsStatus?: (
     profileId: string,
     signal: AbortSignal,
@@ -648,6 +832,7 @@ export function createProtectedHttp(options: {
   maxFileBytes: number | null;
   storageLimits?: StorageLimits;
   assertStorageHostCurrent?: () => void;
+  proxyDisclosures?: ReturnType<typeof createProtectedProxyDisclosureRegistrar>;
 }) {
   if (new URL(options.origin).origin !== options.origin) {
     throw new TypeError("Configure the exact protected client origin.");
@@ -660,13 +845,11 @@ export function createProtectedHttp(options: {
   }
   const encryption = options.encryption ?? ownedEncryption;
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
+  const listAgentsV1 = () => agentCatalog.listV1(options.turns.webSearchAvailable === true);
   const fetchProtectedCopilotModels = createProtectedCopilotModelLookup();
-  const agentRouting = {
-    tool: agentCatalog.routeTool,
-    briefMaxChars: agentCatalog.routeBriefMaxChars,
-    resolve: agentCatalog.getSelectable,
-  };
-  const chats = createProtectedChats({ ...options, agentCatalog });
+  const chatDisclosures = createProtectedChatDisclosures();
+  const mainMessagesConsent = createMainMessagesConsent(options.stateDir);
+  const chats = createProtectedChats({ ...options, agentCatalog, chatDisclosures });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
   const admitStorage = options.storageLimits
@@ -793,12 +976,23 @@ export function createProtectedHttp(options: {
     schedule: { ...baseAutomationCatalog.schedule, pacing: protectedAutomationPacingLimits },
   };
   const catalogFor = (request: Request): AutomationValidationCatalog | undefined => {
-    const catalog =
+    const scheduled =
       hasClientCapability(request.headers, automationPacingCapability) &&
       automationSchedulerStarted &&
       !automationStorageRecovery.status().admissionClosed
         ? pacingCatalog
         : baseAutomationCatalog;
+    // Older clients parse catalogs and records strictly, so quiet hours stay opt-in.
+    const catalog =
+      scheduled && hasClientCapability(request.headers, automationQuietHoursCapability)
+        ? {
+            ...scheduled,
+            capabilities: {
+              ...scheduled.capabilities,
+              automations: { ...scheduled.capabilities.automations, quietHours: true as const },
+            },
+          }
+        : scheduled;
     return catalog?.schedule.cron &&
       hasClientCapability(request.headers, PROTECTED_AUTOMATION_INTRADAY_CAPABILITY)
       ? {
@@ -822,13 +1016,15 @@ export function createProtectedHttp(options: {
     account: Awaited<ReturnType<typeof modelAccounts.prepare>>,
     presentation?: Parameters<typeof fetchProtectedCopilotModels>[2],
   ) => {
+    const pinned = presentation?.freshPublicAccountEndpoint !== undefined;
     try {
       return await fetchProtectedCopilotModels(
         account.credential,
         {
           profileId: account.requestProfileId,
           signal: request.signal,
-          revalidate: account.revalidate,
+          revalidate: pinned ? account.revalidateOwnSelection : account.revalidate,
+          assertCurrent: account.assertCurrent,
           invalidate: account.invalidate,
         },
         presentation,
@@ -851,19 +1047,59 @@ export function createProtectedHttp(options: {
   const memberCopilotCatalog = async (
     request: Request,
     authority: { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> },
-    selection?: { accountGrantId?: string; required?: boolean },
+    selection?: {
+      accountGrantId?: string;
+      required?: boolean;
+      confinedTestTurn?: boolean;
+      includeContextSizes?: boolean;
+    },
   ): Promise<ProtectedModel[]> => {
     const delegated = hasClientCapability(
       request.headers,
       PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
     );
     const grants: ProtectedModelAccountGrant[] = [];
+    const developmentRecipient =
+      delegated && (await isDevelopmentModelRecipient(authority.profileId));
+    const testRecipient =
+      developmentRecipient && selection?.confinedTestTurn
+        ? await readCopilotTestAdmission(options.copilotTestSubject)
+        : undefined;
+    const testOwner =
+      testRecipient?.profileId === authority.profileId
+        ? await readCopilotTestAdmission(options.ownerSubject)
+        : undefined;
+    const grantAuthority =
+      testRecipient && testOwner
+        ? {
+            ...authority,
+            assertCurrent: () => {
+              authority.assertCurrent();
+              assertCopilotTestAdmission(testRecipient);
+              assertCopilotTestAdmission(testOwner);
+            },
+            revalidate: async () => {
+              await authority.revalidate();
+              await revalidateCopilotTestAdmission(testRecipient);
+              await revalidateCopilotTestAdmission(testOwner);
+              authority.assertCurrent();
+              assertCopilotTestAdmission(testRecipient);
+              assertCopilotTestAdmission(testOwner);
+            },
+          }
+        : authority;
     if (delegated) {
       let cursor: string | undefined;
       do {
         const page = await modelAccounts.listGrants(authority, cursor);
         grants.push(
-          ...page.grants.filter((grant) => grant.recipient.personId === authority.profileId),
+          ...page.grants.filter(
+            (grant) =>
+              grant.recipient.personId === authority.profileId &&
+              (!developmentRecipient ||
+                (testOwner?.profileId === grant.grantor.personId &&
+                  grant.modelId === PROTECTED_MODEL_ACCOUNT_TEST_MODEL)),
+          ),
         );
         cursor = page.nextCursor;
       } while (cursor);
@@ -886,7 +1122,9 @@ export function createProtectedHttp(options: {
         models = (
           await fetchServerCopilotModels(request, account, {
             includeVendor: hasClientCapability(request.headers, "model-vendor-v1"),
-            includeContextSizes: hasClientCapability(request.headers, "model-context-v1"),
+            includeContextSizes:
+              selection?.includeContextSizes ||
+              hasClientCapability(request.headers, "model-context-v1"),
           })
         ).map(({ model }) => model);
         catalogs.set(account.authProfileId, models);
@@ -900,7 +1138,7 @@ export function createProtectedHttp(options: {
       if ((!pinned && grant.status !== "ready") || (pinned && grant.id !== pinned)) {
         continue;
       }
-      const account = await modelAccounts.prepare(authority, {
+      const account = await modelAccounts.prepare(grantAuthority, {
         accountGrantId: grant.id,
         modelId: grant.modelId,
       });
@@ -919,13 +1157,17 @@ export function createProtectedHttp(options: {
   const memberAutomationCatalog = async (
     request: Request,
     authority: { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> },
+    confinedTestTurn = false,
   ) => {
     const catalog = catalogFor(request);
     if (!catalog || !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY)) {
       return catalog;
     }
     const personalModels = modelAccounts.available()
-      ? await memberCopilotCatalog(request, authority)
+      ? await memberCopilotCatalog(request, authority, {
+          confinedTestTurn,
+          includeContextSizes: true,
+        })
       : [];
     return {
       ...catalog,
@@ -961,6 +1203,23 @@ export function createProtectedHttp(options: {
     }
     assertDraftIntradayAvailable(catalog, draft);
   };
+  const assertQuietHoursAvailable = (
+    catalog: AutomationValidationCatalog | undefined,
+    input: unknown,
+  ) => {
+    if (
+      typeof input === "object" &&
+      input !== null &&
+      "quietHours" in input &&
+      !catalog?.capabilities.automations.quietHours
+    ) {
+      throw new ProtectedError(
+        409,
+        "quiet_hours_unavailable",
+        "Update Alcove before setting quiet hours.",
+      );
+    }
+  };
   const bindSavedAutomation = (
     authority: ProtectedChatAuthority,
     chatId: string,
@@ -975,7 +1234,6 @@ export function createProtectedHttp(options: {
       );
     });
   const runs = new Map<string, Run>();
-  const namingChats = new Map<string, Pick<Run, "profileId" | "sessionHash" | "controller">>();
   const pending = new Set<Promise<unknown>>();
   const revokedSessions = new Set<string>();
   const deniedProfiles = new Set<string>();
@@ -984,18 +1242,241 @@ export function createProtectedHttp(options: {
   const creating = new Set<string>();
   const mutations = new Set<string>();
   const shutdown = new AbortController();
+  const ownerRouteCounts = createOwnerRouteCounts();
+  const { localForegroundCalendarList, syntheticForegroundCalendarList } = options;
+  if (localForegroundCalendarList && syntheticForegroundCalendarList) {
+    throw new Error("Configure only one foreground Calendar source.");
+  }
+  const calendarSource = localForegroundCalendarList ?? syntheticForegroundCalendarList;
+  const foregroundCalendar = calendarSource && createForegroundCalendarList(calendarSource);
+  const { ownerGmail, syntheticForegroundGmailSearch } = options;
+  if (ownerGmail && syntheticForegroundGmailSearch) {
+    throw new Error("Configure only one foreground Gmail source.");
+  }
+  const fixtureGmail = syntheticForegroundGmailSearch
+    ? createForegroundGmailSearch(syntheticForegroundGmailSearch)
+    : undefined;
+  const {
+    localForegroundRecentMessages,
+    localForegroundMessagesReader,
+    syntheticForegroundRecentMessages,
+    syntheticForegroundMessagesConversation,
+  } = options;
+  if (localForegroundRecentMessages && syntheticForegroundRecentMessages) {
+    throw new Error("Configure only one foreground recent Messages source.");
+  }
+  if (
+    localForegroundMessagesReader &&
+    (localForegroundRecentMessages ||
+      syntheticForegroundRecentMessages ||
+      syntheticForegroundMessagesConversation)
+  ) {
+    throw new Error("Configure the local Messages reader without other Messages sources.");
+  }
+  const messagesSource =
+    localForegroundMessagesReader ??
+    localForegroundRecentMessages ??
+    syntheticForegroundRecentMessages;
+  const foregroundMessages = messagesSource && createForegroundRecentMessages(messagesSource);
+  const reviewedConversation = localForegroundMessagesReader?.reviewedConversation;
+  const conversationSource =
+    localForegroundMessagesReader && reviewedConversation
+      ? { ...localForegroundMessagesReader, reviewedConversation }
+      : syntheticForegroundMessagesConversation;
+  const foregroundConversation =
+    conversationSource && createForegroundMessagesConversation(conversationSource);
+  const conversationReadStatus = localForegroundMessagesReader && foregroundMessages?.status;
+  const installedMainMessagesReader = (
+    owner: LocalMainConnectorHost["owner"],
+    sessionHash: string,
+  ) => {
+    const main = localForegroundMessagesReader?.main;
+    return localForegroundMessagesReader?.mainOnly &&
+      main?.model === PRIVATE_CONNECTOR_COPILOT_MODEL &&
+      !main.ordinary &&
+      main.owner.id === owner.id &&
+      main.owner.revision === owner.revision &&
+      main.owner.profileId === owner.profileId &&
+      main.owner.issuer === owner.issuer &&
+      main.owner.subject === owner.subject &&
+      foregroundMessages?.available(owner.profileId, sessionHash)
+      ? main
+      : undefined;
+  };
+  const qualifiedMessagesHost = (owner: LocalMainConnectorHost["owner"], sessionHash: string) => {
+    const origin = options.privateConnectorCopilotOrigin;
+    return origin &&
+      isPublicCopilotAccountEndpoint(origin) &&
+      installedMainMessagesReader(owner, sessionHash) &&
+      conversationReadStatus
+      ? { origin, status: conversationReadStatus }
+      : undefined;
+  };
+  const qualifyOwnCopilotAccount = async (
+    scope: ProtectedChatAuthority & { revalidate(): Promise<void> },
+    origin: string,
+    signal: AbortSignal,
+  ) => {
+    const account = await modelAccounts.prepare(scope);
+    const models = await fetchProtectedCopilotModels(
+      account.credential,
+      {
+        profileId: account.requestProfileId,
+        signal,
+        assertCurrent: account.assertCurrent,
+        revalidate: account.revalidateOwnSelection,
+      },
+      { freshPublicAccountEndpoint: origin },
+    );
+    if (!models.some((model) => isQualifiedPrivateCopilotModel(model, origin))) {
+      throw new ProtectedError(403, "model_unavailable", "The private model route is unavailable.");
+    }
+    return account;
+  };
+  const qualifyMainMessagesSettings = async (
+    sessionHash: string,
+    owner: LocalMainConnectorHost["owner"],
+    scope: ProtectedChatAuthority & { revalidate(): Promise<void> },
+    signal: AbortSignal,
+  ) => {
+    const host = qualifiedMessagesHost(owner, sessionHash);
+    if (!host) {
+      return settingsUnavailable();
+    }
+    const check = () => {
+      scope.assertCurrent();
+      if (!qualifiedMessagesHost(owner, sessionHash)) {
+        return settingsUnavailable();
+      }
+    };
+    // Qualification cannot change Model accounts or surface their details through Settings.
+    const unavailableAccount = (error: unknown): never => {
+      scope.assertCurrent();
+      if (error instanceof ProtectedError) {
+        return settingsUnavailable();
+      }
+      throw error;
+    };
+    try {
+      const account = await qualifyOwnCopilotAccount(scope, host.origin, signal);
+      if (!(await host.status.observe(signal))) {
+        return settingsUnavailable();
+      }
+      await account.revalidateOwnSelection();
+      const assertQualified = () => {
+        check();
+        try {
+          account.assertCurrent();
+        } catch (error) {
+          unavailableAccount(error);
+        }
+      };
+      assertQualified();
+      return assertQualified;
+    } catch (error) {
+      return unavailableAccount(error);
+    }
+  };
+  // One slot per standalone read bounds both pending and in-flight work.
+  const foregroundReadActions = new Map<
+    "calendar" | "messages" | "messages-conversation",
+    {
+      profileId: string;
+      sessionHash: string;
+      controller: AbortController;
+      id: string;
+      answered: boolean;
+      complete: PrivatePersonalRead["complete"];
+    }
+  >();
+  const { localScheduledCalendarRead, syntheticScheduledPersonalRead } = options;
+  if (localScheduledCalendarRead && (!options.ownerSubject || syntheticScheduledPersonalRead)) {
+    throw new Error(
+      "Scheduled Calendar requires a configured owner and an exclusive host binding.",
+    );
+  }
+  const scheduledPersonalRead =
+    localScheduledCalendarRead && options.ownerSubject
+      ? createScheduledCalendarRead(
+          options.stateDir,
+          { issuer: options.accessIssuer, subject: options.ownerSubject },
+          localScheduledCalendarRead,
+        )
+      : createSyntheticScheduledPersonalRead(options.stateDir, syntheticScheduledPersonalRead);
   const releaseMaintenance = createProtectedMaintenance();
   const abortMemberWork = (
     matches: (work: { profileId: string; sessionHash?: string }) => boolean,
   ) => {
-    for (const work of [...runs.values(), ...namingChats.values()]) {
+    foregroundCalendar?.forgetChoices(matches);
+    foregroundConversation?.forgetChoices(matches);
+    fixtureGmail?.abort(matches);
+    ownerGmail?.abort(matches);
+    for (const action of foregroundReadActions.values()) {
+      if (matches(action)) {
+        action.controller.abort();
+      }
+    }
+    for (const work of runs.values()) {
       if (matches(work)) {
         work.controller.abort();
       }
     }
   };
+  const readChatPublicationSource = async (
+    authority: ConversationAdmission,
+    publication: ResearchPublication,
+    expectedUnboundResultId?: string,
+  ) => {
+    if (!publication.sourceSessionKey || !publication.sourceSessionId) {
+      throw new ProtectedError(
+        409,
+        "delivery_pending",
+        "The result source identity is unavailable.",
+      );
+    }
+    const source = await chats.readRunSource(authority, {
+      sessionKey: publication.sourceSessionKey,
+      sessionId: publication.sourceSessionId,
+      lifecycleRevision: publication.sourceLifecycleRevision,
+      runId: publication.runId,
+      boundResponseId: publication.resultId ?? undefined,
+    });
+    await authority.revalidate();
+    authority.assertCurrent();
+    if (!source) {
+      throw new ProtectedError(409, "delivery_pending", "The result source is not committed.");
+    }
+    if (expectedUnboundResultId !== undefined && source.responseId !== expectedUnboundResultId) {
+      throw new ProtectedError(409, "delivery_pending", "The result source association changed.");
+    }
+    return source;
+  };
   const conversations = createProtectedAutomationConversations({
     chats,
+    chatDisclosures,
+    async linkReplyTopic(authority, automationId, request, chatId) {
+      if (!researchStorage) {
+        return;
+      }
+      const owned = await readOwnedProtectedAutomationStorageRecord(
+        options.stateDir,
+        automationId,
+        authority,
+      );
+      if (owned) {
+        const destination = await chats.readEntry(authority, chatId);
+        await researchStorage.linkReplyTopic(authority, {
+          automationId: owned.id,
+          resultId: request.resultId,
+          topicId: request.topicId,
+          mainMessageId: request.mainMessageId,
+          conversation: {
+            sessionId: destination.sessionId,
+            sessionKey: chats.scope(authority, chatId).sessionKey,
+          },
+        });
+      }
+    },
     creation: {
       assertRequest(authority, request) {
         if (request.requestId === managedResearchRequestId && !authority.managedResearch) {
@@ -1123,6 +1604,7 @@ export function createProtectedHttp(options: {
             authority,
             {
               revalidate: authority.revalidate,
+              scheduledRead: scheduledPersonalRead,
               schedulerAvailable: !automationStorageRecovery.status().admissionClosed,
               provision: async () => {
                 const result = await writeProtectedAutomationLifecycle(
@@ -1200,7 +1682,7 @@ export function createProtectedHttp(options: {
       if (owned) {
         const { run } = await readProtectedAutomationRunRecord(
           options.stateDir,
-          { automationId, id: resultId },
+          { automationId, id: resultId, ordinaryOnly: true },
           authority,
         );
         return {
@@ -1221,24 +1703,9 @@ export function createProtectedHttp(options: {
         alert: { automationId, resultId, audience: "follower" },
       };
     },
-    async assertPublicationSource(authority, publication) {
+    async assertPublicationSource(authority, publication, expectedUnboundResultId) {
       if (publication.automationId === null) {
-        if (
-          !publication.sourceSessionKey ||
-          !publication.sourceSessionId ||
-          !publication.resultId
-        ) {
-          throw new ProtectedError(409, "delivery_pending", "The result source is not committed.");
-        }
-        await chats.readRunSource(authority, {
-          sessionKey: publication.sourceSessionKey,
-          sessionId: publication.sourceSessionId,
-          lifecycleRevision: publication.sourceLifecycleRevision,
-          runId: publication.runId,
-          responseId: publication.resultId,
-        });
-        await authority.revalidate();
-        authority.assertCurrent();
+        await readChatPublicationSource(authority, publication, expectedUnboundResultId);
         return;
       }
       const automation = await readOwnedProtectedAutomationStorageRecord(
@@ -1255,11 +1722,9 @@ export function createProtectedHttp(options: {
           "Result delivery requires current member ownership.",
         );
       }
-      if (!publication.resultId) {
-        throw new ProtectedError(409, "delivery_pending", "The result source is not committed.");
-      }
       // A bound association already proved its committed result and recovers after
       // bounded run and result history expires, so only current ownership is rechecked.
+      return { automationName: automation.definition.name };
     },
     assertIdle(profileId, chatId, turnRunId) {
       const run = runs.get(chatId);
@@ -1313,6 +1778,21 @@ export function createProtectedHttp(options: {
       }
     },
   });
+  const researchPublicationBoundary = (authority: ConversationAdmission) => ({
+    async assertReady(
+      publication: ResearchPublication,
+      assertCurrent: () => void,
+      expectedUnboundResultId?: string,
+    ) {
+      await conversations.assertResearchPublication(
+        { ...authority, assertCurrent },
+        publication,
+        expectedUnboundResultId,
+      );
+    },
+    deliver: (publication: ResearchPublication, assertCurrent: () => void, topicTitle?: string) =>
+      conversations.deliverResearch({ ...authority, assertCurrent }, publication, topicTitle),
+  });
   const reconcileResearchResult = (
     memberAuthority: ReturnType<typeof automationAuthority>,
     lane: ProtectedTopicOutcomeLane,
@@ -1330,12 +1810,15 @@ export function createProtectedHttp(options: {
       authority,
       lane,
       result,
-      (publication, assertCurrent) =>
-        conversations.deliverResearch({ ...authority, assertCurrent }, publication),
+      researchPublicationBoundary(authority),
       bindUncommitted,
     );
   };
-  const reconcileChatResults = async (profileId: string, runId?: string) => {
+  const reconcileChatResults = async (
+    profileId: string,
+    runId?: string,
+    chatWrite?: ProtectedChatWriteAdmission,
+  ) => {
     if (!researchStorage) {
       throw new ProtectedError(503, "unavailable", "Result publication storage is unavailable.");
     }
@@ -1346,6 +1829,7 @@ export function createProtectedHttp(options: {
     const authority = {
       ...createAutomationPublicationAuthority(automationAuthority(member)).lifecycle,
       retainUncertainCommit: automationStorageRecovery.retainUncertainRemovalCommit,
+      chatWrite,
     };
     for (const lane of ["member", "isolated"] as const) {
       const reconciled = new Set<string>();
@@ -1356,50 +1840,67 @@ export function createProtectedHttp(options: {
         if (publication.automationId !== null || reconciled.has(publication.runId)) {
           continue;
         }
-        if (!publication.sourceSessionKey || !publication.sourceSessionId) {
-          throw new Error("Chat result publication has no native source identity.");
-        }
-        if (runs.has(publication.sourceSessionId)) {
+        if (publication.sourceSessionId && runs.has(publication.sourceSessionId)) {
           continue;
         }
-        let responseId = publication.resultId;
-        if (responseId === null) {
-          try {
-            const source = await chats.readRunSource(authority, {
-              sessionKey: publication.sourceSessionKey,
-              sessionId: publication.sourceSessionId,
-              lifecycleRevision: publication.sourceLifecycleRevision,
-              runId: publication.runId,
-            });
-            responseId = source?.responseId ?? null;
-          } catch (error) {
-            if (
-              !(error instanceof ProtectedError) ||
-              !["not_found", "delivery_pending", "forbidden"].includes(error.code)
-            ) {
-              throw error;
-            }
-            process.stderr.write(`Protected result source remains pending (${error.code}).\n`);
-            continue;
+        let awaitingAdmission = false;
+        try {
+          const sourceId = publication.sourceSessionId;
+          if (
+            !sourceId ||
+            chats.scope(authority, sourceId).sessionKey !== publication.sourceSessionKey
+          ) {
+            throw new ProtectedError(
+              409,
+              "delivery_pending",
+              "The result source identity is unavailable.",
+            );
           }
-          if (responseId === null) {
-            process.stderr.write("Protected result intent is awaiting its native source commit.\n");
-            continue;
+          const source = await chats.readEntry(authority, sourceId);
+          if ((source.lifecycleRevision ?? null) !== publication.sourceLifecycleRevision) {
+            throw new ProtectedError(409, "delivery_pending", "The result source was replaced.");
           }
+          awaitingAdmission = true;
+          await chats.withTrackedChatWrite(
+            authority,
+            source,
+            async (sourceWrite) => {
+              awaitingAdmission = false;
+              const admitted = { ...authority, chatWrite: sourceWrite };
+              const { responseId } = await readChatPublicationSource(admitted, publication);
+              reconciled.add(publication.runId);
+              // Keep the source hold through the Research writer and recipient settlement.
+              await researchStorage.reconcileResult(
+                authority,
+                lane,
+                { automationId: null, runId: publication.runId, resultId: responseId },
+                researchPublicationBoundary(admitted),
+              );
+            },
+            authority.chatWrite,
+          );
+        } catch (error) {
+          if (
+            !(error instanceof ProtectedError) ||
+            hasSqliteWorkerOutcomeUnknown(error) ||
+            (!["not_found", "delivery_pending", "forbidden"].includes(error.code) &&
+              !(
+                error.code === "unavailable" &&
+                (awaitingAdmission ||
+                  publication.sourceSessionId === protectedConversationId(profileId, "main"))
+              )) ||
+            reconciled.has(publication.runId)
+          ) {
+            throw error;
+          }
+          process.stderr.write(`Protected result source remains pending (${error.code}).\n`);
         }
-        reconciled.add(publication.runId);
-        await researchStorage.reconcileResult(
-          authority,
-          lane,
-          { automationId: null, runId: publication.runId, resultId: responseId },
-          (current, assertCurrent) =>
-            conversations.deliverResearch({ ...authority, assertCurrent }, current),
-        );
       }
     }
   };
   const invalidateProfile = (profileId: string) => {
     deniedProfiles.add(profileId);
+    scheduledPersonalRead?.retire(profileId);
     options.providerRelay?.invalidate({ profileId });
     abortMemberWork((work) => work.profileId === profileId);
     if (options.memberMemory) {
@@ -1666,13 +2167,53 @@ export function createProtectedHttp(options: {
           async readRequest(profileId) {
             const authority = await managedResearchAuthority(profileId);
             const { chatId } = await conversations.main(authority);
-            const operations = await chats.creationOperations(authority, chatId);
-            return operations.find(
-              (operation) => operation.request?.requestId === managedResearchRequestId,
-            )?.request;
+            return conversations.withMainSource(authority, chatId, async (admitted) => {
+              const operations = await chats.creationOperations(admitted, chatId);
+              return operations.find(
+                (operation) => operation.request?.requestId === managedResearchRequestId,
+              )?.request;
+            });
           },
           async start(profileId, request) {
             await conversations.start(await managedResearchAuthority(profileId), request);
+          },
+          async updateCadence(profileId, automationId, version, cadence) {
+            const member = await findAutomationMember(profileId);
+            if (!member) {
+              throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+            }
+            const grant = automationAuthority(member);
+            const saved = await saveProtectedAutomationPatch(
+              options.stateDir,
+              {
+                automationId,
+                expectedVersion: version,
+                patch: { schedule: cadence.schedule, pacing: cadence.pacing ?? null },
+                catalog: pacingCatalog,
+                retainedAgent: (agentId) => agentCatalog.get(agentId),
+              },
+              grant.authority,
+              {
+                revalidate: grant.revalidate,
+                scheduledRead: scheduledPersonalRead,
+                admitStorage: async () =>
+                  admitStorage(
+                    profileId,
+                    grant.assertCurrent,
+                    "automation",
+                    await grant.storageLimit(grant.assertCurrent),
+                  ),
+              },
+            );
+            if (saved.status !== "updated") {
+              process.stderr.write(
+                `Protected Research cadence update deferred to the next reconcile (${saved.status}).\n`,
+              );
+              return;
+            }
+            if (automationSchedulerStarted) {
+              await refreshProtectedAutomation(member, automationId);
+            }
           },
           async defaults() {
             const model = pacingCatalog.models[0];
@@ -1695,6 +2236,18 @@ export function createProtectedHttp(options: {
           },
         })
       : undefined;
+  const reconcileManagedResearchSetup = async (profileId: string) => {
+    try {
+      await managedResearch?.reconcile(profileId);
+    } catch (error) {
+      // Managed creation also uses Main's intent. A marked Main must not block
+      // sign-in or stop the scheduler for other members.
+      if (!(error instanceof ProtectedMarkedMainSourceError)) {
+        throw error;
+      }
+      process.stderr.write("Protected Research setup remains pending for a private Main.\n");
+    }
+  };
   const automationCreationSafety = (authority: {
     profileId: string;
     assertCurrent: () => void;
@@ -1792,6 +2345,7 @@ export function createProtectedHttp(options: {
         retireStorage: (entries) =>
           storage.retiredStoredData(entries.map((removed) => ({ removed }))),
         retireDefinition: (entry) => {
+          scheduledPersonalRead?.retire(entry.profileId, entry.id);
           storage.deletedAutomations([entry]);
           automationRefreshes.set(entry.id, (automationRefreshes.get(entry.id) ?? 0) + 1);
           automationMembers.delete(entry.id);
@@ -1805,7 +2359,53 @@ export function createProtectedHttp(options: {
       },
     };
   };
-  const startProtectedTurn = async (context: {
+  const readCopilotTestAdmission = async (subject: string | undefined) => {
+    if (!subject) {
+      return undefined;
+    }
+    const admission = (await listProtectedAdmissions(options.stateDir)).find(
+      (entry) =>
+        entry.issuer === options.accessIssuer &&
+        entry.subject === subject &&
+        entry.status === "approved",
+    );
+    return admission?.profileId
+      ? {
+          id: admission.id,
+          issuer: admission.issuer,
+          profileId: admission.profileId,
+          subject,
+          revision: admission.revision,
+        }
+      : undefined;
+  };
+  const isDevelopmentModelRecipient = async (profileId: string) =>
+    (await listProtectedAdmissions(options.stateDir)).some(
+      (entry) =>
+        entry.issuer === options.accessIssuer &&
+        entry.profileId === profileId &&
+        entry.subject?.startsWith("service-token:"),
+    );
+  const assertCopilotTestAdmission = (
+    admission: NonNullable<Awaited<ReturnType<typeof readCopilotTestAdmission>>>,
+  ) => {
+    if (
+      retiringAdmissions.has(admission.id) ||
+      deniedProfiles.has(admission.profileId) ||
+      retiringProfiles.has(admission.profileId)
+    ) {
+      notFound();
+    }
+  };
+  const revalidateCopilotTestAdmission = async (
+    admission: NonNullable<Awaited<ReturnType<typeof readCopilotTestAdmission>>>,
+  ) => {
+    if (!(await isProtectedAdmissionCurrent(options.stateDir, admission))) {
+      notFound();
+    }
+    assertCopilotTestAdmission(admission);
+  };
+  const prepareProtectedTurn = async (context: {
     request: Request;
     id: string;
     first?: {
@@ -1813,7 +2413,23 @@ export function createProtectedHttp(options: {
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
     };
     profile: { id: string; displayName?: string | null };
+    ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
+    countOwnerRoute?: true;
+    interactiveOwner?: true;
     personalMcpEligible?: boolean;
+    mainConnectorOwner?: LocalMainConnectorHost["owner"];
+    syntheticMainConnector?: SyntheticMainConnectorHost;
+    privateConnectorCopilotPilot?: PrivateConnectorCopilotPilot;
+    ordinaryConnectorTarget?: LocalMainConnectorHost["ordinary"];
+    mainCalendar?: { model: string; sessionHash: string };
+    mainMessages?: {
+      model: string;
+      sessionHash: string;
+      consentTarget?: { chatId: string; lifecycleRevision: string };
+    };
+    mainGmail?: { model: string; sessionHash: string; expiresAt: number };
+    closeScheduledPersonalRead?: () => void;
+    revalidateNativeScheduledRead?: () => Promise<void>;
     sessionHash?: string;
     authority: { profileId: string; assertCurrent: () => void };
     assertCurrent: () => void;
@@ -1830,13 +2446,21 @@ export function createProtectedHttp(options: {
     textLimit?: number;
     automationId?: string;
     automationRunId?: string;
+    automationName?: string;
     automationContextAccess?: "isolated" | "member";
     researchLane?: ProtectedTopicOutcomeLane;
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
+    authorizeAutomationMainPost?: (text: string) => () => void;
+    completeAutomation?: AutomationCompleteBindings["completeAutomation"];
     specialistRetry?: { taskId: string; data: ProtectedSpecialistRetryRequest };
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
-  }): Promise<{ response: Response; completion: Promise<ProtectedTurnCompletion> }> => {
+    replySource: { admission?: ProtectedChatWriteAdmission };
+  }): Promise<{
+    response: Response;
+    completion: Promise<ProtectedTurnCompletion>;
+    settled: Promise<ProtectedTurnCompletion>;
+  }> => {
     const {
       request,
       id,
@@ -1851,6 +2475,7 @@ export function createProtectedHttp(options: {
       timing,
       proposeNextCheck,
       decideNotification,
+      completeAutomation,
       textLimit = 16_000,
     } = context;
     const researchPass = context.researchLane !== undefined;
@@ -1872,7 +2497,9 @@ export function createProtectedHttp(options: {
     const requestBody =
       context.first || context.specialistRetry
         ? undefined
-        : await body(request, false, attachmentClient ? attachmentRequestMaxBytes : maxBodyBytes);
+        : await timing.admissionStep("body", () =>
+            body(request, false, attachmentClient ? attachmentRequestMaxBytes : maxBodyBytes),
+          );
     timing.at("bodyParsed");
     let data: ProtectedTurnRequest;
     let originalTask: StoredSpecialistTask | undefined;
@@ -1951,6 +2578,9 @@ export function createProtectedHttp(options: {
         { ...authority, revalidate },
         id,
         data.replyContext.bindingId,
+        (admission) => {
+          context.replySource.admission = admission;
+        },
       );
       if (reply.context.topicId) {
         const owned = await readOwnedProtectedAutomationStorageRecord(
@@ -1997,16 +2627,156 @@ export function createProtectedHttp(options: {
     ) {
       return invalid();
     }
+    const scheduledCopilot =
+      context.ownerCopilot === "scheduled" || context.ownerCopilot === "scheduled-test-grant";
+    const testCopilot =
+      (context.ownerCopilot === "test-grant" || context.ownerCopilot === "scheduled-test-grant") &&
+      data.accountGrantId !== undefined;
+    if (data.accountGrantId || context.fallbackModel?.accountGrantId) {
+      const developmentRecipient = await isDevelopmentModelRecipient(profile.id);
+      if (
+        (developmentRecipient || testCopilot) &&
+        (!testCopilot ||
+          !developmentRecipient ||
+          context.first ||
+          (scheduledCopilot
+            ? !context.automationId ||
+              !context.automationRunId ||
+              context.automationContextAccess !== "isolated"
+            : context.automationId !== undefined ||
+              context.automationContextAccess !== undefined) ||
+          context.specialistRetry ||
+          context.fallbackModel)
+      ) {
+        throw new ProtectedError(
+          403,
+          "model_account_grant_unavailable",
+          "The test grant is available only in the confined SDK route.",
+        );
+      }
+    }
+    const ownerCopilot =
+      context.ownerCopilot === "owner" ||
+      ((context.ownerCopilot === "owner-wide" || scheduledCopilot) &&
+        data.accountGrantId === undefined) ||
+      testCopilot;
+    const countOwnerRoute =
+      !testCopilot &&
+      (context.countOwnerRoute ||
+        context.ownerCopilot === "owner" ||
+        context.ownerCopilot === "owner-wide" ||
+        context.ownerCopilot === "scheduled");
+    const pilot = context.privateConnectorCopilotPilot;
+    if (
+      context.ownerCopilot === "owner" &&
+      !pilot &&
+      data.provider === "github-copilot" &&
+      (data.account !== "server" ||
+        data.accountGrantId !== undefined ||
+        data.credential !== undefined)
+    ) {
+      throw new ProtectedError(
+        422,
+        "model_unavailable",
+        "This pilot requires your own server GitHub Copilot account.",
+      );
+    }
+    if (
+      testCopilot &&
+      (data.provider !== "github-copilot" || data.model !== PROTECTED_MODEL_ACCOUNT_TEST_MODEL)
+    ) {
+      throw new ProtectedError(
+        422,
+        "model_unavailable",
+        "This test grant supports only GPT-6 Luna.",
+      );
+    }
+    const pilotOrdinary = pilot?.target.kind === "ordinary" ? pilot.target : undefined;
+    const privateRouteUnavailable = () =>
+      new ProtectedError(403, "model_unavailable", "The private model route is unavailable.");
+    if (
+      !pilot &&
+      !context.first &&
+      data.provider === "github-copilot" &&
+      (await chats.isOwnerPrivate(authority, id))
+    ) {
+      throw privateRouteUnavailable();
+    }
+    if (pilot) {
+      if (
+        context.first ||
+        context.automationId ||
+        context.automationContextAccess !== undefined ||
+        context.specialistRetry ||
+        context.fallbackModel ||
+        data.mentions?.length ||
+        data.provider !== "github-copilot" ||
+        data.model !== PRIVATE_CONNECTOR_COPILOT_MODEL ||
+        data.account !== "server" ||
+        data.accountGrantId !== undefined ||
+        data.credential !== undefined ||
+        !isPublicCopilotAccountEndpoint(pilot.baseUrl) ||
+        !assertStorageHostCurrent
+      ) {
+        throw privateRouteUnavailable();
+      }
+      assertStorageHostCurrent();
+      const entry = await chats.readEntry(authority, id);
+      if (
+        entry.lifecycleRevision !== pilot.target.lifecycleRevision ||
+        entry.archivedAt !== undefined ||
+        !matchesPrivateConnectorChat(entry, profile.id, pilotOrdinary) ||
+        !(await chats.isOwnerPrivate(authority, id, true)) ||
+        !(await isProtectedAdmissionCurrent(options.stateDir, pilot.owner))
+      ) {
+        throw privateRouteUnavailable();
+      }
+      await revalidate();
+      assertStorageHostCurrent();
+    }
+    // Admission checks the request separately; an admitted run and its title outlive it.
+    const accountAuthority = {
+      profileId: authority.profileId,
+      assertCurrent: assertGrant,
+      revalidate: () => checkGrant(assertGrant),
+    };
     const serverAccount =
       data.account === "server"
-        ? await modelAccounts.prepare(
-            { ...authority, revalidate },
-            {
+        ? await timing.admissionStep("storedAccount", () =>
+            modelAccounts.prepare(accountAuthority, {
               accountGrantId: data.accountGrantId,
               modelId: data.model,
-            },
+            }),
           )
         : undefined;
+    let revalidateTestAccount: (() => Promise<void>) | undefined;
+    if (testCopilot) {
+      const owner = await readCopilotTestAdmission(options.ownerSubject);
+      if (!owner || serverAccount?.grant?.grantor.personId !== owner.profileId) {
+        throw new ProtectedError(
+          403,
+          "model_account_grant_unavailable",
+          "This test requires an active Luna grant from the owner.",
+        );
+      }
+      revalidateTestAccount = async () => {
+        await revalidateCopilotTestAdmission(owner);
+        await serverAccount.revalidate();
+        assertCopilotTestAdmission(owner);
+      };
+      await revalidateTestAccount();
+    }
+    if (pilot) {
+      if (
+        !serverAccount ||
+        serverAccount.grant ||
+        serverAccount.requestProfileId !== pilot.owner.profileId ||
+        serverAccount.authProfileId !== pilot.authProfileId
+      ) {
+        throw privateRouteUnavailable();
+      }
+      await serverAccount.revalidateOwnSelection();
+    }
     let fallbackServerAccount: Awaited<ReturnType<typeof modelAccounts.prepare>> | undefined;
     const credential = serverAccount?.credential ?? data.credential;
     if (credential !== undefined && (!isRecord(credential) || data.provider === "sparky")) {
@@ -2032,22 +2802,30 @@ export function createProtectedHttp(options: {
           "Connect this provider first.",
         );
       }
-      const models = serverAccount
-        ? await fetchServerCopilotModels(request, serverAccount, {
-            includeContextSizes: data.contextSize !== undefined,
-            note: timing.note,
-          })
-        : await fetchProtectedCopilotModels(
-            credential,
-            {
-              profileId: profile.id,
-              signal: request.signal,
-              revalidate,
-            },
-            { includeContextSizes: data.contextSize !== undefined, note: timing.note },
-          );
+      const models = await timing.admissionStep("copilotCatalog", () =>
+        serverAccount
+          ? fetchServerCopilotModels(request, serverAccount, {
+              includeContextSizes:
+                context.automationId !== undefined || data.contextSize !== undefined,
+              ...(pilot ? { freshPublicAccountEndpoint: pilot.baseUrl } : {}),
+              note: timing.note,
+            })
+          : fetchProtectedCopilotModels(
+              credential,
+              {
+                profileId: profile.id,
+                signal: request.signal,
+                assertCurrent: authority.assertCurrent,
+                revalidate,
+              },
+              { includeContextSizes: data.contextSize !== undefined, note: timing.note },
+            ),
+      );
       const requested = data.model ?? fixedModel?.id;
       copilotModel = models.find(({ model }) => model.id === requested);
+    }
+    if (pilot && !isQualifiedPrivateCopilotModel(copilotModel, pilot.baseUrl)) {
+      throw privateRouteUnavailable();
     }
     const model =
       copilotModel?.model ??
@@ -2062,10 +2840,7 @@ export function createProtectedHttp(options: {
         "This reasoning level is not available.",
       );
     }
-    if (
-      data.contextSize !== undefined &&
-      !copilotModel?.model.contextSizes?.options.includes(data.contextSize)
-    ) {
+    if (data.contextSize !== undefined && !model.contextSizes?.options.includes(data.contextSize)) {
       throw new ProtectedError(
         422,
         "context_size_unavailable",
@@ -2081,7 +2856,9 @@ export function createProtectedHttp(options: {
       ...(data.requestId ? { requestId: data.requestId } : {}),
       ...(data.mentions ? { mentions: data.mentions } : {}),
       thinking: data.thinking ?? model.thinking?.default,
-      ...(data.contextSize === undefined ? {} : { contextSize: data.contextSize }),
+      contextSize:
+        data.contextSize ??
+        (context.automationId === undefined ? undefined : model.contextSizes?.default),
       ...(copilotModel ? { copilotModel } : {}),
       ...(isRecord(credential)
         ? {
@@ -2103,21 +2880,18 @@ export function createProtectedHttp(options: {
       }
       const fallbackAccount =
         selection.provider === "github-copilot"
-          ? await modelAccounts.prepare(
-              { ...authority, revalidate },
-              {
-                accountGrantId: selection.accountGrantId,
-                modelId: selection.id,
-              },
-            )
+          ? await modelAccounts.prepare(accountAuthority, {
+              accountGrantId: selection.accountGrantId,
+              modelId: selection.id,
+            })
           : undefined;
       fallbackServerAccount = fallbackAccount;
       const fallbackCopilot = fallbackAccount
-        ? (await fetchServerCopilotModels(request, fallbackAccount)).find(
-            ({ model: candidateModel }) => candidateModel.id === selection.id,
-          )
+        ? (
+            await fetchServerCopilotModels(request, fallbackAccount, { includeContextSizes: true })
+          ).find(({ model: candidateModel }) => candidateModel.id === selection.id)
         : undefined;
-      const fallback =
+      const fallbackModel =
         fallbackCopilot?.model ??
         (selection.provider === "sparky"
           ? options.turns.models.find(
@@ -2126,18 +2900,40 @@ export function createProtectedHttp(options: {
                 candidateModel.id === selection.id,
             )
           : undefined);
-      if (!fallback) {
+      if (!fallbackModel) {
         throw new ProtectedError(
           422,
           "model_unavailable",
           "The configured fallback model is not available.",
         );
       }
+      const fallback = withThinking(fallbackModel);
+      if (
+        selection.thinking !== undefined &&
+        !fallback.thinking?.levels.includes(selection.thinking)
+      ) {
+        throw new ProtectedError(
+          422,
+          "thinking_unavailable",
+          "The fallback reasoning level is not available.",
+        );
+      }
+      if (
+        selection.contextSize !== undefined &&
+        !fallback.contextSizes?.options.includes(selection.contextSize)
+      ) {
+        throw new ProtectedError(
+          422,
+          "context_size_unavailable",
+          "The fallback context size is not available.",
+        );
+      }
       input.fallback = {
         provider: fallback.provider,
         model: fallback.id,
         ...(selection.accountGrantId ? { accountGrantId: selection.accountGrantId } : {}),
-        thinking: withThinking(fallback).thinking?.default,
+        thinking: selection.thinking ?? fallback.thinking?.default,
+        contextSize: selection.contextSize ?? fallback.contextSizes?.default,
         ...(fallbackCopilot ? { copilotModel: fallbackCopilot } : {}),
         ...(fallbackAccount
           ? { credential: fallbackAccount.credential, assertCurrent: fallbackAccount.assertCurrent }
@@ -2214,32 +3010,40 @@ export function createProtectedHttp(options: {
       }
       return { input: authoringInput, catalog: automationCatalog, admitStorage, automationId };
     };
-    await revalidate();
+    await timing.admissionStep("finalAccess", revalidate);
     timing.at("turnGrantChecked");
     if (runs.has(id) || mutations.has(id)) {
       throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
     }
     // Reserve the chat while its persisted selection and turn storage are admitted.
     mutations.add(id);
+    const { replySource } = context;
+    let chatWrite: ProtectedChatWriteAdmission | undefined;
+    const recordWriteFailure = (error: unknown) => {
+      chatWrite?.recordFailure(error);
+      if (replySource.admission !== chatWrite) {
+        replySource.admission?.recordFailure(error);
+      }
+    };
     const admission = await (async () => {
       let storage: Awaited<ReturnType<NonNullable<typeof admitStorage>>> | undefined;
       let firstAbsent = true;
       try {
-        const profileAuthority = await prepareCurrentUserProfileAliases(profile.id, {
-          env: chats.env,
-        });
+        const profileAuthority = await timing.admissionStep("aliases", () =>
+          prepareCurrentUserProfileAliases(profile.id, { env: chats.env }),
+        );
         if (profileAuthority.profileId !== profile.id) {
           unauthorized();
         }
         profileAuthority.assertCurrent();
         timing.at("aliasesPrepared");
         // Storage charges continue after the client disconnects, so they check only the grant.
-        storage = await admitStorage?.(
-          profile.id,
-          assertGrant,
-          context.first ? "first-turn" : "turn",
-          await storageLimit(assertGrant),
-        );
+        if (admitStorage) {
+          const limit = await timing.admissionStep("storageLimit", () => storageLimit(assertGrant));
+          storage = await timing.admissionStep("storageReservation", () =>
+            admitStorage(profile.id, assertGrant, context.first ? "first-turn" : "turn", limit),
+          );
+        }
         if (storage) {
           timing.note("storageQueueMs", storage.queueMs);
           timing.note("storageScanMs", storage.scanMs);
@@ -2251,7 +3055,9 @@ export function createProtectedHttp(options: {
         if (request.signal.aborted) {
           request.signal.throwIfAborted();
         }
-        let currentEntry = context.first?.entry ?? (await chats.readEntry(authority, id));
+        let currentEntry =
+          context.first?.entry ??
+          (await timing.admissionStep("sessionEntry", () => chats.readEntry(authority, id)));
         assertRunChatWritable(currentEntry, context.automationId);
         if (originalTask && context.specialistRetry) {
           const tasks = await chats.readSpecialistTasks(authority, id);
@@ -2314,14 +3120,9 @@ export function createProtectedHttp(options: {
         // member's follow-up in a stored run chat gets none.
         const browserEligible =
           context.automationId !== undefined || currentEntry.protectedAutomationRunId === undefined;
-        const selectedAgentId =
-          originalTask?.selectedAgentId ??
-          currentEntry.protectedAgentId ??
-          agentCatalog.legacyDefaultAgentId;
-        const selectedAgent = agentCatalog.get(selectedAgentId);
-        if (!selectedAgent) {
-          throw new ProtectedError(422, "agent_unavailable", "This chat's agent is unavailable.");
-        }
+        const selectedAgent = agentCatalog.resolveStoredAgent(
+          originalTask?.selectedAgentId ?? currentEntry.protectedAgentId,
+        );
         const retryAgent = originalTask
           ? agentCatalog.getSelectable(originalTask.agentId)
           : undefined;
@@ -2330,7 +3131,7 @@ export function createProtectedHttp(options: {
         }
         const mentionedAgents = (data.mentions ?? []).map((mention) => {
           const agent = agentCatalog.getSelectable(mention.agentId);
-          if (!agent || agent.id === selectedAgentId) {
+          if (!agent || agent.id === selectedAgent.id) {
             throw new ProtectedError(
               422,
               "agent_unavailable",
@@ -2370,10 +3171,47 @@ export function createProtectedHttp(options: {
             profileAuthority.assertCurrent();
           }
         }
+        if (authoring && !authoring.automationId && storage) {
+          await chats.nameAutomationDraftFromRequest(
+            authority,
+            id,
+            input.text,
+            storage.charge.bind(storage),
+          );
+          await revalidate();
+          profileAuthority.assertCurrent();
+        }
         if (shutdown.signal.aborted || runs.has(id)) {
           throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
         }
         const runId = context.first ? randomUUID() : (data.requestId ?? randomUUID());
+        if (!context.automationId && tracksProtectedChatAdmission(currentEntry, profile.id)) {
+          const target = { ownerProfileId: profile.id, chatId: id };
+          chatWrite = replySource.admission?.owns(target)
+            ? replySource.admission
+            : chatDisclosures.admitTranscriptWrite(target);
+        }
+        // A privacy reservation can exist before the first transcript write.
+        const ownerPrivate = await chats.isOwnerPrivate(authority, id);
+        const syntheticReplay =
+          options.syntheticPrivateReplay === true &&
+          !options.privateConnectorCopilotPilot &&
+          input.provider === "sparky" &&
+          !input.fallback;
+        if (
+          ownerPrivate &&
+          (!tracksProtectedChatAdmission(currentEntry, profile.id) || !(pilot || syntheticReplay))
+        ) {
+          throw privateRouteUnavailable();
+        }
+        if (
+          pilot &&
+          (!ownerPrivate ||
+            currentEntry.lifecycleRevision !== pilot.target.lifecycleRevision ||
+            !matchesPrivateConnectorChat(currentEntry, profile.id, pilotOrdinary))
+        ) {
+          throw privateRouteUnavailable();
+        }
         let firstRecorder: ProtectedTurn["userTurnTranscriptRecorder"];
         if (context.first) {
           const assertAdmission = () => {
@@ -2398,7 +3236,7 @@ export function createProtectedHttp(options: {
           try {
             // The chat was absent under the creation fence. Settle a previous interrupted upload
             // before a retry, even when the member has removed every attachment from the draft.
-            await settleFiles(false);
+            await timing.admissionStep("stagedFileSettlement", () => settleFiles(false));
             if (attachments) {
               firstAbsent = false;
               await files(async (owned) => {
@@ -2420,9 +3258,9 @@ export function createProtectedHttp(options: {
                 },
               );
             firstAbsent = false;
-            const saved = await (storage
-              ? withTranscriptWriteBudget(storage.charge, save)
-              : save());
+            const saved = await timing.admissionStep("firstMessageCommit", () =>
+              storage ? withTranscriptWriteBudget(storage.charge, save) : save(),
+            );
             firstRecorder = saved.recorder;
             currentEntry = saved.entry;
             storage?.recordCreatedChat(id, chats.scope(authority, id).sessionKey);
@@ -2432,6 +3270,7 @@ export function createProtectedHttp(options: {
             assertGrant();
             profileAuthority.assertCurrent();
           } catch (error) {
+            chatWrite?.recordFailure(error);
             if (!firstAbsent && !firstRecorder) {
               let saved = true;
               try {
@@ -2461,6 +3300,7 @@ export function createProtectedHttp(options: {
           ...(sessionHash === undefined ? {} : { sessionHash }),
           controller: new AbortController(),
           steering: new Map(),
+          chatWrite,
           releaseUserDrain: context.automationId ? () => {} : releaseMaintenance.trackUser(),
         };
         runs.set(id, run);
@@ -2476,15 +3316,22 @@ export function createProtectedHttp(options: {
           retryAgent,
           storage,
           profileAuthority,
+          ownerPrivate,
+          syntheticReplay,
           sessionEntry: currentEntry,
           parentLifecycleRevision: currentEntry.lifecycleRevision ?? null,
           parentSessionId: currentEntry.sessionId,
         };
       } catch (error) {
-        if (context.first && firstAbsent) {
-          storage?.rollbackFirstTurn();
+        chatWrite?.recordFailure(error);
+        try {
+          if (context.first && firstAbsent) {
+            storage?.rollbackFirstTurn();
+          }
+          storage?.release();
+        } finally {
+          chatWrite?.release();
         }
-        storage?.release();
         throw error;
       } finally {
         mutations.delete(id);
@@ -2501,10 +3348,16 @@ export function createProtectedHttp(options: {
       retryAgent,
       storage,
       profileAuthority,
+      ownerPrivate,
+      syntheticReplay,
       sessionEntry,
       parentLifecycleRevision,
       parentSessionId,
     } = admission;
+    const privateReplay = ownerPrivate && tracksProtectedChatAdmission(sessionEntry, profile.id);
+    if (ownerPrivate) {
+      timing.suppressLog();
+    }
     timing.mark("admissionMs");
     // The run does not follow request.signal. A phone that sleeps or loses the tunnel only
     // detaches from the stream, and the reply still finishes and saves.
@@ -2513,6 +3366,11 @@ export function createProtectedHttp(options: {
       run.controller.signal,
       AbortSignal.timeout(protectedTurnTimeoutMs + 5000),
     ]);
+    const localMainConnector = context.mainGmail || context.mainCalendar || context.mainMessages;
+    const mainConnectorReader = localMainConnector ? new AbortController() : undefined;
+    const mainConnectorSignal = mainConnectorReader
+      ? AbortSignal.any([signal, request.signal, mainConnectorReader.signal])
+      : undefined;
     let activeModelAccount = serverAccount;
     const assertRun = () => {
       assertGrant();
@@ -2542,115 +3400,7 @@ export function createProtectedHttp(options: {
       assertRun();
     };
     const runAuthority = { profileId: profile.id, assertCurrent: assertRun };
-    const generateChatTitle = options.turns.generateChatTitle;
-    const titleLease = chats.automaticTitleLease(runAuthority, sessionEntry);
-    const titleSource =
-      generateChatTitle &&
-      !originalTask &&
-      !context.automationId &&
-      !context.researchLane &&
-      titleLease !== undefined
-        ? boundConversationTitleSource(input.text)
-        : "";
-    const settleTitle = createDeferredCore<boolean>();
-    const titleFailure = new AbortController();
-    let titleStarted = false;
-    const startTitle = (overlap: boolean) => {
-      if (
-        !generateChatTitle ||
-        titleLease === undefined ||
-        !titleSource ||
-        titleSource.startsWith("/") ||
-        titleStarted ||
-        namingChats.has(id)
-      ) {
-        return;
-      }
-      titleStarted = true;
-      namingChats.set(id, {
-        profileId: profile.id,
-        ...(sessionHash === undefined ? {} : { sessionHash }),
-        controller: titleFailure,
-      });
-      const titleSignal = AbortSignal.any([signal, titleFailure.signal]);
-      const assertCurrent = () => {
-        assertGrant();
-        serverAccount?.assertCurrent();
-        profileAuthority.assertCurrent();
-        titleSignal.throwIfAborted();
-        const credentialExpiry = input.credential?.expiresAt;
-        if (credentialExpiry !== undefined && Date.now() >= credentialExpiry) {
-          unauthorized();
-        }
-      };
-      const titleAuthority = { profileId: profile.id, assertCurrent };
-      const revalidateTitle = async () => {
-        if (serverAccount) {
-          // Use the grant for the title's selected account, never the reply's mutable fallback.
-          assertCurrent();
-          await serverAccount.revalidate();
-          assertCurrent();
-        } else {
-          await checkGrant(assertCurrent);
-        }
-      };
-      void track(
-        (async () => {
-          let eligible = true;
-          const generate = async () => {
-            await revalidateTitle();
-            const current = await chats.readEntry(titleAuthority, id);
-            if (
-              current.lifecycleRevision !== sessionEntry.lifecycleRevision ||
-              chats.automaticTitleLease(titleAuthority, current) !== titleLease
-            ) {
-              eligible = false;
-              return null;
-            }
-            try {
-              return await generateChatTitle(input, titleSource, {
-                signal: titleSignal,
-                assertCurrent,
-                revalidate: revalidateTitle,
-              });
-            } catch {
-              assertCurrent();
-              return null;
-            }
-          };
-          const title = await retryConversationTitleAfterReply(
-            generate,
-            overlap && input.provider === "sparky"
-              ? settleTitle.promise.then(() => undefined)
-              : undefined,
-          );
-          if (!(await settleTitle.promise) || !eligible) {
-            return;
-          }
-          if (title) {
-            await revalidateTitle();
-            await chats.saveAutomaticTitle(
-              titleAuthority,
-              sessionEntry,
-              titleLease,
-              title,
-              titleSignal,
-            );
-          } else {
-            process.stderr.write("Protected chat title unavailable. A later message can retry.\n");
-          }
-        })()
-          .catch((error: unknown) => {
-            if (!titleSignal.aborted) {
-              const { code, status } = publicError(error);
-              if (status !== 401 && status !== 404) {
-                process.stderr.write(`Protected chat title could not be saved (${code}).\n`);
-              }
-            }
-          })
-          .finally(() => namingChats.delete(id)),
-      );
-    };
+    const routeTool = agentCatalog.routeToolFor(selectedAgent.id);
     // Assigned when the stream starts; authoring tools run only inside that stream.
     let publishAuthoring: ((event: ProtectedAuthoringTurnEvent) => Promise<void>) | undefined;
     let publishCreation:
@@ -2672,6 +3422,10 @@ export function createProtectedHttp(options: {
             ? {}
             : { boundAutomationId: authoring.automationId }),
           sent: authoring.input,
+          modelSettings: hasClientCapability(
+            request.headers,
+            PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY,
+          ),
           admitStorage: async () =>
             authoring.admitStorage(
               profile.id,
@@ -2697,9 +3451,10 @@ export function createProtectedHttp(options: {
           },
         })
       : undefined;
+    // Automation bindings are not part of the private replay tool surface.
     const automationChat =
+      !ownerPrivate &&
       supportsAutomationsChat(request) &&
-      model.provider === "sparky" &&
       automationCatalog?.capabilities.automations.list
         ? createProtectedAutomationsChatBindings({
             stateDir: options.stateDir,
@@ -2707,6 +3462,34 @@ export function createProtectedHttp(options: {
             authority: runAuthority,
             revalidate: checkRun,
             present: (automation) => presentAutomation(automation, request),
+            ...(automationCatalog.capabilities.automations.create &&
+            !authoring &&
+            !context.automationId
+              ? {
+                  ...(hasClientCapability(request.headers, automationRunsCapability)
+                    ? {
+                        runNow: (automationId: string) =>
+                          runMemberAutomationNow(profile.id, automationId, runAuthority, checkRun),
+                      }
+                    : {}),
+                  savePatch: ({ automationId, expectedVersion, patch }) =>
+                    saveMemberAutomationPatch({
+                      profileId: profile.id,
+                      automationId,
+                      expectedVersion,
+                      patch,
+                      catalog: automationCatalog,
+                      authority: runAuthority,
+                      revalidate: checkRun,
+                      assertCurrent: assertRun,
+                      storageLimit,
+                      clientRunsScheduler: hasClientCapability(
+                        request.headers,
+                        automationRunsCapability,
+                      ),
+                    }),
+                }
+              : {}),
             ...(hasClientCapability(request.headers, protectedConversationsCapability) &&
             !authoring &&
             !context.automationId
@@ -2719,7 +3502,7 @@ export function createProtectedHttp(options: {
                       throw new ProtectedError(409, "busy", "This turn has not started.");
                     }
                     const result = await conversations.start(
-                      { ...runAuthority, revalidate: checkRun, turnRunId: run.id },
+                      { ...runAuthority, revalidate: checkRun, turnRunId: run.id, chatWrite },
                       startRequest,
                     );
                     await checkRun();
@@ -2732,7 +3515,12 @@ export function createProtectedHttp(options: {
         : undefined;
     const parentSessionKey = chats.scope(runAuthority, id).sessionKey;
     const researchOwner = researchStorage;
-    const researchAuthority = { ...runAuthority, revalidate: checkRun, turnRunId: run.id };
+    const researchAuthority = {
+      ...runAuthority,
+      revalidate: checkRun,
+      turnRunId: run.id,
+      chatWrite,
+    };
     const resolveResearchSession = async (
       destination: { sessionKey: string; sessionId: string },
       assertCurrent: () => void,
@@ -2754,9 +3542,18 @@ export function createProtectedHttp(options: {
       };
     };
     const researchTopics: ProtectedTurn["researchTopics"] =
-      researchOwner && replyResearchAllowed
+      researchOwner && replyResearchAllowed && !ownerPrivate
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
+            observationSource:
+              context.automationId && context.automationRunId
+                ? {
+                    kind: "automation",
+                    automationId: context.automationId,
+                    runId: context.automationRunId,
+                    ...(context.automationName ? { automationName: context.automationName } : {}),
+                  }
+                : { kind: "chat", sessionId: parentSessionId },
             ...(producerPass ? { producer: true as const } : {}),
             ...(!producerPass
               ? {
@@ -2789,6 +3586,7 @@ export function createProtectedHttp(options: {
                       );
                     },
                     resolveSession: resolveResearchSession,
+                    authorizeMainPost: context.authorizeAutomationMainPost,
                   },
                 }
               : {}),
@@ -2836,10 +3634,15 @@ export function createProtectedHttp(options: {
     const saveChildResult: ProtectedTurn["saveChildResult"] = async (result) => {
       await checkRun();
       const save = () =>
-        chats.saveChildResult(runAuthority, id, {
-          ...result,
-          parentLifecycleRevision,
-        });
+        chats.saveChildResult(
+          runAuthority,
+          id,
+          {
+            ...result,
+            parentLifecycleRevision,
+          },
+          chatWrite,
+        );
       await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
       pendingChildResults.delete(result.runId);
       await checkRun();
@@ -2862,15 +3665,34 @@ export function createProtectedHttp(options: {
       await checkRun();
     };
     let chatPublicationRequested = false;
+    const toolAccessReleases = new Map<string, () => void>();
+    const pendingSourceWrites = new Set<Promise<unknown>>();
+    let nativeWriteUncertain = false;
     const sessionAccess = {
       creatorProfileId: profile.id,
+      ...(ownerPrivate ? { memoryDisabled: true as const } : {}),
+      transcriptWriteSettlement: {
+        sessionId: id,
+        observe(settlement: Promise<unknown>) {
+          chatWrite?.observe(settlement);
+          if (replySource.admission !== chatWrite) {
+            replySource.admission?.observe(settlement);
+          }
+          pendingSourceWrites.add(settlement);
+          const settled = () => pendingSourceWrites.delete(settlement);
+          void settlement.then(settled, (error: unknown) => {
+            nativeWriteUncertain ||= hasSqliteWorkerOutcomeUnknown(error);
+            settled();
+          });
+        },
+      },
       ...(context.automationContextAccess === "isolated" && !researchPass
         ? { isolatedAutomationRunReads: true as const }
         : {}),
       assertCurrent: assertRun,
       revalidate: checkRun,
       signal,
-      ...(researchOwner
+      ...(researchOwner && !ownerPrivate
         ? {
             postResult: async (
               post: Parameters<NonNullable<ProtectedTurn["sessionAccess"]["postResult"]>>[0],
@@ -2984,6 +3806,10 @@ export function createProtectedHttp(options: {
               if (postInput.source.kind === "chat") {
                 chatPublicationRequested = true;
               }
+              const recordMainPost =
+                postInput.destination.kind === "main"
+                  ? context.authorizeAutomationMainPost?.(post.message)
+                  : undefined;
               const staged = await researchOwner.mutate(
                 postAuthority,
                 researchLane,
@@ -3007,6 +3833,7 @@ export function createProtectedHttp(options: {
                   "The result intent was not confirmed.",
                 );
               }
+              recordMainPost?.();
               return {
                 status: "staged" as const,
                 state: "pending-source-commit" as const,
@@ -3015,7 +3842,10 @@ export function createProtectedHttp(options: {
             },
           }
         : {}),
-      resolve: async ({
+      resolve: (lookup: Parameters<typeof resolveTurnSession>[0]) => resolveTurnSession(lookup),
+    };
+    const resolveTurnSession = async (
+      {
         action,
         requesterSessionKey,
         reference,
@@ -3023,46 +3853,76 @@ export function createProtectedHttp(options: {
         action: "list" | "history" | "send" | "status" | "search";
         requesterSessionKey: string;
         reference: string;
-      }) => {
-        await checkRun();
-        if (researchPass) {
-          return undefined;
-        }
-        const targetId = reference.startsWith(profileSessionPrefix)
-          ? reference.slice(profileSessionPrefix.length)
-          : reference;
-        if (
-          requesterSessionKey !== parentSessionKey &&
-          !ownedChildSessionKeys.has(requesterSessionKey)
-        ) {
-          return undefined;
-        }
-        if (
-          context.automationContextAccess === "isolated" &&
-          !(await canReadProtectedIsolatedAutomationRunChat(
-            options.stateDir,
-            { action, currentChatId: id, targetChatId: targetId },
-            { ...runAuthority, revalidate: checkRun },
-          ))
-        ) {
-          return undefined;
-        }
-        try {
-          const entry = await chats.readEntry(runAuthority, targetId);
-          await checkRun();
-          return {
-            sessionKey: chats.scope(runAuthority, targetId).sessionKey,
-            sessionId: entry.sessionId,
-            agentId: chats.agentId,
-          };
-        } catch (error) {
-          if (error instanceof ProtectedError && error.status === 404) {
-            await checkRun();
+      },
+      memberResearchHistory = false,
+    ) => {
+      await checkRun();
+      const researchHistory =
+        context.researchLane === "member" && action === "history" && memberResearchHistory;
+      if ((researchPass && !researchHistory) || (ownerPrivate && action === "send")) {
+        return undefined;
+      }
+      const targetId = reference.startsWith(profileSessionPrefix)
+        ? reference.slice(profileSessionPrefix.length)
+        : reference;
+      if (
+        requesterSessionKey !== parentSessionKey &&
+        !ownedChildSessionKeys.has(requesterSessionKey)
+      ) {
+        return undefined;
+      }
+      if (
+        context.automationContextAccess === "isolated" &&
+        !researchHistory &&
+        !(await canReadProtectedIsolatedAutomationRunChat(
+          options.stateDir,
+          { action, currentChatId: id, targetChatId: targetId },
+          { ...runAuthority, revalidate: checkRun },
+        ))
+      ) {
+        return undefined;
+      }
+      let release: (() => void) | undefined;
+      try {
+        const entry = await chats.readEntry(runAuthority, targetId);
+        const trackedCrossChat = targetId !== id && tracksProtectedChatAdmission(entry, profile.id);
+        if (trackedCrossChat) {
+          release = chatDisclosures.tryAcquireDisclosure({
+            ownerProfileId: profile.id,
+            chatId: targetId,
+          });
+          if (!release) {
             return undefined;
           }
-          throw error;
         }
-      },
+        if (
+          targetId !== id &&
+          (trackedCrossChat || !ownerPrivate) &&
+          (await chats.isOwnerPrivate(runAuthority, targetId))
+        ) {
+          return undefined;
+        }
+        await checkRun();
+        // A tool's grant outlives this resolver and its result can feed the rest of the turn.
+        if (release && !toolAccessReleases.has(targetId)) {
+          assertRun();
+          toolAccessReleases.set(targetId, release);
+          release = undefined;
+        }
+        return {
+          sessionKey: chats.scope(runAuthority, targetId).sessionKey,
+          sessionId: entry.sessionId,
+          agentId: chats.agentId,
+        };
+      } catch (error) {
+        if (error instanceof ProtectedError && error.status === 404) {
+          await checkRun();
+          return undefined;
+        }
+        throw error;
+      } finally {
+        release?.();
+      }
     };
     const liveCheck = setInterval(() => {
       void checkRun().catch(() => run.controller.abort());
@@ -3080,8 +3940,13 @@ export function createProtectedHttp(options: {
       !sessionEntry.protectedSideParentId
         ? new AbortController()
         : undefined;
+    const closePrivatePersonalRead = () => {
+      personalMcpScope?.abort();
+      delete run.privatePersonalRead;
+    };
     let attached = true;
     let completion!: Promise<ProtectedTurnCompletion>;
+    let settled!: Promise<ProtectedTurnCompletion>;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const encoder = new TextEncoder();
@@ -3157,6 +4022,17 @@ export function createProtectedHttp(options: {
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           try {
             assertRun();
+            if (personalMcpScope) {
+              const read = options.bindPrivatePersonalRead?.({
+                profileId: profile.id,
+                signal: AbortSignal.any([signal, request.signal, personalMcpScope.signal]),
+                assertCurrent: assertRun,
+                revalidate: checkRun,
+              });
+              if (read) {
+                run.privatePersonalRead = read;
+              }
+            }
             send({
               type: "start",
               runId: run.id,
@@ -3210,7 +4086,7 @@ export function createProtectedHttp(options: {
                 message.sideNote ? [] : (message.widgets ?? []),
               ),
             );
-            await files(
+            const execution = await files(
               async (owned) => {
                 const artifactContext = {
                   profileId: profile.id,
@@ -3270,26 +4146,289 @@ export function createProtectedHttp(options: {
                     await createTask(agent.id, taskText);
                   }
                 }
-                if (personalMcpScope && sessionHash) {
-                  const read = options.bindPrivatePersonalRead?.({
-                    profileId: profile.id,
-                    sessionHash,
-                    runId: run.id,
-                    signal: AbortSignal.any([signal, request.signal, personalMcpScope.signal]),
-                    assertCurrent: assertRun,
-                    revalidate: checkRun,
-                  });
-                  if (read) {
-                    run.readPersonalConnection = read;
+                const connectorHost = context.syntheticMainConnector;
+                const mainGmail =
+                  context.mainGmail?.model === input.model ? context.mainGmail : undefined;
+                const mainCalendar =
+                  context.mainCalendar?.model === input.model ? context.mainCalendar : undefined;
+                const mainMessages =
+                  context.mainMessages?.model === input.model ? context.mainMessages : undefined;
+                const connectorOwner = pilot?.owner ?? context.mainConnectorOwner;
+                const ordinary = pilot ? pilotOrdinary : context.ordinaryConnectorTarget;
+                const requestId = input.requestId;
+                let mainConnectorGrant: ProtectedTurn["mainConnectorGrant"];
+                let privateReplayDestination: ProtectedTurn["privateReplayDestination"] =
+                  privateReplay && syntheticReplay ? "loopback" : undefined;
+                if (
+                  connectorOwner &&
+                  assertStorageHostCurrent &&
+                  privateReplay &&
+                  matchesPrivateConnectorChat(sessionEntry, profile.id, ordinary) &&
+                  parentLifecycleRevision &&
+                  (pilot ||
+                    (syntheticReplay &&
+                      (mainGmail ||
+                        mainCalendar ||
+                        mainMessages ||
+                        (!localMainConnector &&
+                          requestId &&
+                          input.model === connectorHost?.model)))) &&
+                  !input.fallback &&
+                  !context.first &&
+                  !context.automationId &&
+                  context.automationContextAccess === undefined &&
+                  !originalTask &&
+                  !mentionedAgents.length &&
+                  (!ordinary || (await chats.isOwnerPrivate(runAuthority, id, true)))
+                ) {
+                  const assertCurrent = () => {
+                    assertRun();
+                    assertStorageHostCurrent();
+                    if (!pilot) {
+                      mainConnectorSignal?.throwIfAborted();
+                    }
+                    if (
+                      connectorOwner.subject !== options.ownerSubject ||
+                      connectorOwner.issuer !== options.accessIssuer ||
+                      connectorOwner.issuer !== options.directory.issuer ||
+                      (pilot &&
+                        ((options.privateConnectorCopilotPilot
+                          ? options.privateConnectorCopilotPilot !== pilot
+                          : options.privateConnectorCopilotOrigin !== pilot.baseUrl) ||
+                          run.sessionHash !== pilot.sessionHash)) ||
+                      (!pilot &&
+                        context.ordinaryConnectorTarget &&
+                        run.sessionHash !== context.ordinaryConnectorTarget.sessionHash) ||
+                      retiringProfiles.has(profile.id) ||
+                      !options.directory.allowedSubjects.includes(connectorOwner.subject)
+                    ) {
+                      unauthorized();
+                    }
+                    serverAccount?.assertCurrent();
+                  };
+                  const connectorAuthority = { profileId: profile.id, assertCurrent };
+                  const revalidateConnector = async () => {
+                    assertCurrent();
+                    await checkRun();
+                    const entry = await chats.readEntry(connectorAuthority, id);
+                    if (
+                      !matchesPrivateConnectorChat(entry, profile.id, ordinary) ||
+                      entry.archivedAt !== undefined ||
+                      entry.lifecycleRevision !== parentLifecycleRevision ||
+                      !(await chats.isOwnerPrivate(
+                        connectorAuthority,
+                        id,
+                        pilot || ordinary ? true : undefined,
+                      )) ||
+                      !(await isProtectedAdmissionCurrent(options.stateDir, connectorOwner))
+                    ) {
+                      unauthorized();
+                    }
+                    await serverAccount?.revalidateOwnSelection();
+                    assertCurrent();
+                  };
+                  let releasedMessages: Awaited<ReturnType<typeof mainMessagesConsent.bind>>;
+                  let releasedGmail: Awaited<
+                    ReturnType<NonNullable<typeof ownerGmail>["prepareMainInboxRead"]>
+                  >;
+                  if (pilot) {
+                    await revalidateConnector();
+                    privateReplayDestination = {
+                      baseUrl: pilot.baseUrl,
+                      turnOnlyToolResults: [
+                        ...(mainMessages?.consentTarget ? (["recent_messages"] as const) : []),
+                        ...(mainGmail ? (["gmail_search_threads"] as const) : []),
+                      ],
+                      assertCurrent() {
+                        assertCurrent();
+                        releasedMessages?.assertCurrent();
+                        releasedGmail?.assertCurrent();
+                      },
+                      async revalidate() {
+                        await revalidateConnector();
+                        await releasedMessages?.revalidate();
+                        await releasedGmail?.revalidate();
+                      },
+                    };
                   }
+                  const operations =
+                    !localMainConnector && requestId && connectorHost?.model === input.model
+                      ? connectorHost?.operationsForRequest(requestId)
+                      : undefined;
+                  if (mainGmail || mainCalendar || mainMessages || operations) {
+                    await revalidateConnector();
+                    const gmail =
+                      mainGmail && mainConnectorSignal && ownerGmail
+                        ? await ownerGmail.prepareMainInboxRead({
+                            ...connectorAuthority,
+                            sessionHash: mainGmail.sessionHash,
+                            expiresAt: mainGmail.expiresAt,
+                            runId: run.id,
+                            signal: mainConnectorSignal,
+                            revalidate: revalidateConnector,
+                          })
+                        : undefined;
+                    const foregroundAuthority = mainConnectorSignal && {
+                      ...connectorAuthority,
+                      signal: mainConnectorSignal,
+                      revalidate: revalidateConnector,
+                    };
+                    const consentTarget = mainMessages?.consentTarget;
+                    const consent =
+                      consentTarget && foregroundAuthority
+                        ? await mainMessagesConsent.bind(
+                            {
+                              ...consentTarget,
+                              ownerProfileId: profile.id,
+                              owner: connectorOwner,
+                            },
+                            assertCurrent,
+                          )
+                        : undefined;
+                    const revalidateMessagesConsent = async () => {
+                      if (consentTarget && consentTarget.chatId !== id) {
+                        const mainEntry = await chats.readEntry(
+                          connectorAuthority,
+                          consentTarget.chatId,
+                        );
+                        if (
+                          mainEntry.archivedAt !== undefined ||
+                          mainEntry.lifecycleRevision !== consentTarget.lifecycleRevision ||
+                          !matchesPrivateConnectorChat(mainEntry, profile.id, undefined)
+                        ) {
+                          unauthorized();
+                        }
+                      }
+                      await consent?.revalidate();
+                    };
+                    const messages =
+                      mainMessages &&
+                      foregroundAuthority &&
+                      (!mainMessages.consentTarget || consent)
+                        ? await foregroundMessages?.prepareMainRead(
+                            consent
+                              ? {
+                                  ...foregroundAuthority,
+                                  assertCurrent: consent.assertCurrent,
+                                  async revalidate() {
+                                    await revalidateConnector();
+                                    await revalidateMessagesConsent();
+                                  },
+                                }
+                              : foregroundAuthority,
+                            mainMessages.sessionHash,
+                          )
+                        : undefined;
+                    const { sessionKey, storePath } = chats.scope(runAuthority, id);
+                    mainConnectorGrant = createMainConnectorGrant(
+                      {
+                        ...connectorAuthority,
+                        chatId: id,
+                        sessionKey,
+                        storePath,
+                        lifecycleRevision: parentLifecycleRevision,
+                        ordinary,
+                        requestId,
+                        runId: run.id,
+                        signal,
+                        revalidate: revalidateConnector,
+                      },
+                      operations,
+                      gmail && pilot
+                        ? {
+                            ...gmail,
+                            assertCurrent() {
+                              gmail.assertCurrent();
+                              releasedGmail = gmail;
+                            },
+                          }
+                        : gmail,
+                      mainCalendar && foregroundAuthority
+                        ? foregroundCalendar?.prepareMainRead(
+                            foregroundAuthority,
+                            mainCalendar.sessionHash,
+                          )
+                        : undefined,
+                      messages && consent
+                        ? {
+                            ...messages,
+                            assertCurrent() {
+                              messages.assertCurrent();
+                              // Guard provider transport too, if the tool result entered its context.
+                              releasedMessages = {
+                                assertCurrent: messages.assertCurrent,
+                                async revalidate() {
+                                  await revalidateMessagesConsent();
+                                  await messages.revalidate();
+                                },
+                              };
+                            },
+                          }
+                        : messages,
+                    );
+                  }
+                }
+                if (privateReplay && !privateReplayDestination) {
+                  throw privateRouteUnavailable();
                 }
                 const execute = () =>
                   options.turns.run({
                     id,
                     runId: run.id,
                     profileId: profile.id,
+                    ...(context.personalMcpEligible ? { travelEligible: true as const } : {}),
+                    ...(countOwnerRoute
+                      ? {
+                          countOwnerRoute: ownerRouteCounts.record,
+                          ownerEmbeddedRule:
+                            ownerPrivate || context.closeScheduledPersonalRead
+                              ? "private-host-route"
+                              : ownerCopilot
+                                ? undefined
+                                : data.accountGrantId
+                                  ? "delegated-account"
+                                  : context.fallbackModel
+                                    ? "configured-fallback"
+                                    : context.specialistRetry
+                                      ? "specialist"
+                                      : data.provider !== "github-copilot"
+                                        ? "unsupported-model"
+                                        : context.researchLane === "member"
+                                          ? "managed-member-research-embedded"
+                                          : "unsupported-turn",
+                        }
+                      : {}),
+                    ...(ownerCopilot && !ownerPrivate
+                      ? {
+                          ownerCopilot: {
+                            history: scheduledCopilot ? [] : before.messages,
+                            ...(scheduledCopilot ? { scheduled: true as const } : {}),
+                            ...(context.researchLane === "member" && scheduledCopilot
+                              ? {
+                                  resolveMemberResearchHistory: (lookup) =>
+                                    resolveTurnSession(lookup, true),
+                                }
+                              : {}),
+                            ...(testCopilot
+                              ? {
+                                  testGrantId: serverAccount?.grant?.id,
+                                  revalidateAccount: revalidateTestAccount,
+                                }
+                              : { revalidateAccount: serverAccount?.revalidateOwnSelection }),
+                          },
+                        }
+                      : {}),
+                    ...(privateReplay ? { privateReplay: true as const } : {}),
+                    ...(privateReplayDestination ? { privateReplayDestination } : {}),
+                    ...(mainConnectorGrant ? { mainConnectorGrant } : {}),
+                    ...(!ownerPrivate &&
+                      !sessionEntry.protectedSideForkedAt && {
+                        nativeHistory: context.automationRunId ? [] : before.messages,
+                        assertNativePrimaryAccount: serverAccount?.assertCurrent,
+                        revalidateNativeScheduledRead: context.revalidateNativeScheduledRead,
+                      }),
                     automationContextAccess: context.automationContextAccess,
-                    ...(researchPass ? { researchPass: true as const } : {}),
+                    researchPass: context.researchLane,
                     ...(decideNotification
                       ? {
                           decideNotification: (notify: boolean) => {
@@ -3306,6 +4445,14 @@ export function createProtectedHttp(options: {
                           },
                         }
                       : {}),
+                    ...(completeAutomation
+                      ? {
+                          completeAutomation: (reason: string) => {
+                            assertRun();
+                            return completeAutomation(reason);
+                          },
+                        }
+                      : {}),
                     target: {
                       ...chats.scope(runAuthority, id),
                       nativeSessionId: parentSessionId,
@@ -3319,7 +4466,12 @@ export function createProtectedHttp(options: {
                     ...(researchTopics ? { researchTopics } : {}),
                     ...(replyContextText ? { replyContextText } : {}),
                     ...(browserEligible && !originalTask
-                      ? { browserAccess: "fresh" as const }
+                      ? {
+                          browserAccess: "fresh" as const,
+                          ...(context.interactiveOwner && !authoring
+                            ? { ownerChatBrowser: true as const }
+                            : {}),
+                        }
                       : {}),
                     mentionedAgents,
                     ...(originalTask && retryAgent
@@ -3362,34 +4514,49 @@ export function createProtectedHttp(options: {
                         }
                       : {}),
                     agent: selectedAgent,
-                    ...(authoring || researchPass ? {} : { routing: agentRouting }),
+                    ...(!authoring && !researchPass && routeTool
+                      ? {
+                          routing: {
+                            tool: routeTool,
+                            briefMaxChars: agentCatalog.routeBriefMaxChars,
+                            resolve: agentCatalog.getSelectable,
+                          },
+                        }
+                      : {}),
                     sessionAccess,
                     sessionEntry,
                     files: storageFiles ?? owned,
                     memoryFiles: storageFiles,
                     fileActions: {
                       execute: (fileAction) =>
-                        chats.withFileAction(runAuthority, id, () =>
-                          memberArtifacts.execute(artifactContext, fileAction),
+                        chats.withFileAction(
+                          runAuthority,
+                          id,
+                          () => memberArtifacts.execute(artifactContext, fileAction),
+                          chatWrite,
                         ),
                       bindChild: (assertChildCurrent) => ({
                         execute: (fileAction) =>
-                          chats.withFileAction(runAuthority, id, () =>
-                            memberArtifacts.execute(
-                              {
-                                ...artifactContext,
-                                isolated: true,
-                                assertCurrent() {
-                                  assertRun();
-                                  assertChildCurrent();
+                          chats.withFileAction(
+                            runAuthority,
+                            id,
+                            () =>
+                              memberArtifacts.execute(
+                                {
+                                  ...artifactContext,
+                                  isolated: true,
+                                  assertCurrent() {
+                                    assertRun();
+                                    assertChildCurrent();
+                                  },
+                                  async revalidate() {
+                                    await checkRun();
+                                    assertChildCurrent();
+                                  },
                                 },
-                                async revalidate() {
-                                  await checkRun();
-                                  assertChildCurrent();
-                                },
-                              },
-                              fileAction,
-                            ),
+                                fileAction,
+                              ),
+                            chatWrite,
                           ),
                       }),
                     },
@@ -3412,6 +4579,7 @@ export function createProtectedHttp(options: {
                     markTiming: timing.mark,
                     markStep: timing.at,
                     toolTiming: timing.tool,
+                    scriptEvidence: timing.scripts,
                     saveUserMessage,
                     saveChildResult,
                     cleanupChildFiles: (sessionId) =>
@@ -3511,9 +4679,6 @@ export function createProtectedHttp(options: {
                     },
                     delta: async (value) => {
                       send({ type: "delta", text: value });
-                      if (value) {
-                        startTitle(true);
-                      }
                     },
                     reasoning: async (value) => {
                       send({ type: "reasoning", text: value });
@@ -3525,12 +4690,14 @@ export function createProtectedHttp(options: {
                         request.headers,
                         activityDetailsCapability,
                       );
-                      const shownDetail = hasClientCapability(
-                        request.headers,
-                        activityFilesCapability,
-                      )
-                        ? detail
-                        : detailWithoutFileName(detail);
+                      const shownDetail = activityDetailForClient(
+                        detail,
+                        hasClientCapability(request.headers, activityFilesCapability),
+                        hasClientCapability(
+                          request.headers,
+                          PROTECTED_ACTIVITY_CONNECTOR_FAILURE_CAPABILITY,
+                        ),
+                      );
                       send({
                         type: "activity",
                         ...legacy,
@@ -3570,8 +4737,11 @@ export function createProtectedHttp(options: {
                     ? withTranscriptWriteBudget(storage.charge, execute)
                     : execute());
                 } finally {
-                  personalMcpScope?.abort();
-                  delete run.readPersonalConnection;
+                  closePrivatePersonalRead();
+                  context.closeScheduledPersonalRead?.();
+                }
+                if (result?.kind === "host_tool_intent") {
+                  return result;
                 }
                 const beforeIds = new Set(beforeArtifacts.map((file) => file.id));
                 producedFiles = (await listChatArtifactFiles(owned, id, options.maxFileBytes))
@@ -3582,10 +4752,26 @@ export function createProtectedHttp(options: {
               assertRun,
               signal,
             );
+            if (execution?.kind === "host_tool_intent") {
+              outcome = "interrupted";
+              return { runId: run.id, outcome, errorCode, responseId, hostToolIntent: execution };
+            }
             storage?.assertResult();
             let { chat, usage } = await chats.readWithUsage(runAuthority, id);
             timing.at("resultRead");
             await checkRun();
+            if (
+              !firstRecorder &&
+              !originalTask &&
+              !authoring &&
+              !context.automationId &&
+              sessionEntry.protectedTitlePending
+            ) {
+              const firstUserMessage = chat.messages.find((message) => message.role === "user");
+              if (firstUserMessage) {
+                await chats.nameFromFirstInput(runAuthority, sessionEntry, firstUserMessage.text);
+              }
+            }
             const newMessages = chat.messages.slice(before.messages.length);
             messageCount = newMessages.length;
             const latestMessage = newMessages.at(-1);
@@ -3624,11 +4810,13 @@ export function createProtectedHttp(options: {
               ({ chat, usage } = await chats.readWithUsage(runAuthority, id));
               await checkRun();
             }
+            const usageProvider = answeringModel?.provider ?? input.provider;
+            const usageModel = answeringModel?.id ?? input.model;
             if (
               contextBudget !== undefined &&
               responseId !== null &&
-              usage?.provider === input.provider &&
-              usage.model === input.model
+              usage?.provider === usageProvider &&
+              usage.model === usageModel
             ) {
               const size = contextBudget;
               const completedResponseId = responseId;
@@ -3654,7 +4842,7 @@ export function createProtectedHttp(options: {
               }
             }
             failed = false;
-            if (usage && usage.provider === input.provider && usage.model === input.model) {
+            if (usage && usage.provider === usageProvider && usage.model === usageModel) {
               send({
                 type: "usage",
                 contextTokens: usage.contextTokens,
@@ -3676,9 +4864,8 @@ export function createProtectedHttp(options: {
                 : {}),
             });
             outcome = "complete";
-            settleTitle.resolve(true);
-            startTitle(false);
           } catch (error) {
+            recordWriteFailure(error);
             outcome = signal.aborted ? "interrupted" : "failed";
             let failure = error;
             try {
@@ -3736,11 +4923,13 @@ export function createProtectedHttp(options: {
                       widgets: child.widgets,
                       files: child.files,
                     },
+                    chatWrite,
                   );
                 await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
                 pendingChildResults.delete(childRunId);
               }
             } catch (saveError) {
+              recordWriteFailure(saveError);
               failure = saveError;
               process.stderr.write(
                 `Protected specialist failure could not be saved (${publicError(saveError).code}).\n`,
@@ -3757,15 +4946,13 @@ export function createProtectedHttp(options: {
             errorCode = issue.code;
             send({ type: "error", code: issue.code, message: issue.message });
           } finally {
-            if (outcome !== "complete") {
-              titleFailure.abort();
-              settleTitle.resolve(false);
-            }
+            closePrivatePersonalRead();
             for (const task of taskAttempts.filter((attempt) => attempt.state === "running")) {
               task.state = "failed";
               try {
                 await persistTask(task, true);
               } catch (error) {
+                recordWriteFailure(error);
                 process.stderr.write(
                   `Protected specialist settlement failed (${publicError(error).code}).\n`,
                 );
@@ -3855,7 +5042,7 @@ export function createProtectedHttp(options: {
             let telemetryReservation:
               | ReturnType<NonNullable<typeof storage>["reserveStoredData"]>
               | undefined;
-            if (storage) {
+            if (storage && !ownerPrivate) {
               try {
                 telemetryReservation = storage.reserveStoredData(telemetryBytes);
               } catch {
@@ -3866,16 +5053,19 @@ export function createProtectedHttp(options: {
               }
             }
             try {
-              const storedEntries = await recordProtectedUsage(options.stateDir, {
-                runId: run.id,
-                profileId: profile.id,
-                model: `${input.provider}/${input.model}`,
-                messages: messageCount,
-                tokens,
-                failed,
-                now: telemetry.createdAt,
-                ...(recordTelemetry ? { telemetry } : {}),
-              });
+              const storedEntries = ownerPrivate
+                ? []
+                : await recordProtectedUsage(options.stateDir, {
+                    runId: run.id,
+                    profileId: profile.id,
+                    chatId: id,
+                    model: `${input.provider}/${input.model}`,
+                    messages: messageCount,
+                    tokens,
+                    failed,
+                    now: telemetry.createdAt,
+                    ...(recordTelemetry ? { telemetry } : {}),
+                  });
               telemetryReservation?.settle({
                 created: storedEntries.length > 0,
                 entries: storedEntries,
@@ -3921,25 +5111,55 @@ export function createProtectedHttp(options: {
           }
           return { runId: run.id, outcome, errorCode, responseId };
         };
-        completion = track(complete());
-        void track(
-          completion.then(async () => {
-            if (chatPublicationRequested) {
-              try {
-                await reconcileChatResults(profile.id, run.id);
-              } catch (error) {
-                process.stderr.write(
-                  `Protected result publication remains pending (${publicError(error).code}).\n`,
-                );
+        completion = track(privateReplay ? withPrivateLogScope(complete) : complete());
+        settled = track(
+          completion
+            .then(
+              async (result) => {
+                if (chatPublicationRequested && !result.hostToolIntent) {
+                  try {
+                    await reconcileChatResults(profile.id, run.id, chatWrite);
+                  } catch (error) {
+                    recordWriteFailure(error);
+                    process.stderr.write(
+                      `Protected result publication remains pending (${publicError(error).code}).\n`,
+                    );
+                  }
+                }
+                if (result.hostToolIntent) {
+                  // Only a private handoff requires the ordinary attempt's writes to settle.
+                  while (pendingSourceWrites.size) {
+                    await Promise.allSettled(pendingSourceWrites);
+                  }
+                }
+                return result;
+              },
+              (error: unknown) => {
+                recordWriteFailure(error);
+                throw error;
+              },
+            )
+            .finally(async () => {
+              chatWrite?.release();
+              replySource.admission?.release();
+              if (toolAccessReleases.size && pendingSourceWrites.size) {
+                // Native source writes can finish after the runner has unwound on stop.
+                await Promise.allSettled(pendingSourceWrites);
               }
-            }
-          }),
+              for (const release of toolAccessReleases.values()) {
+                release();
+              }
+            }),
+        ).then((result) =>
+          nativeWriteUncertain ? { ...result, nativeWriteUncertain: true as const } : result,
         );
+        void settled.catch(() => {});
       },
       cancel() {
         // Stop is an explicit route. A closed connection only detaches the reader.
         // A private read, unlike a turn, cannot outlive its foreground reader.
-        personalMcpScope?.abort();
+        closePrivatePersonalRead();
+        mainConnectorReader?.abort();
         attached = false;
       },
     });
@@ -3948,7 +5168,91 @@ export function createProtectedHttp(options: {
         headers: { ...commonHeaders, "content-type": "application/x-ndjson; charset=utf-8" },
       }),
       completion,
+      settled,
     };
+  };
+  const startProtectedTurn = async (
+    context: Omit<Parameters<typeof prepareProtectedTurn>[0], "replySource">,
+  ) => {
+    const replySource: { admission?: ProtectedChatWriteAdmission } = {};
+    try {
+      return await prepareProtectedTurn({ ...context, replySource });
+    } catch (error) {
+      replySource.admission?.recordFailure(error);
+      replySource.admission?.release();
+      throw error;
+    }
+  };
+  /**
+   * Pauses the running automation after its done-when condition is met. This is the
+   * enabled-only patch a member's pause makes, so the admitted run keeps its definition
+   * revision and still saves and delivers its result. Only the central owner's active run
+   * reaches this; followers have no write path here.
+   */
+  const pauseCompletedProtectedAutomation = async (
+    member: Parameters<typeof automationAuthority>[0],
+    run: { automationId: string; runId: string; version: number },
+    grant: ReturnType<typeof automationAuthority>,
+  ) => {
+    if (!pacingCatalog || !admitStorage) {
+      throw new ProtectedError(503, "storage_unavailable", "Automation storage is unavailable.");
+    }
+    const assertRunCurrent = () => {
+      grant.assertCurrent();
+      const active = activeAutomations.get(run.automationId);
+      if (
+        active?.profileId !== member.profileId ||
+        active.runId !== run.runId ||
+        active.version !== run.version
+      ) {
+        throw new ProtectedError(409, "automation_unavailable", "This automation run has ended.");
+      }
+    };
+    const revalidate = () => grant.checkGrant(assertRunCurrent);
+    const authority = { profileId: member.profileId, assertCurrent: assertRunCurrent };
+    await revalidate();
+    const current = await readProtectedAutomationRecord(
+      options.stateDir,
+      { profileId: member.profileId, automationId: run.automationId },
+      authority,
+    );
+    if (!current) {
+      throw new ProtectedError(404, "not_found", "Automation not found.");
+    }
+    if (!current.enabled) {
+      return;
+    }
+    const saved = await saveProtectedAutomationPatch(
+      options.stateDir,
+      {
+        automationId: run.automationId,
+        expectedVersion: current.version,
+        patch: { enabled: false },
+        catalog: pacingCatalog,
+        retainedAgent: (agentId) => agentCatalog.get(agentId),
+      },
+      authority,
+      {
+        revalidate,
+        scheduledRead: scheduledPersonalRead,
+        admitStorage: async () =>
+          admitStorage(
+            member.profileId,
+            assertRunCurrent,
+            "automation",
+            await grant.storageLimit(assertRunCurrent),
+          ),
+      },
+    );
+    if (saved.status !== "updated") {
+      throw new ProtectedError(409, saved.status, "The automation could not be paused.");
+    }
+    // The pause is committed; queue admission refuses disabled automations even if this fails.
+    await refreshProtectedAutomation(member, run.automationId).catch((error: unknown) => {
+      process.stderr.write(
+        `Protected automation schedule refresh failed after completion (${publicError(error).code}).\n`,
+      );
+    });
   };
   const executeProtectedAutomationTurn = async (
     member: Parameters<typeof automationAuthority>[0],
@@ -3959,8 +5263,15 @@ export function createProtectedHttp(options: {
     admission: { definitionRevision: number; contextAccess: "member" | "isolated" },
     releaseChatCreation: (() => void) | undefined,
     researchLane?: ProtectedTopicOutcomeLane,
+    closeScheduledPersonalRead?: () => void,
+    revalidateNativeScheduledRead?: () => Promise<void>,
   ) => {
     const definition = automation.definition;
+    const managed = isManagedResearchAutomation(member.profileId, automation.id);
+    const alertByDefault = trigger === "scheduled" && !managed;
+    const notificationsDisabled = /^(?:never(?: notify)?|do not notify)[.!]?$/iu.test(
+      definition.whenToNotify.trim(),
+    );
     const authority = automationAuthority(member, {
       automationId: automation.id,
       runId,
@@ -3968,12 +5279,34 @@ export function createProtectedHttp(options: {
       trigger,
       isolated: admission.contextAccess === "isolated",
     });
+    const completable = Boolean(definition.doneWhen) && !researchLane && !managed;
+    let completed = false;
+    // Only the intent is recorded here. The host pauses after this run saves its result, so a
+    // failed or interrupted run keeps its schedule instead of pausing without a report.
+    const completeAutomation = async (): Promise<AutomationCompleteResult> => {
+      completed = true;
+      return { status: "recorded" };
+    };
     const prompt = [
       `Automation: ${definition.name}`,
-      definition.instructions,
+      managed ? managedResearchInstructions : definition.instructions,
       `Notification intent: ${definition.whenToNotify}`,
-      "Before finishing, call notification_decision with notify:true only if this run meets the notification intent, otherwise notify:false. Save a useful final report either way. Without a decision, this run will not alert.",
-      ...(definition.doneWhen ? [`Completion intent: ${definition.doneWhen}`] : []),
+      alertByDefault
+        ? "A successful scheduled report alerts by default, even with no change. Call notification_decision with notify:false only if this member's explicit notification intent says not to alert on this result. Never suppress a report simply because it is routine. The host enforces quiet hours."
+        : "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main.",
+      "Record a positive decision before calling sessions_send mode=post to Main.",
+      `When notifying, enclose only the member-facing report in your final answer between ${automationNoticeOpen} and ${automationNoticeClose}, each on its own line. Use the same markers around the message argument of any Main post. Include one nonempty marked report, never a second pair. Text outside the pair is not delivered. Keep run summaries, completion status, scheduling, source budgets, and notification or delivery decisions out of that report.`,
+      'Write any Main post or alert as short, self-contained Markdown. Start with one emoji and a short headline that names the specific subject and what happened. Make it clear without previous chats. State why it matters to the member. Use a short paragraph, and use bullets only for distinct supporting facts. Explain unfamiliar names or acronyms on first use and distinguish confirmed facts from reported claims. Add a useful source or next action when available. The host labels the automation and Research topic; don\'t repeat that label. Omit internal budgets, retry schedules, access rules, staging, and delivery failures. Never use a generic heading like "Result ready".',
+      ...(definition.doneWhen
+        ? [
+            `Completion intent: ${definition.doneWhen}`,
+            ...(completable
+              ? [
+                  "Call automation_complete only when this run shows concrete evidence that the completion intent is met. It pauses this automation after this run.",
+                ]
+              : []),
+          ]
+        : []),
       ...(trigger === "scheduled" && definition.pacing && definition.schedule.kind === "every"
         ? [
             `Choose when to check again with next_check. The member allows delays from ${definition.pacing.minMs} to ${definition.pacing.maxMs} ms after completion. Without a proposal, the next check is in ${definition.schedule.everyMs} ms.`,
@@ -3992,6 +5325,7 @@ export function createProtectedHttp(options: {
         model: definition.model.id,
         text: prompt,
         ...(definition.thinking ? { thinking: definition.thinking } : {}),
+        ...(definition.contextSize === undefined ? {} : { contextSize: definition.contextSize }),
         ...(definition.model.provider === "github-copilot" ? { account: "server" } : {}),
         ...(definition.model.accountGrantId
           ? { accountGrantId: definition.model.accountGrantId }
@@ -4000,20 +5334,87 @@ export function createProtectedHttp(options: {
     });
     let proposedDelayMs: number | undefined;
     let notify: boolean | undefined;
+    let mainPostAdmitted = false;
+    let mainPostStaged = false;
+    const isolatedResearchCopilot =
+      managed &&
+      (researchLane === "member" || researchLane === "isolated") &&
+      options.ownerCopilotScheduled === true;
+    const eligibleScheduledCopilot =
+      trigger === "scheduled" &&
+      (isolatedResearchCopilot || (!managed && !researchLane)) &&
+      (admission.contextAccess === "isolated" || (!managed && options.ownerCopilotScheduled)) &&
+      !closeScheduledPersonalRead &&
+      definition.model.provider === "github-copilot" &&
+      !definition.fallbackModel &&
+      member.issuer === options.accessIssuer;
+    const scheduledCopilot = eligibleScheduledCopilot
+      ? definition.model.accountGrantId
+        ? !managed &&
+          admission.contextAccess === "isolated" &&
+          member.subject === options.copilotTestSubject &&
+          definition.model.id === PROTECTED_MODEL_ACCOUNT_TEST_MODEL
+          ? ("scheduled-test-grant" as const)
+          : undefined
+        : member.subject === options.ownerSubject &&
+            (options.ownerCopilotScheduled || options.ownerCopilotChat === chatId)
+          ? ("scheduled" as const)
+          : undefined
+      : undefined;
     const turn = await startProtectedTurn({
       request,
       id: chatId,
       ...authority,
       timing: createProtectedTurnTiming(performance.now()),
+      ownerCopilot: scheduledCopilot,
+      countOwnerRoute:
+        trigger === "scheduled" &&
+        options.ownerCopilotScheduled === true &&
+        member.issuer === options.accessIssuer &&
+        member.subject === options.ownerSubject
+          ? true
+          : undefined,
       textLimit: 32_000,
       automationId: automation.id,
       automationRunId: runId,
+      automationName: definition.name,
+      closeScheduledPersonalRead,
+      revalidateNativeScheduledRead,
       automationContextAccess: admission.contextAccess,
       fallbackModel: definition.fallbackModel,
       ...(researchLane ? { researchLane } : {}),
       decideNotification: (decision) => {
+        if (!decision && mainPostAdmitted) {
+          throw new ProtectedError(
+            409,
+            "notification_already_staged",
+            "A Main update is already staged; the notification decision cannot be withdrawn.",
+          );
+        }
         notify = decision;
       },
+      authorizeAutomationMainPost: (message) => {
+        if ((notificationsDisabled || notify !== true) && !completed) {
+          throw new ProtectedError(
+            409,
+            "notification_not_requested",
+            "Post to Main only after notification_decision confirms a useful update.",
+          );
+        }
+        if (!hasMemberFacingMainAlert(message)) {
+          throw new ProtectedError(
+            409,
+            "notification_not_useful",
+            "Use one marked, member-facing report. Keep internal or placeholder results in run history.",
+          );
+        }
+        // A staged write can settle after a lost reply. Do not reverse its notification intent.
+        mainPostAdmitted = true;
+        return () => {
+          mainPostStaged = true;
+        };
+      },
+      ...(completable ? { completeAutomation } : {}),
       ...(trigger === "scheduled" && definition.pacing
         ? {
             proposeNextCheck: (delayMs: number) => {
@@ -4024,14 +5425,17 @@ export function createProtectedHttp(options: {
     });
     releaseChatCreation?.();
     await turn.response.body?.cancel();
-    const result = await turn.completion;
-    if (result.outcome === "complete" && notify === undefined) {
+    const completion = await turn.completion;
+    const result = completion.hostToolIntent ? await turn.settled : completion;
+    if (result.outcome === "complete" && notify === undefined && !alertByDefault && !completed) {
       process.stderr.write(
         "Protected automation completed without a notification decision; no alert sent.\n",
       );
     }
     return {
-      notify: notify ?? false,
+      notify: completed || (!notificationsDisabled && (notify ?? alertByDefault)),
+      completed,
+      mainPostStaged,
       ...result,
       proposedDelayMs: result.outcome === "complete" ? proposedDelayMs : undefined,
     };
@@ -4145,16 +5549,10 @@ export function createProtectedHttp(options: {
         throw new Error("Protected automation recovery lost owner authority.");
       }
       if (interrupted?.runId === candidate.runId) {
-        const result = await writeProtectedAutomationLifecycleForOwner(
+        const result = await settleProtectedAutomationInterruptedRunForOwner(
           options.stateDir,
-          {
-            kind: "finish",
-            profileId: candidate.profileId,
-            automationId,
-            runId: candidate.runId,
-            now: Date.now(),
-            outcome: { status: "failed", errorCode: "interrupted" },
-          },
+          automationId,
+          interrupted,
           owner,
         );
         if (result.status !== "committed" && result.status !== "unchanged") {
@@ -4202,6 +5600,12 @@ export function createProtectedHttp(options: {
         }
       : undefined;
   };
+  const automationSourcePrecheck =
+    options.readAutomationSourceCursor &&
+    createProtectedAutomationSourcePrecheck({
+      readCursor: options.readAutomationSourceCursor,
+      recordSkip: (input) => recordProtectedAutomationPrecheckSkip(options.stateDir, input),
+    });
   const automationScheduler = createProtectedAutomationScheduler(async (scheduled, due) => {
     if (releaseMaintenance.active) {
       return undefined;
@@ -4243,7 +5647,14 @@ export function createProtectedHttp(options: {
         }
         return decision;
       }
-      const queued = await queueProtectedAutomationRun(member, scheduled, "scheduled", due);
+      const queued = await queueProtectedAutomationRun(
+        member,
+        scheduled,
+        "scheduled",
+        due,
+        undefined,
+        automationSourcePrecheck,
+      );
       return await queued.completion;
     } catch (error) {
       if (publicError(error).code !== "member_inactive") {
@@ -4274,6 +5685,25 @@ export function createProtectedHttp(options: {
     }
   });
   let automationSchedulerStarted = false;
+  /** Owner usage views carry schedule state and redacted names, never instructions or results. */
+  const automationUsageItem = <
+    T extends { id: string; version: string; name: string; enabled: boolean },
+  >({
+    version,
+    name,
+    ...item
+  }: T) => {
+    const next =
+      item.enabled && automationSchedulerStarted
+        ? automationScheduler.nextCheck(item.id, version)
+        : null;
+    return {
+      ...item,
+      name: redactFeedbackText(name),
+      state: item.enabled ? ("active" as const) : ("paused" as const),
+      nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
+    };
+  };
   const presentAutomation = (
     automation: StoredAutomationRecord,
     request: Request,
@@ -4282,7 +5712,7 @@ export function createProtectedHttp(options: {
       automation.enabled && automationSchedulerStarted
         ? automationScheduler.nextCheck(automation.id, automation.version)
         : null;
-    const { contextAccess, pacing, fallbackModel, ...record } = automation;
+    const { contextAccess, pacing, fallbackModel, quietHours, contextSize, ...record } = automation;
     if (
       (record.model.accountGrantId || fallbackModel?.accountGrantId) &&
       !hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)
@@ -4304,11 +5734,26 @@ export function createProtectedHttp(options: {
       );
     }
     const includePacing = hasClientCapability(request.headers, automationPacingCapability);
+    const includeModelSettings = hasClientCapability(
+      request.headers,
+      PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY,
+    );
     return {
       ...record,
+      ...(includeModelSettings && contextSize !== undefined ? { contextSize } : {}),
       ...(hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) &&
       fallbackModel
-        ? { fallbackModel }
+        ? {
+            fallbackModel: includeModelSettings
+              ? fallbackModel
+              : {
+                  provider: fallbackModel.provider,
+                  id: fallbackModel.id,
+                  ...(fallbackModel.accountGrantId
+                    ? { accountGrantId: fallbackModel.accountGrantId }
+                    : {}),
+                },
+          }
         : {}),
       ...(hasClientCapability(request.headers, automationContextCapability)
         ? { contextAccess: contextAccess ?? "member" }
@@ -4316,10 +5761,137 @@ export function createProtectedHttp(options: {
       ...(includePacing && pacing
         ? { pacing, ...(next?.reason ? { nextCheckReason: next.reason } : {}) }
         : {}),
+      ...(quietHours && hasClientCapability(request.headers, automationQuietHoursCapability)
+        ? { quietHours }
+        : {}),
       nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
     };
   };
-  const refreshProtectedAutomation = async (member: AutomationMember, automationId: string) => {
+  /** The one member "run now": the run route and Main's automations_run share it. */
+  const runMemberAutomationNow = async (
+    profileId: string,
+    automationId: string,
+    authority: Parameters<typeof readOwnedProtectedAutomationStorageRecord>[2],
+    revalidate: () => Promise<void>,
+  ) => {
+    if (!automationSchedulerStarted || automationStorageRecovery.status().admissionClosed) {
+      throw new ProtectedError(
+        503,
+        "scheduler_unavailable",
+        "Automation scheduling is unavailable. Check protected storage recovery.",
+      );
+    }
+    await revalidate();
+    const automation = await readOwnedProtectedAutomationStorageRecord(
+      options.stateDir,
+      automationId,
+      authority,
+    );
+    if (!automation) {
+      return undefined;
+    }
+    const member = await findAutomationMember(profileId);
+    if (!member) {
+      throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+    }
+    return queueProtectedAutomationRun(
+      member,
+      {
+        id: automation.id,
+        version: String(automation.definitionRevision),
+        schedule: automation.definition.schedule,
+        updatedAt: automation.updatedAt,
+      },
+      "manual",
+      Date.now(),
+    );
+  };
+  /** The one member automation edit: the PATCH route and Main's automations_update share it. */
+  const saveMemberAutomationPatch = async (input: {
+    profileId: string;
+    automationId: string;
+    expectedVersion: string;
+    patch: ProtectedAutomationPatchRequest;
+    catalog: AutomationValidationCatalog;
+    authority: Parameters<typeof saveProtectedAutomationPatch>[2];
+    revalidate: () => Promise<void>;
+    assertCurrent: () => void;
+    storageLimit: (assert: () => void) => Promise<number | null>;
+    clientRunsScheduler: boolean;
+  }) => {
+    const { profileId, automationId } = input;
+    if (
+      isManagedResearchAutomation(profileId, automationId) &&
+      Object.keys(input.patch).some((key) => !managedResearchMemberPatchKeys.has(key))
+    ) {
+      assertMemberAutomationEditable(profileId, automationId);
+    }
+    const saved = await saveProtectedAutomationPatch(
+      options.stateDir,
+      {
+        automationId,
+        expectedVersion: input.expectedVersion,
+        patch: input.patch,
+        catalog: input.catalog,
+        retainedAgent: (agentId) => agentCatalog.get(agentId),
+      },
+      input.authority,
+      {
+        revalidate: input.revalidate,
+        scheduledRead: scheduledPersonalRead,
+        schedulerAvailable:
+          automationSchedulerStarted &&
+          !automationStorageRecovery.status().admissionClosed &&
+          input.clientRunsScheduler,
+        provision: async () => {
+          const member = await findAutomationMember(profileId);
+          if (!member) {
+            throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+          }
+          const lifecycle = createAutomationPublicationAuthority(
+            automationAuthority(member),
+          ).lifecycle;
+          const provisioned = await writeProtectedAutomationLifecycle(
+            options.stateDir,
+            { kind: "provision", profileId, automationId },
+            lifecycle,
+          );
+          if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
+            throw new ProtectedError(
+              409,
+              "automation_unavailable",
+              "This automation cannot be enabled.",
+            );
+          }
+        },
+        ...(admitStorage
+          ? {
+              admitStorage: async () =>
+                admitStorage(
+                  profileId,
+                  input.assertCurrent,
+                  "automation",
+                  await input.storageLimit(input.assertCurrent),
+                ),
+            }
+          : {}),
+      },
+    );
+    if (saved.status === "updated" && automationSchedulerStarted) {
+      const member = await findAutomationMember(profileId);
+      if (!member) {
+        automationScheduler.remove(saved.automation.id);
+        throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
+      }
+      await refreshProtectedAutomation(member, saved.automation.id);
+    }
+    return saved;
+  };
+  const refreshProtectedAutomation = async (
+    member: AutomationMember,
+    automationId: string,
+    schedule: typeof automationScheduler.update = automationScheduler.update,
+  ) => {
     const revision = (automationRefreshes.get(automationId) ?? 0) + 1;
     automationRefreshes.set(automationId, revision);
     const authority = automationAuthority(member);
@@ -4349,7 +5921,7 @@ export function createProtectedHttp(options: {
       throw new ProtectedError(404, "not_found", "Automation not found.");
     }
     automationMembers.set(automationId, member);
-    automationScheduler.update(
+    schedule(
       {
         id: automation.id,
         version: String(automation.definitionRevision),
@@ -4371,6 +5943,7 @@ export function createProtectedHttp(options: {
     const lifecycle = createAutomationPublicationAuthority(memberAuthority).lifecycle;
     let unsettledAssociation = false;
     if (researchStorage) {
+      const discardedRuns = new Set<string>();
       for (const lane of ["member", "isolated"] as const) {
         const reconciled = new Set<string>();
         for await (const publication of researchStorage.publications(lifecycle, lane, {
@@ -4383,6 +5956,10 @@ export function createProtectedHttp(options: {
           }
           reconciled.add(key);
           const run = history?.find((item) => item.id === publication.runId);
+          if (run?.status === "succeeded" && run.delivery === null) {
+            unsettledAssociation = true;
+            continue;
+          }
           if (publication.resultId !== null) {
             await reconcileResearchResult(
               memberAuthority,
@@ -4406,10 +5983,13 @@ export function createProtectedHttp(options: {
               }
             }
           } else if (run?.status === "failed" || run?.status === "skipped") {
-            await researchStorage.discardUncommittedResult(lifecycle, lane, {
-              automationId,
-              runId: run.id,
-            });
+            if (!discardedRuns.has(run.id)) {
+              await researchStorage.discardUncommittedResult(lifecycle, {
+                automationId,
+                runId: run.id,
+              });
+              discardedRuns.add(run.id);
+            }
           } else {
             unsettledAssociation = true;
           }
@@ -4450,22 +6030,34 @@ export function createProtectedHttp(options: {
     }
     return unsettledAssociation;
   };
+  const mainInboxTarget = (ownerProfileId: string): ProtectedChatTarget => ({
+    ownerProfileId,
+    chatId: protectedConversationId(ownerProfileId, "main"),
+  });
   const syncMainInbox = async (
     authority: ConversationAdmission,
     selected?: { automationId: string; runId: string },
   ) => {
     const entries = await listProtectedAutomationOwnerInbox(options.stateDir, authority);
+    if (entries.length === 0) {
+      return [];
+    }
     const anchors = await conversations.anchors(authority);
-    const stagedMainRuns = new Set<string>();
-    if (researchStorage) {
+    let stagedMainRuns: Set<string> | undefined;
+    const readStagedMainRuns = async () => {
+      const staged = new Set<string>();
+      if (!researchStorage) {
+        return staged;
+      }
       for (const lane of ["member", "isolated"] as const) {
         for await (const publication of researchStorage.publications(authority, lane)) {
           if (publication.kind === "main" && publication.automationId !== null) {
-            stagedMainRuns.add(JSON.stringify([publication.automationId, publication.runId]));
+            staged.add(JSON.stringify([publication.automationId, publication.runId]));
           }
         }
       }
-    }
+      return staged;
+    };
     const projected = [];
     for (const entry of entries) {
       const anchor = anchors.find(
@@ -4475,22 +6067,29 @@ export function createProtectedHttp(options: {
           item.runId === entry.runId,
       );
       let main = anchor?.main;
+      let mainText = anchor?.text;
       if (
         !main &&
-        !stagedMainRuns.has(JSON.stringify([entry.automationId, entry.runId])) &&
+        !isManagedResearchAutomation(authority.profileId, entry.automationId) &&
         (!selected ||
-          (entry.automationId === selected.automationId && entry.runId === selected.runId))
+          (entry.automationId === selected.automationId && entry.runId === selected.runId)) &&
+        !(stagedMainRuns ??= await readStagedMainRuns()).has(
+          JSON.stringify([entry.automationId, entry.runId]),
+        )
       ) {
         try {
-          main = await conversations.deliver(authority, {
+          const delivered = await conversations.deliver(authority, {
             text: "",
             alert: {
               automationId: entry.automationId,
               resultId: entry.resultId,
               runId: entry.runId,
               audience: "owner",
+              automationName: entry.automationName,
             },
           });
+          main = { chatId: delivered.chatId, messageId: delivered.messageId };
+          mainText = delivered.text;
         } catch (error) {
           const code = publicError(error).code;
           if (
@@ -4510,17 +6109,33 @@ export function createProtectedHttp(options: {
           );
         }
       }
-      projected.push({ ...entry, ...(main ? { main } : {}) });
+      projected.push({
+        ...entry,
+        ...(main ? { main, mainText, topicTitle: anchor?.topicTitle } : {}),
+      });
     }
     return projected;
   };
-  function queueAutomationAlertPush(
-    _member: AutomationMember,
-    automationId: string,
-    runId: string,
-  ) {
+  function queueAutomationAlertPush(owner: AutomationMember, automationId: string, runId: string) {
     void track(
       (async () => {
+        const ownerAuthority = automationAuthority(owner);
+        const definition = (
+          await readOwnedProtectedAutomationStorageRecord(
+            options.stateDir,
+            automationId,
+            ownerAuthority.authority,
+          ).catch((error: unknown) => {
+            process.stderr.write(
+              `Protected automation alert could not read its definition (${publicError(error).code}).\n`,
+            );
+            return undefined;
+          })
+        )?.definition;
+        if (!definition) {
+          return;
+        }
+        const { quietHours } = definition;
         const admissions = await listProtectedAdmissions(options.stateDir);
         const members = admissions.filter(
           (member) =>
@@ -4542,6 +6157,18 @@ export function createProtectedHttp(options: {
             subject: member.subject,
             revision: member.revision,
           });
+          const target = mainInboxTarget(grant.authority.profileId);
+          const release = chatDisclosures.tryAcquireDisclosure(target);
+          if (!release) {
+            process.stderr.write(
+              `${JSON.stringify({
+                event: "automation-alert-push",
+                runId,
+                outcome: "main-admission-closed",
+              })}\n`,
+            );
+            continue;
+          }
           try {
             const entry = (
               await syncMainInbox(
@@ -4553,17 +6180,31 @@ export function createProtectedHttp(options: {
               continue;
             }
             const { notifyProtectedAutomationAlert } = await loadProtectedPush();
+            // The copied preview stays admitted until the native send settles, not just prepares.
             await notifyProtectedAutomationAlert({
               stateDir: options.stateDir,
               issuer: options.accessIssuer,
               ownerSubject: options.ownerSubject,
               main: entry.main,
-              automation: { ...grant.authority, automationId, runId, revalidate: grant.revalidate },
+              automationName: entry.automationName,
+              text: entry.mainText ?? "",
+              automation: {
+                ...grant.authority,
+                automationId,
+                runId,
+                ...(quietHours ? { quietHours } : {}),
+                revalidate: async () => {
+                  await grant.revalidate();
+                  await chats.assertUnmarkedPublicationChat(grant.authority, target.chatId);
+                },
+              },
             });
           } catch (error) {
             process.stderr.write(
               `Protected automation alert delivery failed for one recipient (${publicError(error).code}).\n`,
             );
+          } finally {
+            release();
           }
         }
       })(),
@@ -4575,6 +6216,7 @@ export function createProtectedHttp(options: {
     trigger: "scheduled" | "manual",
     scheduledAtMs: number,
     researchLane?: ProtectedTopicOutcomeLane,
+    sourcePrecheck?: ProtectedAutomationSourcePrecheck,
   ) {
     const assertAdmission = () => {
       if (releaseMaintenance.active) {
@@ -4600,15 +6242,21 @@ export function createProtectedHttp(options: {
       throw new ProtectedError(412, "definition_changed", "Reload the automation before running.");
     }
     await recoverOrphanedAutomationRun(scheduled.id);
-    if (
-      (await retryProtectedAutomationInbox(member, scheduled.id)) &&
-      isManagedResearchAutomation(member.profileId, scheduled.id)
-    ) {
+    const deliveryPending = await retryProtectedAutomationInbox(member, scheduled.id);
+    if (deliveryPending && isManagedResearchAutomation(member.profileId, scheduled.id)) {
       throw new ProtectedError(
         409,
         "delivery_pending",
         "Research must reconcile its previous native result before starting another pass.",
       );
+    }
+    // Checked after authority, orphan recovery and inbox retry so a skip never strands a result.
+    const precheck =
+      sourcePrecheck && trigger === "scheduled" && !deliveryPending
+        ? await sourcePrecheck.check({ profileId: member.profileId, automation: scheduled })
+        : undefined;
+    if (precheck?.skip) {
+      return { runId: null, completion: Promise.resolve(undefined) };
     }
     const publication = createAutomationPublicationAuthority(memberAuthority);
     const lifecycle = publication.lifecycle;
@@ -4688,9 +6336,18 @@ export function createProtectedHttp(options: {
       (async () => {
         let started = false;
         let completedTurn = false;
+        let attemptedPrivateHandoff = false;
+        let scheduledReadFailure:
+          | { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void }
+          | undefined;
         let succeeded = false;
         let committedCheck: ProtectedAutomationCheckDecision | undefined;
         let chatCreation: StorageAdmission | undefined;
+        const scheduledReadLifetime =
+          scheduledPersonalRead && trigger === "scheduled" ? new AbortController() : undefined;
+        const closeScheduledPersonalRead = scheduledReadLifetime
+          ? () => scheduledReadLifetime.abort()
+          : undefined;
         try {
           const runAuthority = automationAuthority(member, {
             automationId: automation.id,
@@ -4718,6 +6375,34 @@ export function createProtectedHttp(options: {
               now: Date.now(),
             },
             lifecycle,
+            scheduledPersonalRead && scheduledReadLifetime
+              ? {
+                  scheduledRead: {
+                    owner: scheduledPersonalRead,
+                    member,
+                    signal: AbortSignal.any([shutdown.signal, scheduledReadLifetime.signal]),
+                    assertCurrent: () => {
+                      runAuthority.assertCurrent();
+                      const active = activeAutomations.get(automation.id);
+                      const turn = runs.get(chatId);
+                      if (
+                        (localScheduledCalendarRead &&
+                          !isDeepStrictEqual(automationOperator, member)) ||
+                        active?.profileId !== member.profileId ||
+                        active.runId !== runId ||
+                        active.version !== admission.definitionRevision ||
+                        (turn && (turn.requestId !== runId || turn.controller.signal.aborted))
+                      ) {
+                        throw new ProtectedError(
+                          409,
+                          "automation_unavailable",
+                          "This automation run has ended.",
+                        );
+                      }
+                    },
+                  },
+                }
+              : undefined,
           );
           if (start.status !== "committed") {
             if (start.status === "disabled" || start.status === "definition-changed") {
@@ -4752,7 +6437,7 @@ export function createProtectedHttp(options: {
               await chats.create(
                 runAuthority.authority,
                 automation.definition.name,
-                automation.definition.agentId,
+                protectedAutomationAgentId,
                 undefined,
                 { chatId, automationId: automation.id },
               );
@@ -4775,15 +6460,74 @@ export function createProtectedHttp(options: {
           if (!entry.sessionId) {
             throw new ProtectedError(409, "session_unavailable", "This run chat has no session.");
           }
-          if (entry.protectedAgentId !== automation.definition.agentId) {
+          // Legacy definitions may name another agent; every automation run executes as Grogu.
+          if (entry.protectedAgentId !== protectedAutomationAgentId) {
             await runAuthority.revalidate();
             await chats.selectAgent(
               runAuthority.authority,
               chatId,
               String(entry.updatedAt),
-              automation.definition.agentId,
+              protectedAutomationAgentId,
             );
           }
+          const runScheduledRead = "runScheduledRead" in start ? start.runScheduledRead : undefined;
+          if (typeof runScheduledRead === "function") {
+            if (isDeepStrictEqual(automationOperator, member)) {
+              const outcome = await runScheduledRead();
+              if (outcome === "private-consumed") {
+                throw new Error("Private scheduled Calendar publication is not available.");
+              }
+              if (outcome) {
+                await runAuthority.revalidate();
+                outcome.assertCurrent();
+                scheduledReadFailure = outcome;
+                throw new Error("The scheduled personal read could not run.");
+              }
+            } else if (localScheduledCalendarRead) {
+              throw new Error("The scheduled Calendar owner changed.");
+            }
+          }
+          const freshStart = readFreshScheduledStart(start);
+          const assertPrivateOccurrence = () => {
+            runAuthority.assertCurrent();
+            const active = activeAutomations.get(automation.id);
+            if (
+              !freshStart ||
+              active?.runId !== freshStart.occurrence.runId ||
+              active.profileId !== member.profileId ||
+              active.version !== freshStart.occurrence.definitionRevision
+            ) {
+              throw new Error("Private scheduled handoff lost its active occurrence.");
+            }
+          };
+          const nativeOccurrence =
+            trigger === "scheduled" &&
+            admission.contextAccess === "member" &&
+            typeof runScheduledRead !== "function" &&
+            freshStart &&
+            researchStorage &&
+            admitStorage &&
+            isDeepStrictEqual(automationOperator, member)
+              ? freshStart
+              : undefined;
+          let boundOccurrence: ReturnType<typeof bindFreshScheduledOccurrence> | undefined;
+          const revalidateNativeScheduledRead = nativeOccurrence
+            ? async () => {
+                await runAuthority.checkGrant(assertPrivateOccurrence);
+                boundOccurrence ??= bindFreshScheduledOccurrence(
+                  options.stateDir,
+                  nativeOccurrence,
+                  {
+                    member,
+                    signal: shutdown.signal,
+                    assertCurrent: assertPrivateOccurrence,
+                  },
+                );
+                if (!(await boundOccurrence.isCurrent())) {
+                  throw new Error("Private scheduled handoff lost its active occurrence.");
+                }
+              }
+            : undefined;
           const turn = await executeProtectedAutomationTurn(
             member,
             automation,
@@ -4793,7 +6537,118 @@ export function createProtectedHttp(options: {
             admission,
             chatCreation?.release,
             researchLane,
+            typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
+            revalidateNativeScheduledRead,
           );
+          if (turn.hostToolIntent) {
+            attemptedPrivateHandoff = true;
+            const intent = turn.hostToolIntent;
+            if (
+              trigger !== "scheduled" ||
+              !freshStart ||
+              !researchStorage ||
+              !admitStorage ||
+              turn.nativeWriteUncertain ||
+              !isDeepStrictEqual(automationOperator, member) ||
+              !MAIN_CONNECTOR_TOOL_NAMES.some((name) => name === intent.toolName) ||
+              typeof intent.callId !== "string" ||
+              !intent.callId.length ||
+              intent.callId.length > 128 ||
+              !isRecord(intent.arguments) ||
+              Object.keys(intent.arguments).length !== 0
+            ) {
+              throw new Error("Private scheduled handoff was not admitted.");
+            }
+            const assertCurrent = assertPrivateOccurrence;
+            const authority = {
+              profileId: member.profileId,
+              assertCurrent,
+              revalidate: () => runAuthority.checkGrant(assertCurrent),
+            };
+            await researchStorage.discardUncommittedResult(
+              authority,
+              { automationId: automation.id, runId },
+              {
+                signal: shutdown.signal,
+                commit: async (assertResearchCurrent, retainHold) => {
+                  if (creating.has(member.profileId)) {
+                    throw new Error("Private scheduled handoff cannot reserve chat storage.");
+                  }
+                  creating.add(member.profileId);
+                  let storage: StorageAdmission | undefined;
+                  try {
+                    storage = await admitStorage(
+                      member.profileId,
+                      assertResearchCurrent,
+                      "create",
+                      await runAuthority.storageLimit(assertResearchCurrent),
+                    );
+                    const admittedStorage = storage;
+                    const writeCustody = async (
+                      kind: Parameters<typeof writeProtectedScheduledCustody>[1],
+                      target: { chatId: string; sessionKey: string; lifecycleRevision: string },
+                      assertNativeCurrent: () => void,
+                    ) => {
+                      const result = await writeProtectedScheduledCustody(
+                        options.stateDir,
+                        kind,
+                        freshStart,
+                        member,
+                        target,
+                        {
+                          ...lifecycle,
+                          retainUncertainCommit(handle) {
+                            const retained = retainHold();
+                            try {
+                              lifecycle.retainUncertainCommit({
+                                ...handle,
+                                lease: {
+                                  wait: (signal) => handle.lease.wait(signal),
+                                  release() {
+                                    handle.lease.release();
+                                    retained.release();
+                                  },
+                                },
+                              });
+                            } catch (error) {
+                              retained.release();
+                              throw error;
+                            }
+                          },
+                        },
+                        assertNativeCurrent,
+                      );
+                      if (result.status !== "committed") {
+                        throw new Error("Private scheduled handoff was not committed.");
+                      }
+                    };
+                    await withTranscriptWriteBudget(admittedStorage.charge, () =>
+                      chats.withPrivateScheduledTarget(
+                        { ...authority, assertCurrent: assertResearchCurrent },
+                        freshStart.occurrence,
+                        shutdown.signal,
+                        (target) => writeCustody("reserve-private", target, assertResearchCurrent),
+                        ({ chatId: privateChatId, sessionKey }) =>
+                          admittedStorage.recordCreatedChat(privateChatId, sessionKey),
+                        (target, assertNativeCurrent) =>
+                          writeCustody(
+                            intent.nativeWorkerRetired
+                              ? "confirm-private-running"
+                              : "claim-private",
+                            target,
+                            assertNativeCurrent,
+                          ),
+                      ),
+                    );
+                  } finally {
+                    storage?.release();
+                    creating.delete(member.profileId);
+                  }
+                },
+              },
+            );
+            return undefined;
+          }
           if (turn.outcome !== "complete" || !turn.responseId) {
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
           }
@@ -4816,7 +6671,15 @@ export function createProtectedHttp(options: {
               completedAtMs: Date.now(),
               automationName: automation.definition.name,
               privateFinalText: reply.text,
-              notify: turn.notify,
+              notify:
+                turn.notify &&
+                (turn.mainPostStaged ||
+                  (!isManagedResearchAutomation(member.profileId, automation.id) &&
+                    hasMemberFacingMainAlert(
+                      reply.text,
+                      turn.completed || trigger === "scheduled",
+                    ))),
+              ...(turn.mainPostStaged ? { mainPostStaged: true as const } : {}),
               transcript: {
                 sessionKey: chats.scope(runAuthority.authority, chatId).sessionKey,
                 sessionId: entry.sessionId,
@@ -4826,6 +6689,18 @@ export function createProtectedHttp(options: {
           );
           if (finished.status !== "created" && finished.status !== "duplicate") {
             throw new ProtectedError(500, "result_failed", "The result could not be saved.");
+          }
+          if (turn.completed) {
+            // Pausing before the finish write keeps the lifecycle owner from planning a next check.
+            await pauseCompletedProtectedAutomation(
+              member,
+              { automationId: automation.id, runId, version: admission.definitionRevision },
+              runAuthority,
+            ).catch((error: unknown) => {
+              process.stderr.write(
+                `Protected automation completion could not pause the automation (${publicError(error).code}).\n`,
+              );
+            });
           }
           const completed = await writeProtectedAutomationLifecycle(
             options.stateDir,
@@ -4880,8 +6755,15 @@ export function createProtectedHttp(options: {
           if (delivered.status === "committed") {
             queueAutomationAlertPush(member, automation.id, runId);
           }
+          precheck?.succeeded();
           return completed.check;
         } catch (error) {
+          if (attemptedPrivateHandoff) {
+            throw error;
+          }
+          if (!scheduledReadFailure) {
+            closeScheduledPersonalRead?.();
+          }
           if (succeeded) {
             process.stderr.write(
               "Protected automation result was saved but post-result delivery remains pending.\n",
@@ -4911,20 +6793,25 @@ export function createProtectedHttp(options: {
             "model_unavailable",
             "chat_too_long",
           ] as const;
-          const providerErrorCode = providerError.find((code) => code === issue.code);
-          const errorCode: ProtectedAutomationRunError = skipped
-            ? issue.code === "member_inactive"
-              ? "member_inactive"
-              : issue.code === "automation_disabled"
-                ? "automation_disabled"
-                : issue.code === "definition_changed"
-                  ? "definition_changed"
-                  : "quota_exceeded"
-            : completedTurn
-              ? "result_failed"
-              : started
-                ? (providerErrorCode ?? "turn_failed")
-                : "interrupted";
+          const providerErrorCode =
+            issue.code === "provider_rate_limited"
+              ? "provider_busy"
+              : providerError.find((code) => code === issue.code);
+          const errorCode: ProtectedAutomationRunError =
+            scheduledReadFailure?.code ??
+            (skipped
+              ? issue.code === "member_inactive"
+                ? "member_inactive"
+                : issue.code === "automation_disabled"
+                  ? "automation_disabled"
+                  : issue.code === "definition_changed"
+                    ? "definition_changed"
+                    : "quota_exceeded"
+              : completedTurn
+                ? "result_failed"
+                : started
+                  ? (providerErrorCode ?? "turn_failed")
+                  : "interrupted");
           const command = {
             kind: "finish" as const,
             profileId: member.profileId,
@@ -4943,7 +6830,22 @@ export function createProtectedHttp(options: {
                   command,
                   automationOwnerAuthority(member.profileId, false),
                 )
-              : await writeProtectedAutomationLifecycle(options.stateDir, command, lifecycle);
+              : await writeProtectedAutomationLifecycle(
+                  options.stateDir,
+                  command,
+                  scheduledReadFailure
+                    ? {
+                        ...lifecycle,
+                        assertCurrent() {
+                          lifecycle.assertCurrent();
+                          if (!isDeepStrictEqual(automationOperator, member)) {
+                            throw new Error("The scheduled personal read owner changed.");
+                          }
+                          scheduledReadFailure?.assertCurrent();
+                        },
+                      }
+                    : lifecycle,
+                );
           if (finished.status !== "committed" && finished.status !== "unchanged") {
             throw new Error("Protected automation failure could not be recorded.", {
               cause: error,
@@ -4951,6 +6853,7 @@ export function createProtectedHttp(options: {
           }
           return finished.status === "committed" ? finished.check : undefined;
         } finally {
+          closeScheduledPersonalRead?.();
           chatCreation?.release();
           activeAutomations.delete(automation.id);
           reconcileUncertainAutomationStorage();
@@ -4967,10 +6870,22 @@ export function createProtectedHttp(options: {
     });
     return { runId, completion };
   }
-  const handle = async (request: Request): Promise<Response> => {
+  const receiveGmailSearch = createGmailSearchDiagnostics();
+  const handle = async (
+    request: Request,
+    onSettled?: OnProtectedResponseSettled,
+    withClosedAdmission?: WithClosedProtectedChatAdmission,
+  ): Promise<Response> => {
+    const entryFenceReady = request.headers.get(kindDisclosureHeader) === entryFenceReadyKind;
+    const holdAtEntry = options.proxyDisclosures?.(request);
     let automationCatalog = catalogFor(request);
     const timing = createProtectedTurnTiming(performance.now());
     const path = new URL(request.url).pathname;
+    const gmailSearchDiagnostic =
+      request.method === "POST" && path === `${base}/personal-connections/gmail-search`
+        ? receiveGmailSearch()
+        : undefined;
+    let gmailSearchStarted = false;
     let finishMutation: ((profileId?: string) => void) | undefined;
     let mutationProfile: string | undefined;
     try {
@@ -4986,7 +6901,7 @@ export function createProtectedHttp(options: {
       }
       if (
         releaseMaintenance.active &&
-        !["GET", "HEAD"].includes(request.method) &&
+        isProtectedUserMutation(request, path) &&
         !isProtectedMaintenanceControl(request)
       ) {
         return protectedMaintenanceResponse();
@@ -5024,10 +6939,11 @@ export function createProtectedHttp(options: {
         return await options.answerAccessProof(request);
       }
       const origin = request.headers.get("origin");
+      const gmailCallback = path === PROTECTED_OWNER_GMAIL_CALLBACK_PATH && method === "GET";
       if (
         (origin !== null && origin !== options.origin) ||
         (method !== "GET" && origin !== options.origin) ||
-        request.headers.get("sec-fetch-site") === "cross-site"
+        (!gmailCallback && request.headers.get("sec-fetch-site") === "cross-site")
       ) {
         throw new ProtectedError(
           403,
@@ -5161,10 +7077,17 @@ export function createProtectedHttp(options: {
             })
           : notFound();
       }
-      const identity = await options.verifyIdentity(request);
+      const identity = await timing.admissionStep("identity", () =>
+        options.verifyIdentity(request),
+      );
       timing.at("identityVerified");
       if (identity.issuer !== options.directory.issuer) {
         return unauthorized();
+      }
+      if (identity.ownerTestLane) {
+        process.stderr.write(
+          `${JSON.stringify({ event: "protected-request", testLane: "owner", at: Date.now() })}\n`,
+        );
       }
       const rawCurrent = () => {
         identity.assertCurrent();
@@ -5182,6 +7105,9 @@ export function createProtectedHttp(options: {
         feedbackCapability && hasClientCapability(request.headers, ownerUsageCapability);
       const ownerUsageCoverage =
         ownerUsage && hasClientCapability(request.headers, ownerUsageCoverageCapability);
+      const ownerAutomationInventory =
+        ownerUsage &&
+        hasClientCapability(request.headers, PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY);
       const reportChatCapability =
         feedbackCapability && hasClientCapability(request.headers, "report-chat-v1");
       const sharingCapability = hasClientCapability(request.headers, "sharing-v1");
@@ -5189,10 +7115,9 @@ export function createProtectedHttp(options: {
         request.headers,
         "automations-public-v1",
       );
-      const profile = await resolveProtectedProfile(identity, {
-        env: chats.env,
-        assertCurrent: rawCurrent,
-      });
+      const profile = await timing.admissionStep("profile", () =>
+        resolveProtectedProfile(identity, { env: chats.env, assertCurrent: rawCurrent }),
+      );
       timing.at("memberResolved");
       const assertGrant = () => {
         shutdown.signal.throwIfAborted();
@@ -5221,16 +7146,39 @@ export function createProtectedHttp(options: {
             : { action, ...session },
           { env: chats.env, assertCurrent: assert },
         );
-      if (!(await touch("admit"))) {
+      if (!(await timing.admissionStep("sessionAdmission", () => touch("admit")))) {
         return unauthorized();
       }
       timing.at("accessAdmitted");
       timing.at("accessBound");
       assertCurrent();
+      if (method === "GET") {
+        admitStorage?.prepareIdleMeasurement(profile.id);
+      }
+      const personalConnectionsSettingsNegotiated =
+        isOwner &&
+        identity.kind === "human" &&
+        hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY);
       const connection =
-        /^\/providers\/(github-copilot|openai)\/connect(?:\/([a-f0-9-]{36})(\/poll)?)?$/u.exec(
+        /^\/providers\/github-copilot\/connect(?:\/([a-f0-9-]{36})(\/poll)?)?$/u.exec(pathname);
+      const calendarRoute =
+        (method === "POST" || method === "DELETE") &&
+        /^\/personal-connections\/calendar-events(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(pathname);
+      const calendarChoices =
+        method === "GET" && pathname === "/personal-connections/calendar-events/choices";
+      const messagesRoute =
+        (method === "POST" || method === "DELETE") &&
+        /^\/personal-connections\/recent-messages(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(pathname);
+      const conversationRoute =
+        (method === "POST" || method === "DELETE") &&
+        /^\/personal-connections\/messages-conversation(?:\/(approval|[a-f0-9-]{36}))?$/u.exec(
           pathname,
         );
+      const conversationChoices =
+        method === "GET" && pathname === "/personal-connections/messages-conversation/choices";
+      const gmailRoute =
+        (method === "POST" || method === "DELETE") &&
+        /^\/personal-connections\/gmail-search(?:\/([a-f0-9-]{36})(\/approval)?)?$/u.exec(pathname);
       if (
         admitStorage &&
         assertStorageHostCurrent &&
@@ -5239,13 +7187,14 @@ export function createProtectedHttp(options: {
         // These routes either read data or hold a storage reservation through their writes.
         const meteredOrReadOnly =
           (connection !== null && (method === "POST" || method === "DELETE")) ||
+          Boolean(calendarRoute || gmailRoute || messagesRoute || conversationRoute) ||
           (method === "POST" &&
             (pathname === "/chats" ||
               pathname === "/first-turns" ||
               pathname === "/automations" ||
               pathname === "/automations/drafts/validate" ||
               pathname === "/providers/github-copilot/models" ||
-              /^\/(?:chats\/[^/]+\/(?:turns|runs\/[^/]+\/private-connection-read)|automations\/[^/]+\/run)$/u.test(
+              /^\/(?:chats\/[^/]+\/(?:turns|runs\/[^/]+\/private-connection-read(?:\/approval)?)|automations\/[^/]+\/run)$/u.test(
                 pathname,
               ))) ||
           (method === "PATCH" && /^\/automations\/[^/]+$/u.test(pathname));
@@ -5268,17 +7217,489 @@ export function createProtectedHttp(options: {
         await checkGrant();
         assertCurrent();
       };
+      const holdLocalChatDisclosure = (
+        target: ProtectedChatTarget,
+        kind?: ProtectedChatDisclosureKind,
+      ) => {
+        if (!chatDisclosures.tryHold(target, onSettled, kind)) {
+          unavailable("The service could not prepare this chat response. Try again shortly.");
+        }
+      };
+      const registerChatDisclosure = async (
+        target: ProtectedChatTarget,
+        kind?: ProtectedChatDisclosureKind,
+      ) => {
+        holdLocalChatDisclosure(target, kind);
+        if (holdAtEntry) {
+          try {
+            await holdAtEntry(target, kind);
+          } catch {
+            process.stderr.write("Protected entry could not confirm a chat disclosure hold.\n");
+            unavailable("The service could not prepare this chat response. Try again shortly.");
+          }
+        }
+      };
+      const holdChatDisclosure = async (
+        ownerProfileId: string,
+        chatId: string,
+        kind?: ProtectedChatDisclosureKind,
+      ) => {
+        await registerChatDisclosure({ ownerProfileId, chatId }, kind);
+        if (holdAtEntry) {
+          await revalidate();
+        }
+      };
+      const readReportForDisclosure = async (
+        reportId: string,
+        checkAccess = revalidate,
+        ownerProfileId?: string,
+      ) => {
+        const read = () => readProtectedFeedbackReport(options.stateDir, reportId, ownerProfileId);
+        let report = await read();
+        await checkAccess();
+        if (report?.chatId) {
+          await registerChatDisclosure({
+            ownerProfileId: report.member.personId,
+            chatId: report.chatId,
+          });
+          // A marker may have committed between the first read and the hold.
+          report = await read();
+          await checkAccess();
+        }
+        return report;
+      };
+      const listReportsForDisclosure = async (
+        input: Parameters<typeof listProtectedFeedbackReports>[1],
+        checkAccess = revalidate,
+      ) => {
+        const key = ({ ownerProfileId, chatId }: ProtectedChatTarget) =>
+          JSON.stringify([ownerProfileId, chatId]);
+        const initial = await listProtectedFeedbackReports(options.stateDir, input);
+        await checkAccess();
+        const held = new Set<string>();
+        for (const target of initial.targets) {
+          if (target.chatId && !held.has(key(target))) {
+            await registerChatDisclosure(target);
+            held.add(key(target));
+          }
+        }
+        if (held.size === 0) {
+          return initial;
+        }
+        // Counts and the pagination lookahead disclose activity too. Never return a
+        // refreshed result contributed by a chat that was not held.
+        const current = await listProtectedFeedbackReports(options.stateDir, input);
+        await checkAccess();
+        if (current.targets.some((target) => target.chatId && !held.has(key(target)))) {
+          unavailable("The service could not prepare this report list. Try again shortly.");
+        }
+        return current;
+      };
+      const reportTelemetryRoute = pathname === "/report-reader/telemetry";
+      if (
+        reportTelemetryRoute ||
+        pathname === "/report-reader/reports" ||
+        pathname.startsWith("/report-reader/reports/")
+      ) {
+        const reports = options.reportReader;
+        const reportId = /^\/report-reader\/reports\/([^/]+)$/u.exec(pathname)?.[1];
+        const listing = pathname === "/report-reader/reports";
+        const query = new URL(request.url).searchParams;
+        const readCursor = query.get("cursor");
+        const cursor = readCursor === null ? undefined : parseProtectedUsageCursor(readCursor);
+        const queryChatId = query.get("chatId");
+        const from = query.has("from") ? Number(query.get("from")) : undefined;
+        const to = query.has("to") ? Number(query.get("to")) : undefined;
+        const status = query.get("status");
+        const allowed = reportTelemetryRoute
+          ? ["chatId", "from", "to", "cursor"]
+          : listing
+            ? ["status", "cursor"]
+            : [];
+        const windowRequested = from !== undefined || to !== undefined;
+        if (
+          !reports ||
+          method !== "GET" ||
+          (!listing && !reportTelemetryRoute && (!reportId || !uuidPattern.test(reportId))) ||
+          [...query.keys()].some((key) => !allowed.includes(key) || query.getAll(key).length > 1) ||
+          (readCursor !== null && !cursor) ||
+          (status !== null && status !== "open" && status !== "all") ||
+          (queryChatId !== null && !uuidPattern.test(queryChatId)) ||
+          (reportTelemetryRoute && queryChatId === null && !windowRequested) ||
+          (windowRequested &&
+            (from === undefined ||
+              to === undefined ||
+              !/^\d+$/u.test(query.get("from") ?? "") ||
+              !/^\d+$/u.test(query.get("to") ?? "") ||
+              !Number.isSafeInteger(from) ||
+              !Number.isSafeInteger(to) ||
+              from >= to))
+        ) {
+          return notFound();
+        }
+        const access = reports.admit(request, identity);
+        if (access === "denied") {
+          return notFound();
+        }
+        if (access === "rate-limited") {
+          reports.audit("rate-limited");
+          throw new ProtectedError(429, "rate_limit", "Try again later.");
+        }
+        const resolveReportOwner = async () => {
+          await revalidate();
+          const owner = (await listProtectedAdmissions(options.stateDir)).find(
+            (entry) =>
+              entry.status === "approved" &&
+              entry.issuer === options.accessIssuer &&
+              entry.subject === options.ownerSubject,
+          );
+          if (
+            !owner?.subject ||
+            !owner.profileId ||
+            deniedProfiles.has(owner.profileId) ||
+            !(await updateCanonicalUserProfileAccess(
+              {
+                action: "protected-profile-current",
+                id: owner.id,
+                profileId: owner.profileId,
+                issuer: owner.issuer,
+                subject: owner.subject,
+                revision: owner.revision,
+              },
+              { env: chats.env, assertCurrent },
+            )) ||
+            deniedProfiles.has(owner.profileId)
+          ) {
+            throw new ProtectedError(404, "not_found", "Not found.");
+          }
+          assertCurrent();
+          return owner.profileId;
+        };
+        try {
+          const ownerProfileId = await resolveReportOwner();
+          const assertReportOwner = () => {
+            assertCurrent();
+            if (deniedProfiles.has(ownerProfileId)) {
+              notFound();
+            }
+          };
+          const revalidateReport = async () => {
+            if ((await resolveReportOwner()) !== ownerProfileId) {
+              notFound();
+            }
+            assertReportOwner();
+          };
+          const reply = (data: Record<string, unknown>) =>
+            new Response(redactReportReaderResponse(data), {
+              headers: { ...commonHeaders, "content-type": "application/json" },
+            });
+          const reportSummary = (report: ProtectedReportRecord) =>
+            feedbackReportSummary({
+              ...report,
+              description: maskProtectedReportReaderTokens(report.description),
+            });
+          if (listing) {
+            const result = await listReportsForDisclosure(
+              {
+                status: status === "all" ? "all" : "open",
+                now: Date.now(),
+                allTime: cursor ? { cursor } : {},
+                ownerProfileId,
+              },
+              revalidateReport,
+            );
+            reports.audit("listed");
+            return reply({
+              reports: result.reports.map(reportSummary),
+              openCount: result.openCount,
+              nextCursor: result.nextCursor,
+            });
+          }
+          const authorityFor = (profileId: string) => ({
+            profileId,
+            assertCurrent: () => {
+              assertReportOwner();
+              if (deniedProfiles.has(profileId) || retiringProfiles.has(profileId)) {
+                notFound();
+              }
+            },
+            revalidate: async () => {
+              await revalidateReport();
+              if (deniedProfiles.has(profileId) || retiringProfiles.has(profileId)) {
+                notFound();
+              }
+            },
+          });
+          const readAvailable = async <T>(read: () => Promise<T>) => {
+            try {
+              return await read();
+            } catch (error) {
+              if (!(error instanceof ProtectedError && error.status === 404)) {
+                throw error;
+              }
+              return null;
+            }
+          };
+          const readTelemetryActivity = async (
+            telemetry: Awaited<ReturnType<typeof readProtectedOwnerReportTelemetry>>,
+            exactOwnerChat?: string,
+            reportChat?: { profileId: string; chatId: string; responseId: string },
+          ) => {
+            const targets = new Map<
+              string,
+              { profileId: string; chatId: string; responseIds: Set<string> }
+            >();
+            const add = (profileId: string, chatId: string, responseId?: string) => {
+              const key = JSON.stringify([profileId, chatId]);
+              const target = targets.get(key) ?? {
+                profileId,
+                chatId,
+                responseIds: new Set<string>(),
+              };
+              if (responseId !== undefined) {
+                target.responseIds.add(responseId);
+              }
+              targets.set(key, target);
+            };
+            if (exactOwnerChat) {
+              add(ownerProfileId, exactOwnerChat);
+            }
+            if (reportChat) {
+              add(reportChat.profileId, reportChat.chatId, reportChat.responseId);
+            }
+            for (const row of telemetry.runs) {
+              if (row.chatId) {
+                add(row.personId, row.chatId, row.responseId ?? undefined);
+              }
+            }
+            const activity = [];
+            for (const target of targets.values()) {
+              const { profileId, chatId, responseIds } = target;
+              const authority = authorityFor(profileId);
+              authority.assertCurrent();
+              await holdChatDisclosure(profileId, chatId);
+              await authority.revalidate();
+              const own = profileId === ownerProfileId;
+              const ownerSource = own
+                ? await readAvailable(() => chats.readOwnerReportChat(authority, chatId))
+                : null;
+              const source = own
+                ? ownerSource
+                : await readAvailable(() => chats.readReportChatSource(authority, chatId));
+              await authority.revalidate();
+              if (source) {
+                activity.push({
+                  personId: profileId,
+                  chatId,
+                  responses: projectReportReaderActivity(
+                    source.chat,
+                    own && chatId === exactOwnerChat && !windowRequested
+                      ? new Set(
+                          source.chat.messages
+                            .filter(({ role }) => role === "assistant")
+                            .map(({ id }) => id),
+                        )
+                      : responseIds,
+                  ),
+                  ...(ownerSource
+                    ? { toolEvents: readReportReaderToolEvents(ownerSource.transcript, from, to) }
+                    : {}),
+                });
+              }
+            }
+            return activity;
+          };
+          const readTelemetry = async (
+            input: Parameters<typeof readProtectedOwnerReportTelemetry>[1],
+            exactOwnerChat?: string,
+            reportChat?: { profileId: string; chatId: string; responseId: string },
+          ) => {
+            const initial = await readProtectedOwnerReportTelemetry(options.stateDir, input);
+            await revalidateReport();
+            const activity = await readTelemetryActivity(initial, exactOwnerChat, reportChat);
+            // Recheck after acquiring the disclosure holds, before constructing the reply.
+            const telemetry = await readProtectedOwnerReportTelemetry(options.stateDir, input);
+            await revalidateReport();
+            if (
+              telemetry.runs.length !== initial.runs.length ||
+              telemetry.runs.some(
+                (run, index) =>
+                  run.id !== initial.runs[index]?.id ||
+                  run.chatId !== initial.runs[index]?.chatId ||
+                  deniedProfiles.has(run.personId) ||
+                  retiringProfiles.has(run.personId),
+              )
+            ) {
+              unavailable("Telemetry changed while it was being read. Try again.");
+            }
+            return { ...telemetry, activity };
+          };
+          if (reportTelemetryRoute) {
+            const input = {
+              ownerProfileId,
+              ...(queryChatId === null ? {} : { chatId: queryChatId }),
+              ...(from === undefined || to === undefined ? {} : { from, to }),
+              ...(cursor ? { cursor } : {}),
+            };
+            const telemetry = await readTelemetry(
+              input,
+              cursor ? undefined : (queryChatId ?? undefined),
+            );
+            reports.audit("read");
+            return reply(telemetry);
+          }
+          const report = await readReportForDisclosure(reportId!, revalidateReport, ownerProfileId);
+          if (!report) {
+            return notFound();
+          }
+          const summary = (current: ProtectedReportRecord) => ({
+            report: {
+              ...reportSummary(current),
+              description: redactFeedbackText(
+                maskProtectedReportReaderTokens(current.description),
+              ).slice(0, 2000),
+            },
+          });
+          const profileId = report.member.personId;
+          const authority = authorityFor(profileId);
+          const own = profileId === ownerProfileId;
+          if (report.evidence !== "available" || !report.chatId) {
+            reports.audit("read");
+            return reply(summary(report));
+          }
+          const source = await readAvailable(() =>
+            chats.readOwnerReportChat(authority, report.chatId, report.responseId),
+          );
+          await authority.revalidate();
+          const reference = report.chatReference;
+          const retained =
+            !own && report.chatIncluded && reference
+              ? await readAvailable(() =>
+                  chats.readRetainedReportChatSource(authority, report.chatId, reference),
+                )
+              : undefined;
+          const alert = source?.chat.main
+            ? assistantResponse(source.chat.messages, report.responseId)?.automationAlert
+            : undefined;
+          const reportedAutomation =
+            report.automation ??
+            (alert ? { automationId: alert.automationId, runId: alert.runId } : undefined);
+          const exactRunId = reportedAutomation?.runId ?? source?.runId;
+          const telemetry = await readTelemetry(
+            {
+              ownerProfileId,
+              reportProfileId: profileId,
+              chatId: report.chatId,
+              ...(exactRunId ? { automationRunId: exactRunId } : {}),
+            },
+            undefined,
+            { profileId, chatId: report.chatId, responseId: report.responseId },
+          );
+          const automationId = source?.chat.automationRun?.automationId;
+          const linkedRunId =
+            source?.runId ??
+            telemetry.runs.find(
+              (run) =>
+                run.feature === "automation" &&
+                run.chatId === report.chatId &&
+                run.responseId === report.responseId,
+            )?.id;
+          const linkedAutomation =
+            reportedAutomation ??
+            (automationId && linkedRunId ? { automationId, runId: linkedRunId } : undefined);
+          let [run] = linkedAutomation
+            ? ((await listProtectedAutomationLifecycleRuns(
+                options.stateDir,
+                linkedAutomation.automationId,
+                authority,
+                linkedAutomation.runId,
+              )) ?? [])
+            : [];
+          if (run?.runChatId) {
+            await holdChatDisclosure(profileId, run.runChatId);
+            if (!own && (await chats.isOwnerPrivate(authority, run.runChatId))) {
+              run = undefined;
+            }
+            await authority.revalidate();
+          }
+          const automation = reportedAutomation ?? (run ? linkedAutomation : undefined);
+          let result = null;
+          if (own && run?.resultId) {
+            try {
+              ({ run: result } = await readProtectedAutomationRunRecord(
+                options.stateDir,
+                { automationId: run.automationId, id: run.resultId },
+                authority,
+              ));
+            } catch (error) {
+              if (!(error instanceof ProtectedError && error.status === 404)) {
+                throw error;
+              }
+            }
+          }
+          const current = await readProtectedFeedbackReport(
+            options.stateDir,
+            report.id,
+            ownerProfileId,
+          );
+          await authority.revalidate();
+          if (!current) {
+            return notFound();
+          }
+          reports.audit("read");
+          const data = summary(
+            !source && current.evidence === "available"
+              ? { ...current, evidence: "deleted" }
+              : current,
+          );
+          if (
+            current.evidence !== "available" ||
+            current.chatId !== report.chatId ||
+            current.responseId !== report.responseId ||
+            current.member.personId !== profileId ||
+            current.chatReference?.digest !== report.chatReference?.digest
+          ) {
+            return reply(data);
+          }
+          const chatEvidence =
+            own && source
+              ? { chat: source.chat, usage: source.usage, transcript: source.transcript }
+              : retained
+                ? { chat: retained.chat, usage: retained.usage, transcript: retained.events }
+                : {};
+          return reply({
+            report: {
+              ...data.report,
+              chatId: current.chatId,
+              responseId: current.responseId,
+              ...(automation ? { automation } : {}),
+            },
+            ...chatEvidence,
+            telemetry,
+            ...(automation
+              ? { automationRun: { run: run ?? null, ...(own ? { result } : {}) } }
+              : {}),
+          });
+        } catch (error) {
+          const failure = error instanceof ProtectedError ? error : null;
+          reports.audit(failure?.status === 404 ? "not-found" : "failed");
+          throw (
+            failure ??
+            new ProtectedError(500, "report_unavailable", "The report could not be read.")
+          );
+        }
+      }
       if (
         pathname === "/automations/catalog" ||
         pathname === "/automations/drafts/validate" ||
         (pathname === "/automations" && method === "POST") ||
         (method === "PATCH" && /^\/automations\/[^/]+$/u.test(pathname))
       ) {
-        automationCatalog = await memberAutomationCatalog(request, {
-          profileId: profile.id,
-          assertCurrent,
-          revalidate,
-        });
+        automationCatalog = await memberAutomationCatalog(
+          request,
+          { profileId: profile.id, assertCurrent, revalidate },
+          identity.kind === "development" && identity.subject === options.copilotTestSubject,
+        );
       }
       const storageLimit = (assert: () => void) =>
         storageLimitFor({ id: profile.id, owner: isOwner }, assert);
@@ -5303,41 +7724,49 @@ export function createProtectedHttp(options: {
           )) ?? notFound()
         );
       }
-      if (pathname === "/admin/push/key" && method === "GET") {
-        if (!isOwner) {
-          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+      const pushRoute = /^\/(admin\/)?push\/(key|subscribe|unsubscribe)$/u.exec(pathname);
+      if (pushRoute && method === (pushRoute[2] === "key" ? "GET" : "POST")) {
+        if (pushRoute[1]) {
+          if (!isOwner) {
+            throw new ProtectedError(403, "owner_required", "Owner access is required.");
+          }
+        } else {
+          if (!hasClientCapability(request.headers, PROTECTED_MEMBER_PUSH_CAPABILITY)) {
+            return notFound();
+          }
+          if (identity.kind !== "human") {
+            throw new ProtectedError(
+              403,
+              "push_unavailable",
+              "Notifications require a signed-in member.",
+            );
+          }
         }
-        await revalidate();
-        const { protectedPushPublicKey } = await loadProtectedPush();
-        return json({ publicKey: await protectedPushPublicKey(options.stateDir, assertCurrent) });
-      }
-      if (pathname === "/admin/push/subscribe" && method === "POST") {
-        if (!isOwner) {
-          throw new ProtectedError(403, "owner_required", "Owner access is required.");
-        }
-        const data = await body(request);
-        if (!isRecord(data.keys)) {
-          return invalid();
-        }
-        await revalidate();
-        const { subscribeProtectedPush } = await loadProtectedPush();
-        const subscriptionId = await subscribeProtectedPush({
-          stateDir: options.stateDir,
-          profileId: profile.id,
-          endpoint: text(data.endpoint, 2048),
-          keys: { p256dh: text(data.keys.p256dh, 512), auth: text(data.keys.auth, 512) },
-          assertCurrent,
-        });
-        return json({ subscriptionId });
-      }
-      if (pathname === "/admin/push/unsubscribe" && method === "POST") {
-        if (!isOwner) {
-          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+        // Subscriptions bind to the caller's own profile; delivery targets that profile only.
+        const push = await loadProtectedPush();
+        if (pushRoute[2] === "key") {
+          await revalidate();
+          return json({
+            publicKey: await push.protectedPushPublicKey(options.stateDir, assertCurrent),
+          });
         }
         const data = await body(request);
+        if (pushRoute[2] === "subscribe") {
+          if (!isRecord(data.keys)) {
+            return invalid();
+          }
+          await revalidate();
+          const subscriptionId = await push.subscribeProtectedPush({
+            stateDir: options.stateDir,
+            profileId: profile.id,
+            endpoint: text(data.endpoint, 2048),
+            keys: { p256dh: text(data.keys.p256dh, 512), auth: text(data.keys.auth, 512) },
+            assertCurrent,
+          });
+          return json({ subscriptionId });
+        }
         await revalidate();
-        const { unsubscribeProtectedPush } = await loadProtectedPush();
-        const removed = await unsubscribeProtectedPush({
+        const removed = await push.unsubscribeProtectedPush({
           stateDir: options.stateDir,
           profileId: profile.id,
           endpoint: text(data.endpoint, 2048),
@@ -5452,21 +7881,56 @@ export function createProtectedHttp(options: {
                 automations: automationUsage
                   ? {
                       ...automationUsage,
-                      items: automationUsage.items.map(({ version, name, ...item }) => {
-                        const next =
-                          item.enabled && automationSchedulerStarted
-                            ? automationScheduler.nextCheck(item.id, version)
-                            : null;
-                        return Object.assign(item, {
-                          name: redactFeedbackText(name),
-                          state: item.enabled ? "active" : "paused",
-                          nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
-                        });
-                      }),
+                      items: automationUsage.items.map(
+                        ({ profileId: _profileId, model: _model, ...item }) =>
+                          automationUsageItem(item),
+                      ),
                     }
                   : { total: null, active: null, paused: null, items: [], nextCursor: null },
               }
             : {}),
+        });
+      }
+      if (pathname === "/admin/automations" && method === "GET" && ownerAutomationInventory) {
+        if (!isOwner) {
+          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+        }
+        const params = new URL(request.url).searchParams;
+        const cursorValues = params.getAll("cursor");
+        const cursor = cursorValues[0];
+        if (
+          [...params.keys()].some((key) => key !== "cursor") ||
+          cursorValues.length > 1 ||
+          (cursor !== undefined && !uuidPattern.test(cursor))
+        ) {
+          return invalid();
+        }
+        await revalidate();
+        const inventory = await readProtectedAutomationUsage(
+          options.stateDir,
+          cursor === undefined ? {} : { cursor: cursor.toLowerCase() },
+          assertCurrent,
+        );
+        const people = new Map(
+          (await listProtectedAdmissions(options.stateDir))
+            .filter((person) => person.status === "approved" && person.profileId)
+            .map((person) => [person.profileId, person] as const),
+        );
+        await revalidate();
+        return json({
+          ...inventory,
+          items: inventory.items.flatMap(({ profileId, ...item }) => {
+            const person = people.get(profileId);
+            // An admission removed between the two reads leaves no person to attribute.
+            return person
+              ? [
+                  {
+                    ...automationUsageItem(item),
+                    person: { id: person.id, email: person.email },
+                  },
+                ]
+              : [];
+          }),
         });
       }
       const storageLimitPerson = /^\/admin\/people\/([a-f0-9-]{36})\/storage-limit$/u.exec(
@@ -5548,12 +8012,11 @@ export function createProtectedHttp(options: {
           return invalid();
         }
         await revalidate();
-        const result = await listProtectedFeedbackReports(options.stateDir, {
+        const result = await listReportsForDisclosure({
           status: statusValues[0] === "all" ? "all" : "open",
           now: Date.now(),
           ...(ownerUsage ? { allTime: cursor ? { cursor } : {} } : {}),
         });
-        await revalidate();
         return json({
           reports: result.reports.map(feedbackReportSummary),
           openCount: result.openCount,
@@ -5578,8 +8041,7 @@ export function createProtectedHttp(options: {
         }
         await revalidate();
         const reportId = adminReportChat[1]!;
-        const report = await readProtectedFeedbackReport(options.stateDir, reportId);
-        await revalidate();
+        const report = await readReportForDisclosure(reportId);
         if (!report) {
           return notFound();
         }
@@ -5593,19 +8055,23 @@ export function createProtectedHttp(options: {
           return json({ chat: { state: "unavailable", reason: "not_retained" } });
         }
         try {
-          const source = await chats.readReportChatSource(
+          const source = await chats.readRetainedReportChatSource(
             { profileId: report.member.personId, assertCurrent },
             report.chatId,
-            report.chatReference.eventCount,
+            report.chatReference,
           );
           await revalidate();
-          const chat = projectProtectedReportChat({
-            ...source,
-            reference: report.chatReference,
-            responseId: report.responseId,
-            reportedFileIds: report.files.map((file) => file.id),
-            ...(url.searchParams.has("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
-          });
+          const chat = source
+            ? projectProtectedReportChat({
+                ...source,
+                reference: report.chatReference,
+                responseId: report.responseId,
+                reportedFileIds: report.files.map((file) => file.id),
+                ...(url.searchParams.has("cursor")
+                  ? { cursor: url.searchParams.get("cursor")! }
+                  : {}),
+              })
+            : { state: "unavailable", reason: "not_retained" };
           const current = await readProtectedFeedbackReport(options.stateDir, reportId);
           await revalidate();
           if (!current) {
@@ -5652,12 +8118,12 @@ export function createProtectedHttp(options: {
             return invalid();
           }
           await revalidate();
-          if (!ownerUsage) {
-            const existing = await readProtectedFeedbackReport(options.stateDir, reportId);
-            await revalidate();
-            if (!existing || existing.createdAt <= Date.now() - protectedFeedbackRetentionMs) {
-              return notFound();
-            }
+          const existing = await readReportForDisclosure(reportId);
+          if (
+            !existing ||
+            (!ownerUsage && existing.createdAt <= Date.now() - protectedFeedbackRetentionMs)
+          ) {
+            return notFound();
           }
           const updated = await setProtectedFeedbackReportStatus(
             options.stateDir,
@@ -5672,8 +8138,7 @@ export function createProtectedHttp(options: {
           return json({ report: feedbackReportSummary(updated) });
         }
         await revalidate();
-        const report = await readProtectedFeedbackReport(options.stateDir, reportId);
-        await revalidate();
+        const report = await readReportForDisclosure(reportId);
         if (
           !report ||
           (!ownerUsage && report.createdAt <= Date.now() - protectedFeedbackRetentionMs)
@@ -5696,6 +8161,7 @@ export function createProtectedHttp(options: {
             }
           | { state: "deleted" | "member_removed" | "expired" };
         let evidenceState = report.evidence;
+        let automation = report.automation;
         if (report.evidence === "available") {
           try {
             const { chat } = await chats.readWithUsage(
@@ -5727,17 +8193,21 @@ export function createProtectedHttp(options: {
                 message.status === "complete",
             );
             const response = chat.messages[responseIndex];
+            const alert = chat.main ? response?.automationAlert : undefined;
+            if (!automation && alert) {
+              automation = { automationId: alert.automationId, runId: alert.runId };
+            }
             const prompt = chat.messages
               .slice(0, responseIndex)
               .toReversed()
               .find((message) => message.role === "user");
-            if (!response || !prompt) {
+            if (!response || (!prompt && !alert)) {
               evidenceState = "deleted";
               evidence = { state: "deleted" };
             } else {
               evidence = {
                 state: "available",
-                prompt: redactFeedbackText(prompt.text),
+                prompt: alert ? "" : redactFeedbackText(prompt?.text ?? ""),
                 response: redactFeedbackText(response.text),
                 sources: (response.sources ?? []).map((source) => ({
                   title: redactFeedbackText(source.title),
@@ -5771,6 +8241,7 @@ export function createProtectedHttp(options: {
           report: {
             ...summary,
             description: redactFeedbackText(report.description).slice(0, 2000),
+            ...(automation && evidenceState !== "member_removed" ? { automation } : {}),
             chatId: ownerUsage && evidenceState !== "available" ? null : report.chatId,
             responseId: ownerUsage && evidenceState !== "available" ? null : report.responseId,
             metrics:
@@ -5990,6 +8461,21 @@ export function createProtectedHttp(options: {
                     await researchStorage?.eraseMember(
                       researchRemovalAuthority(removedProfileId, owner),
                     );
+                    // Clear while the profile still resolves; revocation must not wait on push.
+                    await owner.revalidate();
+                    await loadProtectedPush()
+                      .then(({ clearProtectedMemberPush }) =>
+                        clearProtectedMemberPush({
+                          stateDir: options.stateDir,
+                          profileId: removedProfileId,
+                          assertCurrent: owner.assertCurrent,
+                        }),
+                      )
+                      .catch(() => {
+                        process.stderr.write(
+                          "Protected member push subscriptions could not be cleared.\n",
+                        );
+                      });
                     await owner.revalidate();
                     await updateCanonicalUserProfileAccess(
                       { action: "revoke", profileId: removedProfileId },
@@ -6114,25 +8600,446 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(403, "profile_mismatch", message);
         }
       };
+      const privacyRegister = options.proxyDisclosures;
+      const canAccessPersonalConnectionsSettings =
+        personalConnectionsSettingsNegotiated &&
+        Boolean(withClosedAdmission && holdAtEntry && privacyRegister && assertStorageHostCurrent);
+      const settingsOwner = async (): Promise<ExistingChatPrivacyAuthority | undefined> => {
+        const owner = (await listProtectedAdmissions(options.stateDir)).find(
+          (member) =>
+            member.status === "approved" &&
+            member.issuer === identity.issuer &&
+            member.subject === identity.subject &&
+            member.profileId === profile.id,
+        );
+        await revalidate();
+        return (
+          owner && {
+            id: owner.id,
+            profileId: profile.id,
+            issuer: identity.issuer,
+            subject: identity.subject,
+            revision: owner.revision,
+            assertCurrent,
+            revalidate,
+          }
+        );
+      };
+      if (pathname === personalConnectionsSettingsPath && method === "PUT") {
+        if (!personalConnectionsSettingsNegotiated) {
+          return notFound();
+        }
+        requireProfile("Reload Settings before changing Personal Connections.");
+        if (!canAccessPersonalConnectionsSettings || !privacyRegister || !withClosedAdmission) {
+          return settingsUnavailable();
+        }
+        const update = await body(request);
+        if (!isProtectedPersonalConnectionsSettingsUpdate(update)) {
+          return invalid();
+        }
+        if (update.enabled && !entryFenceReady) {
+          return settingsUnavailable();
+        }
+        const owner = await settingsOwner();
+        if (!owner) {
+          return settingsUnavailable();
+        }
+        const settings = await setMainMessagesConsent(
+          owner,
+          request.signal,
+          withClosedAdmission,
+          privacyRegister,
+          update.enabled
+            ? {
+                confirmMainPrivate: "confirmMainPrivate" in update,
+                qualify: (currentOwner, scope, signal) =>
+                  qualifyMainMessagesSettings(session.sessionHash, currentOwner, scope, signal),
+              }
+            : undefined,
+        ).catch((error: unknown) => {
+          if (
+            hasSqliteWorkerOutcomeUnknown(error) ||
+            (error instanceof ProtectedError &&
+              (error.status === 404 || error.code === "owner_required"))
+          ) {
+            return settingsUnavailable();
+          }
+          throw error;
+        });
+        return json(settings);
+      }
+      const negotiatedForegroundGmail = () =>
+        isOwner &&
+        identity.kind === "human" &&
+        hasClientCapability(request.headers, PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY)
+          ? ownerGmail?.canSearch(profile.id)
+            ? ownerGmail.search
+            : fixtureGmail?.available(profile.id)
+              ? fixtureGmail
+              : undefined
+          : undefined;
+      const admittedOwnerGmail =
+        isOwner && identity.kind === "human" && ownerGmail?.available(profile.id)
+          ? ownerGmail
+          : undefined;
+      const negotiatedOwnerGmail =
+        admittedOwnerGmail &&
+        hasClientCapability(request.headers, PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY)
+          ? admittedOwnerGmail
+          : undefined;
+      const assertGmailSession = () => {
+        assertGrant();
+        if (retiringProfiles.has(profile.id)) {
+          unauthorized();
+        }
+      };
+      const gmailAuthority = (detached = false) => {
+        const signal = detached ? shutdown.signal : request.signal;
+        const assertGmailCurrent = () => {
+          signal.throwIfAborted();
+          assertGmailSession();
+        };
+        return {
+          ...session,
+          signal,
+          assertCurrent: assertGmailCurrent,
+          revalidate: () => checkGrant(assertGmailCurrent),
+        };
+      };
+      if (gmailCallback) {
+        if (!admittedOwnerGmail) {
+          return notFound();
+        }
+        const { search, searchParams } = new URL(request.url);
+        const state = searchParams.get("state");
+        const code = searchParams.get("code");
+        const error = searchParams.get("error");
+        if (
+          search.length > 8192 ||
+          !state ||
+          !/^[a-zA-Z0-9_-]{43}$/u.test(state) ||
+          [...searchParams.keys()].some((key) => searchParams.getAll(key).length !== 1) ||
+          (code === null) === (error === null)
+        ) {
+          return invalid();
+        }
+        let outcome = "failed";
+        try {
+          await admittedOwnerGmail.complete(gmailAuthority(), { state, code });
+          outcome = "connected";
+        } catch {
+          // Neither Google errors nor callback parameters can cross the browser boundary.
+        }
+        return new Response(null, {
+          status: 303,
+          headers: { ...commonHeaders, location: `/?gmailSignIn=${outcome}` },
+        });
+      }
+      if (path === PROTECTED_OWNER_GMAIL_CONNECTION_PATH) {
+        if (!negotiatedOwnerGmail || (method !== "POST" && method !== "DELETE")) {
+          return notFound();
+        }
+        requireProfile("Reload before changing the Gmail connection.");
+        if (Object.keys(await body(request, true, 1024)).length !== 0) {
+          return invalid();
+        }
+        try {
+          await revalidate();
+          if (method === "POST") {
+            return profileJson(await negotiatedOwnerGmail.start(gmailAuthority(true)));
+          }
+          return profileJson(await negotiatedOwnerGmail.disconnect(gmailAuthority()));
+        } catch {
+          throw new ProtectedError(503, "unavailable", "Gmail is unavailable. Try again.");
+        }
+      }
+      if (gmailRoute) {
+        const gmail = negotiatedForegroundGmail();
+        if (!gmail) {
+          return notFound();
+        }
+        requireProfile("Reload before using a personal connection.");
+        const assertGmailGrant = () => {
+          assertCurrent();
+          if (
+            retiringProfiles.has(profile.id) ||
+            (ownerGmail && !ownerGmail.canSearch(profile.id))
+          ) {
+            unauthorized();
+          }
+        };
+        const login = { profileId: profile.id, sessionHash: identity.sessionId };
+        const [, id, approvalSuffix] = gmailRoute;
+        try {
+          if (method === "POST" && !id) {
+            const input = await body(request, false, 2048);
+            await checkGrant(assertGmailGrant);
+            gmailSearchDiagnostic?.progress.stage("authorized");
+            const { stream, done } = gmail.start(
+              login,
+              {
+                signal: AbortSignal.any([request.signal, shutdown.signal]),
+                expiresAt: identity.expiresAt,
+                assertCurrent: assertGmailGrant,
+                revalidate: checkGrant,
+              },
+              input,
+              gmailSearchDiagnostic,
+            );
+            gmailSearchStarted = true;
+            void track(done);
+            return new Response(stream, {
+              headers: { ...commonHeaders, "content-type": "application/x-ndjson; charset=utf-8" },
+            });
+          }
+          if (id && method === "POST" && approvalSuffix) {
+            const answer = await body(request, false, 1024);
+            await checkGrant(assertGmailGrant);
+            return gmail.answer(login, id, answer) ? noContent() : notFound();
+          }
+          if (id && method === "DELETE" && !approvalSuffix) {
+            await checkGrant(assertGmailGrant);
+            return gmail.cancel(login, id) ? noContent() : notFound();
+          }
+          return notFound();
+        } catch (error) {
+          return privatePersonalReadError(error);
+        }
+      }
+      const negotiatedForegroundCalendar = () =>
+        isOwner &&
+        identity.kind === "human" &&
+        hasClientCapability(request.headers, PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY) &&
+        foregroundCalendar?.available(profile.id, identity.sessionId)
+          ? foregroundCalendar
+          : undefined;
+      const negotiatedRecentMessages = () =>
+        isOwner &&
+        identity.kind === "human" &&
+        !localForegroundMessagesReader?.mainOnly &&
+        hasClientCapability(request.headers, PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY) &&
+        foregroundMessages?.available(profile.id, identity.sessionId)
+          ? foregroundMessages
+          : undefined;
+      const observedForegroundConnections =
+        isOwner && identity.kind === "human"
+          ? [
+              foregroundCalendar,
+              localForegroundMessagesReader?.mainOnly ? undefined : foregroundMessages,
+            ].flatMap((source) =>
+              source?.status && source.available(profile.id, identity.sessionId)
+                ? [source.status]
+                : [],
+            )
+          : [];
+      const negotiatedMessagesConversation = () =>
+        isOwner &&
+        identity.kind === "human" &&
+        !localForegroundMessagesReader?.mainOnly &&
+        hasClientCapability(
+          request.headers,
+          PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
+        ) &&
+        foregroundConversation?.available(profile.id, identity.sessionId)
+          ? foregroundConversation
+          : undefined;
+      if (
+        calendarRoute ||
+        calendarChoices ||
+        messagesRoute ||
+        conversationRoute ||
+        conversationChoices
+      ) {
+        const calendar =
+          calendarRoute || calendarChoices ? negotiatedForegroundCalendar() : undefined;
+        const messages = messagesRoute ? negotiatedRecentMessages() : undefined;
+        const conversation =
+          conversationRoute || conversationChoices ? negotiatedMessagesConversation() : undefined;
+        if (!calendar && !messages && !conversation) {
+          return notFound();
+        }
+        const slot = conversation ? "messages-conversation" : messages ? "messages" : "calendar";
+        requireProfile("Reload before using a personal connection.");
+        const assertReadGrant = () => {
+          assertGrant();
+          if (retiringProfiles.has(profile.id)) {
+            unauthorized();
+          }
+        };
+        const revalidateRead = async () => {
+          await checkGrant(() => {
+            assertReadGrant();
+            request.signal.throwIfAborted();
+          });
+        };
+        const revalidateEligibleRead = async () => {
+          await revalidateRead();
+          const status = conversation ? conversationReadStatus : (calendar ?? messages)?.status;
+          if (status) {
+            const observation = await status.observe(request.signal);
+            assertReadGrant();
+            request.signal.throwIfAborted();
+            if (!observation || observation.revoked?.aborted) {
+              throw new ProtectedError(
+                403,
+                "read_unavailable",
+                "The personal read was not released.",
+              );
+            }
+          }
+        };
+        const suffix = (calendarRoute || messagesRoute || conversationRoute || undefined)?.[1];
+        try {
+          const choices = conversationChoices
+            ? conversation
+            : calendarChoices
+              ? calendar
+              : undefined;
+          if (choices) {
+            await revalidateEligibleRead();
+            assertReadGrant();
+            request.signal.throwIfAborted();
+            return json(choices.choices(profile.id, identity.sessionId));
+          }
+          if (method === "POST" && !suffix) {
+            const input = await body(request, false, 1024);
+            const controller = new AbortController();
+            const authority = {
+              profileId: profile.id,
+              signal: AbortSignal.any([controller.signal, shutdown.signal]),
+              assertCurrent: assertReadGrant,
+              revalidate: () => checkGrant(assertReadGrant),
+            };
+            const prepare = conversation
+              ? isProtectedForegroundMessagesConversationInput(input) &&
+                (() => conversation.prepare(authority, identity.sessionId, input))
+              : messages
+                ? isProtectedForegroundRecentMessagesInput(input) &&
+                  (() => messages.prepare(authority, identity.sessionId, input))
+                : calendar &&
+                  isProtectedForegroundCalendarListInput(input) &&
+                  (() => calendar.prepare(authority, identity.sessionId, input));
+            if (!prepare) {
+              return invalid();
+            }
+            await revalidateEligibleRead();
+            if (foregroundReadActions.has(slot)) {
+              throw new ProtectedError(
+                409,
+                "read_busy",
+                "Finish or cancel the pending read first.",
+              );
+            }
+            // The prepare response ends this request, not the action it disclosed.
+            const { disclosure, signal, complete } = prepare();
+            foregroundReadActions.set(slot, {
+              profileId: profile.id,
+              sessionHash: identity.sessionId,
+              id: disclosure.id,
+              answered: false,
+              controller,
+              complete,
+            });
+            signal.addEventListener(
+              "abort",
+              () => {
+                foregroundReadActions.delete(slot);
+              },
+              { once: true },
+            );
+            return json(disclosure, 201);
+          }
+          const action = foregroundReadActions.get(slot);
+          if (action?.profileId !== profile.id || action.sessionHash !== identity.sessionId) {
+            return notFound();
+          }
+          if (method === "DELETE" && suffix === action.id) {
+            await revalidateRead();
+            if (foregroundReadActions.get(slot) !== action) {
+              return notFound();
+            }
+            action.controller.abort();
+            return noContent();
+          }
+          if (method !== "POST" || suffix !== "approval") {
+            return notFound();
+          }
+          const answer = await body(request, false, 1024);
+          if (!isProtectedPersonalConnectionReadAnswer(answer)) {
+            return invalid();
+          }
+          if (
+            foregroundReadActions.get(slot) !== action ||
+            answer.id !== action.id ||
+            action.answered
+          ) {
+            throw new ProtectedError(
+              403,
+              "read_unavailable",
+              "The personal read was not released.",
+            );
+          }
+          action.answered = true;
+          try {
+            return await track(
+              action.complete(answer, {
+                signal: request.signal,
+                assertCurrent,
+                revalidate:
+                  answer.decision === "allow_once" ? revalidateEligibleRead : revalidateRead,
+                release: privatePersonalReadResponse,
+              }),
+            );
+          } finally {
+            action.controller.abort();
+          }
+        } catch (error) {
+          return privatePersonalReadError(error);
+        }
+      }
       const authority = { profileId: profile.id, assertCurrent };
+      const holdOrdinaryOwnerRead = async (id: string) => {
+        if (id !== protectedConversationId(profile.id, "main")) {
+          await holdChatDisclosure(profile.id, id);
+        }
+      };
       const files = <T>(
         use: (scope: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) => Promise<T>,
         assert = assertCurrent,
         signal = request.signal,
         profileId = profile.id,
       ) => withProtectedFiles(profileId, use, assert, signal);
+      const artifactSourceHolds = new Map<string, Promise<void>>();
       const artifactScope = (
         owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>,
         chatId?: string,
         owner = authority,
-        check = revalidate,
+        sharedCheck?: () => Promise<void>,
       ) => ({
         profileId: owner.profileId,
         ...(chatId ? { chatId } : {}),
-        ...(owner.profileId !== authority.profileId && chatId ? { readChatId: chatId } : {}),
+        ...(sharedCheck && chatId
+          ? {
+              shared: {
+                chatId,
+                holdSource(source: string) {
+                  const key = JSON.stringify([owner.profileId, source]);
+                  let hold = artifactSourceHolds.get(key);
+                  if (!hold) {
+                    hold = registerChatDisclosure({
+                      ownerProfileId: owner.profileId,
+                      chatId: source,
+                    });
+                    artifactSourceHolds.set(key, hold);
+                  }
+                  return hold;
+                },
+              },
+            }
+          : {}),
         files: owned,
         assertCurrent: owner.assertCurrent,
-        revalidate: check,
+        revalidate: sharedCheck ?? revalidate,
         storageLimit: async () => {
           if (owner.profileId === authority.profileId) {
             return await storageLimit(owner.assertCurrent);
@@ -6162,8 +9069,20 @@ export function createProtectedHttp(options: {
         }
         return visible;
       };
-      const readChat = async (id: string, owner = authority, pageRequest?: ChatPageRequest) => {
+      const readChat = async (
+        id: string,
+        owner = authority,
+        pageRequest?: ChatPageRequest,
+        sharedCheck?: () => Promise<void>,
+      ) => {
+        const artifactReadScope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
+          artifactScope(owned, id, owner, sharedCheck);
         const { chat, usage, entry } = await chats.readWithUsage(owner, id);
+        if (chat.automationRun) {
+          for (const message of chat.messages) {
+            message.text = withoutAutomationNoticeMarkers(message.text);
+          }
+        }
         if (!hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)) {
           for (const message of chat.messages) {
             if (message.answeringModel) {
@@ -6225,13 +9144,22 @@ export function createProtectedHttp(options: {
               }
             }
           }
-        } else if (!hasClientCapability(request.headers, activityFilesCapability)) {
+        } else {
+          const fileNames = hasClientCapability(request.headers, activityFilesCapability);
+          const connectorFailures = hasClientCapability(
+            request.headers,
+            PROTECTED_ACTIVITY_CONNECTOR_FAILURE_CAPABILITY,
+          );
           for (const message of chat.messages) {
             for (const activity of message.activity ?? []) {
-              withoutActivityFileName(activity);
+              const detail = activityDetailForClient(activity.detail, fileNames, connectorFailures);
+              if (detail) {
+                activity.detail = detail;
+              } else {
+                delete activity.detail;
+              }
             }
           }
-        } else {
           // A step names a file only while the owner still has it.
           const named = chat.messages.flatMap((message) =>
             (message.activity ?? []).flatMap((activity) => {
@@ -6246,7 +9174,7 @@ export function createProtectedHttp(options: {
                 for (const { activity, fileId } of named) {
                   if (!present.has(fileId)) {
                     try {
-                      await memberArtifacts.resolve(artifactScope(owned, id, owner), fileId);
+                      await memberArtifacts.resolve(artifactReadScope(owned), fileId);
                       present.set(fileId, true);
                     } catch (error) {
                       if (!(error instanceof ProtectedError && error.status === 404)) {
@@ -6279,14 +9207,25 @@ export function createProtectedHttp(options: {
             delete message.automationAlert;
             delete message.automationCreated;
           }
-        }
-        if (
-          !hasClientCapability(request.headers, "specialist-stream-v1") &&
-          !hasClientCapability(request.headers, "specialist-retry-v1")
+        } else if (
+          !hasClientCapability(request.headers, PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY)
         ) {
+          for (const message of chat.messages) {
+            if (message.automationAlert) {
+              delete message.automationAlert.automationName;
+              delete message.automationAlert.topicTitle;
+            }
+          }
+        }
+        const stripSpecialistIds =
+          !hasClientCapability(request.headers, "specialist-stream-v1") &&
+          !hasClientCapability(request.headers, "specialist-retry-v1");
+        if (stripSpecialistIds) {
           for (const message of chat.messages) {
             delete message.runId;
           }
+        }
+        if (stripSpecialistIds || sharedCheck) {
           if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
             for (const message of chat.messages) {
               delete message.files;
@@ -6299,7 +9238,7 @@ export function createProtectedHttp(options: {
                   for (const file of message.files ?? []) {
                     try {
                       const record = await memberArtifacts.resolve(
-                        artifactScope(owned, id, owner),
+                        artifactReadScope(owned),
                         file.id,
                       );
                       if (record.artifact.chatIds.includes(id)) {
@@ -6363,7 +9302,7 @@ export function createProtectedHttp(options: {
                 for (const widget of message.widgets ?? []) {
                   try {
                     const record = await memberArtifacts.resolve(
-                      artifactScope(owned, id, owner),
+                      artifactReadScope(owned),
                       `${message.sideNote?.chatId ?? id}~${widget.id}`,
                     );
                     if (record.artifact.chatIds.includes(message.sideNote?.chatId ?? id)) {
@@ -6390,20 +9329,19 @@ export function createProtectedHttp(options: {
       const artifactDownload = async (
         artifactId: string,
         owner = authority,
-        check = revalidate,
+        sharedCheck?: () => Promise<void>,
         sharedChatId?: string,
       ) => {
+        const check = sharedCheck ?? revalidate;
+        const scope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
+          artifactScope(owned, sharedChatId, owner, sharedCheck);
         const record = await files(
-          (owned) =>
-            memberArtifacts.resolve(artifactScope(owned, sharedChatId, owner, check), artifactId),
+          (owned) => memberArtifacts.resolve(scope(owned), artifactId),
           owner.assertCurrent,
           request.signal,
           owner.profileId,
         );
-        if (
-          record.artifact.kind !== "file" ||
-          (sharedChatId && !record.artifact.chatIds.includes(sharedChatId))
-        ) {
+        if (record.artifact.kind !== "file") {
           return notFound();
         }
         const file = record.artifact;
@@ -6425,7 +9363,7 @@ export function createProtectedHttp(options: {
             try {
               const result = await files(
                 (owned) =>
-                  memberArtifacts.execute(artifactScope(owned, sharedChatId, owner, check), {
+                  memberArtifacts.execute(scope(owned), {
                     action: "read",
                     id: file.id,
                     expectedVersion: file.version,
@@ -6466,14 +9404,14 @@ export function createProtectedHttp(options: {
         filename: string,
         generated: boolean,
         owner = authority,
-        check = revalidate,
+        sharedCheck?: () => Promise<void>,
       ) => {
         if (generated || !isChatAttachmentFilename(filename)) {
           return await artifactDownload(
             generated ? `generated~${chatId}~${filename}` : `${chatId}~${filename}`,
             owner,
-            check,
-            owner.profileId === authority.profileId ? undefined : chatId,
+            sharedCheck,
+            sharedCheck ? chatId : undefined,
           );
         }
         return await files(
@@ -6492,7 +9430,7 @@ export function createProtectedHttp(options: {
               }
               contentType = mime;
             }
-            await check();
+            await (sharedCheck ?? revalidate)();
             return new Response(new Uint8Array(bytes), {
               headers: {
                 ...commonHeaders,
@@ -6510,18 +9448,15 @@ export function createProtectedHttp(options: {
         chatId: string,
         widgetId: string,
         owner = authority,
-        check = revalidate,
+        sharedCheck?: () => Promise<void>,
       ) =>
         files(
           async (owned) => {
             const record = await memberArtifacts.resolve(
-              artifactScope(owned, chatId, owner, check),
+              artifactScope(owned, chatId, owner, sharedCheck),
               `${chatId}~${widgetId}`,
             );
-            if (
-              record.layout !== "widget" ||
-              (owner.profileId !== authority.profileId && !record.artifact.chatIds.includes(chatId))
-            ) {
+            if (record.layout !== "widget") {
               return notFound();
             }
             const { html } = await readCanvasDocumentHtmlSource(widgetId, {
@@ -6533,7 +9468,7 @@ export function createProtectedHttp(options: {
             const manifest: unknown = JSON.parse(
               await owned.readText(`${record.location}/manifest.json`),
             );
-            await check();
+            await (sharedCheck ?? revalidate)();
             const title =
               isRecord(manifest) && typeof manifest.title === "string" ? manifest.title : "Widget";
             return json({ id: widgetId, title, html, version: widgetId });
@@ -6565,26 +9500,119 @@ export function createProtectedHttp(options: {
       };
       const profileCapability = hasClientCapability(request.headers, "profile-v1");
       const memoryV2 = hasClientCapability(request.headers, "memory-v2");
+      const personalConnectionsStatusV2 = hasClientCapability(
+        request.headers,
+        PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
+      );
       const readPersonalConnectionsStatus =
         identity.kind === "human" &&
-        hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY)
+        (personalConnectionsStatusV2 ||
+          hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY))
           ? options.readPersonalConnectionsStatus
           : undefined;
+      const hasObservedForegroundStatus =
+        observedForegroundConnections.length > 0 &&
+        (personalConnectionsStatusV2 ||
+          hasClientCapability(request.headers, PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY));
+      const gmailStatus = personalConnectionsStatusV2 ? negotiatedOwnerGmail : undefined;
+      const personalConnectionReadApproval =
+        identity.kind === "human" &&
+        hasClientCapability(
+          request.headers,
+          PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
+        ) &&
+        options.canApprovePrivatePersonalRead?.(profile.id);
       // Setup completes only through a saved canonical name, never a rendered fallback.
       const accountUser = (displayName: string | null, icon: unknown) => {
         const name = displayName?.trim() ?? "";
         return { id: profile.id, displayName: name.slice(0, 40), setupRequired: !name, icon };
       };
       if (pathname === "/me" && method === "GET") {
+        let personalConnectionsSettings: ProtectedPersonalConnectionsSettings | undefined;
+        let settingsMainExists = false;
+        if (canAccessPersonalConnectionsSettings && privacyRegister) {
+          const owner = await settingsOwner();
+          if (owner) {
+            const current = mainPrivacyAuthority(owner, request.signal, privacyRegister);
+            current.assertOwner();
+            const target = mainInboxTarget(profile.id);
+            const entry = await chats.readEntry(owner, target.chatId).catch((error: unknown) => {
+              if (error instanceof ProtectedError && error.status === 404) {
+                return undefined;
+              }
+              throw error;
+            });
+            const lifecycleRevision =
+              entry &&
+              entry.archivedAt === undefined &&
+              matchesPrivateConnectorChat(entry, profile.id, undefined)
+                ? entry.lifecycleRevision
+                : undefined;
+            settingsMainExists = lifecycleRevision !== undefined;
+            const state = await runProtectedSharing(
+              options.stateDir,
+              "protectedSharing.readMainMessagesSettings",
+              { ...target, owner: current.owner, lifecycleRevision },
+              current.assertOwner,
+            );
+            const host =
+              entryFenceReady && !state?.enabled && lifecycleRevision
+                ? qualifiedMessagesHost(owner, session.sessionHash)
+                : undefined;
+            if (
+              state &&
+              (state.enabled ||
+                (host &&
+                  (await modelAccounts.status(owner)).status === "ready" &&
+                  (await host.status.observe(current.signal))))
+            ) {
+              await owner.revalidate();
+              current.assertOwner();
+              personalConnectionsSettings = state;
+            }
+          }
+        }
+        const calendar = negotiatedForegroundCalendar();
+        const recentMessages = negotiatedRecentMessages();
+        const messagesConversation = negotiatedMessagesConversation();
+        const messagesReadStatus =
+          recentMessages?.status ?? (messagesConversation ? conversationReadStatus : undefined);
+        const [calendarStatus, messagesStatus] = await Promise.all([
+          calendar?.status?.observe(request.signal),
+          messagesReadStatus?.observe(request.signal),
+        ]);
+        if (calendar?.status || messagesReadStatus) {
+          await revalidate();
+          assertCurrent();
+        }
         if (admitStorage && identity.kind !== "development") {
-          await conversations.main({ ...authority, revalidate });
-          if (managedResearch && automationSchedulerStarted) {
-            await managedResearch.reconcile(profile.id);
+          // A member at their storage limit must still sign in to free space; Main and
+          // Research are created on a later /me once there is room.
+          const deferWhenFull = async (step: string, run: () => Promise<unknown>) => {
+            try {
+              await run();
+            } catch (error) {
+              const code = publicError(error).code;
+              if (code !== "quota_exceeded" && code !== "storage_full") {
+                throw error;
+              }
+              process.stderr.write(`Protected ${step} setup waits for storage (${code}).\n`);
+            }
+          };
+          if (!personalConnectionsSettingsNegotiated) {
+            await deferWhenFull("Main", () => conversations.main({ ...authority, revalidate }));
+          }
+          if (
+            managedResearch &&
+            automationSchedulerStarted &&
+            (!personalConnectionsSettingsNegotiated || settingsMainExists)
+          ) {
+            await deferWhenFull("Research", () => reconcileManagedResearchSetup(profile.id));
             await revalidate();
           }
         }
         const disclosure =
-          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can search the public web through DuckDuckGo, which receives the search words, and can fetch public URLs.";
+          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. When Brave Search is configured, Brave receives the search words.";
         return profileJson({
           user: profileCapability
             ? accountUser(profile.displayName, await readAccountIcon())
@@ -6623,7 +9651,7 @@ export function createProtectedHttp(options: {
               ? { modelDefaults: true }
               : {}),
             copilotConnect: options.providerRelay !== undefined,
-            openaiConnect: options.providerRelay !== undefined,
+            openaiConnect: false,
             admin: isOwner,
             ...(options.accessInvites &&
             isOwner &&
@@ -6631,11 +9659,16 @@ export function createProtectedHttp(options: {
             hasClientCapability(request.headers, PROTECTED_ACCESS_INVITES_CAPABILITY)
               ? { accessInvites: true }
               : {}),
+            ...(identity.kind === "human" &&
+            hasClientCapability(request.headers, PROTECTED_MEMBER_PUSH_CAPABILITY)
+              ? { push: true }
+              : {}),
             ...(feedbackCapability ? { feedback: true, telemetry: isOwner } : {}),
             ...(ownerUsage
               ? { reportRecordRetention: "no_expiry", reportEvidenceRetentionDays: 90 }
               : {}),
             ...(ownerUsage && isOwner ? { ownerUsageV2: true } : {}),
+            ...(ownerAutomationInventory && isOwner ? { ownerAutomationInventory: true } : {}),
             ...(reportChatCapability ? { reportChat: true } : {}),
             ...(sharingCapability ? { sharing: identity.kind !== "development" } : {}),
             ...(supportsSideChats(request) ? { sideChats: true } : {}),
@@ -6651,7 +9684,27 @@ export function createProtectedHttp(options: {
             ...(hasClientCapability(request.headers, "specialist-retry-v1")
               ? { specialistRetry: true }
               : {}),
-            ...(readPersonalConnectionsStatus ? { personalConnectionsStatus: true } : {}),
+            ...(readPersonalConnectionsStatus || hasObservedForegroundStatus || gmailStatus
+              ? personalConnectionsStatusV2
+                ? { personalConnectionsStatusV2: true }
+                : { personalConnectionsStatus: true }
+              : {}),
+            ...(personalConnectionReadApproval ? { personalConnectionReadApproval: true } : {}),
+            ...(personalConnectionsSettings && { personalConnectionsSettings }),
+            ...(calendar &&
+            (!calendar.status || (calendarStatus && !calendarStatus.revoked?.aborted))
+              ? { foregroundCalendarList: true }
+              : {}),
+            ...(negotiatedForegroundGmail() ? { foregroundGmailSearch: true } : {}),
+            ...(negotiatedOwnerGmail ? { ownerGmailConnection: true } : {}),
+            ...(recentMessages &&
+            (!recentMessages.status || (messagesStatus && !messagesStatus.revoked?.aborted))
+              ? { foregroundRecentMessages: true }
+              : {}),
+            ...(negotiatedMessagesConversation() &&
+            (!conversationReadStatus || (messagesStatus && !messagesStatus.revoked?.aborted))
+              ? { foregroundMessagesConversation: true }
+              : {}),
             ...(hasClientCapability(request.headers, attachmentsCapability)
               ? { attachments: protectedAttachmentPolicy(options.maxFileBytes) }
               : {}),
@@ -6682,6 +9735,10 @@ export function createProtectedHttp(options: {
                       identity.kind !== "development",
                     ),
                     createAndStart: Boolean(admitStorage && pacingCatalog),
+                    ...(admitStorage &&
+                    hasClientCapability(request.headers, protectedResearchTopicDetailCapability)
+                      ? { topicDetail: true as const }
+                      : {}),
                   },
                 }
               : {}),
@@ -6763,6 +9820,36 @@ export function createProtectedHttp(options: {
             { limit: Number(rawLimit ?? "50"), cursor: params.get("cursor") ?? undefined },
             { ...authority, revalidate },
             ownedEncryption,
+          ),
+        );
+      }
+      const topicDetail = /^\/research\/topics\/([a-z0-9][a-z0-9._-]{0,95})$/u.exec(pathname);
+      if (
+        topicDetail &&
+        hasClientCapability(request.headers, protectedConversationsCapability) &&
+        method === "GET"
+      ) {
+        requireProfile();
+        if (!admitStorage) {
+          throw new ProtectedError(503, "unavailable", "Research topics are unavailable.");
+        }
+        const params = new URL(request.url).searchParams;
+        const lane = params.get("lane");
+        if (
+          [...params.keys()].some((key) => key !== "lane" || params.getAll(key).length !== 1) ||
+          (lane !== "member" && lane !== "isolated")
+        ) {
+          return invalid();
+        }
+        return json(
+          await readProtectedResearchTopic(
+            options.stateDir,
+            {
+              id: topicDetail[1]!,
+              lane,
+              expiry: hasClientCapability(request.headers, "research-topic-expiry-v1"),
+            },
+            { ...authority, revalidate },
           ),
         );
       }
@@ -6853,6 +9940,38 @@ export function createProtectedHttp(options: {
           ),
         );
       }
+      const outcomeDetail = /^\/research\/outcomes\/([^/]+)$/u.exec(pathname);
+      if (
+        outcomeDetail &&
+        hasClientCapability(request.headers, protectedConversationsCapability) &&
+        method === "GET"
+      ) {
+        requireProfile();
+        if (!admitStorage) {
+          throw new ProtectedError(503, "unavailable", "Topic outcomes are unavailable.");
+        }
+        let outcomeId: string;
+        try {
+          outcomeId = decodeURIComponent(outcomeDetail[1]!);
+        } catch {
+          return invalid();
+        }
+        if (new URL(request.url).search || outcomeId.length > 256) {
+          return invalid();
+        }
+        const outcome = await getProtectedTopicOutcome(options.stateDir, outcomeId, {
+          ...authority,
+          revalidate,
+        });
+        if (!outcome) {
+          throw new ProtectedError(
+            404,
+            "outcome_unavailable",
+            "This topic outcome is unavailable.",
+          );
+        }
+        return json({ outcome });
+      }
       if (
         pathname === "/automations/start" &&
         method === "POST" &&
@@ -6920,41 +10039,39 @@ export function createProtectedHttp(options: {
         if (!isProtectedAutomationReplyRequest(input)) {
           return invalid();
         }
-        const replyAuthority = { ...authority, revalidate };
-        const reply = await conversations.reply(replyAuthority, automationReply[1]!, input);
-        if (input.topicId && researchStorage) {
-          const owned = await readOwnedProtectedAutomationStorageRecord(
-            options.stateDir,
-            automationReply[1]!,
-            authority,
-          );
-          if (owned) {
-            const destination = await chats.readEntry(replyAuthority, reply.chatId);
-            await researchStorage.linkReplyTopic(replyAuthority, {
-              automationId: owned.id,
-              resultId: input.resultId,
-              topicId: input.topicId,
-              mainMessageId: input.mainMessageId,
-              conversation: {
-                sessionId: destination.sessionId,
-                sessionKey: chats.scope(replyAuthority, reply.chatId).sessionKey,
-              },
-            });
-          }
-        }
+        const reply = await conversations.reply(
+          { ...authority, revalidate },
+          automationReply[1]!,
+          input,
+        );
         return json(reply);
       }
       if (pathname === "/personal-connections/status" && method === "GET") {
-        if (!readPersonalConnectionsStatus) {
+        if (!readPersonalConnectionsStatus && !hasObservedForegroundStatus && !gmailStatus) {
           return notFound();
         }
         requireProfile("Reload before viewing the current account's personal connections.");
         await revalidate();
         let rows: readonly ObservedPersonalConnection[];
         try {
-          rows = (await readPersonalConnectionsStatus(profile.id, request.signal)).map(
-            ({ id, kind, state, revoked }) => ({ id, kind, state, revoked }),
-          );
+          const independent = await readPersonalConnectionsStatus?.(profile.id, request.signal);
+          const observed = hasObservedForegroundStatus
+            ? await Promise.all(
+                observedForegroundConnections.map((status) => status.observe(request.signal)),
+              )
+            : [];
+          rows = [
+            ...(independent ?? [])
+              .filter(
+                ({ id, kind }) =>
+                  !(gmailStatus && kind === "gmail") &&
+                  !observedForegroundConnections.some(
+                    (status) => status.kind === kind && status.id === id,
+                  ),
+              )
+              .map(({ id, kind, state, revoked }) => ({ id, kind, state, revoked })),
+            ...observed.filter((row) => row !== undefined),
+          ];
         } catch {
           // Reader failures may contain connector diagnostics; they are not public HTTP errors.
           throw new ProtectedError(
@@ -6965,14 +10082,46 @@ export function createProtectedHttp(options: {
         } finally {
           await revalidate();
         }
+        let ownerGmailRow: ProtectedPersonalConnectionsStatusV2["connections"][number] | undefined;
+        if (gmailStatus) {
+          try {
+            const state = await gmailStatus.status(gmailAuthority());
+            ownerGmailRow =
+              state === "connected"
+                ? { id: gmailStatus.connectionId, kind: "gmail", state }
+                : {
+                    id: gmailStatus.connectionId,
+                    kind: "gmail",
+                    state,
+                    nextStep: { kind: "sign_in" },
+                  };
+          } catch {
+            throw new ProtectedError(503, "unavailable", "Gmail status is unavailable.");
+          }
+        }
         assertCurrent();
         // The connection can be revoked while HTTP revalidates the member.
-        const status: ProtectedPersonalConnectionsStatus = {
-          connections: rows.flatMap(({ id, kind, state, revoked }) =>
-            revoked?.aborted ? [] : [{ id, kind, state }],
+        const status: ProtectedPersonalConnectionsStatusV2 = {
+          connections: rows.flatMap<ProtectedPersonalConnectionsStatusV2["connections"][number]>(
+            ({ id, kind, state, revoked }) => {
+              if (revoked?.aborted) {
+                return [];
+              }
+              return personalConnectionsStatusV2 &&
+                kind === "gmail" &&
+                state === "reauthorization_required"
+                ? [{ id, kind, state, nextStep: { kind: "contact_administrator" } }]
+                : [{ id, kind, state }];
+            },
           ),
         };
-        if (!isProtectedPersonalConnectionsStatus(status)) {
+        if (ownerGmailRow) {
+          status.connections.push(ownerGmailRow);
+        }
+        const validateStatus = personalConnectionsStatusV2
+          ? isProtectedPersonalConnectionsStatusV2
+          : isProtectedPersonalConnectionsStatus;
+        if (!validateStatus(status)) {
           throw new ProtectedError(
             503,
             "unavailable",
@@ -7432,7 +10581,7 @@ export function createProtectedHttp(options: {
           request.headers,
           "agents-v1",
         )
-          ? { defaultAgentId, agents: agentCatalog.listV1() }
+          ? { defaultAgentId, agents: listAgentsV1() }
           : { defaultAgentId, agents: agentCatalog.list() };
         return profileJson(catalog);
       }
@@ -7610,10 +10759,27 @@ export function createProtectedHttp(options: {
           return notFound();
         }
         await revalidate();
+        const modelSettings = hasClientCapability(
+          request.headers,
+          PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY,
+        );
+        const catalogProjection = {
+          ...automationCatalog,
+          models: hasClientCapability(request.headers, "model-context-v1")
+            ? automationCatalog.models
+            : automationCatalog.models.map(({ contextSizes: _contextSizes, ...model }) => model),
+          capabilities: {
+            ...automationCatalog.capabilities,
+            automations: {
+              ...automationCatalog.capabilities.automations,
+              ...(modelSettings ? { modelSettings: true as const } : {}),
+            },
+          },
+        };
         const baseCatalog: ProtectedAutomationCatalog | ProtectedAutomationCatalogV1 =
           hasClientCapability(request.headers, "agents-v1")
-            ? { ...automationCatalog, agents: agentCatalog.listV1() }
-            : automationCatalog;
+            ? { ...catalogProjection, agents: protectedAutomationAgents(listAgentsV1()) }
+            : catalogProjection;
         const deletionCatalog =
           (hasClientCapability(request.headers, "automation-delete-v1") ||
             hasClientCapability(request.headers, automationDeleteRunChatsCapability)) &&
@@ -7713,6 +10879,7 @@ export function createProtectedHttp(options: {
         }
         const draft = await body(request);
         assertCurrent();
+        assertQuietHoursAvailable(automationCatalog, draft);
         const result = validateProtectedAutomationDraft(draft, automationCatalog);
         await revalidate();
         assertCurrent();
@@ -7732,22 +10899,65 @@ export function createProtectedHttp(options: {
         const result: ProtectedAutomationListResponse = { automations };
         return json(result);
       }
+      const inboxRead = hasClientCapability(
+        request.headers,
+        PROTECTED_AUTOMATION_INBOX_READ_CAPABILITY,
+      );
+      if (inboxRead && method === "PUT") {
+        const individual = /^\/automations\/inbox\/([^/]+)\/read$/u.exec(pathname);
+        const bulk = pathname === "/automations/inbox/read";
+        if (individual || bulk) {
+          requireProfile();
+          const input = bulk ? await body(request) : { runIds: [individual?.[1]] };
+          if (
+            Object.keys(input).length !== 1 ||
+            !Array.isArray(input.runIds) ||
+            input.runIds.length < 1 ||
+            input.runIds.length > 100 ||
+            !input.runIds.every(
+              (id: unknown): id is string => typeof id === "string" && uuidPattern.test(id),
+            )
+          ) {
+            return invalid();
+          }
+          const receipt = await markProtectedAutomationInboxRead(options.stateDir, input.runIds, {
+            ...authority,
+            revalidate,
+          });
+          return receipt ? profileJson(receipt) : notFound();
+        }
+      }
       if (hasClientCapability(request.headers, automationRunsCapability) && method === "GET") {
         if (pathname === "/automations/inbox") {
+          const details = hasClientCapability(
+            request.headers,
+            PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY,
+          );
           // Before the automation host starts, its startup reconciliation owns chat results.
           if (researchStorage && automationSchedulerStarted) {
             await reconcileChatResults(profile.id);
           }
+          const { ownerProfileId, chatId } = mainInboxTarget(authority.profileId);
+          await holdChatDisclosure(ownerProfileId, chatId);
           const entries = await syncMainInbox({ ...authority, revalidate });
           return json({
-            entries: entries.map(({ main, ...entry }) =>
-              Object.assign(
-                entry,
-                { push: "not-started" },
-                hasClientCapability(request.headers, protectedConversationsCapability) && main
-                  ? { main }
-                  : {},
-              ),
+            entries: entries.map(
+              ({ main, mainText, readAtMs, automationName, topicTitle, ...entry }) =>
+                Object.assign(
+                  entry,
+                  { push: "not-started" },
+                  inboxRead ? { readAtMs } : {},
+                  details
+                    ? {
+                        automationName,
+                        ...(topicTitle ? { topicTitle } : {}),
+                        ...(mainText ? { text: mainText } : {}),
+                      }
+                    : {},
+                  hasClientCapability(request.headers, protectedConversationsCapability) && main
+                    ? { main }
+                    : {},
+                ),
             ),
           });
         }
@@ -7761,7 +10971,20 @@ export function createProtectedHttp(options: {
           if (!entries) {
             return notFound();
           }
-          return json({ runs: entries });
+          return profileJson({
+            runs:
+              isOwner &&
+              hasClientCapability(
+                request.headers,
+                PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY,
+              )
+                ? entries
+                : entries.map((run) =>
+                    isProtectedScheduledPersonalReadFailure(run.errorCode)
+                      ? Object.assign(run, { errorCode: "turn_failed" })
+                      : run,
+                  ),
+          });
         }
       }
       if (hasClientCapability(request.headers, automationResultsCapability)) {
@@ -7780,6 +11003,7 @@ export function createProtectedHttp(options: {
         }
         const draft = await body(request);
         assertCurrent();
+        assertQuietHoursAvailable(automationCatalog, draft);
         const validation = validateProtectedAutomationDraft(draft, automationCatalog);
         if (!validation.valid) {
           return json(validation, 422);
@@ -8021,31 +11245,10 @@ export function createProtectedHttp(options: {
             "Automation scheduling is unavailable. Check protected storage recovery.",
           );
         }
-        await revalidate();
-        const automation = await readOwnedProtectedAutomationStorageRecord(
-          options.stateDir,
-          runNow[1]!,
-          authority,
-        );
-        if (!automation) {
+        const queued = await runMemberAutomationNow(profile.id, runNow[1]!, authority, revalidate);
+        if (!queued) {
           return notFound();
         }
-        const member = await findAutomationMember(profile.id);
-        if (!member) {
-          throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
-        }
-        const now = Date.now();
-        const queued = await queueProtectedAutomationRun(
-          member,
-          {
-            id: automation.id,
-            version: String(automation.definitionRevision),
-            schedule: automation.definition.schedule,
-            updatedAt: automation.updatedAt,
-          },
-          "manual",
-          now,
-        );
         return json({ runId: queued.runId, status: "queued" }, 202);
       }
       if (pathname === "/automations/public" && method === "GET" && automationsPublicCapability) {
@@ -8072,6 +11275,9 @@ export function createProtectedHttp(options: {
           { automationId: publicRuns[1]!, id: publicRuns[2] },
           { ...authority, revalidate },
         );
+        for (const run of publicResults) {
+          run.text = withoutAutomationNoticeMarkers(run.text);
+        }
         if (publicRuns[2]) {
           if (!publicResults[0]) {
             return notFound();
@@ -8364,12 +11570,7 @@ export function createProtectedHttp(options: {
         if (!isProtectedAutomationPatchRequest(patch) || Object.keys(patch).length === 0) {
           return invalid();
         }
-        if (
-          isManagedResearchAutomation(profile.id, automationMatch[1]!) &&
-          Object.keys(patch).some((key) => !managedResearchMemberPatchKeys.has(key))
-        ) {
-          assertMemberAutomationEditable(profile.id, automationMatch[1]!);
-        }
+        assertQuietHoursAvailable(automationCatalog, patch);
         const version = request.headers.get("if-match");
         if (!version) {
           throw new ProtectedError(
@@ -8378,74 +11579,20 @@ export function createProtectedHttp(options: {
             "Reload the automation before saving changes.",
           );
         }
-        const saved = await saveProtectedAutomationPatch(
-          options.stateDir,
-          {
-            automationId: automationMatch[1]!,
-            expectedVersion: version,
-            patch,
-            catalog: automationCatalog,
-            retainedAgent: (agentId) => agentCatalog.get(agentId),
-          },
+        const saved = await saveMemberAutomationPatch({
+          profileId: profile.id,
+          automationId: automationMatch[1]!,
+          expectedVersion: version,
+          patch,
+          catalog: automationCatalog,
           authority,
-          {
-            revalidate,
-            schedulerAvailable:
-              automationSchedulerStarted &&
-              !automationStorageRecovery.status().admissionClosed &&
-              hasClientCapability(request.headers, automationRunsCapability),
-            provision: async () => {
-              const member = await findAutomationMember(profile.id);
-              if (!member) {
-                throw new ProtectedError(
-                  403,
-                  "member_inactive",
-                  "This member no longer has access.",
-                );
-              }
-              const lifecycle = createAutomationPublicationAuthority(
-                automationAuthority(member),
-              ).lifecycle;
-              const provisioned = await writeProtectedAutomationLifecycle(
-                options.stateDir,
-                { kind: "provision", profileId: profile.id, automationId: automationMatch[1]! },
-                lifecycle,
-              );
-              if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
-                throw new ProtectedError(
-                  409,
-                  "automation_unavailable",
-                  "This automation cannot be enabled.",
-                );
-              }
-            },
-            ...(admitStorage
-              ? {
-                  admitStorage: async () =>
-                    admitStorage(
-                      profile.id,
-                      assertCurrent,
-                      "automation",
-                      await storageLimit(assertCurrent),
-                    ),
-                }
-              : {}),
-          },
-        );
+          revalidate,
+          assertCurrent,
+          storageLimit,
+          clientRunsScheduler: hasClientCapability(request.headers, automationRunsCapability),
+        });
         switch (saved.status) {
           case "updated": {
-            if (automationSchedulerStarted) {
-              const member = await findAutomationMember(profile.id);
-              if (!member) {
-                automationScheduler.remove(saved.automation.id);
-                throw new ProtectedError(
-                  403,
-                  "member_inactive",
-                  "This member no longer has access.",
-                );
-              }
-              await refreshProtectedAutomation(member, saved.automation.id);
-            }
             const [automation] = await withPublication([saved.automation]);
             assertCurrent();
             const result: ProtectedAutomationResponse = { automation: automation! };
@@ -8497,6 +11644,29 @@ export function createProtectedHttp(options: {
       const accountConnection =
         /^\/model-accounts\/github-copilot\/connect(?:\/([a-f0-9-]{36}))?$/u.exec(pathname);
       const modelGrant = /^\/model-accounts\/grants\/([^/]+)$/u.exec(pathname);
+      if (pathname === "/model-accounts/test-grant-recipient" && method === "GET") {
+        requireProfile();
+        if (
+          !isOwner ||
+          identity.kind !== "human" ||
+          !hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)
+        ) {
+          return notFound();
+        }
+        const testRecipient = await readCopilotTestAdmission(options.copilotTestSubject);
+        if (testRecipient) {
+          await revalidateCopilotTestAdmission(testRecipient);
+        }
+        await revalidate();
+        if (testRecipient) {
+          assertCopilotTestAdmission(testRecipient);
+          return profileJson({
+            recipient: { personId: testRecipient.profileId, displayName: "Alcove test account" },
+            modelId: PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
+          });
+        }
+        return profileJson({ recipient: null });
+      }
       if (pathname === "/model-accounts/grants" || modelGrant) {
         requireProfile();
         if (!hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)) {
@@ -8533,25 +11703,44 @@ export function createProtectedHttp(options: {
           ) {
             return invalid();
           }
+          const configuredTest =
+            isOwner && identity.kind === "human"
+              ? await readCopilotTestAdmission(options.copilotTestSubject)
+              : undefined;
+          const testRecipient =
+            configuredTest?.profileId === input.recipientPersonId ? configuredTest : undefined;
+          if (testRecipient && input.modelId !== PROTECTED_MODEL_ACCOUNT_TEST_MODEL) {
+            throw new ProtectedError(
+              422,
+              "model_unavailable",
+              "This test grant supports only GPT-6 Luna.",
+            );
+          }
           const directorySubjects = options.directory.allowedSubjects.filter((subject) =>
             subjectPattern.test(subject),
           );
-          const visible = await readVerifiedUserProfileDirectory(
-            {
-              issuer: options.directory.issuer,
-              subjects: directorySubjects,
-              preferenceKey: directoryPreference,
-              after: null,
-              limit: 1,
-              profileId: input.recipientPersonId,
-            },
-            { env: chats.env },
-          );
+          const visible = testRecipient
+            ? undefined
+            : await readVerifiedUserProfileDirectory(
+                {
+                  issuer: options.directory.issuer,
+                  subjects: directorySubjects,
+                  preferenceKey: directoryPreference,
+                  after: null,
+                  limit: 1,
+                  profileId: input.recipientPersonId,
+                },
+                { env: chats.env },
+              );
           const assertRecipient = () => {
             assertCurrent();
+            if (testRecipient) {
+              assertCopilotTestAdmission(testRecipient);
+              return;
+            }
             const currentSubjects = new Set(options.directory.allowedSubjects);
             if (
-              !visible.isCurrent() ||
+              !visible?.isCurrent() ||
               visible.people[0]?.id !== input.recipientPersonId ||
               directorySubjects.some((subject) => !currentSubjects.has(subject)) ||
               deniedProfiles.has(input.recipientPersonId) ||
@@ -8560,8 +11749,14 @@ export function createProtectedHttp(options: {
               notFound();
             }
           };
+          const revalidateRecipient = async () => {
+            if (testRecipient) {
+              await revalidateCopilotTestAdmission(testRecipient);
+            }
+            assertRecipient();
+          };
           await revalidate();
-          assertRecipient();
+          await revalidateRecipient();
           const account = await modelAccounts.prepare(accountAuthority);
           const models = await fetchServerCopilotModels(request, account);
           assertRecipient();
@@ -8580,7 +11775,7 @@ export function createProtectedHttp(options: {
             },
             revalidate: async () => {
               await account.revalidate();
-              assertRecipient();
+              await revalidateRecipient();
             },
           };
           const grantInput = {
@@ -8639,12 +11834,10 @@ export function createProtectedHttp(options: {
           if (!isProtectedServerModelAccountConnectRequest(await body(request))) {
             return invalid();
           }
-          return profileJson(
-            await relay.start("github-copilot", { ...relayAuthority, storage: "server" }),
-          );
+          return profileJson(await relay.start({ ...relayAuthority, storage: "server" }));
         }
         if (accountConnection?.[1] && method === "GET") {
-          const result = await relay.poll("github-copilot", accountConnection[1], {
+          const result = await relay.poll(accountConnection[1], {
             ...relayAuthority,
             storage: "server",
           });
@@ -8655,7 +11848,7 @@ export function createProtectedHttp(options: {
           return profileJson({ status: "authorized", account });
         }
         if (accountConnection?.[1] && method === "DELETE") {
-          await relay.cancel("github-copilot", accountConnection[1], {
+          await relay.cancel(accountConnection[1], {
             ...relayAuthority,
             storage: "server",
           });
@@ -8686,6 +11879,9 @@ export function createProtectedHttp(options: {
               {
                 accountGrantId: data.accountGrantId,
                 required: true,
+                confinedTestTurn:
+                  identity.kind === "development" &&
+                  identity.subject === options.copilotTestSubject,
               },
             )
           : (
@@ -8721,54 +11917,18 @@ export function createProtectedHttp(options: {
             "This provider connection is not enabled.",
           );
         }
-        const provider = connection[1] === "openai" ? "openai" : "github-copilot";
-        const id = connection[2];
+        const id = connection[1];
         if (method === "POST" && !id) {
-          return json(await relay.start(provider, relayAuthority));
+          return json(await relay.start(relayAuthority));
         }
-        if (method === "POST" && id && connection[3]) {
-          return json(await relay.poll(provider, id, relayAuthority));
+        if (method === "POST" && id && connection[2]) {
+          return json(await relay.poll(id, relayAuthority));
         }
-        if (method === "DELETE" && id && !connection[3]) {
-          await relay.cancel(provider, id, relayAuthority);
+        if (method === "DELETE" && id && !connection[2]) {
+          await relay.cancel(id, relayAuthority);
           return noContent();
         }
         return notFound();
-      }
-      if (pathname === "/providers/openai/renew" && method === "POST") {
-        requireProfile();
-        if (!relay) {
-          throw new ProtectedError(
-            503,
-            "provider_connect_unavailable",
-            "This provider connection is not enabled.",
-          );
-        }
-        const data = await body(request);
-        if (!isProtectedRenew(data)) {
-          return invalid();
-        }
-        const { credential } = data;
-        const generation = credential.generation;
-        if (
-          generation !== undefined &&
-          (typeof generation !== "number" ||
-            !Number.isSafeInteger(generation) ||
-            generation < 0 ||
-            generation >= Number.MAX_SAFE_INTEGER)
-        ) {
-          return invalid();
-        }
-        return json(
-          await relay.renew(
-            {
-              accessToken: text(credential.accessToken, 16_000),
-              refreshToken: text(credential.refreshToken, 16_000),
-              generation,
-            },
-            { ...relayAuthority, assertCurrent, revalidate },
-          ),
-        );
       }
       if (pathname === "/storage/chats" && method === "GET") {
         const items: ProtectedChatStorage["chats"] = [];
@@ -8812,12 +11972,197 @@ export function createProtectedHttp(options: {
         first?: Parameters<typeof startProtectedTurn>[0]["first"],
       ) => {
         requireProfile();
+        const existingMain = id === protectedConversationId(profile.id, "main");
+        const matchesOwner = (owner: LocalMainConnectorHost["owner"]) =>
+          isOwner &&
+          identity.kind === "human" &&
+          owner.profileId === profile.id &&
+          owner.issuer === identity.issuer &&
+          owner.subject === identity.subject;
+        const pilot = options.privateConnectorCopilotPilot;
+        const fixturePilot =
+          !first &&
+          pilot &&
+          matchesOwner(pilot.owner) &&
+          pilot.sessionHash === session.sessionHash &&
+          pilot.target.chatId === id &&
+          (pilot.target.kind === "main") === existingMain
+            ? pilot
+            : undefined;
+        const replayOrigin = options.privateConnectorCopilotOrigin;
+        let installedReplay: PrivateConnectorCopilotPilot | undefined;
+        if (
+          !pilot &&
+          !first &&
+          isOwner &&
+          identity.kind === "human" &&
+          replayOrigin &&
+          assertStorageHostCurrent &&
+          (await chats.isOwnerPrivate(authority, id, true))
+        ) {
+          assertStorageHostCurrent();
+          const entry = await chats.readEntry(authority, id);
+          const owner = (await listProtectedAdmissions(options.stateDir)).find(
+            (member) =>
+              member.status === "approved" &&
+              member.issuer === identity.issuer &&
+              member.subject === identity.subject &&
+              member.profileId === profile.id,
+          );
+          if (
+            owner &&
+            entry.lifecycleRevision &&
+            entry.archivedAt === undefined &&
+            matchesPrivateConnectorChat(
+              entry,
+              profile.id,
+              existingMain ? undefined : { chatId: id, lifecycleRevision: entry.lifecycleRevision },
+            )
+          ) {
+            const authProfileId = await modelAccounts.selectedAccountId({
+              ...authority,
+              revalidate,
+            });
+            if (authProfileId) {
+              installedReplay = {
+                owner: {
+                  id: owner.id,
+                  profileId: profile.id,
+                  issuer: identity.issuer,
+                  subject: identity.subject,
+                  revision: owner.revision,
+                },
+                target: {
+                  kind: existingMain ? "main" : "ordinary",
+                  chatId: id,
+                  lifecycleRevision: entry.lifecycleRevision,
+                },
+                sessionHash: session.sessionHash,
+                authProfileId,
+                baseUrl: replayOrigin,
+              };
+            }
+          }
+        }
+        const privateConnectorCopilotPilot = fixturePilot ?? installedReplay;
+        const forChat = <Host extends LocalMainConnectorHost>(host: Host | undefined) =>
+          !first &&
+          !installedReplay &&
+          host &&
+          (host.ordinary
+            ? !existingMain &&
+              host.ordinary.chatId === id &&
+              host.ordinary.sessionHash === session.sessionHash
+            : existingMain)
+            ? host
+            : undefined;
+        const installedOrdinaryGmail =
+          installedReplay?.target.kind === "ordinary" && ownerGmail?.canSearch(profile.id);
+        const gmailHost = ownerGmail ? forChat(options.localMainGmail) : undefined;
+        const calendarHost = foregroundCalendar?.available(profile.id, session.sessionHash)
+          ? forChat(localForegroundCalendarList?.main)
+          : undefined;
+        const messagesMain = localForegroundMessagesReader?.main;
+        const messagesHost = foregroundMessages?.available(profile.id, session.sessionHash)
+          ? installedReplay
+            ? installedMainMessagesReader(installedReplay.owner, session.sessionHash)
+            : forChat(messagesMain)
+          : undefined;
+        let messagesConsentTarget: { chatId: string; lifecycleRevision: string } | undefined;
+        if (messagesHost && installedReplay) {
+          const main = mainInboxTarget(profile.id);
+          if (existingMain) {
+            messagesConsentTarget = installedReplay.target;
+          } else if (await chats.isOwnerPrivate(authority, main.chatId, true)) {
+            const entry = await chats.readEntry(authority, main.chatId);
+            if (
+              entry.archivedAt === undefined &&
+              entry.lifecycleRevision &&
+              matchesPrivateConnectorChat(entry, profile.id, undefined)
+            ) {
+              messagesConsentTarget = {
+                chatId: main.chatId,
+                lifecycleRevision: entry.lifecycleRevision,
+              };
+            }
+          }
+        }
+        const syntheticHost = forChat(options.syntheticMainConnectors);
+        const configuredHost = gmailHost ?? calendarHost ?? messagesHost ?? syntheticHost;
+        const configuredOwner = privateConnectorCopilotPilot?.owner ?? configuredHost?.owner;
+        const connectorOwner =
+          configuredOwner && matchesOwner(configuredOwner) ? configuredOwner : undefined;
+        const matchesConnectorOwner = (host: LocalMainConnectorHost) =>
+          connectorOwner &&
+          host.owner.id === connectorOwner.id &&
+          host.owner.revision === connectorOwner.revision &&
+          host.owner.profileId === connectorOwner.profileId &&
+          host.owner.issuer === connectorOwner.issuer &&
+          host.owner.subject === connectorOwner.subject &&
+          host.ordinary?.lifecycleRevision ===
+            (privateConnectorCopilotPilot
+              ? privateConnectorCopilotPilot.target.kind === "ordinary"
+                ? privateConnectorCopilotPilot.target.lifecycleRevision
+                : undefined
+              : configuredHost?.ordinary?.lifecycleRevision);
         const turn = await startProtectedTurn({
           request,
           id,
           first,
           profile,
+          ...(isOwner && identity.kind === "human" ? { interactiveOwner: true as const } : {}),
+          ...(isOwner &&
+          identity.kind === "human" &&
+          (options.ownerCopilotAllChats || options.ownerCopilotChat === id)
+            ? {
+                ownerCopilot: options.ownerCopilotAllChats
+                  ? ("owner-wide" as const)
+                  : ("owner" as const),
+              }
+            : !first &&
+                !existingMain &&
+                identity.kind === "development" &&
+                options.copilotTestSubject === identity.subject
+              ? { ownerCopilot: "test-grant" as const }
+              : {}),
           personalMcpEligible: identity.kind === "human",
+          privateConnectorCopilotPilot,
+          syntheticMainConnector:
+            syntheticHost && matchesConnectorOwner(syntheticHost) ? syntheticHost : undefined,
+          ordinaryConnectorTarget: configuredHost?.ordinary,
+          ...(installedOrdinaryGmail || (gmailHost && matchesConnectorOwner(gmailHost))
+            ? {
+                mainGmail: {
+                  model: gmailHost?.model ?? PRIVATE_CONNECTOR_COPILOT_MODEL,
+                  sessionHash: session.sessionHash,
+                  expiresAt: session.expiresAt,
+                },
+              }
+            : {}),
+          ...(calendarHost && matchesConnectorOwner(calendarHost)
+            ? { mainCalendar: { model: calendarHost.model, sessionHash: session.sessionHash } }
+            : {}),
+          ...(messagesHost &&
+          (installedReplay ? messagesConsentTarget : matchesConnectorOwner(messagesHost))
+            ? {
+                mainMessages: {
+                  model: messagesHost.model,
+                  sessionHash: session.sessionHash,
+                  ...(messagesConsentTarget ? { consentTarget: messagesConsentTarget } : {}),
+                },
+              }
+            : {}),
+          ...(connectorOwner
+            ? {
+                mainConnectorOwner: {
+                  id: connectorOwner.id,
+                  profileId: connectorOwner.profileId,
+                  issuer: connectorOwner.issuer,
+                  subject: connectorOwner.subject,
+                  revision: connectorOwner.revision,
+                },
+              }
+            : {}),
           sessionHash: session.sessionHash,
           authority,
           assertCurrent,
@@ -8836,13 +12181,15 @@ export function createProtectedHttp(options: {
         if (firstTurn) {
           requireProfile();
         }
-        const data = await body(
-          request,
-          false,
-          firstTurn && hasClientCapability(request.headers, attachmentsCapability)
-            ? attachmentRequestMaxBytes
-            : maxBodyBytes,
-        );
+        const readBody = () =>
+          body(
+            request,
+            false,
+            firstTurn && hasClientCapability(request.headers, attachmentsCapability)
+              ? attachmentRequestMaxBytes
+              : maxBodyBytes,
+          );
+        const data = firstTurn ? await timing.admissionStep("body", readBody) : await readBody();
         const firstInput = firstTurn && isProtectedFirstTurnRequest(data) ? data : undefined;
         const selection =
           firstInput ?? (!firstTurn && isProtectedCreateChat(data) ? data : undefined);
@@ -8866,12 +12213,22 @@ export function createProtectedHttp(options: {
               authorizedUserFilesDirectory(profile.id),
               firstInput.requestId,
             );
-            // Alcove sends the first text prefix as a starter, not as a manual rename.
-            const starter = firstInput.text.slice(0, CONVERSATION_TITLE_MAX_CHARS).trim();
-            const entry = await chats.prepareNewEntry(authority, id, title, selectedAgentId, {
-              firstTurn: true,
-              autoTitle: title === undefined || (starter !== "" && title.trim() === starter),
-            });
+            const starter = (
+              firstInput.text.trim() ||
+              firstInput.attachments?.[0]?.name ||
+              "New chat"
+            )
+              .slice(0, CONVERSATION_TITLE_MAX_CHARS)
+              .trimEnd();
+            const firstTitle =
+              title === undefined || title === starter
+                ? chatTitleFromFirstInput(firstInput.text)
+                : title;
+            const entry = await timing.admissionStep("newSessionEntry", () =>
+              chats.prepareNewEntry(authority, id, firstTitle, selectedAgentId, {
+                firstTurn: true,
+              }),
+            );
             return await postTurn(id, { input: firstInput, entry });
           }
           storage = await admitStorage?.(
@@ -8893,6 +12250,10 @@ export function createProtectedHttp(options: {
         const result = [];
         for (const chat of await visibleChats()) {
           await revalidate();
+          await holdChatDisclosure(profile.id, chat.id, "export");
+          if (await chats.isOwnerPrivate(authority, chat.id)) {
+            continue;
+          }
           result.push((await readChat(chat.id)).chat);
         }
         await revalidate();
@@ -9017,6 +12378,7 @@ export function createProtectedHttp(options: {
           requireProfile();
         }
         const [, chatId, filename] = selectedFile;
+        await holdOrdinaryOwnerRead(chatId);
         await revalidate();
         return await fileResponse(chatId, filename, Boolean(generatedFileId));
       }
@@ -9027,6 +12389,31 @@ export function createProtectedHttp(options: {
       });
       const ownerChatSummary = async (ownerProfileId: string, chatId: string) =>
         (await chats.list(ownerAuthority(ownerProfileId))).find((chat) => chat.id === chatId);
+      const readShareView = async (
+        owner: ReturnType<typeof ownerAuthority>,
+        chatId: string,
+        view: ProtectedChatShareView,
+      ) => {
+        if (view.kind === "invalid") {
+          return { kind: "unavailable" } as const;
+        }
+        try {
+          if (view.kind === "pinned") {
+            const chat = await chats.readPinnedSharedChat(owner, chatId, view.pin);
+            return chat ? ({ kind: "pinned", chat } as const) : ({ kind: "unavailable" } as const);
+          }
+          const entry = await chats.readEntry(owner, chatId);
+          if (entry.protectedShareDisclosureEpoch !== undefined) {
+            return { kind: "unavailable" } as const;
+          }
+          return { kind: "live" } as const;
+        } catch (error) {
+          if (error instanceof ProtectedError && error.status === 404) {
+            return { kind: "missing" } as const;
+          }
+          throw error;
+        }
+      };
       const removeOrphanShare = async (ownerProfileId: string, chatId: string) =>
         retireSharing(
           await sharing("protectedSharing.delete", {
@@ -9047,9 +12434,22 @@ export function createProtectedHttp(options: {
         if (!target) {
           throw new ProtectedError(404, "share_not_found", "This link is no longer available.");
         }
-        const chat = await ownerChatSummary(target.ownerProfileId, target.chatId);
+        await holdChatDisclosure(target.ownerProfileId, target.chatId);
+        const view = await readShareView(
+          ownerAuthority(target.ownerProfileId),
+          target.chatId,
+          target.view,
+        );
+        const chat =
+          view.kind === "pinned"
+            ? view.chat
+            : view.kind === "live"
+              ? await ownerChatSummary(target.ownerProfileId, target.chatId)
+              : undefined;
         if (!chat) {
-          await removeOrphanShare(target.ownerProfileId, target.chatId);
+          if (target.view.kind === "live" && (view.kind === "live" || view.kind === "missing")) {
+            await removeOrphanShare(target.ownerProfileId, target.chatId);
+          }
           throw new ProtectedError(404, "share_not_found", "This link is no longer available.");
         }
         const now = Date.now();
@@ -9063,19 +12463,33 @@ export function createProtectedHttp(options: {
                   shareId,
                   now,
                   storageOverheadBytes: storageEntryOverheadBytes,
+                  expected: {
+                    ownerProfileId: target.ownerProfileId,
+                    chatId: target.chatId,
+                    view: target.view,
+                  },
                 }),
             );
         await revalidate();
-        if (!claimed) {
+        const current = claimed
+          ? await sharing("protectedSharing.resolve", { profileId: profile.id, shareId })
+          : undefined;
+        assertCurrent();
+        if (
+          !current?.granted ||
+          current.ownerProfileId !== target.ownerProfileId ||
+          current.chatId !== target.chatId ||
+          !isDeepStrictEqual(current.view, target.view)
+        ) {
           throw new ProtectedError(404, "share_not_found", "This link is no longer available.");
         }
         const response: ProtectedShareClaimResponse = {
-          access: claimed.access,
+          access: current.access,
           chat: {
             id: chat.id,
             title: chat.title,
             updatedAt: chat.updatedAt,
-            owner: { personId: claimed.ownerProfileId, displayName: claimed.ownerDisplayName },
+            owner: { personId: current.ownerProfileId, displayName: current.ownerDisplayName },
           },
         };
         return json(response);
@@ -9084,19 +12498,36 @@ export function createProtectedHttp(options: {
         requireSharing();
         const grants = await sharing("protectedSharing.sharedChats", { profileId: profile.id });
         const owned = new Map<string, ProtectedChatSummary[]>();
-        const shared: ProtectedSharedChatSummary[] = [];
+        const grantKey = ({ ownerProfileId, chatId, grantedAt, view }: (typeof grants)[number]) =>
+          JSON.stringify([ownerProfileId, chatId, grantedAt, view]);
+        const shared = new Map<string, ProtectedSharedChatSummary>();
         for (const grant of grants) {
-          let ownerChats = owned.get(grant.ownerProfileId);
-          if (!ownerChats) {
-            ownerChats = await chats.list(ownerAuthority(grant.ownerProfileId));
-            owned.set(grant.ownerProfileId, ownerChats);
-          }
-          const chat = ownerChats.find((candidate) => candidate.id === grant.chatId);
-          if (!chat) {
-            await removeOrphanShare(grant.ownerProfileId, grant.chatId);
+          await holdChatDisclosure(grant.ownerProfileId, grant.chatId);
+        }
+        for (const grant of grants) {
+          const owner = ownerAuthority(grant.ownerProfileId);
+          const view = await readShareView(owner, grant.chatId, grant.view);
+          if (view.kind === "unavailable") {
             continue;
           }
-          shared.push({
+          let chat: Pick<ProtectedChatSummary, "id" | "title" | "updatedAt"> | undefined;
+          if (view.kind === "pinned") {
+            chat = view.chat;
+          } else if (view.kind === "live") {
+            let ownerChats = owned.get(grant.ownerProfileId);
+            if (!ownerChats) {
+              ownerChats = await chats.list(owner);
+              owned.set(grant.ownerProfileId, ownerChats);
+            }
+            chat = ownerChats.find((candidate) => candidate.id === grant.chatId);
+          }
+          if (!chat) {
+            if (grant.view.kind === "live") {
+              await removeOrphanShare(grant.ownerProfileId, grant.chatId);
+            }
+            continue;
+          }
+          shared.set(grantKey(grant), {
             id: chat.id,
             title: chat.title,
             updatedAt: chat.updatedAt,
@@ -9104,8 +12535,18 @@ export function createProtectedHttp(options: {
           });
         }
         await revalidate();
+        if (grants.length) {
+          const current = await sharing("protectedSharing.sharedChats", { profileId: profile.id });
+          assertCurrent();
+          const currentKeys = new Set(current.map(grantKey));
+          for (const key of shared.keys()) {
+            if (!currentKeys.has(key)) {
+              shared.delete(key);
+            }
+          }
+        }
         const response: ProtectedSharedChatsResponse = {
-          chats: shared.toSorted((left, right) => right.updatedAt - left.updatedAt),
+          chats: [...shared.values()].toSorted((left, right) => right.updatedAt - left.updatedAt),
         };
         return json(response);
       }
@@ -9114,26 +12555,41 @@ export function createProtectedHttp(options: {
         requireSharing();
         const [, ownerProfileId, chatId, sharedRest] = sharedChat;
         const target = { ownerProfileId, chatId };
-        const access = await authorizeProtectedChatRead(
-          { stateDir: options.stateDir, chats },
-          authority,
-          target,
-        );
-        await revalidate();
-        if (!access) {
-          notFound();
-        }
         const owner = ownerAuthority(ownerProfileId);
+        const readAccess = () =>
+          sharing("protectedSharing.chatAccess", { profileId: profile.id, ...target });
+        if (!(await readAccess())) {
+          return notFound();
+        }
+        await holdChatDisclosure(ownerProfileId, chatId);
+        const access = await readAccess();
+        if (!access) {
+          return notFound();
+        }
+        const view = await readShareView(owner, chatId, access.view);
+        if (view.kind !== "live" && view.kind !== "pinned") {
+          return notFound();
+        }
         const check = async () => {
+          const current = await readAccess();
           if (
-            !(await sharing("protectedSharing.chatAccess", { profileId: profile.id, ...target }))
+            !current ||
+            !isDeepStrictEqual(current.view, access.view) ||
+            (profile.id === ownerProfileId && (await chats.isOwnerPrivate(owner, chatId)))
           ) {
             notFound();
           }
           await revalidate();
         };
+        await check();
+        if (sharedRest && view.kind === "pinned") {
+          return notFound();
+        }
         if (!sharedRest) {
-          const { chat } = await readChat(chatId, owner);
+          const chat =
+            view.kind === "pinned"
+              ? view.chat
+              : (await readChat(chatId, owner, undefined, check)).chat;
           delete chat.activeRun;
           delete chat.authoring;
           delete chat.side;
@@ -9228,6 +12684,7 @@ export function createProtectedHttp(options: {
         if (request.headers.has("x-grogu-profile")) {
           requireProfile();
         }
+        await holdOrdinaryOwnerRead(privateWidget[1]);
         return await widgetResponse(privateWidget[1], privateWidget[2]);
       }
       const recoveryRequest =
@@ -9280,6 +12737,10 @@ export function createProtectedHttp(options: {
           throw inputError;
         }
         await revalidate();
+        await holdChatDisclosure(profile.id, id);
+        if (await chats.isOwnerPrivate(authority, id)) {
+          throw error;
+        }
         const prior = await findProtectedFeedbackSubmission(
           options.stateDir,
           profile.id,
@@ -9348,18 +12809,12 @@ export function createProtectedHttp(options: {
         assertRunChatWritable(chatEntry);
       }
       if (!rest && method === "GET") {
+        if (tracksProtectedChatAdmission(chatEntry, profile.id)) {
+          await holdOrdinaryOwnerRead(id);
+        }
         const pageRequest = hasClientCapability(request.headers, chatPagesCapability)
           ? parseChatPageQuery(new URL(request.url).searchParams)
           : undefined;
-        const wantsTitleWork =
-          !recoveryRequest &&
-          hasClientCapability(request.headers, PROTECTED_CHAT_TITLE_WORK_CAPABILITY);
-        const hasOwnedTitleWork = () => {
-          const work = namingChats.get(id);
-          return work?.profileId === profile.id && work.sessionHash === identity.sessionId;
-        };
-        // A title can commit and retire while this read still holds the old chat version.
-        const hadTitleWork = wantsTitleWork && hasOwnedTitleWork();
         // If a run finishes during the read, keep the client polling for its final transcript.
         const wasBusy = runs.has(id) || mutations.has(id);
         const { chat, usage, entry, page } = await readChat(id, authority, pageRequest);
@@ -9396,13 +12851,13 @@ export function createProtectedHttp(options: {
           ...(active?.profileId === profile.id && active.sessionHash === identity.sessionId
             ? { activeRun: { id: active.id } }
             : {}),
-          ...(wantsTitleWork && (hadTitleWork || hasOwnedTitleWork()) ? { titleWork: true } : {}),
         });
       }
       if (rest === "feedback" && method === "GET") {
         if (!feedbackCapability) {
           return notFound();
         }
+        await holdChatDisclosure(profile.id, id);
         const { chat } = await readChat(id);
         await revalidate();
         const responseIds = new Set(
@@ -9431,6 +12886,7 @@ export function createProtectedHttp(options: {
         if (Object.keys(input).length !== 1 || !isFeedbackRating(input.rating)) {
           return invalid();
         }
+        await holdChatDisclosure(profile.id, id);
         const { chat } = await readChat(id);
         if (!assistantResponse(chat.messages, responseId)) {
           return notFound();
@@ -9499,6 +12955,10 @@ export function createProtectedHttp(options: {
         if (!feedbackCapability) {
           return notFound();
         }
+        await holdChatDisclosure(profile.id, id);
+        if (await chats.isOwnerPrivate(authority, id)) {
+          return notFound();
+        }
         const responseId = feedbackReport[1]!;
         if (responseId.length > 200) {
           return notFound();
@@ -9517,7 +12977,7 @@ export function createProtectedHttp(options: {
           }
           return replayFeedbackReport(responseId, priorSubmission);
         }
-        const { chat } = await readChat(id);
+        const chat = await chats.read(authority, id);
         const responseIndex = chat.messages.findIndex(
           (message) =>
             message.id === responseId &&
@@ -9525,11 +12985,12 @@ export function createProtectedHttp(options: {
             message.status === "complete",
         );
         const response = chat.messages[responseIndex];
+        const alert = chat.main ? response?.automationAlert : undefined;
         const prompt = chat.messages
           .slice(0, responseIndex)
           .toReversed()
           .find((message) => message.role === "user");
-        if (!response || !prompt) {
+        if (!response || (!prompt && !alert)) {
           return notFound();
         }
         await revalidate();
@@ -9544,7 +13005,7 @@ export function createProtectedHttp(options: {
           return json({ error: "already_reported" }, 409);
         }
         let chatReference: Parameters<typeof submitProtectedFeedbackReport>[1]["chatReference"];
-        if (input.includeChat) {
+        if (input.includeChat && !alert) {
           const artifacts = await files((owned) =>
             listChatArtifactFiles(owned, id, options.maxFileBytes),
           );
@@ -9583,8 +13044,16 @@ export function createProtectedHttp(options: {
             description: input.description,
             now: Date.now(),
             storageOverheadBytes: storageEntryOverheadBytes,
+            ...(alert
+              ? { automation: { automationId: alert.automationId, runId: alert.runId } }
+              : {}),
             ...(chatReference ? { chatReference } : {}),
           });
+          if (result.kind === "owner_private_chat") {
+            reservation?.settle({ created: false, entries: [] });
+            reservationSettled = reservation !== undefined;
+            return notFound();
+          }
           if (result.kind === "already_reported") {
             reservation?.settle({ created: false, entries: [] });
             reservationSettled = reservation !== undefined;
@@ -9661,7 +13130,7 @@ export function createProtectedHttp(options: {
       }
       if (rest === "share" || rest?.startsWith("share/")) {
         requireSharing();
-        if ((await chats.read(authority, id)).main && method === "POST") {
+        if (isProtectedMainChat(chatEntry) && method === "POST") {
           throw new ProtectedError(403, "main_private", "Main is private and cannot be shared.");
         }
         const ref = { ownerProfileId: profile.id, chatId: id };
@@ -9682,11 +13151,113 @@ export function createProtectedHttp(options: {
           try {
             const now = Date.now();
             const existing = await sharing("protectedSharing.read", ref);
-            const created = existing
-              ? { share: existing }
-              : await storeSharingEntry(`chat-share:${id}:${now}`, () =>
-                  sharing("protectedSharing.create", { ...ref, now, storageOverheadBytes }),
-                );
+            const entry = existing ? chatEntry : await chats.readEntry(authority, id);
+            if (existing || entry.protectedShareDisclosureEpoch !== undefined) {
+              const { lifecycleRevision } = entry;
+              if (!entryFenceReady || !holdAtEntry || !withClosedAdmission) {
+                unavailable("The live disclosure fence is required to refresh this link.");
+              }
+              if (!lifecycleRevision) {
+                return notFound();
+              }
+              const result = await withClosedAdmission(
+                ref,
+                request.signal,
+                async (fence) => {
+                  const assertFenced = () => {
+                    assertCurrent();
+                    assertStorageHostCurrent?.();
+                    fence.assertCurrent(ref);
+                  };
+                  const resolve = (shareId: string) =>
+                    runProtectedSharing(
+                      options.stateDir,
+                      "protectedSharing.resolve",
+                      { profileId: profile.id, shareId },
+                      assertFenced,
+                    );
+                  const changed = () => {
+                    throw new ProtectedError(
+                      409,
+                      "share_changed",
+                      "The share changed. Reload it before sharing again.",
+                    );
+                  };
+                  await checkGrant(assertFenced);
+                  const current = existing && (await resolve(existing.shareId));
+                  if (
+                    existing &&
+                    (!current ||
+                      current.access !== "owner" ||
+                      current.ownerProfileId !== ref.ownerProfileId ||
+                      current.chatId !== ref.chatId ||
+                      current.view.kind === "invalid")
+                  ) {
+                    return changed();
+                  }
+                  return await chats.withRefreshedSharePin(
+                    { profileId: profile.id, assertCurrent: assertFenced },
+                    id,
+                    lifecycleRevision,
+                    fence.signal,
+                    async (pin) => {
+                      await checkGrant(assertFenced);
+                      let shareId: string;
+                      if (existing && current) {
+                        const committed = await runProtectedSharing(
+                          options.stateDir,
+                          "protectedSharing.refreshPin",
+                          { ...ref, shareId: existing.shareId, view: current.view, pin },
+                          assertFenced,
+                        );
+                        if (!committed) {
+                          return changed();
+                        }
+                        shareId = existing.shareId;
+                      } else {
+                        const created = await storeSharingEntry(`chat-share:${id}:${now}`, () =>
+                          runProtectedSharing(
+                            options.stateDir,
+                            "protectedSharing.create",
+                            { ...ref, now, storageOverheadBytes, pin },
+                            assertFenced,
+                          ),
+                        );
+                        if (!created) {
+                          return changed();
+                        }
+                        shareId = created.share.shareId;
+                      }
+                      const saved = await resolve(shareId);
+                      if (
+                        !saved ||
+                        !matchesProtectedChatShare(saved, { ...ref, view: { kind: "pinned", pin } })
+                      ) {
+                        return changed();
+                      }
+                      const share = await sharing("protectedSharing.read", ref);
+                      if (share?.shareId !== shareId) {
+                        return changed();
+                      }
+                      return share;
+                    },
+                  );
+                },
+                "refuse_active_writes",
+              );
+              if (result.status !== "completed") {
+                throw new ProtectedError(409, "busy", "Try sharing again in a moment.");
+              }
+              await revalidate();
+              const response: ProtectedChatShareResponse = {
+                share: projectProtectedChatShare(result.value),
+              };
+              return json(response);
+            }
+            holdLocalChatDisclosure(ref);
+            const created = await storeSharingEntry(`chat-share:${id}:${now}`, () =>
+              sharing("protectedSharing.create", { ...ref, now, storageOverheadBytes }),
+            );
             await revalidate();
             if (!created) {
               throw new ProtectedError(
@@ -9728,7 +13299,7 @@ export function createProtectedHttp(options: {
         notFound();
       }
       if (!rest && method === "DELETE") {
-        if ((await chats.read(authority, id)).main) {
+        if (isProtectedMainChat(chatEntry)) {
           throw new ProtectedError(
             409,
             "main_required",
@@ -9760,55 +13331,58 @@ export function createProtectedHttp(options: {
         if (runs.has(id) || mutations.has(id)) {
           throw new ProtectedError(409, "busy", "Stop the current work before deleting.");
         }
-        // Locking the parent first stops a concurrent side chat creation from missing the cascade.
-        const locked = [id];
-        mutations.add(id);
-        try {
-          const sideChats = await chats.sideChatsOf(authority, id);
-          for (const sideChat of sideChats) {
-            if (runs.has(sideChat.id) || mutations.has(sideChat.id)) {
-              throw new ProtectedError(409, "busy", "Stop the current work before deleting.");
+        return await chats.withTrackedChatWrite(authority, chatEntry, async () => {
+          // Locking the parent first stops a concurrent side chat creation from missing the cascade.
+          const locked = [id];
+          mutations.add(id);
+          try {
+            const sideChats = await chats.sideChatsOf(authority, id);
+            for (const sideChat of sideChats) {
+              if (runs.has(sideChat.id) || mutations.has(sideChat.id)) {
+                throw new ProtectedError(409, "busy", "Stop the current work before deleting.");
+              }
+              mutations.add(sideChat.id);
+              locked.push(sideChat.id);
             }
-            mutations.add(sideChat.id);
-            locked.push(sideChat.id);
+            const retirement = await deleteChat(
+              id,
+              version,
+              sideChats.map((side) => side.id),
+              {
+                chats: [
+                  { id, version },
+                  ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
+                ],
+                retention: deleteInput.artifactRetention,
+                expectedPreviewVersion: deleteInput.expectedPreviewVersion,
+              },
+            );
+            const deletedSideChats = sideChats.map((chat) => chat.id);
+            if (retentionCapability) {
+              return json({
+                deletedChatIds: [id, ...deletedSideChats],
+                artifactRetention: deleteInput.artifactRetention,
+                ...retirement,
+              });
+            }
+            if (!supportsSideChats(request)) {
+              return noContent();
+            }
+            const response: ProtectedDeleteChatResponse = { deletedSideChats };
+            return json(response);
+          } finally {
+            for (const chatId of locked) {
+              mutations.delete(chatId);
+            }
           }
-          const retirement = await deleteChat(
-            id,
-            version,
-            sideChats.map((side) => side.id),
-            {
-              chats: [
-                { id, version },
-                ...sideChats.map((chat) => ({ id: chat.id, version: chat.version })),
-              ],
-              retention: deleteInput.artifactRetention,
-              expectedPreviewVersion: deleteInput.expectedPreviewVersion,
-            },
-          );
-          const deletedSideChats = sideChats.map((chat) => chat.id);
-          if (retentionCapability) {
-            return json({
-              deletedChatIds: [id, ...deletedSideChats],
-              artifactRetention: deleteInput.artifactRetention,
-              ...retirement,
-            });
-          }
-          if (!supportsSideChats(request)) {
-            return noContent();
-          }
-          const response: ProtectedDeleteChatResponse = { deletedSideChats };
-          return json(response);
-        } finally {
-          for (const chatId of locked) {
-            mutations.delete(chatId);
-          }
-        }
+        });
       }
       if (rest === "delete-preview" && method === "GET") {
         requireProfile();
         if (!hasClientCapability(request.headers, PROTECTED_ARTIFACT_RETENTION_CAPABILITY)) {
           return notFound();
         }
+        await holdOrdinaryOwnerRead(id);
         const entry = await chats.readEntry(authority, id);
         const sideChats = await chats.sideChatsOf(authority, id);
         return await files(async (owned) =>
@@ -9907,6 +13481,7 @@ export function createProtectedHttp(options: {
       }
       if (rest === "artifacts" && method === "GET") {
         requireProfile();
+        await holdOrdinaryOwnerRead(id);
         // The same visibility as the chat list, so a side chat stays hidden without negotiation.
         const chat = (await visibleChats()).find((item) => item.id === id);
         if (!chat) {
@@ -10039,6 +13614,13 @@ export function createProtectedHttp(options: {
           files,
           timing,
           specialistRetry: { taskId: specialistRetry[1]!, data },
+          personalMcpEligible: identity.kind === "human",
+          countOwnerRoute:
+            isOwner &&
+            identity.kind === "human" &&
+            (options.ownerCopilotAllChats || options.ownerCopilotChat === id)
+              ? true
+              : undefined,
         });
         return turn.response;
       }
@@ -10126,38 +13708,33 @@ export function createProtectedHttp(options: {
       ) {
         return notFound();
       }
-      if (control[2] === "private-connection-read" && !control[3] && method === "POST") {
-        const read = run.readPersonalConnection;
-        if (!read || identity.kind !== "human") {
+      if (control[2] === "private-connection-read" && method === "POST") {
+        const read = run.privatePersonalRead;
+        if (!read || !personalConnectionReadApproval || (control[3] && control[3] !== "approval")) {
           return notFound();
         }
         requireProfile("Reload before using a personal connection.");
-        const data = await body(request, false, 32 * 1024);
-        if (
-          Object.keys(data).length !== 3 ||
-          typeof data.connectionId !== "string" ||
-          typeof data.tool !== "string" ||
-          !isRecord(data.arguments)
-        ) {
-          return invalid();
-        }
-        await revalidate();
         try {
-          return await read({
-            connectionId: data.connectionId,
-            tool: data.tool,
-            input: data.arguments,
+          if (!control[3]) {
+            const data = await body(request, false, 32 * 1024);
+            if (!isProtectedPersonalConnectionRead(data)) {
+              return invalid();
+            }
+            await revalidate();
+            return json(read.prepare(data).approval, 201);
+          }
+          const answer = await body(request, false, 1024);
+          if (!isProtectedPersonalConnectionReadAnswer(answer)) {
+            return invalid();
+          }
+          return await read.complete(answer, {
             signal: request.signal,
             assertCurrent,
             revalidate,
-            release: (resultText) =>
-              new Response(resultText, {
-                headers: { ...commonHeaders, "content-type": "text/plain; charset=utf-8" },
-              }),
+            release: privatePersonalReadResponse,
           });
-        } catch {
-          // Approval and transport diagnostics can contain private connector data.
-          throw new ProtectedError(403, "read_unavailable", "The personal read was not released.");
+        } catch (error) {
+          return privatePersonalReadError(error);
         }
       }
       if (control[2] === "stop" && !control[3] && method === "POST") {
@@ -10194,20 +13771,30 @@ export function createProtectedHttp(options: {
         const queued = new AbortController();
         run.steering.set(steeringId, queued);
         const isCurrent = () => runs.get(id) === run && !run.controller.signal.aborted;
-        const result = await options.turns.steer({
-          id,
-          steeringId,
-          text: message,
-          signal: AbortSignal.any([queued.signal, run.controller.signal]),
-          assertCurrent: () => {
-            assertGrant();
-            if (!isCurrent()) {
-              notFound();
-            }
-          },
-          onSettled: () => run.steering.delete(steeringId),
-          isCurrent,
-        });
+        const steer = () =>
+          options.turns.steer({
+            id,
+            steeringId,
+            text: message,
+            signal: AbortSignal.any([queued.signal, run.controller.signal]),
+            assertCurrent: () => {
+              assertGrant();
+              if (!isCurrent()) {
+                notFound();
+              }
+            },
+            onSettled: () => run.steering.delete(steeringId),
+            isCurrent,
+          });
+        let result;
+        try {
+          result = await (run.chatWrite
+            ? chatDisclosures.withTranscriptWrite({ ownerProfileId: profile.id, chatId: id }, steer)
+            : steer());
+        } catch (error) {
+          run.steering.delete(steeringId);
+          throw error;
+        }
         if (!result.queued) {
           run.steering.delete(steeringId);
           throw new ProtectedError(
@@ -10232,6 +13819,16 @@ export function createProtectedHttp(options: {
       // Do not start a host-wide scan for an invalid route. A partial write still invalidated idle.
       mutationProfile = undefined;
       const issue = publicError(error);
+      if (path === `${base}/chats` && request.method === "GET" && issue.status === 503) {
+        console.info(
+          "[protected-chat-list-unavailable]",
+          JSON.stringify({
+            elapsedMs: timing.elapsedMs(),
+            activeTurns: runs.size,
+            finishedAtSec: Math.round(Date.now() / 1000),
+          }),
+        );
+      }
       if (
         /^\/api\/protected\/v1\/(?:chats\/[^/]+\/(?:feedback|responses\/[^/]+\/(?:feedback|reports))|admin\/(?:reports(?:\/[^/]+)?|telemetry))$/u.test(
           path,
@@ -10242,23 +13839,358 @@ export function createProtectedHttp(options: {
       }
       return json({ error: { code: issue.code, message: issue.message } }, issue.status);
     } finally {
+      if (!gmailSearchStarted) {
+        gmailSearchDiagnostic?.finish("refused");
+      }
       finishMutation?.(mutationProfile);
     }
   };
+  const fetchProtected = (
+    request: Request,
+    onSettled?: OnProtectedResponseSettled,
+    withClosedAdmission?: WithClosedProtectedChatAdmission,
+  ) => {
+    const pathname = new URL(request.url).pathname;
+    const release =
+      !releaseMaintenance.active && isProtectedUserMutation(request, pathname)
+        ? releaseMaintenance.trackUser()
+        : () => {};
+    const response = handle(request, onSettled, withClosedAdmission).finally(release);
+    return track(
+      pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH
+        ? response.then((value) => {
+            value.headers.set("referrer-policy", "no-referrer");
+            return value;
+          })
+        : response,
+    );
+  };
+  const mainPrivacyAuthority = (
+    authority: ExistingChatPrivacyAuthority,
+    lifetime: AbortSignal,
+    register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
+  ) => {
+    const { id, profileId, issuer, subject, revision } = authority;
+    const owner = { id, profileId, issuer, subject, revision };
+    const signal = AbortSignal.any([lifetime, shutdown.signal]);
+    const ownerRequired = () =>
+      new ProtectedError(403, "owner_required", "The current configured owner is required.");
+    const assertOwner = () => {
+      signal.throwIfAborted();
+      if (
+        !assertStorageHostCurrent ||
+        options.proxyDisclosures !== register ||
+        releaseMaintenance.active
+      ) {
+        unavailable("Chat privacy requires the current state owner and live public entry.");
+      }
+      authority.assertCurrent();
+      assertStorageHostCurrent();
+      if (
+        !id ||
+        !profileId ||
+        !Number.isSafeInteger(revision) ||
+        revision < 1 ||
+        !subject ||
+        subject !== options.ownerSubject ||
+        issuer !== options.accessIssuer ||
+        issuer !== options.directory.issuer ||
+        !options.directory.allowedSubjects.includes(subject) ||
+        deniedProfiles.has(profileId) ||
+        retiringProfiles.has(profileId)
+      ) {
+        throw ownerRequired();
+      }
+    };
+    return { owner, signal, ownerRequired, assertOwner };
+  };
+  const privacy = {
+    markExistingChatPrivate(
+      authority: ExistingChatPrivacyAuthority,
+      selection: ExistingChatPrivacySelection,
+      lifetime: AbortSignal,
+      withClosedAdmission: WithClosedProtectedChatAdmission,
+      register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
+      settings?: MainMessagesSettingsEnable,
+    ) {
+      const { owner, signal, ownerRequired, assertOwner } = mainPrivacyAuthority(
+        authority,
+        lifetime,
+        register,
+      );
+      const { profileId } = owner;
+      const target = {
+        ownerProfileId: profileId,
+        chatId:
+          selection.kind === "main" ? protectedConversationId(profileId, "main") : selection.chatId,
+      };
+      return track(
+        (async () => {
+          assertOwner();
+          const release = releaseMaintenance.trackUser();
+          try {
+            if (selection.kind === "ordinary") {
+              await authority.revalidate();
+              assertOwner();
+              if (!(await isProtectedAdmissionCurrent(options.stateDir, owner))) {
+                throw ownerRequired();
+              }
+              assertOwner();
+            }
+            const result = await withClosedAdmission(
+              target,
+              signal,
+              async (fence) => {
+                const assertCurrent = () => {
+                  assertOwner();
+                  fence.assertCurrent(target);
+                };
+                const revalidate = async () => {
+                  assertCurrent();
+                  await authority.revalidate();
+                  assertCurrent();
+                };
+                const scope = { profileId, assertCurrent, revalidate };
+                await revalidate();
+                return await chats.withExistingPrivacyTarget(
+                  scope,
+                  target.chatId,
+                  selection,
+                  fence.signal,
+                  (lifecycleRevision, assertNativeCurrent) =>
+                    memberArtifacts.withChatPrivacyCustody(scope, target.chatId, async () => {
+                      if (
+                        selection.kind === "ordinary" &&
+                        (await hasPendingFirstTurnFiles(
+                          options.usersRoot,
+                          profileId,
+                          target.chatId,
+                        ))
+                      ) {
+                        throw new ProtectedError(
+                          409,
+                          "artifact_custody_unconfirmed",
+                          "This chat has an unsettled first upload. No privacy change was made.",
+                        );
+                      }
+                      const assertQualified = settings
+                        ? await settings.qualify(owner, scope, fence.signal)
+                        : undefined;
+                      assertNativeCurrent();
+                      const native = { ...target, owner, lifecycleRevision };
+                      return await runProtectedSharing(
+                        options.stateDir,
+                        "protectedSharing.markExistingChatPrivate",
+                        settings
+                          ? {
+                              ...native,
+                              enableMainMessages: true,
+                              confirmMainPrivate: settings.confirmMainPrivate,
+                            }
+                          : native,
+                        () => {
+                          assertCurrent();
+                          assertNativeCurrent();
+                          assertQualified?.();
+                        },
+                      );
+                    }),
+                );
+              },
+              settings ? "refuse_active_writes" : undefined,
+            );
+            if (
+              result.status === "exporting" ||
+              (result.status === "completed" && result.value === "shared")
+            ) {
+              throw new ProtectedError(
+                409,
+                "chat_shared",
+                settings
+                  ? "Main is shared. Stop sharing before turning on Personal Connections for Messages."
+                  : "This chat is shared. Stop sharing to use Gmail, Calendar or Messages here.",
+              );
+            }
+            if (settings && (result.status === "busy" || result.status === "already_closed")) {
+              throw new ProtectedError(409, "busy", "Main is busy. Try again after it finishes.");
+            }
+            if (result.status !== "completed") {
+              unavailable("Chat privacy admission is already closed.");
+            }
+            if (result.value === "confirmation_required") {
+              throw new ProtectedError(
+                409,
+                "main_privacy_confirmation_required",
+                "Confirm that Main will stay private before turning on Personal Connections for Messages.",
+              );
+            }
+            if (result.value !== "marked") {
+              throw ownerRequired();
+            }
+            assertOwner();
+          } finally {
+            release();
+          }
+        })(),
+      );
+    },
+  };
+  function setMainMessagesConsent(
+    authority: ExistingChatPrivacyAuthority,
+    lifetime: AbortSignal,
+    withClosedAdmission: WithClosedProtectedChatAdmission,
+    register: ReturnType<typeof createProtectedProxyDisclosureRegistrar>,
+    settings?: MainMessagesSettingsEnable,
+  ): Promise<ProtectedPersonalConnectionsSettings> {
+    const { owner, ownerRequired, assertOwner } = mainPrivacyAuthority(
+      authority,
+      lifetime,
+      register,
+    );
+    assertOwner();
+    return track(
+      mainMessagesConsent.change(owner.profileId, settings !== undefined, async () => {
+        if (settings) {
+          await privacy.markExistingChatPrivate(
+            authority,
+            { kind: "main" },
+            lifetime,
+            withClosedAdmission,
+            register,
+            settings,
+          );
+          return { enabled: true, mainPrivacyConfirmationRequired: false };
+        }
+        const release = releaseMaintenance.trackUser();
+        try {
+          await authority.revalidate();
+          assertOwner();
+          const result = await runProtectedSharing(
+            options.stateDir,
+            "protectedSharing.disableMainMessagesConsent",
+            { ...mainInboxTarget(owner.profileId), owner },
+            assertOwner,
+          );
+          if (result === "owner_changed") {
+            throw ownerRequired();
+          }
+          return result;
+        } finally {
+          release();
+        }
+      }),
+    );
+  }
   return {
-    fetch(this: void, request: Request) {
-      const release =
-        !releaseMaintenance.active && !["GET", "HEAD"].includes(request.method)
-          ? releaseMaintenance.trackUser()
-          : () => {};
-      return track(handle(request).finally(release));
+    ...privacy,
+    chatDisclosures: {
+      hasActive: chatDisclosures.hasActive,
+      closeTrackedAdmission: (
+        target: ProtectedChatTarget,
+        signal: AbortSignal,
+        mode?: Parameters<typeof chatDisclosures.closeTrackedAdmission>[2],
+      ) =>
+        chatDisclosures.closeTrackedAdmission(
+          target,
+          AbortSignal.any([signal, shutdown.signal]),
+          mode,
+        ),
+    },
+    fetch(
+      this: void,
+      request: Request,
+      onSettled?: OnProtectedResponseSettled,
+      withClosedAdmission?: WithClosedProtectedChatAdmission,
+    ) {
+      return fetchProtected(request, onSettled, withClosedAdmission);
+    },
+    async qualifyOwnerCopilot(lifetime: AbortSignal): Promise<"qualified" | "unavailable"> {
+      const {
+        ownerSubject: subject,
+        accessIssuer: issuer,
+        privateConnectorCopilotOrigin,
+      } = options;
+      if (
+        !assertStorageHostCurrent ||
+        !subject ||
+        !privateConnectorCopilotOrigin ||
+        !isPublicCopilotAccountEndpoint(privateConnectorCopilotOrigin)
+      ) {
+        return "unavailable";
+      }
+      const signal = AbortSignal.any([lifetime, shutdown.signal]);
+      const assertRuntimeCurrent = () => {
+        signal.throwIfAborted();
+        assertStorageHostCurrent();
+        if (releaseMaintenance.active) {
+          throw new ProtectedError(503, "service_maintenance", "The service is updating.");
+        }
+      };
+      try {
+        assertRuntimeCurrent();
+        const owner = (await listProtectedAdmissions(options.stateDir)).find(
+          (entry) =>
+            entry.status === "approved" && entry.issuer === issuer && entry.subject === subject,
+        );
+        if (!owner?.profileId) {
+          return "unavailable";
+        }
+        const { id, profileId, revision } = owner;
+        const assertCurrent = () => {
+          assertRuntimeCurrent();
+          if (
+            retiringAdmissions.has(id) ||
+            retiringProfiles.has(profileId) ||
+            deniedProfiles.has(profileId)
+          ) {
+            throw new ProtectedError(403, "owner_required", "Owner access is required.");
+          }
+        };
+        const revalidate = async () => {
+          if (
+            !(await updateCanonicalUserProfileAccess(
+              { action: "protected-profile-current", id, profileId, issuer, subject, revision },
+              { env: chats.env, assertCurrent },
+            ))
+          ) {
+            throw new ProtectedError(403, "owner_required", "Owner access is required.");
+          }
+          assertCurrent();
+        };
+        const account = await qualifyOwnCopilotAccount(
+          { profileId, assertCurrent, revalidate },
+          privateConnectorCopilotOrigin,
+          signal,
+        );
+        await account.revalidateOwnSelection();
+        account.assertCurrent();
+        return "qualified";
+      } catch (error) {
+        if (error instanceof ProtectedError) {
+          return "unavailable";
+        }
+        throw error;
+      }
     },
     async drainUserRequests(signal?: AbortSignal) {
       releaseMaintenance.begin();
+      ownerGmail?.disable();
       automationScheduler.beginClose();
       return releaseMaintenance.drain(signal);
     },
-    async startAutomations(assertHostCurrent: () => void) {
+    async startAutomations(
+      assertHostCurrent: () => void,
+      recordStep?: (
+        step:
+          | "admissionsMs"
+          | "storageRecoveryMs"
+          | "interruptedRunsMs"
+          | "removedResearchMs"
+          | "memberStartupMs"
+          | "managedResearchMs",
+      ) => void,
+      recordMemberStep?: (step: string, durationMs: number) => void,
+    ) {
       if (automationSchedulerStarted || !admitStorage) {
         return;
       }
@@ -10301,9 +14233,11 @@ export function createProtectedHttp(options: {
             });
           }
         }
+        recordStep?.("admissionsMs");
         automationStorageRecovery.close();
         await automationStorageRecovery.reconcile();
         automationStorageRecovery.assertSettled();
+        recordStep?.("storageRecoveryMs");
         const profiles = new Set(
           admissions.flatMap((member) => (member.profileId ? [member.profileId] : [])),
         );
@@ -10343,16 +14277,14 @@ export function createProtectedHttp(options: {
               throw new Error("Protected automation recovery lost owner authority.");
             }
             if (interrupted) {
-              const result = await writeProtectedAutomationLifecycleForOwner(
+              if ("kind" in interrupted && interrupted.kind === "private-pending") {
+                process.stderr.write("Protected scheduled custody awaits native reconciliation.\n");
+                continue;
+              }
+              const result = await settleProtectedAutomationInterruptedRunForOwner(
                 options.stateDir,
-                {
-                  kind: "finish",
-                  profileId,
-                  automationId: automation.id,
-                  runId: interrupted.runId,
-                  now: Date.now(),
-                  outcome: { status: "failed", errorCode: "interrupted" },
-                },
+                automation.id,
+                interrupted,
                 maintenance,
               );
               if (result.status !== "committed" && result.status !== "unchanged") {
@@ -10362,6 +14294,7 @@ export function createProtectedHttp(options: {
           }
         }
         automationStorageRecovery.reopen();
+        recordStep?.("interruptedRunsMs");
         if (researchStorage && automationOperator) {
           const removalGrant = automationAuthority(automationOperator);
           for (const removed of admissions) {
@@ -10382,14 +14315,29 @@ export function createProtectedHttp(options: {
             }
           }
         }
-        for (const member of members.values()) {
-          const authority = automationAuthority(member);
-          await authority.revalidate();
+        recordStep?.("removedResearchMs");
+        const scheduled: Array<Parameters<typeof automationScheduler.update>> = [];
+        const measureMember = async <T>(step: string, run: () => Promise<T>): Promise<T> => {
+          if (!recordMemberStep) {
+            return await run();
+          }
+          const started = performance.now();
           try {
-            await conversations.main({ ...authority.authority, revalidate: authority.revalidate });
-            await syncMainInbox({ ...authority.authority, revalidate: authority.revalidate });
+            return await run();
+          } finally {
+            recordMemberStep(step, performance.now() - started);
+          }
+        };
+        const startMember = async (member: AutomationMember) => {
+          assertHostCurrent();
+          const authority = automationAuthority(member);
+          await measureMember("accessMs", authority.revalidate);
+          try {
+            const access = { ...authority.authority, revalidate: authority.revalidate };
+            await measureMember("mainMs", () => conversations.main(access));
+            await measureMember("mainInboxMs", () => syncMainInbox(access));
             if (researchStorage) {
-              await reconcileChatResults(member.profileId);
+              await measureMember("chatResultsMs", () => reconcileChatResults(member.profileId));
             }
           } catch (error) {
             if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
@@ -10399,24 +14347,31 @@ export function createProtectedHttp(options: {
               "Protected Main admission remains pending for one member because storage is full.\n",
             );
           }
-          const automations = await listOwnedProtectedAutomationStorageRecords(
-            options.stateDir,
-            authority.authority,
+          const automations = await measureMember("listAutomationsMs", () =>
+            listOwnedProtectedAutomationStorageRecords(options.stateDir, authority.authority),
           );
           for (const automation of automations) {
             try {
-              await retryProtectedAutomationInbox(member, automation.id);
+              await measureMember("automationInboxMs", () =>
+                retryProtectedAutomationInbox(member, automation.id),
+              );
               if (automation.enabled) {
                 const publication = createAutomationPublicationAuthority(authority).lifecycle;
-                const provisioned = await writeProtectedAutomationLifecycle(
-                  options.stateDir,
-                  { kind: "provision", profileId: member.profileId, automationId: automation.id },
-                  publication,
+                const provisioned = await measureMember("provisionMs", () =>
+                  writeProtectedAutomationLifecycle(
+                    options.stateDir,
+                    { kind: "provision", profileId: member.profileId, automationId: automation.id },
+                    publication,
+                  ),
                 );
                 if (provisioned.status !== "committed" && provisioned.status !== "unchanged") {
                   throw new Error("Protected automation metadata could not be provisioned.");
                 }
-                await refreshProtectedAutomation(member, automation.id);
+                await measureMember("scheduleReadMs", () =>
+                  refreshProtectedAutomation(member, automation.id, (...entry) => {
+                    scheduled.push(entry);
+                  }),
+                );
               }
             } catch (error) {
               if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
@@ -10427,8 +14382,22 @@ export function createProtectedHttp(options: {
               );
             }
           }
+        };
+        // Keep each profile's recovery ordered, but overlap independent profiles.
+        const startup = await runTasksWithConcurrency({
+          tasks: Array.from(members.values(), (member) => () => startMember(member)),
+          limit: 4,
+          errorMode: "stop",
+        });
+        if (startup.hasError) {
+          throw startup.firstError;
+        }
+        assertHostCurrent();
+        for (const entry of scheduled) {
+          automationScheduler.update(...entry);
         }
         automationSchedulerStarted = true;
+        recordStep?.("memberStartupMs");
         if (managedResearch) {
           for (const member of members.values()) {
             if (!subjectPattern.test(member.subject)) {
@@ -10436,7 +14405,7 @@ export function createProtectedHttp(options: {
             }
             assertHostCurrent();
             try {
-              await managedResearch.reconcile(member.profileId);
+              await reconcileManagedResearchSetup(member.profileId);
             } catch (error) {
               if (!["quota_exceeded", "storage_full"].includes(publicError(error).code)) {
                 throw error;
@@ -10448,6 +14417,7 @@ export function createProtectedHttp(options: {
           }
         }
         assertHostCurrent();
+        recordStep?.("managedResearchMs");
       } catch (error) {
         automationSchedulerStarted = false;
         automationScheduler.beginClose();
@@ -10472,6 +14442,7 @@ export function createProtectedHttp(options: {
     async shutdown() {
       automationScheduler.beginClose();
       shutdown.abort();
+      ownerGmail?.disable();
       options.providerRelay?.close();
       for (const run of runs.values()) {
         run.controller.abort();
@@ -10484,6 +14455,8 @@ export function createProtectedHttp(options: {
         await options.memberMemory?.close();
         await researchStorage?.close();
       } finally {
+        ownerRouteCounts.flush();
+        ownerGmail?.close();
         ownedEncryption?.dispose();
       }
     },

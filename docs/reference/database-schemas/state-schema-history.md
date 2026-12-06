@@ -43,10 +43,102 @@ Doctor completes recognized schema-1 databases that predate the audit ledger bef
 | 19      | Durable original channel-owner authorization and revocation continuity                                                                                                                                                                                                                                                          | `v2026.9.7`         |
 | 20      | Cron receipt delivery-attempt fence prevents replay of ambiguous one-shot completions                                                                                                                                                                                                                                           | `v2026.10.1-beta.1` |
 | 21      | Grogu protected only: shared-state encryption and Cron scratch ciphertext bound                                                                                                                                                                                                                                                 | `Unreleased`        |
+| 24      | Grogu protected only: permanent owner-private chat reservations                                                                                                                                                                                                                                                                 | `Unreleased`        |
+| 25      | Grogu protected only: device-independent read receipts for automation inbox entries                                                                                                                                                                                                                                             | `Unreleased`        |
+| 26      | Grogu protected only: native automation provenance on Main feedback reports                                                                                                                                                                                                                                                     | `Unreleased`        |
+| 27      | Grogu protected only: owner consent for Messages reads in Main                                                                                                                                                                                                                                                                  | `Unreleased`        |
+| 28      | Grogu protected only: scheduled run and result disclosure fields                                                                                                                                                                                                                                                                | `Unreleased`        |
 
 Earlier beta releases first included schema 1 in `v2026.5.30-beta.1`, schema 2
 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in
 `v2026.7.2-beta.4`, and schema 6 in `v2026.7.2-beta.5`.
+
+### Grogu protected state schema 24
+
+The protected startup owner creates `protected_owner_private_chats` and
+publishes all version markers in one transaction. Each row reserves a fresh
+server-generated chat ID for one owner before the native chat exists. The row
+has no connector data and does not treat the absence of an old share as proof
+that a chat was never exposed. The migration does not backfill existing chats.
+An uncertain reservation leaves no native chat; a committed reservation is not
+reused. The personal shared-state schema remains at 20.
+
+Older protected builds refuse schema 24 because they cannot enforce the
+reservation. Reinstalling an older build does not roll back migrated state;
+use a compatible build for forward recovery. This migration and its fresh-chat
+scope follow the [maintainer's accepted privacy design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7399144217).
+
+### Grogu protected state schema 25
+
+Protected startup adds a nullable `read_at_ms` to existing automation inbox
+rows and publishes the version in the same transaction. Existing alerts start
+unread. The read timestamp is scoped to the recipient and retires with its
+inbox row. The personal shared-state schema remains at 20. Use a compatible
+protected build for forward recovery; older builds refuse schema 25.
+
+### Grogu protected state schema 26
+
+Protected startup adds nullable automation and automation run IDs to feedback
+reports. Existing reports are not rewritten. Main alert reports can link
+telemetry only for the same member's exact run. The ordinary Gateway schema
+is unchanged. Use a compatible protected build for forward recovery.
+
+### Grogu protected state schema 27
+
+Protected startup creates an empty `protected_main_messages_consent` table and
+publishes all version markers in one transaction. The ordinary Gateway schema
+is unchanged. Existing privacy markers stay in place and do not grant consent.
+
+The sharing worker owns one row per owner profile and exact native Main. The
+row stores an enabled flag, a grant generation, and the admission and native
+lifecycle revisions. The worker checks raw share links and grants before
+committing consent and the sticky privacy marker together. Turning consent off
+replaces the grant generation and preserves both the marker and private replay.
+The row contains no Messages data, and repeated changes do not add history rows.
+
+Schema 26 and older builds refuse schema 27. Use a compatible build for forward
+recovery. Reinstalling an older build does not roll back this migration. The
+[accepted design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7422687708)
+does not authorize live migration or backup creation.
+
+### Grogu protected state schema 28
+
+The unpublished storage slice adds `disclosure_class` to protected automation
+run lifecycle and result rows. Existing rows keep normal delivery. The columns
+and version markers change in one transaction. Schema 27 Main Messages consent
+stays intact. The ordinary Gateway schema does not change.
+
+The scheduled runner records the exact private target before native chat
+creation. The current runner still ends this handoff as interrupted. An internal
+confirmation can instead keep an exact non-isolated occurrence running after
+the Research drain and native chat settlement. The private result writer can
+then copy the disclosure class from that occurrence. No connector dispatch uses
+this confirmation yet.
+
+Recovery leaves an unconfirmed target pending and does not retry the run.
+Ordinary result, inbox, and recovery paths reject private results. Do not
+release this layout on its own. Complete and verify the private write and read
+boundaries before freezing schema 28.
+
+Schema 27 builds refuse schema 28. Reinstalling an older build does not roll back
+the migration. The
+[accepted design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7430198262)
+does not authorize live migration or backup creation.
+
+### Grogu protected state schema 29
+
+Schema 29 adds encrypted share pins keyed by the owner and native chat.
+The migration keeps existing links and grants. It does not create pins.
+Link rotation keeps the pin, and link deletion removes it.
+
+A shared read checks the native chat's disclosure epoch against the stored
+pin. The epoch records that the chat requires a pin. If the epoch or pin is
+missing or they disagree, the read refuses. Unpinned links remain live only
+when the native chat does not require a pin.
+
+The [accepted design](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7433555901)
+does not authorize live migration. Do not publish this layout before the
+startup and recovery checks prove refusal with an incompatible predecessor.
 
 ### Grogu protected state schema 21
 

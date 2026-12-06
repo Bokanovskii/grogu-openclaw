@@ -80,6 +80,8 @@ void test("a turn reports the event-loop time it overlapped and its longest stal
   assert.equal(sim.load.since(later).loopMaxStallMs, 700);
   const change = sim.load.since(start);
   assert.equal(change.loopMaxStallMs, 700);
+  assert.equal(sim.load.loopStallBetween(later.at, later.at + 100), 0);
+  assert.equal(sim.load.loopStallBetween(later.at + 300, later.at + 400), 100);
   assert.equal(change.loopBusyMs, 40);
 });
 

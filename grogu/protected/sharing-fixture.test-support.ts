@@ -19,7 +19,7 @@ import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
-import type { ProtectedTurn } from "./turns.js";
+import type { ProtectedTurns } from "./turns.js";
 
 export const subjects = {
   admin: "00000000-0000-4000-8000-000000000001",
@@ -37,13 +37,18 @@ export type FixtureCleanup = {
 
 export async function createSharingFixture(
   t: FixtureCleanup,
-  onTurn?: (turn: ProtectedTurn) => Promise<void>,
+  onTurn?: ProtectedTurns["run"],
   deferredMember?: Member,
   options: {
     origin?: string;
+    accessIssuer?: string;
     stateDir?: string;
     maxChatsPerUser?: number;
     maxFileBytes?: number | null;
+    assertStorageHostCurrent?: () => void;
+    proxyDisclosures?: Parameters<typeof createProtectedHttp>[0]["proxyDisclosures"];
+    agentExtensions?: Parameters<typeof createProtectedHttp>[0]["agentExtensions"];
+    reportReader?: Parameters<typeof createProtectedHttp>[0]["reportReader"];
     managedResearchOwnerFactory?: Parameters<
       typeof createProtectedHttp
     >[0]["managedResearchOwnerFactory"];
@@ -55,7 +60,7 @@ export async function createSharingFixture(
   const maxFileBytes = options.maxFileBytes === undefined ? 4096 : options.maxFileBytes;
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
-  const issuer = "https://access.example";
+  const issuer = options.accessIssuer ?? "https://access.example";
   const allowed = new Set<string>(
     Object.entries(subjects)
       .filter(([member]) => member !== deferredMember)
@@ -67,7 +72,7 @@ export async function createSharingFixture(
   const encryption = createStorageValueEncryption(randomBytes(32));
   const usersRoot = await root(usersDir);
   const storageLimits = { globalBytes: 50_000_000, userBytes: 10_000_000, freeFloorBytes: 1 };
-  let canonicalResearchRun: ((turn: ProtectedTurn) => Promise<void>) | undefined;
+  let canonicalResearchRun: ProtectedTurns["run"] | undefined;
   const httpOptions: Parameters<typeof createProtectedHttp>[0] = {
     origin,
     accessIssuer: issuer,
@@ -78,6 +83,8 @@ export async function createSharingFixture(
       },
     },
     ownerSubject: subjects.admin,
+    syntheticPrivateReplay: true,
+    reportReader: options.reportReader,
     onRemoveSubject: (subject) => allowed.delete(subject),
     stateDir,
     usersRoot,
@@ -92,7 +99,7 @@ export async function createSharingFixture(
         issuer,
         subject,
         kind: subject === subjects.development ? "development" : "human",
-        sessionId: `session-${subject}`,
+        sessionId: request.headers.get("x-test-login") ?? `session-${subject}`,
         expiresAt,
         assertCurrent() {},
         async revalidate() {},
@@ -100,8 +107,11 @@ export async function createSharingFixture(
     },
     maxChatsPerUser: options.maxChatsPerUser ?? 5,
     maxFileBytes,
+    proxyDisclosures: options.proxyDisclosures,
+    agentExtensions: options.agentExtensions,
     managedResearchOwnerFactory: options.managedResearchOwnerFactory,
     storageLimits,
+    assertStorageHostCurrent: options.assertStorageHostCurrent,
     turns: {
       models: [
         {
@@ -112,10 +122,12 @@ export async function createSharingFixture(
         },
       ],
       async run(turn) {
-        await onTurn?.(turn);
+        const intent = await onTurn?.(turn);
+        if (intent) {
+          return intent;
+        }
         if (turn.researchPass && canonicalResearchRun) {
-          await canonicalResearchRun(turn);
-          return;
+          return await canonicalResearchRun(turn);
         }
         if (turn.input.requestId) {
           await turn.saveUserMessage();
@@ -124,7 +136,9 @@ export async function createSharingFixture(
           ...(turn.input.requestId ? [] : [{ role: "user" as const, content: turn.input.text }]),
           {
             role: "assistant" as const,
-            content: `Synthetic reply to ${turn.input.text}`,
+            content: turn.automationContextAccess
+              ? "[[GROGU_NOTIFICATION]]\nSynthetic reply for the automation.\n[[/GROGU_NOTIFICATION]]"
+              : `Synthetic reply to ${turn.input.text}`,
             stopReason: "stop" as const,
           },
         ]) {
@@ -140,11 +154,12 @@ export async function createSharingFixture(
       },
     },
   };
-  let app = createProtectedHttp(httpOptions);
+  let activeHttpOptions = httpOptions;
+  let app = createProtectedHttp(activeHttpOptions);
   const chats = createProtectedChats({
     stateDir,
     maxChatsPerUser: options.maxChatsPerUser ?? 5,
-    agentCatalog: createProtectedAgentCatalog(),
+    agentCatalog: createProtectedAgentCatalog(options.agentExtensions),
     usersRoot,
     maxFileBytes,
   });
@@ -243,25 +258,49 @@ export async function createSharingFixture(
     errorCode,
     id,
     removeMember,
-    useCanonicalResearchRun: (run: (turn: ProtectedTurn) => Promise<void>) => {
+    useCanonicalResearchRun: (run: ProtectedTurns["run"]) => {
       canonicalResearchRun = run;
     },
     useCanonicalTurns: (turns: typeof httpOptions.turns) => {
       httpOptions.turns = turns;
+      activeHttpOptions.turns = turns;
     },
-    admitMember: async (member: Member) => {
+    useSyntheticMainConnectors: (host: typeof httpOptions.syntheticMainConnectors) => {
+      httpOptions.syntheticMainConnectors = host;
+      activeHttpOptions.syntheticMainConnectors = host;
+    },
+    admitMember: async (member: Member, route: "/me" | "/account" = "/me") => {
       await addProtectedSubject(stateDir, {
         issuer,
         subject: subjects[member],
       });
       allowed.add(subjects[member]);
-      const me = await ok(await call(member, "/me", {}, "profile-v1"));
+      const me = await ok(await call(member, route, {}, "profile-v1"));
       profiles.set(member, me.user.id);
     },
     stop: () => app.shutdown(),
-    restart: async () => {
+    restart: async (
+      overrides?: Pick<
+        typeof httpOptions,
+        | "syntheticScheduledPersonalRead"
+        | "localScheduledCalendarRead"
+        | "reportReader"
+        | "ownerCopilotChat"
+        | "ownerCopilotAllChats"
+        | "ownerCopilotScheduled"
+        | "copilotTestSubject"
+        | "ownerGmail"
+        | "localMainGmail"
+        | "localForegroundCalendarList"
+        | "localForegroundRecentMessages"
+        | "syntheticPrivateReplay"
+        | "privateConnectorCopilotOrigin"
+        | "privateConnectorCopilotPilot"
+      >,
+    ) => {
       await app.shutdown();
-      app = createProtectedHttp(httpOptions);
+      activeHttpOptions = { ...httpOptions, ...overrides };
+      app = createProtectedHttp(activeHttpOptions);
       await app.startAutomations(() => {});
     },
   };

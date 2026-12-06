@@ -5,6 +5,7 @@ import { listenLocalConnectionRpc } from "./local-connection-rpc.js";
 import { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
 import { createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
 import type { loadPersonalMcpServiceConfig } from "./personal-mcp-service-config.js";
+import { createSeaglassReaderConnector, sealedSeaglassMode } from "./personal-reader-seaglass.js";
 
 type Config = Awaited<ReturnType<typeof loadPersonalMcpServiceConfig>>["service"];
 const listenerCloseMs = 5_000;
@@ -31,10 +32,13 @@ export async function runPersonalMcpService(
   const expiry = AbortSignal.timeout(remainingMs);
   const owner = new AbortController();
   const revoked = AbortSignal.any([shutdown, expiry, owner.signal]);
-  const connector = createLocalPersonalMcpConnector(
-    { ...config.provider, tools: config.readTools.map(({ name }) => name) },
-    revoked,
-  );
+  const connector =
+    config.provider.transport === sealedSeaglassMode
+      ? createSeaglassReaderConnector(config.provider.command, revoked)
+      : createLocalPersonalMcpConnector(
+          { ...config.provider, tools: config.readTools.map(({ name }) => name) },
+          revoked,
+        );
   const active = AbortSignal.any([revoked, connector.signal]);
   const assertCurrent = () => {
     active.throwIfAborted();

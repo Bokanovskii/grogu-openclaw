@@ -513,6 +513,85 @@ class OperatorDiagnosticsTest(unittest.TestCase):
         client.failure(AssertionError("cleanup must not replace the first failure"))
         self.assertEqual(evidence["refusal"], first)
 
+    def test_only_synthetic_command_failure_logs_bounded_output(self):
+        args = [sys.executable, "-c", "import sys; sys.stderr.write('x' * 512 + 'hidden'); sys.exit(7)"]
+        logger = engine_module.__name__
+        with patch.object(engine_module.logging.getLogger(logger), "warning") as ordinary, \
+                self.assertRaises(proof.Refused) as refused:
+            engine_module.command(args)
+        self.assertEqual(refused.exception.code, "internal-error")
+        ordinary.assert_not_called()
+        with self.assertLogs(logger) as logged, self.assertRaises(proof.Refused) as refused:
+            engine_module.command(args, synthetic_diagnostics=True)
+        self.assertEqual(refused.exception.code, "internal-error")
+        self.assertIn("exited with 7", logged.output[0])
+        self.assertIn("x" * 512, logged.output[0])
+        self.assertNotIn("hidden", logged.output[0])
+
+    def test_fixed_cold_create_can_spend_job_time_without_extending_authority(self):
+        for remaining, cancel_at, expected in (
+                (10, 5, "cancelled"), (3, None, "failed"), (30, 0.1, "cancelled")):
+            with self.subTest(remaining=remaining, cancel_at=cancel_at), \
+                    tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "stage").mkdir()
+                workspace = SimpleNamespace(
+                    mount=root, group=root, staging_group=root / "stage",
+                    closing=False, settled=False, job=None, release_scratch=MagicMock(),
+                )
+                job = engine_module.Job(
+                    SimpleNamespace(available=True, image="fixed-test-image"), workspace,
+                    {"op": "orchestration.start", "jobId": IDENTITY}, networkless=True,
+                )
+                workspace.job = job
+                job.activate.set()
+                started = job.started + engine_module.EXECUTION_SECONDS - remaining
+                elapsed = 0
+                create_done_at = cancel_at + 0.25 if cancel_at is not None else None
+                process = MagicMock(pid=321)
+                process.returncode = 0
+
+                def create_done():
+                    return create_done_at is not None and elapsed >= create_done_at
+
+                process.poll.side_effect = lambda: 0 if create_done() else None
+                selector = MagicMock()
+                selector.__enter__.return_value = selector
+                selector.get_map.side_effect = lambda: not create_done()
+                commands = []
+
+                def select_for(timeout):
+                    nonlocal elapsed
+                    next_event = cancel_at if not job.cancel.is_set() else create_done_at
+                    elapsed = round(min(elapsed + timeout, next_event or float("inf")), 3)
+                    if cancel_at is not None and elapsed >= cancel_at and not job.cancel.is_set():
+                        job.request_cancel()
+                    return []
+
+                selector.select.side_effect = select_for
+                run_command = engine_module.command
+
+                def run_engine(args, *params, **options):
+                    commands.append(args)
+                    if "--entrypoint" in args:
+                        return run_command(args, *params, **options)
+
+                with patch.object(engine_module.time, "monotonic", side_effect=lambda: started + elapsed), \
+                        patch.object(engine_module, "command", side_effect=run_engine), \
+                        patch.object(engine_module.subprocess, "Popen", return_value=process), \
+                        patch.object(engine_module.selectors, "DefaultSelector", return_value=selector), \
+                        patch.object(engine_module.os, "killpg") as kill, \
+                        patch.object(engine_module.os, "fchown"), \
+                        patch.object(job, "_container_args", return_value=["docker", "create"]):
+                    job.run()
+                self.assertTrue(job.settled)
+                self.assertEqual(job.state, expected)
+                self.assertEqual(len(commands), 2)
+                self.assertEqual(commands[0][1], "create")
+                self.assertEqual(commands[1][-3:], ["rm", "--force", job.name])
+                self.assertAlmostEqual(elapsed, create_done_at if create_done_at is not None else remaining)
+                kill.assert_any_call(process.pid, engine_module.signal.SIGKILL)
+
     def test_direct_delayed_absence_refusal_keeps_phase_and_operation_without_reply_success(self):
         evidence = {}
         relay = proof.Relay(SimpleNamespace(available=True))

@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { readBrowserProcessEvidence } from "./browser-process.mjs";
+import { proveCopilotTurn } from "./copilot-turn-proof.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -34,6 +35,8 @@ try {
   const file = path.join(scratch, "synthetic.json");
   await writeFile(file, JSON.stringify({ value: 6 * 7 }));
   assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { value: 42 });
+  await proveCopilotTurn(scratch);
+  console.log(JSON.stringify({ stage: "copilot-sdk-turn-and-cancellation", ok: true }));
   process.stdout.write(
     execFileSync("python3", ["/opt/member-runtime/smoke.py"], {
       encoding: "utf8",
@@ -70,7 +73,9 @@ try {
   for (const name of ["PID namespaces", "Network namespaces", "Seccomp-BPF sandbox"]) {
     assert.match(sandbox, new RegExp(`${name}\\s+Yes`), `${name} is required.`);
   }
-  await page.setContent("<title>Synthetic acceptance</title><p>42</p>");
+  await page.goto(
+    "data:text/html," + encodeURIComponent("<title>Synthetic acceptance</title><p>42</p>"),
+  );
   assert.equal(await page.title(), "Synthetic acceptance");
   assert.equal(await page.locator("p").innerText(), "42");
   assert.equal(await page.evaluate(() => navigator.userAgent), userAgent);

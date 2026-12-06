@@ -1,6 +1,7 @@
 """Focused bootstrap tests. No VM, service, network, or real guest state."""
 
 import ast
+import base64
 import importlib.util
 import hashlib
 import io
@@ -35,9 +36,88 @@ media = load("member-worker-media")
 resources = load("member_worker_resources")
 sys.modules["member_worker_resources"] = resources
 control = load("member-worker-guest")
+retained_proof = load("member-worker-retained-proof")
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_failed_daemon_reports_only_the_bounded_printable_stderr_tail(self):
+        processes = []
+        with patch.multiple(control, DAEMONS=processes, END=time.monotonic() + 5,
+                            execute=MagicMock(return_value=(1, b""))):
+            with self.assertRaises(ValueError) as failure:
+                control.launch(
+                    [sys.executable, "-c",
+                     "import os; os.write(2, b'discarded' + b'x' * 8192 + b'\\x1b final startup error');"
+                     "raise SystemExit(23)"],
+                    ["unused-readiness-probe"],
+                )
+        self.assertIn("(status 23)", str(failure.exception))
+        self.assertIn("final startup error", str(failure.exception))
+        self.assertNotIn("discarded", str(failure.exception))
+        self.assertNotIn("\x1b", str(failure.exception))
+        self.assertLess(len(str(failure.exception)), 1200)
+
+    def test_owner_proof_checks_returned_usage_and_closes_the_workspace(self):
+        body = json.dumps({
+            "model": "owner-proof", "stream": True,
+            "messages": [
+                {"role": "user", "content": "SDK context."},
+                {"role": "user", "content": "Use this exact disposable worker proof request."},
+            ],
+        }).encode()
+
+        def encoded(data):
+            return base64.b64encode(data).decode("ascii")
+
+        for tokens in (4, 5):
+            with self.subTest(tokens=tokens):
+                output = b"\n".join(json.dumps(event).encode() for event in (
+                    {"type": "delta", "text": "From the disposable worker."},
+                    {"type": "usage", "inputTokens": 17, "outputTokens": tokens},
+                    {"type": "complete", "text": "From the disposable worker."},
+                )) + b"\n"
+                calls = []
+                provider_finished = False
+
+                def exchange(op, **fields):
+                    nonlocal provider_finished
+                    calls.append(op)
+                    if op in ("readiness", "readiness.native", "readiness.owner"):
+                        return {"ready": True}
+                    if op == "workspace.open":
+                        return {"opened": True}
+                    if op == "owner.start":
+                        return {"accepted": True}
+                    if op == "owner.inference":
+                        action = fields["action"]
+                        if action["phase"] == "poll":
+                            return {"offset": 0, "totalBytes": len(body), "data": encoded(body)}
+                        if action["phase"] == "data":
+                            self.assertIn(b"From the disposable worker.", base64.b64decode(action["data"]))
+                        if action["phase"] == "finish":
+                            provider_finished = True
+                        return {"accepted": True}
+                    if op == "workspace.output":
+                        if not provider_finished:
+                            return {"data": "", "totalBytes": 0, "eof": False}
+                        return {"data": encoded(output), "totalBytes": len(output), "eof": True}
+                    if op == "workspace.status":
+                        return {"state": "exited", "executionSettled": True, "exitCode": 0,
+                                "textBytes": len(output), "textTruncated": False}
+                    if op == "workspace.close":
+                        return {"closing": True, "settled": True}
+                    self.fail(f"Unexpected proof operation: {op}")
+
+                with patch.object(retained_proof, "exchange", exchange):
+                    child = SimpleNamespace(poll=lambda: None)
+                    if tokens == 4:
+                        self.assertEqual(retained_proof.probe("next", child, True), 3)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "lost ordered text, usage, or completion"):
+                            retained_proof.probe("next", child, True)
+                self.assertEqual(calls[:3], ["readiness", "readiness.native", "readiness.owner"])
+                self.assertEqual(calls[-1], "workspace.close")
+
     def test_browser_artifact_refuses_wrong_pin_size_links_and_modes_before_fetch(self):
         payload = b"a" * 29905
         pin = hashlib.sha256(payload).hexdigest()
@@ -263,9 +343,9 @@ class BootstrapTests(unittest.TestCase):
                         patch.object(control, "EVIDENCE", {}):
                     if failure:
                         with self.assertRaisesRegex(ValueError, "Fixed relay proof refused"):
-                            control.prove_relay("fixture-image")
+                            control.prove_relay("fixture-image", None)
                     else:
-                        control.prove_relay("fixture-image")
+                        control.prove_relay("fixture-image", None)
                 self.assertEqual(default.call_count, 0 if browser else 1)
                 self.assertEqual(optional.call_count, 1 if browser else 0)
                 engine.release.assert_called_once_with()
@@ -339,6 +419,16 @@ class BootstrapTests(unittest.TestCase):
             "seccompSha256": "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406",
         }
         self.assertEqual(prepare.production_relay_pins(sources), admitted)
+        original_relay = sources["member_worker_relay.py"]
+        for flag in (True, False, 1, "true"):
+            candidate = {**admitted, "copilotControlProof": flag}
+            sources["member_worker_relay.py"] = "PRODUCTION_PINS = " + repr(candidate) + "\n"
+            if flag is True:
+                self.assertEqual(prepare.production_relay_pins(sources), candidate)
+            else:
+                with self.assertRaisesRegex(ValueError, "remains disabled"):
+                    prepare.production_relay_pins(sources)
+        sources["member_worker_relay.py"] = original_relay
         loader = SimpleNamespace(util=SimpleNamespace(
             spec_from_file_location=lambda *args: SimpleNamespace(
                 loader=SimpleNamespace(exec_module=lambda module: None)),
@@ -384,6 +474,24 @@ class BootstrapTests(unittest.TestCase):
                     process.assert_not_called()
                 self.assertFalse(stage.exists())
 
+    def test_service_copilot_composition_refuses_unqualified_archive_before_source_fetch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve() / "new-stage"
+            with patch.object(media.sys, "platform", "darwin"), \
+                    patch.object(media, "OWNER_SERVICE_OCI", ("sha256:" + "b" * 64, "c" * 64)), \
+                    patch.object(media, "fetch_relay_sources") as fetch:
+                with self.assertRaisesRegex(ValueError, "exact qualified OCI archive"):
+                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
+                                  copilot_control_proof=True)
+                with self.assertRaisesRegex(ValueError, "exact qualified OCI archive"):
+                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
+                                  owner_copilot=True)
+                with self.assertRaisesRegex(ValueError, "only for service media"):
+                    media.prepare(stage, "relay-proof", Path("/synthetic/image.tar"), "c" * 64,
+                                  owner_copilot=True)
+            fetch.assert_not_called()
+            self.assertFalse(stage.exists())
+
     def test_acknowledged_clock_start_failure_refuses_readiness_and_settles(self):
         hello = {"version": "member-worker-boot-v1", "op": "hello",
                  "bootId": "11111111-1111-4111-8111-111111111111"}
@@ -404,11 +512,105 @@ class BootstrapTests(unittest.TestCase):
                 boot.reply(ready)
             self.assertIs(boot.shutdown(), True)
 
-    def test_installed_engine_reuse_admits_exact_bytes_and_refuses_changed_or_extra_paths(self):
+    def test_guest_boot_admits_owner_only_when_seed_and_control_agree(self):
+        image = "sha256:" + "a" * 64
+        image_ref = "docker.io/library/grogu-runtime@" + image
+        seccomp = "b" * 64
+        for seed, media_owner, failure in (
+            (False, False, None), (True, False, "media"), (False, True, "media"),
+            (True, True, None), (True, True, "import-error"), (True, True, "space-floor"),
+        ):
+            with self.subTest(seed=seed, media_owner=media_owner, failure=failure):
+                pins = {"image": image_ref, "seccompSha256": seccomp, "copilotControlProof": True}
+                if seed:
+                    pins["ownerCopilot"] = True
+                boot = control.GuestBoot(pins)
+                boot.phase = "initializing"
+                boot.boot_id = "11111111-1111-4111-8111-111111111111"
+                boot.sample = 1796000000000000000
+                relay = MagicMock()
+                engine = MagicMock()
+                create_engine = MagicMock(return_value=engine)
+                modules = {
+                    "member_worker_relay": SimpleNamespace(Relay=relay),
+                    "member_worker_relay_engine": SimpleNamespace(Engine=create_engine),
+                    "member_worker_relay_protocol": SimpleNamespace(Refused=RuntimeError),
+                }
+                free = 16 * 1024**2 if failure == "space-floor" else 1024**3
+                with patch.dict(sys.modules, modules), \
+                        patch.object(control.shutil, "disk_usage", return_value=SimpleNamespace(free=free)), \
+                        patch.multiple(control, execute=MagicMock(return_value=(0, b"")),
+                                       bootstrap=MagicMock(), IMAGE_DIGEST=image,
+                                       native_network_requested=MagicMock(return_value=True),
+                                       install_native_job_network=MagicMock(return_value="grogu-native-jobs"),
+                                       COPILOT_CONTROL_PROOF=True, OWNER_COPILOT=media_owner,
+                                       EVIDENCE={"seccompSHA256": seccomp},
+                                       inspect_service_oci=MagicMock(),
+                                       import_runtime=MagicMock(
+                                           return_value=image_ref,
+                                           side_effect=OSError(28, "private path")
+                                           if failure == "import-error" else None)):
+                    boot.initialize()
+                    if failure == "space-floor":
+                        control.import_runtime.assert_not_called()
+                if failure:
+                    self.assertEqual(boot.phase, "failed")
+                    relay.assert_not_called()
+                    ready = {"version": "member-worker-boot-v1", "op": "ready",
+                             "bootId": boot.boot_id, "guestBootId": boot.guest_id, "control": False}
+                    with patch.object(control.os, "geteuid", return_value=0):
+                        result = boot.reply(ready)
+                        self.assertIs(result["ready"], False)
+                        self.assertEqual(result["failure"], {
+                            "phase": "media" if failure == "media" else "image-import",
+                            "reason": "refused" if failure == "media" else "no-space",
+                        })
+                        with self.assertRaisesRegex(ValueError, "custody is unavailable"):
+                            boot.reply({**ready, "control": True})
+                else:
+                    self.assertEqual(boot.phase, "ready")
+                    create_engine.assert_called_once_with(
+                        image_ref, control.ROOT / "seccomp.json", seccomp,
+                        native_network="grogu-native-jobs")
+                    relay.assert_called_once_with(engine, copilot_proof=True,
+                                                 **({"owner_turn": True} if seed else {}))
+
+    def test_runtime_cache_retirement_preserves_current_and_container_references(self):
+        current = "docker.io/library/grogu-runtime@sha256:" + "a" * 64
+        old = "docker.io/library/grogu-runtime@sha256:" + "b" * 64
+        other = "docker.io/library/other@sha256:" + "c" * 64
+        refs = {current, old, other}
+        docker_containers = b"created-not-started\n"
+        containers = b""
+
+        def run(args, **_):
+            if args == control.docker("ps", "--all", "--quiet"):
+                return 0, docker_containers
+            self.assertEqual(args[1:5], ["--address", "/run/grogu/containerd.sock", "--namespace", "grogu"])
+            if args[5:] == ["containers", "list", "--quiet"]:
+                return 0, containers
+            if args[5:] == ["images", "list", "--quiet"]:
+                return 0, "\n".join(sorted(refs)).encode()
+            self.assertEqual(args[5:8], ["images", "rm", "--sync"])
+            refs.difference_update(args[8:])
+            return 0, b""
+
+        with patch.object(control, "execute", side_effect=run):
+            control.prune_service_images(current)
+            self.assertEqual(refs, {current, old, other})
+            docker_containers = b""
+            containers = b"stored-container\n"
+            control.prune_service_images(current)
+            self.assertEqual(refs, {current, old, other})
+            containers = b""
+            control.prune_service_images(current)
+            self.assertEqual(refs, {current, other})
+
+    def test_installed_engine_reuse_repairs_owned_bytes_and_refuses_unknown_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory).resolve()
-            archive_path, installed = directory / "engine.tar", directory / "installed"
-            with tarfile.open(archive_path, "w") as archive:
+            archive_path, installed = directory / "engine.tgz", directory / "installed"
+            with tarfile.open(archive_path, "w:gz") as archive:
                 entry = tarfile.TarInfo("bin/engine")
                 entry.mode, entry.size = 0o755, 3
                 archive.addfile(entry, io.BytesIO(b"abc"))
@@ -427,15 +629,17 @@ class BootstrapTests(unittest.TestCase):
                     control.extract(archive_path, installed, reuse=True)
                 self.assertEqual((installed / "bin").stat().st_mode & 0o777, 0o777)
                 (installed / "bin").chmod(0o755)
-                (installed / "bin/engine").write_bytes(b"xyz")
-                with self.assertRaisesRegex(ValueError, "Installed engine bytes changed"):
+                for damaged in (b"\0\0\0", b"a", b"abcd"):
+                    (installed / "bin/engine").write_bytes(damaged)
                     control.extract(archive_path, installed, reuse=True)
-                self.assertEqual((installed / "bin/engine").read_bytes(), b"xyz")
-                (installed / "bin/engine").write_bytes(b"abc")
+                    self.assertEqual((installed / "bin/engine").read_bytes(), b"abc")
+                    self.assertEqual((installed / "bin/engine").stat().st_mode & 0o777, 0o755)
+                (installed / "bin/engine").write_bytes(b"xyz")
                 (installed / "unexpected").write_bytes(b"unknown")
                 with self.assertRaisesRegex(ValueError, "unknown paths"):
                     control.extract(archive_path, installed, reuse=True)
                 self.assertTrue((installed / "unexpected").exists())
+                self.assertEqual((installed / "bin/engine").read_bytes(), b"xyz")
 
     def test_production_payload_refuses_extra_links_and_actual_slot_overflow(self):
         limits = prepare.service_limits()
@@ -506,25 +710,75 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("path: /usr/local/lib/member_worker_resources.py", control_seed)
         self.assertIn("path: /usr/local/lib/member-worker-guest.py", control_seed)
 
+    def test_service_seed_changes_instance_identity_only_when_contents_change(self):
+        relay_sources = {
+            name: Path(__file__).with_name(name).read_text() for name in prepare.RELAY_FILES
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            identities = []
+            bodies = []
+            network_configs = []
+
+            def compose(args, **_):
+                seed = Path(args[-1])
+                identities.append((seed / "meta-data").read_text())
+                bodies.append((seed / "user-data").read_text())
+                network_configs.append((seed / "network-config").read_text())
+                Path(args[-2]).write_bytes(b"synthetic ISO")
+
+            with patch.object(prepare.subprocess, "run", side_effect=compose):
+                prepare.write_seed(stage)
+                for manifest in ("a" * 64, "a" * 64, "b" * 64):
+                    prepare.write_seed(stage, "service", manifest, relay_sources, "c" * 40)
+                prepare.write_seed(stage, "service", "b" * 64, relay_sources, "c" * 40,
+                                   copilot_control_proof=True)
+                owner_image = "sha256:" + "d" * 64
+                with self.assertRaisesRegex(ValueError, "exact admitted relay closure"):
+                    prepare.seed_user_data("pass", "service", "b" * 64, relay_sources, "c" * 40,
+                                           owner_image=owner_image)
+                adapter = "member_worker_owner_inference.py"
+                owner_sources = {**relay_sources, adapter: Path(__file__).with_name(adapter).read_text()}
+                prepare.write_seed(stage, "service", "b" * 64, owner_sources, "c" * 40,
+                                   owner_image=owner_image)
+            self.assertEqual(network_configs[0], "version: 2\nethernets: {}\n")
+            self.assertEqual(set(network_configs[1:]), {"version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"})
+            identities.pop(0)
+            bodies.pop(0)
+            self.assertEqual(identities[0], identities[1])
+            self.assertNotEqual(identities[0], identities[2])
+            self.assertNotEqual(identities[0], "instance-id: member-worker-service-v1\n")
+            self.assertNotEqual(identities[2], identities[3])
+            self.assertNotIn("SERVICE_PROOF_PINS = ", bodies[2])
+            self.assertIn("SERVICE_PROOF_PINS = ", bodies[3])
+            self.assertNotEqual(identities[3], identities[4])
+            self.assertNotIn(f"path: /usr/local/lib/{adapter}", bodies[3])
+            self.assertIn(f"path: /usr/local/lib/{adapter}", bodies[4])
+            self.assertIn(f"docker.io/library/grogu-runtime@{owner_image}", bodies[4])
+            self.assertIn("'ownerCopilot': True", bodies[4])
+
     def test_shared_policy_constructs_default_and_fixed_operator_capacity_boundaries(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(resources, "CGROUP", Path(directory)):
-            for name, trial, tasks, shm in (
-                ("grogu-relay-ordinary", False, "64", "64"),
-                ("grogu-proof-default", False, "64", "64"),
-                ("grogu-proof-capacity", True, "128", "32"),
+            for name, trial, browser, tasks, shm in (
+                ("grogu-relay-ordinary", False, False, "64", "64"),
+                ("grogu-proof-default", False, False, "64", "64"),
+                ("grogu-proof-capacity", True, False, "128", "32"),
+                ("grogu-proof-browser", False, True, "256", "64"),
             ):
-                group = resources.create_leaf(name, capacity_trial=trial)
+                group = resources.create_leaf(name, capacity_trial=trial, browser=browser)
                 self.assertEqual((group / "pids.max").read_text(), tasks)
                 self.assertEqual((group / "memory.max").read_text(), str(512 * 1024**2))
                 self.assertEqual((group / "memory.swap.max").read_text(), "0")
                 args = resources.container_args(name, name, "fixture-image", Path("/fixture"),
-                                                capacity_trial=trial)
+                                                capacity_trial=trial, browser=browser)
                 for flag in ("--pids-limit=" + tasks, "--shm-size=" + shm + "m",
                              "--network=none", "--read-only", "--cap-drop=ALL",
                              "--memory=512m", "--memory-swap=512m"):
                     self.assertIn(flag, args)
             with self.assertRaises(ValueError):
                 resources.create_leaf("grogu-relay-forbidden", capacity_trial=True)
+            with self.assertRaises(ValueError):
+                resources.create_leaf("grogu-relay-forbidden", browser=True)
             self.assertFalse((Path(directory) / "grogu-relay-forbidden").exists())
             with self.assertRaises(ValueError):
                 resources.container_args("grogu-relay-forbidden", "grogu-proof-capacity",
@@ -699,7 +953,7 @@ class BootstrapTests(unittest.TestCase):
                 patch.object(control, "EVIDENCE", {}), \
                 patch.object(control, "sha", return_value="b" * 64):
             with self.assertRaisesRegex(ValueError, "Fixed relay proof refused: not-ready"):
-                control.prove_relay("synthetic-image")
+                control.prove_relay("synthetic-image", None)
             self.assertEqual(control.EVIDENCE["relay"], partial)
             host, guest = socket.socketpair()
             control.END = time.monotonic() + 5
@@ -776,11 +1030,24 @@ class BootstrapTests(unittest.TestCase):
             ]}))
             self.assertEqual(control.inspect_oci(layout, "sha256:" + manifest_sha),
                              "sha256:" + manifest_sha)
+            archive_path = Path(directory) / "control-inputs.tar"
+
+            def archive_layout():
+                with tarfile.open(archive_path, "w") as archive:
+                    for entry in layout.iterdir():
+                        archive.add(entry, arcname=entry.name)
+
+            archive_layout()
+            self.assertEqual(control.inspect_service_oci(archive_path, "sha256:" + manifest_sha),
+                             "sha256:" + manifest_sha)
             with self.assertRaisesRegex(ValueError, "The base digest changed"):
                 control.inspect_oci(layout, "sha256:" + config_sha)
             (blobs / config_sha).write_bytes(config + b"changed")
             with self.assertRaisesRegex(ValueError, "OCI content digest mismatch"):
                 control.inspect_oci(layout, "sha256:" + manifest_sha)
+            archive_layout()
+            with self.assertRaisesRegex(ValueError, "OCI content digest mismatch"):
+                control.inspect_service_oci(archive_path, "sha256:" + manifest_sha)
             (blobs / config_sha).write_bytes(config)
             (Path(directory) / "outside.json").write_bytes(config)
             manifest = json.dumps({"config": {"digest": "sha256:../../../outside.json",

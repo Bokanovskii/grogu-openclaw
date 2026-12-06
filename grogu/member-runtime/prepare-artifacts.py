@@ -124,6 +124,18 @@ def stage_debs(root, plan):
     print(f"Staged {count} signed-index-pinned APT package requests.")
 
 
+def stage_npm_cache(root):
+    with tempfile.TemporaryDirectory(prefix="member-npm-") as directory:
+        for name in ["package.json", "package-lock.json"]:
+            shutil.copyfile(SOURCE / name, Path(directory) / name)
+        subprocess.run([
+            "npm", "ci", "--cache", str(root / "npm-cache"),
+            "--registry", "https://registry.npmjs.org", "--ignore-scripts",
+            "--os=linux", "--cpu=arm64", "--libc=glibc",
+            "--omit=dev", "--no-audit", "--no-fund",
+        ], check=True, cwd=directory)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="Task-owned artifacts directory outside git")
@@ -151,14 +163,7 @@ def main():
         "--python-version", "3.12", "--implementation", "cp", "--abi", "cp312",
         "--dest", str(root / "wheels"), "-r", str(SOURCE / "requirements.txt"),
     ], check=True)
-    with tempfile.TemporaryDirectory(prefix="member-npm-") as directory:
-        for name in ["package.json", "package-lock.json"]:
-            shutil.copyfile(SOURCE / name, Path(directory) / name)
-        subprocess.run([
-            "npm", "ci", "--cache", str(root / "npm-cache"),
-            "--registry", "https://registry.npmjs.org", "--ignore-scripts",
-            "--omit=dev", "--no-audit", "--no-fund",
-        ], check=True, cwd=directory)
+    stage_npm_cache(root)
     print("Initial inputs staged. Guest APT planning and DEB completion are still required.")
 
 

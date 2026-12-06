@@ -67,6 +67,8 @@ export type FeedbackDatabase = {
     chat_id: string;
     response_id: string;
     run_id: string | null;
+    automation_id: string | null;
+    automation_run_id: string | null;
     provider: string | null;
     model: string | null;
     agent_id: string | null;
@@ -203,6 +205,7 @@ export type ProtectedReportRecord = ProtectedReportSummary & {
   chatId: string;
   responseId: string;
   runId: string | null;
+  automation?: { automationId: string; runId: string };
   metrics: ProtectedTelemetryRun | null;
   files: ProtectedProducedFile[];
   chatIncluded?: boolean;

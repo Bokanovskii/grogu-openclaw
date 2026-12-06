@@ -1,95 +1,235 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { readFile, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { openSecretStoreValue } from "../../src/secrets/store/secret-store-encryption.js";
-import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
-import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
-import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import {
   disposeSqliteStorageValueEncryption,
   loadStorageValueEncryptionFromFile,
   registerSqliteStorageValueEncryption,
   setSqliteStorageValueEncryptionStrict,
 } from "../../src/storage/sqlite-encryption.js";
-import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  addProtectedSubject,
-  bindProtectedProfile,
-  listProtectedAdmissions,
-  removeProtectedAdmission,
-} from "./admission-store.js";
+import { listProtectedAdmissions, removeProtectedAdmission } from "./admission-store.js";
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import { recoverProtectedGmailCredentials } from "./gmail-credential-recovery.js";
-import { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
-import { acquireProtectedStateOwner } from "./state-owner.js";
-import { prepareProtectedSharedState } from "./state-worker-context.js";
+import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
+
+test("owner Gmail offline writes use the witnessed slot without exposing or reviving refresh material", async (t) => {
+  const fixture = await openTestGmailCredentialStore(t);
+  const { database, keyPath, stateDir, authorityPath, issuer } = fixture;
+  const member = await fixture.add("synthetic-offline-owner");
+  const other = await fixture.add("synthetic-offline-other-member");
+  const slot = { ...member, connectionId: "owner-gmail" };
+  const assertCurrent = () => undefined;
+  const owner = {
+    profileId: slot.profileId,
+    googleAccountId: "synthetic-google-subject",
+    clientId: "synthetic-client.apps.googleusercontent.com",
+  };
+  const online = {
+    googleAccountId: owner.googleAccountId,
+    credential: { accessToken: "synthetic-access", expiresAt: 4_000_000_000_000 },
+  };
+  const refreshToken = "synthetic-offline-refresh";
+  const offline = { ...online, offline: { clientId: owner.clientId, refreshToken } };
+  const rotated = {
+    ...offline,
+    offline: { ...offline.offline, refreshToken: "synthetic-rotated-refresh" },
+  };
+  type Write = Parameters<typeof fixture.store.compareAndSetOffline>[0];
+  const write = (expectedVersion: string | null, overrides: Partial<Write> = {}) =>
+    fixture.store.compareAndSetOffline({
+      slot,
+      expectedVersion,
+      state: offline,
+      signal: new AbortController().signal,
+      assertCurrent,
+      ...overrides,
+    });
+  const storedState = () => {
+    const native = new DatabaseSync(database, { readOnly: true });
+    try {
+      registerSqliteStorageValueEncryption(
+        native,
+        loadStorageValueEncryptionFromFile(keyPath, stateDir),
+      );
+      setSqliteStorageValueEncryptionStrict(native, true);
+      const rows = native
+        .prepare("SELECT name, value FROM secret_store_entries WHERE scope_id = ?")
+        .all(slot.profileId);
+      assert.equal(rows.length, 1);
+      const [row] = rows;
+      assert.ok(row);
+      const { name, value } = row;
+      assert.ok(typeof name === "string" && typeof value === "string");
+      assert.match(value, /^OCSEAL1:/u);
+      const snapshot: unknown = JSON.parse(
+        openSecretStoreValue(
+          native,
+          { scope_kind: "identity", scope_id: slot.profileId, name },
+          value,
+        ),
+      );
+      return snapshot;
+    } finally {
+      disposeSqliteStorageValueEncryption(native);
+      native.close();
+    }
+  };
+
+  await assert.rejects(write(null), /offline custody is disabled/u);
+  await assert.rejects(
+    fixture.store.compareAndSet({ slot, expectedVersion: null, state: offline, assertCurrent }),
+    /credential replacement is invalid/u,
+  );
+  const onlineVersion = await fixture.store.compareAndSet({
+    slot,
+    expectedVersion: null,
+    state: online,
+    assertCurrent,
+  });
+  assert.ok(onlineVersion);
+  await fixture.stop();
+  const binding = { owner, assertContinuity: assertCurrent };
+  await fixture.start(binding);
+  assert.deepEqual(await fixture.store.read(slot), { ...online, version: onlineVersion });
+  await assert.rejects(write(onlineVersion), /offline continuity is unavailable/u);
+  const onlineRetirement = await fixture.store.compareAndSet({
+    slot,
+    expectedVersion: onlineVersion,
+    state: {
+      googleAccountId: owner.googleAccountId,
+      credential: null,
+      retiredGrantVersion: onlineVersion,
+    },
+    assertCurrent,
+  });
+  assert.ok(onlineRetirement);
+  await assert.rejects(
+    write(null, { slot: { ...slot, profileId: other.profileId } }),
+    /offline authority does not match/u,
+  );
+  await assert.rejects(
+    write(onlineRetirement, { state: { ...offline, googleAccountId: "other-google-subject" } }),
+    /offline authority does not match/u,
+  );
+  await assert.rejects(
+    write(onlineRetirement, {
+      state: {
+        ...offline,
+        offline: { ...offline.offline, clientId: "other.apps.googleusercontent.com" },
+      },
+    }),
+    /offline replacement is invalid/u,
+  );
+  await assert.rejects(
+    write(onlineRetirement, {
+      state: { ...offline, credential: { ...offline.credential, expiresAt: 1 } },
+    }),
+    /offline write is no longer authorized/u,
+  );
+
+  const priorWitness = await readFile(authorityPath);
+  const version = await write(onlineRetirement);
+  assert.ok(version);
+  assert.ok(!version.includes(refreshToken));
+  assert.partialDeepStrictEqual(storedState(), { ...offline, version });
+  await assert.rejects(
+    fixture.store.read(slot),
+    /^Error: Protected Gmail credential record is invalid\.$/u,
+  );
+  await assert.rejects(
+    fixture.store.compareAndSet({ slot, expectedVersion: version, state: online, assertCurrent }),
+    /^Error: Protected Gmail credential record is invalid\.$/u,
+  );
+  const witness = await readFile(authorityPath);
+  assert.notDeepEqual(witness, priorWitness);
+  for (const filename of [database, `${database}-wal`, authorityPath]) {
+    assert.ok(!(await readFile(filename)).includes(Buffer.from(refreshToken)));
+  }
+  await unlink(authorityPath);
+  await assert.rejects(write(version, { state: rotated }), /recovery authority/u);
+  await writeFile(authorityPath, priorWitness, { mode: 0o600 });
+  await assert.rejects(write(version, { state: rotated }), /write witness does not match/u);
+  await writeFile(authorityPath, witness);
+
+  let checks = 0;
+  const abort = new AbortController();
+  await assert.rejects(
+    write(version, {
+      state: rotated,
+      signal: abort.signal,
+      assertCurrent() {
+        if (++checks === 3) {
+          abort.abort(new Error(refreshToken));
+        }
+        return undefined;
+      },
+    }),
+    /^Error: Protected owner Gmail offline write is no longer authorized\.$/u,
+  );
+  assert.deepEqual(await readFile(authorityPath), witness);
+  assert.partialDeepStrictEqual(storedState(), { ...offline, version });
+  const nextVersion = await write(version, { state: rotated });
+  assert.ok(nextVersion && nextVersion !== version);
+  assert.partialDeepStrictEqual(storedState(), { ...rotated, version: nextVersion });
+
+  const releaseRotation = Promise.withResolvers<void>();
+  const staleRotation = releaseRotation.promise.then(() => write(nextVersion));
+  const retirement = {
+    googleAccountId: owner.googleAccountId,
+    credential: null,
+    retiredGrantVersion: nextVersion,
+  };
+  const retiredVersion = await write(nextVersion, { state: retirement });
+  assert.ok(retiredVersion);
+  releaseRotation.resolve();
+  assert.equal(await staleRotation, null);
+  const retired = await fixture.store.read(slot);
+  assert.deepEqual(retired, { ...retirement, version: retiredVersion });
+  assert.equal(JSON.stringify(storedState()).includes("refresh"), false);
+
+  const newVersion = await write(retiredVersion);
+  assert.ok(newVersion);
+  await fixture.stop();
+  await fixture.start(binding);
+  await assert.rejects(write(newVersion, { state: rotated }), /offline continuity is unavailable/u);
+  await fixture.stop();
+  await recoverProtectedGmailCredentials(stateDir, async () => {});
+  await fixture.start(binding);
+  await assert.rejects(write(null), /offline continuity is unavailable/u);
+
+  await fixture.stop();
+  await fixture.start();
+  const admission = (await listProtectedAdmissions(stateDir)).find(
+    ({ profileId }) => profileId === slot.profileId,
+  );
+  assert.ok(admission);
+  await removeProtectedAdmission(
+    stateDir,
+    { id: admission.id, issuer, ownerSubject: "synthetic-operator" },
+    assertCurrent,
+    () => {},
+    () => {},
+  );
+  assert.partialDeepStrictEqual(storedState(), {
+    googleAccountId: owner.googleAccountId,
+    credential: null,
+    retiredGrantVersion: null,
+  });
+  assert.equal(JSON.stringify(storedState()).includes("refresh"), false);
+});
 
 test("the protected Gmail worker preserves encrypted grants across restart but not rollback", async (t) => {
-  const dirs = createTempDirTracker();
-  const home = dirs.make("protected-gmail-");
-  const stateDir = path.join(home, "state");
-  const keyPath = path.join(home, "key");
-  await mkdir(stateDir, { mode: 0o700 });
-  await writeFile(keyPath, randomBytes(32), { mode: 0o600 });
-  const env = {
-    OPENCLAW_STATE_DIR: stateDir,
-    OPENCLAW_PROTECTED_STORAGE_KEY_FILE: keyPath,
-  };
-  const saved = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
-  Object.assign(process.env, env);
-  const database = resolveOpenClawStateSqlitePath(env);
-  const authorityPath = path.join(home, "gmail-recovery-authority.v1");
-  let owner = await acquireProtectedStateOwner(stateDir);
-  let store: ReturnType<typeof createProtectedGmailCredentialStore>;
-  t.after(async () => {
-    store?.close();
-    await closeOpenClawStateDatabaseByPathAsync(database);
-    owner?.release();
-    for (const [key, previous] of saved) {
-      if (previous === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = previous;
-      }
-    }
-    dirs.cleanup();
-  });
-  assert.ok(owner);
-  await prepareProtectedSharedState(stateDir, owner.assertCurrent);
-  owner.release();
-  owner = undefined;
-  await recoverProtectedGmailCredentials(stateDir, async () => {});
-  owner = await acquireProtectedStateOwner(stateDir);
-  assert.ok(owner);
-  store = createProtectedGmailCredentialStore(stateDir, owner.assertCurrent);
+  const fixture = await openTestGmailCredentialStore(t);
+  const { home, stateDir, keyPath, database, authorityPath, issuer, add, stop } = fixture;
+  let { store } = fixture;
   const assertCurrent = () => undefined;
-  const issuer = "https://synthetic.example";
-  async function add(subject: string) {
-    assert.equal(await addProtectedSubject(stateDir, { issuer, subject }), "added");
-    const profile = await ensureCanonicalUserProfileForVerifiedIdentity(
-      { issuer, subject },
-      { env },
-    );
-    assert.equal(
-      await bindProtectedProfile(stateDir, { issuer, subject, profileId: profile.id }),
-      true,
-    );
-    return { profileId: profile.id, connectionId: "shared-test-slot" };
-  }
-  async function stop() {
-    store.close();
-    await closeOpenClawStateDatabaseByPathAsync(database);
-    owner?.release();
-    owner = undefined;
-  }
   async function start() {
-    owner = await acquireProtectedStateOwner(stateDir);
-    assert.ok(owner);
-    await prepareProtectedSharedState(stateDir, owner.assertCurrent);
-    store = createProtectedGmailCredentialStore(stateDir, owner.assertCurrent);
+    await fixture.start();
+    store = fixture.store;
   }
   async function restart() {
     await stop();
@@ -123,7 +263,16 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   assert.equal(contenders.filter((version) => version === null).length, 1);
   const version = contenders.find((value) => value !== null);
   assert.ok(version);
-  owner.assertCurrent();
+  await assert.rejects(
+    store.compareAndSet({
+      slot: first,
+      expectedVersion: version,
+      state: { ...grant, googleAccountId: "different-google-subject" },
+      assertCurrent,
+    }),
+    /credential replacement is invalid/u,
+  );
+  fixture.assertOwnerCurrent();
   const checkpointer = new DatabaseSync(database);
   try {
     const checkpoint = checkpointer.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();

@@ -1,113 +1,59 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import childProcess, { ChildProcess, spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, readFile, readdir, realpath, symlink, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import {
+  chmod,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, request } from "node:https";
 import { createConnection, createServer as createTcpServer, type Server } from "node:net";
 import { join } from "node:path";
-import { test } from "node:test";
+import { Writable } from "node:stream";
+import { test, type TestContext } from "node:test";
 import { connect } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
-import { resolveSystemBin } from "../../src/infra/resolve-system-bin.js";
+import { Value } from "typebox/value";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { withTestDir } from "../../src/test-helpers/temp-dir.js";
 import {
   createLocalConnectionRpcClient,
   listenLocalConnectionRpc,
 } from "./local-connection-rpc.js";
+import { connectionFixtureCertificates as certificates } from "./local-connection-rpc.test-support.js";
+import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
+import {
+  composeProtectedPersonalConnectionHost,
+  type ProtectedPersonalConnectionHost,
+} from "./personal-mcp-host.js";
 import { createLocalPersonalMcpConnector } from "./personal-mcp-local.js";
 import { bindLocalPersonalMcpRun, createLocalPersonalMcpRpcDispatch } from "./personal-mcp-rpc.js";
+import { seaglassRecentMessagesTool } from "./personal-mcp-seaglass-policy.js";
 import { runPersonalMcpService } from "./personal-mcp-service.js";
+import {
+  createForegroundCalendarList,
+  type LocalForegroundCalendarList,
+  type LocalForegroundRecentMessages,
+} from "./personal-mcp.js";
+import { createPersonalReaderScheduledCalendarHost } from "./personal-reader-control.js";
+import {
+  sealedSeaglassCommand,
+  sealedSeaglassMode,
+  sealedSeaglassReadTools,
+} from "./personal-reader-seaglass.js";
+import { writeSyntheticSeaglassReader } from "./personal-reader-seaglass.test-support.js";
 
 const HOST = "127.0.0.1";
 const SERVICE = "connection-service.localhost";
-
-function certificates(dir: string) {
-  const openssl = resolveSystemBin("openssl");
-  assert.ok(openssl);
-  const run = (...args: string[]) =>
-    execFileSync(openssl, args, { cwd: dir, stdio: "pipe", timeout: 10_000 });
-  const read = (file: string) => readFileSync(join(dir, file));
-  writeFileSync(
-    join(dir, "ca.cnf"),
-    "[req]\ndistinguished_name=dn\nx509_extensions=ca\n[dn]\n[ca]\n" +
-      "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n",
-  );
-  run(
-    "req",
-    "-new",
-    "-x509",
-    "-newkey",
-    "ec",
-    "-pkeyopt",
-    "ec_paramgen_curve:prime256v1",
-    "-pkeyopt",
-    "ec_param_enc:named_curve",
-    "-nodes",
-    "-days",
-    "1",
-    "-subj",
-    "/CN=Local RPC Fixture",
-    "-config",
-    "ca.cnf",
-    "-keyout",
-    "ca.key",
-    "-out",
-    "ca.pem",
-  );
-  const ca = read("ca.pem");
-  function leaf(name: string, san: string, usage: string, trusted = true) {
-    writeFileSync(
-      join(dir, "leaf.cnf"),
-      `subjectAltName=DNS:${san}\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=${usage}\n`,
-    );
-    run(
-      "req",
-      "-new",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:prime256v1",
-      "-pkeyopt",
-      "ec_param_enc:named_curve",
-      "-nodes",
-      "-subj",
-      `/CN=${name}`,
-      "-keyout",
-      `${name}.key`,
-      "-out",
-      `${name}.csr`,
-    );
-    run(
-      "x509",
-      "-req",
-      "-in",
-      `${name}.csr`,
-      "-days",
-      "1",
-      "-sha256",
-      "-extfile",
-      "leaf.cnf",
-      "-out",
-      `${name}.pem`,
-      ...(trusted
-        ? ["-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial"]
-        : ["-signkey", `${name}.key`]),
-    );
-    return { ca, cert: read(`${name}.pem`), key: read(`${name}.key`) };
-  }
-  return {
-    server: leaf("service", SERVICE, "serverAuth"),
-    wrongServer: leaf("wrong-service", "*.localhost", "serverAuth"),
-    client: leaf("runtime", "protected-runtime.localhost", "clientAuth"),
-    wrongClient: leaf("wrong-runtime", "wrong.localhost", "clientAuth"),
-    untrustedClient: leaf("untrusted-runtime", "protected-runtime.localhost", "clientAuth", false),
-  };
-}
 
 async function bind(server: Server) {
   const listening = once(server, "listening");
@@ -178,7 +124,7 @@ const serviceFixture = String.raw`
       tools: process.env.FIXTURE_TOOL.split(",").map(
         (name) => ({ name, inputSchema: { type: "object" } }),
       ),
-    } : { content: [{ type: "text", text: "synthetic result" }] };
+    } : { content: [{ type: "text", text: process.env.FIXTURE_REPLY ?? "synthetic result" }] };
     if (process.env.FIXTURE_MESSAGES && request.method === "tools/call") {
       if (request.params.name === "recent_messages" && request.params.arguments.limit === 99) {
         result = { isError: true, content: [{ type: "text", text:
@@ -195,11 +141,1420 @@ const serviceFixture = String.raw`
 `;
 const recordProviderStart = '\nfs.appendFileSync("provider-starts", "start\\n");';
 
+async function foregroundReadHttp(t: TestContext, stateDir: string, hashLogin = false) {
+  const [
+    {
+      PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
+      PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
+      PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
+      PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
+      PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+      PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
+      ProtectedForegroundCalendarChoicesSchema,
+      ProtectedForegroundCalendarListApprovalSchema,
+      ProtectedForegroundMessagesConversationApprovalSchema,
+      ProtectedForegroundMessagesConversationChoicesSchema,
+      ProtectedForegroundRecentMessagesApprovalSchema,
+    },
+    { root },
+    { closeOpenClawStateDatabaseByPathAsync },
+    { resolveOpenClawStateSqlitePath },
+    { migrateProtectedSubjects },
+    { ProtectedError },
+    { createProtectedHttp },
+    { resolveProtectedProfile },
+    { createProtectedServer },
+  ] = await Promise.all([
+    import("@openclaw/gateway-protocol/protected"),
+    import("../../src/infra/fs-safe.js"),
+    import("../../src/state/openclaw-state-db-cache.js"),
+    import("../../src/state/openclaw-state-db.paths.js"),
+    import("./admission-store.js"),
+    import("./errors.js"),
+    import("./http.js"),
+    import("./identity.js"),
+    import("./server.js"),
+  ]);
+  const issuer = "https://access.example";
+  const origin = "https://alcove.example";
+  const owner = "00000000-0000-4000-8000-000000000001";
+  const member = "00000000-0000-4000-8000-000000000002";
+  const expiresAt = Date.now() + 120_000;
+  const identity = (subject: string, login: string) => ({
+    issuer,
+    subject,
+    kind: "human" as const,
+    sessionId: hashLogin
+      ? createHash("sha256").update(`${subject}:${login}`).digest("hex")
+      : `${subject}:${login}`,
+    expiresAt,
+    assertCurrent() {},
+    async revalidate() {},
+  });
+  const usersDir = join(stateDir, "users");
+  await mkdir(usersDir, { mode: 0o700 });
+  const storageKey = join(stateDir, "storage.key");
+  await writeFile(storageKey, randomBytes(32), { flag: "wx", mode: 0o600 });
+  const oldKey = process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+  process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = storageKey;
+  t.after(() => {
+    if (oldKey === undefined) {
+      delete process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+    } else {
+      process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = oldKey;
+    }
+  });
+  const env = {
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_PROTECTED_STORAGE_KEY_FILE: storageKey,
+  };
+  await migrateProtectedSubjects(stateDir, { issuer, subjects: [owner, member] });
+  const primary = identity(owner, "primary");
+  const profile = (subject: string) =>
+    resolveProtectedProfile(identity(subject, "primary"), { env, assertCurrent() {} });
+  const ownerProfile = await profile(owner);
+  const memberProfile = await profile(member);
+  const usersRoot = await root(usersDir);
+  return {
+    profileId: ownerProfile.id,
+    sessionId: primary.sessionId,
+    choicesSchema: ProtectedForegroundCalendarChoicesSchema,
+    approvalSchema: ProtectedForegroundCalendarListApprovalSchema,
+    messagesApprovalSchema: ProtectedForegroundRecentMessagesApprovalSchema,
+    conversationApprovalSchema: ProtectedForegroundMessagesConversationApprovalSchema,
+    conversationChoicesSchema: ProtectedForegroundMessagesConversationChoicesSchema,
+    async listen(
+      source: LocalForegroundCalendarList | LocalForegroundRecentMessages,
+      assertRetired: () => void,
+      hostMode?: "off" | "enabled" | "wrong-profile",
+      calendarReader?: Extract<
+        ProtectedPersonalConnectionHost,
+        { calendarReader: unknown }
+      >["calendarReader"],
+      messagesReader?: Extract<
+        ProtectedPersonalConnectionHost,
+        { messagesReader: unknown }
+      >["messagesReader"],
+    ) {
+      const calendar = "selectedCalendars" in source;
+      const reviewedConversation = messagesReader?.reviewedConversation;
+      const settings = { accessIssuer: issuer, ownerSubject: owner };
+      const observeStatus = source.operator.observeStatus;
+      const registration = observeStatus && {
+        profileId: hostMode === "wrong-profile" ? memberProfile.id : ownerProfile.id,
+        sessionId: source.operator.sessionId,
+        issuer,
+        ownerSubject: owner,
+      };
+      let siblingAdmissions = 0;
+      function hostOptions() {
+        assert.ok(registration && observeStatus);
+        if (calendarReader) {
+          return composeProtectedPersonalConnectionHost(
+            { ...settings, localPersonalConnections: true },
+            { ...registration, calendarReader },
+          );
+        }
+        if (messagesReader) {
+          return composeProtectedPersonalConnectionHost(
+            { ...settings, localPersonalConnections: hostMode !== "off" },
+            { ...registration, messagesReader },
+          );
+        }
+        const connector = {
+          id: source.id,
+          revoked: source.revoked,
+          operator: { ...source.operator, observeStatus },
+        };
+        const sibling: Extract<
+          ProtectedPersonalConnectionHost,
+          { recentMessages: unknown }
+        >["recentMessages"] = {
+          ...connector,
+          id: "sibling",
+          revoked: new AbortController().signal,
+          operator: {
+            ...connector.operator,
+            async observeStatus(binding) {
+              return { binding, state: "connected" };
+            },
+            async admit() {
+              siblingAdmissions++;
+              assert.fail("Status inspection cannot start the sibling helper.");
+            },
+            async retire() {
+              assert.fail("Status inspection cannot retire the sibling helper.");
+            },
+          },
+        };
+        const host = {
+          ...registration,
+          calendar: {
+            ...(calendar ? connector : sibling),
+            selectedCalendars: calendar
+              ? source.selectedCalendars
+              : [{ calendarId: "other-native-calendar", label: "Personal" }],
+          },
+          recentMessages: calendar ? sibling : connector,
+        };
+        assert.throws(
+          () =>
+            composeProtectedPersonalConnectionHost({ ...settings, localPersonalConnections: true }),
+          /require a matching owner and trusted host binding/u,
+        );
+        assert.throws(
+          () =>
+            composeProtectedPersonalConnectionHost(
+              { ...settings, localPersonalConnections: true },
+              { ...host, ownerSubject: member },
+            ),
+          /require a matching owner and trusted host binding/u,
+        );
+        return composeProtectedPersonalConnectionHost(
+          { ...settings, localPersonalConnections: hostMode === "off" ? undefined : true },
+          host,
+        );
+      }
+      const app = createProtectedHttp({
+        origin,
+        ...settings,
+        directory: { issuer, allowedSubjects: [owner, member] },
+        stateDir,
+        usersRoot,
+        ...(hostMode
+          ? hostOptions()
+          : calendar
+            ? { localForegroundCalendarList: source }
+            : { localForegroundRecentMessages: source }),
+        async verifyIdentity(incoming) {
+          const subject = incoming.headers.get("x-test-subject");
+          if (subject !== owner && subject !== member) {
+            throw new ProtectedError(401, "unauthorized", "Sign in.");
+          }
+          return identity(subject, incoming.headers.get("x-test-login") ?? "primary");
+        },
+        maxChatsPerUser: 3,
+        maxFileBytes: 1024,
+        turns: {
+          models: [],
+          async run() {
+            assert.fail("A foreground read cannot run a turn.");
+          },
+          async steer() {
+            assert.fail("A foreground read cannot steer a turn.");
+          },
+        },
+      });
+      const route = `/api/protected/v1/personal-connections/${
+        reviewedConversation
+          ? "messages-conversation"
+          : calendar
+            ? "calendar-events"
+            : "recent-messages"
+      }`;
+      const server = createProtectedServer(origin, async (incoming) => {
+        const response = await app.fetch(incoming);
+        if (new URL(incoming.url).pathname === `${route}/approval` && response.status === 200) {
+          assertRetired();
+        }
+        return response;
+      });
+      t.after(async () => {
+        await app.shutdown();
+        server.closeAllConnections();
+        await server[Symbol.asyncDispose]();
+        await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
+      });
+      const port = await bind(server);
+      const capability = reviewedConversation
+        ? PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY
+        : calendar
+          ? PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY
+          : PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY;
+      const send = (
+        path: string,
+        method: "GET" | "POST" | "DELETE",
+        body?: object,
+        login = "primary",
+        capabilities: string = capability,
+      ) =>
+        fetch(`http://${HOST}:${port}${path}`, {
+          method,
+          signal: AbortSignal.timeout(10_000),
+          headers: {
+            origin,
+            "x-alcove-capabilities": capabilities,
+            "x-grogu-profile": login === "member" ? memberProfile.id : ownerProfile.id,
+            "x-test-subject": login === "anonymous" ? "" : login === "member" ? member : owner,
+            "x-test-login": login,
+            ...(body && { "content-type": "application/json" }),
+          },
+          ...(body && { body: JSON.stringify(body) }),
+        });
+      return {
+        read: (
+          suffix: string,
+          method: "GET" | "POST" | "DELETE",
+          body?: object,
+          login?: string,
+          capabilities?: string,
+        ) => send(`${route}${suffix}`, method, body, login, capabilities),
+        siblingMessages: (suffix: string, body: object) =>
+          send(
+            `/api/protected/v1/personal-connections/recent-messages${suffix}`,
+            "POST",
+            body,
+            "primary",
+            PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY,
+          ),
+        siblingAdmissions: () => siblingAdmissions,
+        inspect: (path: "/me" | "/personal-connections/status", v2: boolean, login?: string) =>
+          send(
+            `/api/protected/v1${path}`,
+            "GET",
+            undefined,
+            login,
+            [
+              capability,
+              ...(reviewedConversation
+                ? [PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY]
+                : []),
+              ...(hostMode && !reviewedConversation
+                ? [
+                    calendar
+                      ? PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY
+                      : PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY,
+                  ]
+                : []),
+              v2
+                ? PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY
+                : PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
+            ].join(", "),
+          ),
+      };
+    },
+  };
+}
+
+const foregroundReadCases = [
+  "allow",
+  "wrong receipt",
+  "wrong receiver run",
+  "cancel before admission",
+  "cancel admission",
+  "revoke before admission",
+  "revoke during admission",
+  "authority ends before dispatch",
+  "authority ends before release",
+  "uncertain retirement",
+  "HTTP owner allow",
+  "HTTP cancel during admission",
+  "HTTP Messages owner allow",
+  "HTTP Messages cancel during admission",
+  "HTTP Messages observed owner allow",
+  "HTTP Messages observed approval becomes stale",
+  "HTTP Messages observed status changes before release",
+] as const;
+const hostReadCases = [
+  "HTTP host flag off",
+  "HTTP host wrong profile",
+  "HTTP host Calendar owner allow",
+  "HTTP host Messages owner allow",
+  "HTTP host Calendar revoked before approval",
+  "HTTP host Calendar status changes before release",
+] as const;
+const fixedCalendarCases = [
+  "HTTP fixed Calendar owner allow",
+  "HTTP fixed Calendar cancel during admission",
+  "HTTP fixed Calendar grant changes during readiness",
+  "HTTP fixed Calendar status changes before release",
+  "HTTP fixed Calendar wrong receipt",
+  "HTTP fixed Calendar wrong receiver profile",
+  "HTTP fixed Calendar wrong retirement receipt",
+] as const;
+const messagesReaderCases = [
+  "HTTP relay flag off",
+  "HTTP relay owner allow",
+  "HTTP relay cancel during admission",
+  "HTTP relay wrong receiver run",
+  "HTTP relay wrong mTLS peer",
+  "HTTP relay status changes before release",
+  "HTTP relay revoked before release",
+  "HTTP relay wrong retirement receipt",
+] as const;
+
+test("foreground Calendar admits one exact approved action and recent Messages shares its helper boundary", (t) =>
+  proveForegroundReads(t, foregroundReadCases));
+void test("foreground owner host gates Calendar and recent Messages status and reads", (t) =>
+  proveForegroundReads(t, hostReadCases));
+void test("fixed Calendar control requires exact authenticated readiness and retires before release", (t) =>
+  proveForegroundReads(t, fixedCalendarCases));
+void test("scheduled Calendar control checks exact receipts, reader identity, and current claim", async (t) => {
+  await withTestDir({ prefix: "scheduled-calendar-rpc-" }, async (dir) => {
+    const tls = certificates(dir);
+    const host = createPersonalReaderScheduledCalendarHost(tls.client);
+    const registration = {
+      kind: "scheduled-calendar",
+      profileId: "owner",
+      automationId: randomUUID(),
+      definitionRevision: 3,
+      connectionId: "connector",
+      connectionGeneration: "registered",
+      policyId: "reviewed",
+      epoch: randomUUID(),
+    } as const;
+    const binding = {
+      ...registration,
+      scheduledAtMs: 1_800_000_000_000,
+      generation: randomUUID(),
+      runId: randomUUID(),
+    };
+    const readerBinding = {
+      profileId: binding.profileId,
+      connectionId: binding.connectionId,
+      generation: binding.generation,
+      runId: binding.runId,
+    };
+    const signal = new AbortController().signal;
+    const actions: string[] = [];
+    let active = true;
+    let mode = "exact";
+    let probes = 0;
+    const verify = async () => {
+      assert.ok(active, "current occurrence claim required");
+    };
+    await using server = await listenLocalConnectionRpc(
+      { ...tls.server, port: 18792 },
+      (payload) => {
+        assert.deepEqual(payload, { action: "ready", binding: readerBinding });
+        probes++;
+        if (mode === "claim ends during readiness") {
+          active = false;
+        }
+        return mode === "wrong reader" ? { ...readerBinding, runId: randomUUID() } : readerBinding;
+      },
+    );
+    assert.ok(server.listening);
+    t.mock.method(childProcess, "execFile", (...args: unknown[]) => {
+      const [file, argv, , callback] = args;
+      assert.equal(file, "/usr/bin/sudo");
+      assert.deepEqual(argv, [
+        "-n",
+        "--",
+        "/Library/PrivilegedHelperTools/ai.grogu.personal-reader-control",
+      ]);
+      assert.ok(typeof callback === "function");
+      const child = new ChildProcess();
+      child.stdin = new Writable({
+        write(chunk, _encoding, done) {
+          const submitted: unknown = JSON.parse(String(chunk));
+          assert.ok(submitted && typeof submitted === "object" && "action" in submitted);
+          const { action } = submitted;
+          assert.ok(action === "status" || action === "admit" || action === "retire");
+          actions.push(action);
+          assert.deepEqual(submitted, {
+            action,
+            binding: action === "status" ? registration : binding,
+          });
+          if (action === "admit" && mode === "claim ends before readiness") {
+            active = false;
+          }
+          callback(
+            null,
+            JSON.stringify(
+              action === "status"
+                ? { status: "connected" }
+                : {
+                    status: action === "admit" ? "launched" : "retired",
+                    binding:
+                      mode === "wrong receipt"
+                        ? { ...binding, scheduledAtMs: binding.scheduledAtMs + 1 }
+                        : binding,
+                  },
+            ),
+          );
+          done();
+        },
+      });
+      return child;
+    });
+    assert.deepEqual(await host.observeStatus(registration, signal), registration);
+    assert.deepEqual(actions, ["status"]);
+    assert.equal(probes, 0);
+    active = false;
+    await assert.rejects(host.admit(binding, signal, verify), /current occurrence claim/u);
+    assert.deepEqual(actions, ["status"]);
+    active = true;
+    mode = "wrong receipt";
+    await assert.rejects(host.admit(binding, signal, verify), /control is unavailable/u);
+    await assert.rejects(host.retire(binding), /control is unavailable/u);
+    mode = "claim ends before readiness";
+    await assert.rejects(host.admit(binding, signal, verify), /current occurrence claim/u);
+    assert.equal(probes, 0);
+    active = true;
+    mode = "wrong reader";
+    await assert.rejects(host.admit(binding, signal, verify), /control is unavailable/u);
+    mode = "claim ends during readiness";
+    await assert.rejects(host.admit(binding, signal, verify), /current occurrence claim/u);
+    active = true;
+    mode = "exact";
+    assert.deepEqual((await host.admit(binding, signal, verify)).binding, binding);
+    assert.deepEqual(await host.retire(binding), binding);
+    assert.equal(probes, 3);
+  });
+});
+void test("dedicated Seaglass relay binds one reviewed conversation to owner consent", (t) =>
+  proveForegroundReads(t, messagesReaderCases));
+
+async function proveForegroundReads(
+  t: TestContext,
+  cases: readonly (
+    | (typeof foregroundReadCases)[number]
+    | (typeof hostReadCases)[number]
+    | (typeof fixedCalendarCases)[number]
+    | (typeof messagesReaderCases)[number]
+  )[],
+) {
+  await withTestDir({ prefix: "foreground-calendar-rpc-" }, async (dir) => {
+    if (cases.some((mode) => /^HTTP (fixed|relay) /u.test(mode))) {
+      const reservation = createTcpServer();
+      const listening = once(reservation, "listening");
+      reservation.listen(18792, HOST);
+      await listening;
+      await reservation[Symbol.asyncDispose]();
+    }
+    const tls = certificates(dir);
+    const calendarId = "fixture-native-calendar";
+    const window = { start: "2026-01-01T00:00:00Z", end: "2026-01-31T00:00:00Z", limit: 1 };
+    const event = {
+      title: "Synthetic appointment",
+      start: "2026-01-02T00:00:00Z",
+      end: "2026-01-02T01:00:00Z",
+      isAllDay: false,
+    };
+    const readTools = createAppleCalendarReadPolicy([calendarId]).filter(
+      ({ name }) => name === "calendar_list_events",
+    );
+    const messagesInput = { sinceTs: 1_799_000_000, beforeTs: 1_799_000_060, limit: 1 };
+    const nativeMessage = {
+      message_id: 12345,
+      chat_id: 54321,
+      ts: messagesInput.beforeTs - 0.125,
+      is_from_me: false,
+      sender: "synthetic@example.invalid",
+      has_attachment: true,
+    };
+    const reviewedConversation = { chatId: nativeMessage.chat_id, label: "Reviewed chat" };
+    const conversationReply = {
+      chat_id: reviewedConversation.chatId,
+      n_messages: 1,
+      messages: [
+        {
+          message_id: nativeMessage.message_id,
+          ts: nativeMessage.ts,
+          is_from_me: false,
+          sender: nativeMessage.sender,
+          text: "Synthetic body must not leave the reader flow",
+          has_attachment: true,
+          attachment_kind: "synthetic attachment",
+        },
+      ],
+    };
+    for (const mode of cases) {
+      const overHttp = mode.startsWith("HTTP ");
+      const relay = mode.startsWith("HTTP relay ");
+      const fixed = relay || mode.startsWith("HTTP fixed ");
+      const messages =
+        relay || mode.startsWith("HTTP Messages ") || mode === "HTTP host Messages owner allow";
+      const cancelHttp = overHttp && mode.endsWith("cancel during admission");
+      const hostMode = mode.endsWith("flag off")
+        ? "off"
+        : mode === "HTTP host wrong profile"
+          ? "wrong-profile"
+          : mode.startsWith("HTTP host ") || fixed || relay
+            ? "enabled"
+            : undefined;
+      const observed = hostMode || mode.startsWith("HTTP Messages observed ");
+      const staleApproval = mode === "HTTP Messages observed approval becomes stale";
+      const staleRelease =
+        mode.endsWith("status changes before release") || mode.endsWith("revoked before release");
+      const skip =
+        overHttp && process.env.OPENCLAW_PROTECTED_ISOLATED_TEST !== "1"
+          ? "Run with test-http-isolated.sh"
+          : false;
+      await t.test(mode, { skip }, async (subtest) => {
+        const stateDir = join(dir, mode);
+        await mkdir(stateDir);
+        const nativeCommand = relay
+          ? await writeSyntheticSeaglassReader(stateDir, {
+              ...conversationReply,
+              messages: conversationReply.messages.map((row) => ({
+                ...row,
+                sender: null,
+                text: null,
+              })),
+            })
+          : undefined;
+        const http = overHttp
+          ? await foregroundReadHttp(subtest, stateDir, fixed || relay)
+          : undefined;
+        const profileId = http?.profileId ?? "member";
+        const sessionId = http?.sessionId ?? "owner-session";
+        let port = 18792;
+        if (!fixed) {
+          const reservation = createTcpServer();
+          port = await bind(reservation);
+          await reservation[Symbol.asyncDispose]();
+        }
+        const rpc = { ...(mode.endsWith("wrong mTLS peer") ? tls.wrongClient : tls.client), port };
+        const revoked = new AbortController();
+        const requestAbort = new AbortController();
+        let shutdown = new AbortController();
+        const retirementStarted = Promise.withResolvers<void>();
+        const retired = Promise.withResolvers<void>();
+        const confirmRetirement = Promise.withResolvers<void>();
+        const allowPendingLaunch = Promise.withResolvers<void>();
+        const admitted = Promise.withResolvers<AbortSignal>();
+        type Binding = Parameters<LocalForegroundCalendarList["operator"]["admit"]>[0];
+        const admissions: Binding[] = [];
+        const retirements: Binding[] = [];
+        let observation: "absent" | "wrong-generation" | "unavailable" | "connected" = "absent";
+        let service: Promise<void> | undefined;
+        let pendingLaunch: Promise<boolean> | undefined;
+        let launchFenced = false;
+        let current = true;
+        let enabledGeneration = "reviewed-generation";
+        let retirementConfirmed = false;
+        const assertCurrent = () => {
+          if (!current) {
+            throw new Error("Member authority ended.");
+          }
+        };
+        async function startHelper(binding: Binding) {
+          const ready = createDeferredCore();
+          service = runPersonalMcpService(
+            {
+              binding: {
+                profileId: mode.endsWith("wrong receiver profile")
+                  ? "different-profile"
+                  : binding.profileId,
+                connectionId: binding.connectionId,
+                generation: binding.generation,
+                runId: mode.endsWith("wrong receiver run") ? randomUUID() : binding.runId,
+              },
+              expiresAtMs: Date.now() + 30_000,
+              rpc: { ...tls.server, port },
+              provider: nativeCommand
+                ? {
+                    command: nativeCommand,
+                    args: [],
+                    env: {},
+                    stateDir,
+                    transport: sealedSeaglassMode,
+                  }
+                : {
+                    command: process.execPath,
+                    args: ["-e", serviceFixture],
+                    env: {
+                      FIXTURE_TOOL: messages ? "recent_messages" : "calendar_list_events",
+                      FIXTURE_CAPTURE: "1",
+                      FIXTURE_REPLY: JSON.stringify(
+                        messages
+                          ? {
+                              source: "live_chat_db",
+                              observed_at_ts: messagesInput.beforeTs + 60,
+                              newest_source_ts: nativeMessage.ts,
+                              since_ts: messagesInput.sinceTs,
+                              before_ts: messagesInput.beforeTs,
+                              limit: messagesInput.limit,
+                              offset: 0,
+                              has_more: true,
+                              next_offset: 1,
+                              messages: [nativeMessage],
+                            }
+                          : {
+                              events: [{ ...event, calendarId, id: "fixture-native-event" }],
+                              truncated: false,
+                            },
+                      ),
+                    },
+                    stateDir,
+                  },
+              ...(relay
+                ? { readTools: sealedSeaglassReadTools }
+                : { readTools: messages ? [seaglassRecentMessagesTool] : readTools }),
+            },
+            shutdown.signal,
+            ready.resolve,
+          );
+          await Promise.race([
+            ready.promise,
+            service.then(() => assert.fail("Helper stopped before readiness.")),
+          ]);
+        }
+        const source: LocalForegroundRecentMessages = {
+          id: "connector",
+          profileId,
+          revoked: revoked.signal,
+          operator: {
+            sessionId,
+            generation: "reviewed-generation",
+            observeStatus: observed
+              ? async (binding) => {
+                  assert.deepEqual(binding, {
+                    profileId,
+                    sessionId,
+                    connectionId: "connector",
+                    generation: "reviewed-generation",
+                  });
+                  if (observation === "absent") {
+                    return undefined;
+                  }
+                  return {
+                    binding:
+                      observation === "wrong-generation"
+                        ? { ...binding, generation: "stale-generation" }
+                        : binding,
+                    state: observation === "unavailable" ? "unavailable" : "connected",
+                  };
+                }
+              : undefined,
+            async admit(binding, signal) {
+              if (admissions.length) {
+                assert.equal(retirementConfirmed, true);
+                retirementConfirmed = false;
+                shutdown = new AbortController();
+                await rm(join(stateDir, "provider-stopped"));
+              }
+              admissions.push(binding);
+              admitted.resolve(signal);
+              if (mode === "cancel admission" || mode === "revoke during admission" || cancelHttp) {
+                pendingLaunch = allowPendingLaunch.promise.then(async () => {
+                  if (launchFenced) {
+                    return false;
+                  }
+                  await startHelper(binding);
+                  return true;
+                });
+                if (!(await pendingLaunch)) {
+                  throw new Error("The operator retired this launch.");
+                }
+              } else if (mode === "wrong receipt") {
+                return { binding: { ...binding, generation: "other-generation" }, rpc };
+              } else {
+                await startHelper(binding);
+              }
+              if (mode === "authority ends before dispatch") {
+                current = false;
+              }
+              return { binding, rpc };
+            },
+            async retire(binding) {
+              assert.equal(binding, admissions.at(-1));
+              retirements.push(binding);
+              launchFenced = true;
+              retirementStarted.resolve();
+              shutdown.abort();
+              await pendingLaunch;
+              await service;
+              if (overHttp && !cancelHttp) {
+                await confirmRetirement.promise;
+              }
+              retirementConfirmed = true;
+              retired.resolve();
+              if (mode === "authority ends before release") {
+                current = false;
+              }
+              if (mode === "uncertain retirement") {
+                throw new Error("Operator could not confirm exit.");
+              }
+            },
+          },
+        };
+        const calendarSource: LocalForegroundCalendarList = {
+          ...source,
+          selectedCalendars: [{ calendarId, label: "Personal" }],
+        };
+        if (fixed) {
+          subtest.mock.method(childProcess, "execFile", (...args: unknown[]) => {
+            const [file, argv, options, callback] = args;
+            assert.equal(file, "/usr/bin/sudo");
+            assert.deepEqual(argv, [
+              "-n",
+              "--",
+              "/Library/PrivilegedHelperTools/ai.grogu.personal-reader-control",
+            ]);
+            assert.ok(typeof callback === "function" && typeof options === "object" && options);
+            assert.deepEqual(Reflect.get(options, "env"), {});
+            const child = new ChildProcess();
+            child.stdin = new Writable({
+              write(chunk, _encoding, done) {
+                done();
+                void (async () => {
+                  const { action, binding } = JSON.parse(String(chunk));
+                  assert.deepEqual(
+                    Object.keys(binding).toSorted(),
+                    [
+                      "profileId",
+                      "sessionId",
+                      "connectionId",
+                      "registrationGeneration",
+                      ...(action === "status" ? [] : ["generation", "runId"]),
+                    ].toSorted(),
+                  );
+                  assert.equal(binding.sessionId, sessionId);
+                  assert.equal(binding.profileId, profileId);
+                  assert.equal(binding.connectionId, "connector");
+                  assert.equal(binding.registrationGeneration, "reviewed-generation");
+                  if (action === "status") {
+                    return { status: "connected" };
+                  }
+                  if (action === "admit") {
+                    if (admissions.length) {
+                      assert.ok(retirementConfirmed);
+                      retirementConfirmed = false;
+                      shutdown = new AbortController();
+                      await rm(join(stateDir, "provider-stopped"));
+                    }
+                    admissions.push(binding);
+                    admitted.resolve(shutdown.signal);
+                    if (mode.endsWith("wrong receipt")) {
+                      return { status: "launched", binding: { ...binding, runId: randomUUID() } };
+                    }
+                    pendingLaunch = (
+                      cancelHttp ? allowPendingLaunch.promise : Promise.resolve()
+                    ).then(async () => {
+                      if (!launchFenced) {
+                        await startHelper(binding);
+                        return true;
+                      }
+                      return false;
+                    });
+                    void pendingLaunch.catch(() => {});
+                    if (mode.endsWith("grant changes during readiness")) {
+                      enabledGeneration = "changed";
+                    }
+                    return { status: "launched", binding };
+                  }
+                  assert.equal(action, "retire");
+                  const expected = admissions.at(-1);
+                  assert.ok(expected);
+                  assert.deepEqual(binding, expected);
+                  retirements.push(binding);
+                  launchFenced = true;
+                  retirementStarted.resolve();
+                  shutdown.abort();
+                  await pendingLaunch;
+                  await service;
+                  await confirmRetirement.promise;
+                  retirementConfirmed = true;
+                  retired.resolve();
+                  launchFenced = false;
+                  return {
+                    status: "retired",
+                    binding: mode.endsWith("wrong retirement receipt")
+                      ? { ...binding, runId: randomUUID() }
+                      : binding,
+                  };
+                })().then(
+                  (result) => callback(null, JSON.stringify(result)),
+                  (error: unknown) => callback(error),
+                );
+              },
+            });
+            return child;
+          });
+        }
+        if (http) {
+          try {
+            const {
+              read: send,
+              inspect,
+              siblingMessages,
+              siblingAdmissions,
+            } = await http.listen(
+              messages ? source : calendarSource,
+              () => {
+                assert.equal(retirementConfirmed, true);
+                assert.ok(existsSync(join(stateDir, "provider-stopped")));
+              },
+              hostMode,
+              fixed && !relay
+                ? {
+                    id: calendarSource.id,
+                    revoked: calendarSource.revoked,
+                    selectedCalendars: calendarSource.selectedCalendars,
+                    generation: "reviewed-generation",
+                    tls: tls.client,
+                    async assertEnabled(binding) {
+                      if (binding.registrationGeneration !== enabledGeneration) {
+                        throw new Error("Owner changed the Calendar enablement generation.");
+                      }
+                    },
+                  }
+                : undefined,
+              relay
+                ? {
+                    id: source.id,
+                    revoked: source.revoked,
+                    reviewedConversation,
+                    generation: "reviewed-generation",
+                    tls: mode.endsWith("wrong mTLS peer") ? tls.wrongClient : tls.client,
+                    async assertEnabled(binding) {
+                      if (binding.registrationGeneration !== enabledGeneration) {
+                        throw new Error("Owner changed the Messages enablement generation.");
+                      }
+                    },
+                  }
+                : undefined,
+            );
+            const rejected = async (response: Response, status: number) => {
+              assert.equal(response.status, status);
+              assert.equal(response.headers.get("cache-control"), "no-store");
+              const text = await response.text();
+              assert.ok(!text.includes(event.title));
+              assert.ok(!text.includes(calendarId));
+              if (messages) {
+                assert.doesNotMatch(text, /"messages"\s*:/u);
+                assert.ok(!text.includes(nativeMessage.sender));
+                assert.ok(!text.includes(String(nativeMessage.message_id)));
+                assert.ok(!text.includes(String(nativeMessage.chat_id)));
+                assert.ok(!text.includes(conversationReply.messages[0]!.text));
+              }
+            };
+            const requestInput = async () => {
+              if (relay) {
+                const choices = await send("/choices", "GET");
+                assert.equal(choices.status, 200);
+                assert.equal(choices.headers.get("cache-control"), "no-store");
+                const selection: unknown = await choices.json();
+                assert.ok(Value.Check(http.conversationChoicesSchema, selection));
+                const [choice] = selection.choices;
+                assert.ok(choice);
+                assert.deepEqual(selection.choices, [
+                  { choiceId: choice.choiceId, label: reviewedConversation.label },
+                ]);
+                return { choiceId: choice.choiceId };
+              }
+              if (messages) {
+                return messagesInput;
+              }
+              const choices = await send("/choices", "GET");
+              assert.equal(choices.status, 200);
+              assert.equal(choices.headers.get("cache-control"), "no-store");
+              const selection: unknown = await choices.json();
+              assert.ok(Value.Check(http.choicesSchema, selection));
+              const [choice] = selection.choices;
+              assert.ok(choice);
+              assert.deepEqual(selection.choices, [
+                { choiceId: choice.choiceId, label: "Personal" },
+              ]);
+              return { choiceId: choice.choiceId, ...window };
+            };
+            if (hostMode) {
+              const blocked = hostMode !== "enabled";
+              observation = "connected";
+              for (const login of blocked
+                ? ["primary", "member", "second"]
+                : ["member", "second"]) {
+                const me = await inspect("/me", true, login);
+                assert.equal(me.status, 200);
+                assert.doesNotMatch(
+                  await me.text(),
+                  /"foreground(?:CalendarList|RecentMessages|MessagesConversation)"|"personalConnectionsStatusV2"/u,
+                );
+                await rejected(await inspect("/personal-connections/status", true, login), 404);
+                await rejected(await send("", "POST", messagesInput, login), 404);
+              }
+              assert.equal(admissions.length, 0);
+              if (relay) {
+                await rejected(await send("/choices", "GET", undefined, "primary", ""), 404);
+              }
+              if (blocked) {
+                return;
+              }
+              const me = await inspect("/me", true);
+              assert.equal(me.status, 200);
+              const capabilities = await me.text();
+              assert.match(capabilities, /"personalConnectionsStatusV2":true/u);
+              if (relay) {
+                assert.match(capabilities, /"foregroundMessagesConversation":true/u);
+                assert.doesNotMatch(
+                  capabilities,
+                  /"foregroundCalendarList"|"personalConnectionReadApproval"/u,
+                );
+              } else {
+                assert.match(capabilities, /"foregroundCalendarList":true/u);
+              }
+              if (fixed || relay) {
+                assert.doesNotMatch(capabilities, /"foregroundRecentMessages"/u);
+              } else {
+                assert.match(capabilities, /"foregroundRecentMessages":true/u);
+              }
+              const status = await inspect("/personal-connections/status", true);
+              assert.equal(status.status, 200);
+              assert.deepEqual(await status.json(), {
+                connections: relay
+                  ? [{ id: "connector", kind: "seaglass", state: "connected" }]
+                  : [
+                      {
+                        id: messages ? "sibling" : "connector",
+                        kind: "calendar",
+                        state: "connected",
+                      },
+                      ...(fixed
+                        ? []
+                        : [
+                            {
+                              id: messages ? "connector" : "sibling",
+                              kind: "seaglass",
+                              state: "connected",
+                            },
+                          ]),
+                    ],
+              });
+              assert.equal(admissions.length, 0);
+              observation = "wrong-generation";
+              enabledGeneration = "changed";
+              await rejected(
+                await send(
+                  messages && !relay ? "" : "/choices",
+                  messages && !relay ? "POST" : "GET",
+                  messages && !relay ? messagesInput : undefined,
+                ),
+                403,
+              );
+              if (relay) {
+                const stale = await inspect("/me", true);
+                assert.equal(stale.status, 200);
+                assert.doesNotMatch(await stale.text(), /"foregroundMessagesConversation"/u);
+              }
+              enabledGeneration = "reviewed-generation";
+              observation = "connected";
+            } else if (observed) {
+              const status = async (v2: boolean, login = "primary") => {
+                const response = await inspect("/personal-connections/status", v2, login);
+                assert.equal(response.status, 200);
+                return response.json();
+              };
+              for (const ineligible of ["absent", "wrong-generation", "unavailable"] as const) {
+                observation = ineligible;
+                assert.deepEqual(await status(true), { connections: [] });
+                await rejected(await send("", "POST", messagesInput), 403);
+              }
+              observation = "connected";
+              const expected = {
+                connections: [{ id: "connector", kind: "seaglass", state: "connected" }],
+              };
+              assert.deepEqual(await status(false), expected);
+              assert.deepEqual(await status(true), expected);
+              await rejected(await inspect("/personal-connections/status", true, "second"), 404);
+              const me = await inspect("/me", true);
+              assert.equal(me.status, 200);
+              const capabilities = await me.text();
+              assert.match(capabilities, /"personalConnectionsStatusV2":true/u);
+              assert.match(capabilities, /"foregroundRecentMessages":true/u);
+              assert.equal(admissions.length, 0);
+              assert.equal(
+                existsSync(join(stateDir, relay ? "provider-starts" : "calendar-argv")),
+                false,
+              );
+            }
+            const input = await requestInput();
+            if (relay) {
+              await rejected(
+                await send("", "POST", { ...input, chat_id: nativeMessage.chat_id }),
+                400,
+              );
+              await rejected(await send("", "POST", { ...input, limit: 101 }), 400);
+              await rejected(await send("", "POST", { choiceId: "0".repeat(32) }), 403);
+            }
+            const prepared = await send("", "POST", input);
+            assert.equal(prepared.status, 201);
+            assert.equal(prepared.headers.get("cache-control"), "no-store");
+            const approval: unknown = await prepared.json();
+            const schema = relay
+              ? http.conversationApprovalSchema
+              : messages
+                ? http.messagesApprovalSchema
+                : http.approvalSchema;
+            assert.ok(Value.Check(schema, approval));
+            const { id, operation } = approval;
+            assert.deepEqual(
+              operation,
+              relay
+                ? {
+                    kind: "get_conversation",
+                    conversationLabel: reviewedConversation.label,
+                    limit: 10,
+                  }
+                : messages
+                  ? { kind: "recent_messages", ...messagesInput }
+                  : { kind: "calendar_events", calendarLabel: "Personal", ...window },
+            );
+            const answer = (login?: string, answerId = id) =>
+              send("/approval", "POST", { id: answerId, decision: "allow_once" }, login);
+            if (!cancelHttp) {
+              if (messages) {
+                await rejected(await send("", "POST", messagesInput, "second"), 404);
+              }
+              await rejected(await answer("anonymous"), 401);
+              await rejected(await answer("member"), 404);
+              await rejected(await answer("second"), 404);
+              await rejected(await answer("primary", randomUUID()), 403);
+            }
+            assert.equal(admissions.length, 0);
+            assert.equal(
+              existsSync(join(stateDir, relay ? "provider-starts" : "calendar-argv")),
+              false,
+            );
+            if (mode === "HTTP host Calendar revoked before approval") {
+              revoked.abort();
+              await rejected(await answer(), 404);
+              const status = await inspect("/personal-connections/status", true);
+              assert.equal(status.status, 200);
+              assert.deepEqual(await status.json(), {
+                connections: [{ id: "sibling", kind: "seaglass", state: "connected" }],
+              });
+              assert.equal(admissions.length, 0);
+              assert.deepEqual(retirements, []);
+              return;
+            }
+            if (staleApproval) {
+              observation = "unavailable";
+              const me = await inspect("/me", true);
+              assert.equal(me.status, 200);
+              assert.doesNotMatch(await me.text(), /"foregroundRecentMessages":true/u);
+              await rejected(await answer(), 403);
+              assert.equal(admissions.length, 0);
+              assert.deepEqual(retirements, []);
+              assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+              observation = "connected";
+              revoked.abort();
+              const status = await inspect("/personal-connections/status", true);
+              await rejected(status, 404);
+              await rejected(await send("", "POST", messagesInput), 404);
+              return;
+            }
+            const repeat =
+              mode === "HTTP host Calendar owner allow" ||
+              mode === "HTTP fixed Calendar owner allow";
+            let siblingApproval: string | undefined;
+            if (repeat && !fixed) {
+              const sibling = await siblingMessages("", messagesInput);
+              assert.equal(sibling.status, 201);
+              const disclosure: unknown = await sibling.json();
+              assert.ok(Value.Check(http.messagesApprovalSchema, disclosure));
+              siblingApproval = disclosure.id;
+            }
+            const completion = answer();
+            if (cancelHttp) {
+              const signal = await Promise.race([
+                admitted.promise,
+                completion.then((response) =>
+                  assert.fail(`Approval returned ${response.status} before admission.`),
+                ),
+              ]);
+              await rejected(await send(`/${id}`, "DELETE"), 204);
+              await rejected(await completion, 403);
+              await retirementStarted.promise;
+              assert.ok(signal.aborted);
+              allowPendingLaunch.resolve();
+              if (fixed) {
+                confirmRetirement.resolve();
+              }
+              await retired.promise;
+              assert.equal(
+                existsSync(join(stateDir, relay ? "provider-starts" : "calendar-argv")),
+                false,
+              );
+            } else {
+              await Promise.race([
+                retirementStarted.promise,
+                completion.then((response) =>
+                  assert.fail(`Approval returned ${response.status} before retirement.`),
+                ),
+              ]);
+              if (staleRelease) {
+                assert.equal(admissions.length, 1);
+                assert.ok(existsSync(join(stateDir, "calendar-calls")));
+                observation = "unavailable";
+                enabledGeneration = "changed";
+                if (relay && mode.endsWith("revoked before release")) {
+                  revoked.abort();
+                }
+              }
+              if (siblingApproval) {
+                await rejected(
+                  await siblingMessages("/approval", {
+                    id: siblingApproval,
+                    decision: "allow_once",
+                  }),
+                  403,
+                );
+                assert.equal(siblingAdmissions(), 0);
+              }
+              confirmRetirement.resolve();
+              const response = await completion;
+              if (
+                (relay &&
+                  (mode.endsWith("wrong receiver run") || mode.endsWith("wrong mTLS peer"))) ||
+                (fixed &&
+                  (mode.endsWith("wrong receipt") ||
+                    mode.endsWith("wrong receiver profile") ||
+                    mode.endsWith("grant changes during readiness")))
+              ) {
+                await rejected(response, 403);
+                assert.equal(retirementConfirmed, true);
+                assert.equal(existsSync(join(stateDir, "calendar-calls")), false);
+                assert.equal(existsSync(join(stateDir, "provider-starts")), false);
+                assert.deepEqual(retirements, admissions);
+                return;
+              }
+              if (fixed && mode.endsWith("wrong retirement receipt")) {
+                await rejected(response, 403);
+                assert.equal(retirementConfirmed, true);
+                assert.ok(existsSync(join(stateDir, "calendar-calls")));
+                await rejected(await send("", "POST", await requestInput()), 403);
+                assert.equal(admissions.length, 1);
+                if (relay) {
+                  assert.equal(
+                    await readFile(join(stateDir, "provider-starts"), "utf8"),
+                    "start\n",
+                  );
+                }
+                return;
+              }
+              if (staleRelease) {
+                await rejected(response, 403);
+                await retired.promise;
+                assert.equal(retirementConfirmed, true);
+                assert.ok(existsSync(join(stateDir, "provider-stopped")));
+                assert.deepEqual(retirements, admissions);
+                await rejected(await answer(), 404);
+                if (relay) {
+                  assert.equal(admissions.length, 1);
+                  assert.equal(
+                    await readFile(join(stateDir, "provider-starts"), "utf8"),
+                    "start\n",
+                  );
+                }
+                return;
+              }
+              assert.equal(response.status, 200);
+              assert.equal(response.headers.get("cache-control"), "no-store");
+              assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
+              assert.deepEqual(
+                JSON.parse(await response.text()),
+                relay
+                  ? { messages: [{ ts: nativeMessage.ts, isFromMe: false }] }
+                  : messages
+                    ? { messages: [{ ts: nativeMessage.ts, isFromMe: false }], hasMore: true }
+                    : { events: [event], truncated: false },
+              );
+              assert.deepEqual(
+                JSON.parse(await readFile(join(stateDir, "calendar-calls"), "utf8")),
+                relay
+                  ? {
+                      name: "get_conversation",
+                      arguments: { chat_id: nativeMessage.chat_id, limit: 10 },
+                    }
+                  : messages
+                    ? {
+                        name: "recent_messages",
+                        arguments: {
+                          since_ts: messagesInput.sinceTs,
+                          before_ts: messagesInput.beforeTs,
+                          limit: messagesInput.limit,
+                          offset: 0,
+                          include_text: false,
+                        },
+                      }
+                    : { name: "calendar_list_events", arguments: { calendarId, ...window } },
+              );
+            }
+            await rejected(await answer(), 404);
+            let nextId: string | undefined;
+            if (repeat) {
+              const next = await send("", "POST", await requestInput());
+              assert.equal(next.status, 201);
+              const disclosure: unknown = await next.json();
+              assert.ok(Value.Check(http.approvalSchema, disclosure));
+              nextId = disclosure.id;
+              assert.notEqual(nextId, id);
+              assert.equal(admissions.length, 1);
+              const response = await answer("primary", nextId);
+              assert.equal(response.status, 200);
+              assert.deepEqual(JSON.parse(await response.text()), {
+                events: [event],
+                truncated: false,
+              });
+            }
+            assert.deepEqual(
+              admissions.map(({ generation: _generation, ...binding }) => binding),
+              (nextId ? [id, nextId] : [id]).map((runId) => ({
+                profileId,
+                sessionId,
+                connectionId: "connector",
+                registrationGeneration: "reviewed-generation",
+                runId,
+              })),
+            );
+            if (nextId) {
+              assert.notEqual(admissions[0]?.generation, admissions[1]?.generation);
+            }
+            assert.deepEqual(retirements, admissions);
+            if (relay && !cancelHttp) {
+              assert.equal(await readFile(join(stateDir, "provider-starts"), "utf8"), "start\n");
+            }
+          } finally {
+            confirmRetirement.resolve();
+            allowPendingLaunch.resolve();
+            shutdown.abort();
+            await service;
+          }
+          return;
+        }
+        const calendar = createForegroundCalendarList(calendarSource);
+        const authority = {
+          profileId: "member",
+          signal: new AbortController().signal,
+          assertCurrent,
+          revalidate: async () => assertCurrent(),
+        };
+        const choices = calendar.choices("member", "owner-session");
+        const input = { ...window, choiceId: choices.choices[0]!.choiceId };
+        const prepare = () => calendar.prepare(authority, "owner-session", input);
+        const released: (string | null)[] = [];
+        const delivery = {
+          signal: requestAbort.signal,
+          assertCurrent,
+          revalidate: async () => assertCurrent(),
+          release(text: string | null) {
+            assert.deepEqual(retirements, text === null ? [] : admissions);
+            if (text !== null) {
+              assert.ok(existsSync(join(stateDir, "provider-stopped")));
+            }
+            released.push(text);
+            return text;
+          },
+        };
+        try {
+          if (mode === "allow") {
+            assert.throws(() => calendar.prepare(authority, "other-session", input), /unavailable/);
+            assert.throws(
+              () =>
+                calendar.prepare(
+                  { ...authority, profileId: "other-member" },
+                  "owner-session",
+                  input,
+                ),
+              /unavailable/,
+            );
+            const denied = prepare();
+            await assert.rejects(
+              denied.complete({ id: randomUUID(), decision: "allow_once" }, delivery),
+              /unavailable/,
+            );
+            assert.equal(
+              await denied.complete({ id: denied.disclosure.id, decision: "deny" }, delivery),
+              null,
+            );
+            assert.equal(admissions.length, 0);
+          }
+          const action = prepare();
+          const answer = { id: action.disclosure.id, decision: "allow_once" } as const;
+          assert.equal(admissions.length, 0);
+          if (mode === "cancel before admission" || mode === "revoke before admission") {
+            (mode === "cancel before admission" ? requestAbort : revoked).abort();
+            await assert.rejects(
+              action.complete(answer, delivery),
+              mode === "cancel before admission" ? /ended/ : /unavailable/,
+            );
+            assert.equal(admissions.length, 0);
+            assert.deepEqual(retirements, []);
+            return;
+          }
+          const result = action.complete(answer, delivery);
+          if (mode === "cancel admission" || mode === "revoke during admission") {
+            const signal = await admitted.promise;
+            (mode === "cancel admission" ? requestAbort : revoked).abort();
+            await assert.rejects(result, /ended/);
+            await retirementStarted.promise;
+            let settled = false;
+            void retired.promise.then(() => {
+              settled = true;
+            });
+            await Promise.resolve();
+            assert.equal(settled, false);
+            assert.throws(prepare, /unavailable/);
+            allowPendingLaunch.resolve();
+            await retired.promise;
+            assert.ok(signal.aborted);
+            assert.equal(existsSync(join(stateDir, "calendar-argv")), false);
+          } else if (mode === "allow") {
+            assert.equal(await result, JSON.stringify({ events: [event], truncated: false }));
+          } else {
+            const error =
+              mode === "wrong receipt"
+                ? /different binding/
+                : mode === "wrong receiver run"
+                  ? /read failed/
+                  : mode === "uncertain retirement"
+                    ? /retirement was not confirmed/
+                    : /ended/;
+            await assert.rejects(result, error);
+          }
+          if (mode !== "allow") {
+            assert.deepEqual(released, []);
+          }
+          await assert.rejects(action.complete(answer, delivery), /unavailable/);
+          if (mode === "uncertain retirement") {
+            assert.throws(prepare, /unavailable/);
+          }
+          assert.deepEqual(
+            admissions.map(({ generation: _generation, ...binding }) => binding),
+            [
+              {
+                profileId: "member",
+                sessionId: "owner-session",
+                connectionId: "connector",
+                registrationGeneration: "reviewed-generation",
+                runId: action.disclosure.id,
+              },
+            ],
+          );
+          assert.deepEqual(retirements, admissions);
+          const calls = join(stateDir, "calendar-calls");
+          if (
+            mode === "allow" ||
+            mode === "authority ends before release" ||
+            mode === "uncertain retirement"
+          ) {
+            assert.deepEqual(JSON.parse(await readFile(calls, "utf8")), {
+              name: "calendar_list_events",
+              arguments: { calendarId, ...window },
+            });
+          } else {
+            assert.equal(existsSync(calls), false);
+          }
+        } finally {
+          requestAbort.abort();
+          shutdown.abort();
+          allowPendingLaunch.resolve();
+          await service;
+        }
+      });
+    }
+  });
+}
+
 test("the personal MCP CLI rejects unsupported flags and untrusted configuration", () => {
   const entry = fileURLToPath(new URL("./personal-mcp-service-main.ts", import.meta.url));
   const loader = fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url));
   for (const [arguments_, status, message] of [
     [["--port", "1"], 64, /^Usage:/],
+    [["--config", "private-operator-path.json", `--${sealedSeaglassMode}`], 64, /^Usage:/],
     [
       ["--config", "private-operator-path.json"],
       78,
@@ -245,7 +1600,7 @@ test("the personal MCP CLI bounds Calendar and Messages reads and consumes each 
     const port = await bind(reservation);
     await reservation[Symbol.asyncDispose]();
     const command = await realpath(process.execPath);
-    const calendarCommand = join(dir, "calendar-fixture");
+    const calendarCommand = join(dir, "calendar-executable.cjs");
     const calendarScript = join(dir, "calendar-fixture.cjs");
     await writeFile(calendarCommand, '#!/bin/sh\nexec "$FIXTURE_NODE" "$FIXTURE_SCRIPT" "$@"\n', {
       mode: 0o700,
@@ -315,7 +1670,7 @@ const uid = ${uid};
 process.getuid = process.geteuid = () => uid;
 function owner(file, stat) {
   const relative = file.startsWith(root + "/") ? file.slice(root.length + 1) : "";
-  stat.uid = relative && !relative.startsWith("operator-") && relative !== "calendar-fixture" ? uid : 0;
+  stat.uid = relative && !relative.startsWith("operator-") && relative !== "calendar-executable.cjs" ? uid : 0;
   if (!relative) stat.mode &= ~0o022;
   return stat;
 }
@@ -398,10 +1753,18 @@ syncBuiltinESMExports();
         );
       }
       for (const provider of [
+        { mode: sealedSeaglassMode, stateDir },
+        { ...messages, command: sealedSeaglassCommand },
+        { ...base.provider, command: sealedSeaglassCommand },
         { ...calendar, mode: "calendar" },
         { ...calendar, selectedCalendarIds: [] },
         { ...calendar, args: selectedCalendarIds },
         { ...calendar, tools: ["calendar_list_events"] },
+        {
+          ...calendar,
+          env: { ...calendar.env, GROGU_CALENDAR_READ_MODE: "apple-calendar-scheduled-v1" },
+        },
+        { ...calendar, mode: "apple-calendar-scheduled-v1" },
       ]) {
         await rejects(await operatorFile("bad-calendar", "first", { provider }), rejected);
       }
@@ -455,6 +1818,13 @@ syncBuiltinESMExports();
       assert.deepEqual(await call(calendarRead, { deadlineMs: deadline() }), {
         content: [{ type: "text", text: "synthetic result" }],
       });
+      await assert.rejects(
+        call(
+          { ...calendarRead, tool: "calendar_list_scheduled_events_v1" },
+          { deadlineMs: deadline() },
+        ),
+        /HTTP 500/,
+      );
       for (const override of [
         { calendarId: "not-selected" },
         { end: "2030-02-01T00:00:00.001Z" },
@@ -613,6 +1983,47 @@ syncBuiltinESMExports();
         await readFile(join(messagesState, "provider-starts"), "utf8"),
         "start\nstart\n",
       );
+
+      const scheduledProvider = { ...calendar, mode: "apple-calendar-scheduled-v1", env: {} };
+      const writeCatalogFixture = (tools: string) =>
+        writeFile(
+          calendarCommand,
+          `#!${command}\n` +
+            'if (process.env.GROGU_CALENDAR_READ_MODE !== "apple-calendar-scheduled-v1") process.exit(1);\n' +
+            `process.env.FIXTURE_TOOL = ${JSON.stringify(tools)};\n` +
+            serviceFixture,
+        );
+      await writeCatalogFixture(calendar.env.FIXTURE_TOOL);
+      const older = await launch(
+        await operatorFile("older-calendar", "older-calendar", { provider: scheduledProvider }),
+      ).finished;
+      assert.equal(older.status, 69, older.err);
+      assert.match(older.err, /Provider did not pass startup/);
+      await writeCatalogFixture("calendar_list_scheduled_events_v1");
+      const scheduled = launch(
+        await operatorFile("scheduled-calendar", "scheduled-calendar", {
+          provider: scheduledProvider,
+        }),
+      );
+      await Promise.race([
+        scheduled.ready,
+        scheduled.finished.then((result) => assert.fail(JSON.stringify(result))),
+      ]);
+      const scheduledRead = {
+        ...calendarRead,
+        generation: "scheduled-calendar",
+        runId: "scheduled-calendar",
+        tool: "calendar_list_scheduled_events_v1",
+      };
+      assert.deepEqual(await call(scheduledRead, { deadlineMs: deadline() }), {
+        content: [{ type: "text", text: "synthetic result" }],
+      });
+      await assert.rejects(
+        call({ ...scheduledRead, tool: "calendar_list_events" }, { deadlineMs: deadline() }),
+        /HTTP 500/,
+      );
+      scheduled.child.kill();
+      assert.equal((await scheduled.finished).status, 0);
 
       const uncertain = launch(next, { FIXTURE_UNCONFIRMED: "1" });
       await Promise.race([

@@ -1,6 +1,314 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { createProtectedReleaseEntry } from "./release-entry.js";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import type { Server } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { waitForAbortSignal } from "../../src/infra/abort-signal.js";
+import { createDeferredCore } from "../../src/shared/deferred.js";
+import {
+  createProtectedChatDisclosures,
+  proxyDisclosureHeader,
+  runtimeDisclosureHeader,
+  targetDisclosureHeader,
+} from "./chat-disclosures.js";
+import {
+  callProtectedDeploymentControl,
+  createProtectedDeploymentControl,
+  createProtectedProxyDisclosureRegistrar,
+  createProtectedRuntimeDisclosureTransport,
+  readProtectedEntryDisclosure,
+} from "./deployment-control.js";
+import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
+import { createProtectedServer, type OnProtectedResponseSettled } from "./server.js";
+
+async function listen(t: TestContext, server: Server, port = 0) {
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  let closed: Promise<void> | undefined;
+  const close = () =>
+    (closed ??= new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+      server.closeAllConnections();
+    }));
+  t.after(close);
+  return { port: address.port, url: `http://127.0.0.1:${address.port}`, close };
+}
+
+void test(
+  "the live entry fence brackets the exact local guard across TCP delivery",
+  { timeout: 10_000 },
+  async (t) => {
+    const origin = "https://synthetic.example";
+    // openclaw-temp-dir: allow the real Unix control socket needs a short, private directory.
+    const directory = await mkdtemp(path.join(tmpdir(), "gdf-"));
+    const socketPath = path.join(directory, "entry.sock");
+    const target = { ownerProfileId: "owner", chatId: "shared" };
+    const other = { ...target, ownerProfileId: "other" };
+    const local = createProtectedChatDisclosures();
+    const transport = createProtectedRuntimeDisclosureTransport(socketPath);
+    const legacyRegister = createProtectedProxyDisclosureRegistrar(socketPath);
+    const allowMulti = createDeferredCore();
+    const multiRegistered = createDeferredCore();
+    const runtimeSettled = createDeferredCore();
+    const respond =
+      (register: typeof legacyRegister, disclosures = local) =>
+      async (request: Request, onSettled: OnProtectedResponseSettled) => {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/healthz") {
+          return Response.json({ ready: true });
+        }
+        const hold = register(request);
+        if (pathname === "/unknown") {
+          return new Response("synthetic delivery");
+        }
+        const exact = ["/other", "/multi", "/legacy"].includes(pathname) ? other : target;
+        const kind = pathname === "/export" || pathname === "/multi" ? "export" : undefined;
+        if (!disclosures.tryHold(exact, onSettled, kind)) {
+          return new Response("local closed", { status: 503 });
+        }
+        try {
+          await hold?.(exact, kind);
+        } catch {
+          return new Response("entry closed", { status: 503 });
+        }
+        if (pathname === "/multi") {
+          multiRegistered.resolve();
+          await allowMulti.promise;
+          if (!disclosures.tryHold(target, onSettled, "export")) {
+            return new Response("later target closed", { status: 503 });
+          }
+          await hold?.(target, "export");
+        }
+        if (pathname === "/pending") {
+          onSettled(runtimeSettled.resolve);
+        }
+        return new Response("synthetic delivery");
+      };
+    let beforeLocal: ((signal: AbortSignal) => Promise<void>) | undefined;
+    let localClosed = createDeferredCore();
+    const app = transport.bind(
+      {
+        fetch: respond(transport.register),
+        chatDisclosures: {
+          async closeTrackedAdmission(exact, signal) {
+            await beforeLocal?.(signal);
+            const result = await local.closeTrackedAdmission(exact, signal);
+            localClosed.resolve();
+            return result;
+          },
+        },
+      },
+      t.signal,
+    );
+    const runtime = await listen(t, createProtectedServer(origin, app.fetch));
+    const legacy = await listen(
+      t,
+      createProtectedServer(origin, respond(legacyRegister, createProtectedChatDisclosures())),
+    );
+    const pending = new Map(
+      ["/pending", "/legacy", "/unknown", "/export", "/cancel-fence"].map((route) => [
+        route,
+        { finish: createDeferredCore(), settled: createDeferredCore() },
+      ]),
+    );
+    const startEntry = async (enableFence = true) => {
+      const disclosures = createProtectedEntryDisclosures();
+      const entry = createProtectedReleaseEntry({
+        origin,
+        runtimeUrl: runtime.url,
+        disclosures,
+        fetch: async (input, init) => {
+          const url = new URL(String(input));
+          const upstream = await fetch(
+            ["/legacy", "/mixed", "/unknown"].includes(url.pathname)
+              ? `${legacy.url}${url.pathname === "/mixed" ? "/legacy" : url.pathname}`
+              : input,
+            init,
+          );
+          const pause = pending.get(url.pathname);
+          if (!pause) {
+            return upstream;
+          }
+          const bytes = await upstream.text();
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(Buffer.from("public: "));
+              },
+              async pull(controller) {
+                await pause.finish.promise;
+                controller.enqueue(Buffer.from(bytes));
+                controller.close();
+              },
+            }),
+            { headers: upstream.headers },
+          );
+        },
+      });
+      const control = await createProtectedDeploymentControl(
+        socketPath,
+        entry.control,
+        "entry",
+        disclosures,
+        enableFence ? entry.closeDisclosureAdmission : undefined,
+      );
+      const publicServer = await listen(
+        t,
+        createProtectedServer(origin, (request, onSettled) => {
+          const pause = pending.get(new URL(request.url).pathname);
+          if (pause) {
+            onSettled(pause.settled.resolve);
+          }
+          return entry.fetch(request, onSettled);
+        }),
+      );
+      return { control, publicServer };
+    };
+    let running = await startEntry();
+    t.after(async () => {
+      allowMulti.resolve();
+      for (const pause of pending.values()) {
+        pause.finish.resolve();
+      }
+      await running.control.close();
+      await rm(directory, { recursive: true });
+    });
+    const get = (route: string) => fetch(`${running.publicServer.url}${route}`);
+    const settle = async (route: string, response: Response) => {
+      const pause = pending.get(route)!;
+      pause.finish.resolve();
+      assert.equal(await response.text(), "public: synthetic delivery");
+      await pause.settled.promise;
+    };
+    const acquire = (use: Parameters<typeof app.withClosedAdmission>[2], signal = t.signal) => {
+      localClosed = createDeferredCore();
+      const result = app.withClosedAdmission(target, signal, use);
+      return { localClosed: localClosed.promise, result };
+    };
+    const close = async () => {
+      await running.control.close();
+      await running.publicServer.close();
+    };
+
+    const oldExport = await get("/export");
+    assert.equal(local.hasActive(target), false);
+    assert.deepEqual(
+      await app.withClosedAdmission(target, t.signal, async () =>
+        assert.fail("A publicly delivering export must refuse the close."),
+      ),
+      { status: "exporting" },
+    );
+    await settle("/export", oldExport);
+
+    const publicPending = await get("/pending");
+    await runtimeSettled.promise;
+    assert.equal(local.hasActive(target), false);
+    const legacyPending = await get("/legacy");
+    assert.equal(await readProtectedEntryDisclosure(socketPath, other), "active");
+    const unknownPending = await get("/unknown");
+    const multi = get("/multi");
+    await multiRegistered.promise;
+
+    let releasedAll = false;
+    const ready = createDeferredCore<(exact: typeof target) => void>();
+    const finish = createDeferredCore();
+    const entryClosed = createDeferredCore();
+    const startLocal = createDeferredCore();
+    beforeLocal = async (signal) => {
+      entryClosed.resolve();
+      await Promise.race([startLocal.promise, waitForAbortSignal(signal)]);
+    };
+    const lease = acquire(async ({ assertCurrent, signal }) => {
+      ready.resolve(assertCurrent);
+      assert.equal(releasedAll, true, "No ready lease while either public response is unsettled.");
+      await Promise.race([finish.promise, waitForAbortSignal(signal)]);
+      return "used";
+    });
+    await entryClosed.promise;
+    assert.equal(await (await get("/exact")).text(), "entry closed");
+    beforeLocal = undefined;
+    startLocal.resolve();
+    await lease.localClosed;
+    assert.equal(await (await get("/exact")).text(), "local closed");
+    const unrelated = await get("/other");
+    assert.equal(unrelated.headers.has(runtimeDisclosureHeader), false);
+    assert.equal(await unrelated.text(), "synthetic delivery");
+    assert.deepEqual(await callProtectedDeploymentControl(socketPath, "probe", "entry"), {
+      maintenance: false,
+      runtime: "ready",
+    });
+    // Another legacy response, even with an unrelated hold, cannot pass the generation fence.
+    const mixed = await get("/mixed");
+    assert.equal(mixed.status, 503);
+    assert.doesNotMatch(await mixed.text(), /synthetic delivery/u);
+    allowMulti.resolve();
+    assert.equal(await (await multi).text(), "later target closed");
+    await settle("/pending", publicPending);
+    await settle("/legacy", legacyPending);
+    releasedAll = true;
+    await settle("/unknown", unknownPending);
+    const assertFirstLease = await ready.promise;
+    assertFirstLease(target);
+    assert.throws(() => assertFirstLease(other), /does not own/u);
+    finish.resolve();
+    assert.deepEqual(await lease.result, { status: "completed", value: "used" });
+    assert.throws(() => assertFirstLease(target));
+    assert.equal(await (await get("/exact")).text(), "synthetic delivery");
+
+    const cancelPending = await get("/cancel-fence");
+    const cancelled = new AbortController();
+    const cancel = acquire(
+      async () => assert.fail("A canceled lease cannot become ready."),
+      cancelled.signal,
+    );
+    const cancelledResult = assert.rejects(cancel.result);
+    await cancel.localClosed;
+    cancelled.abort();
+    await cancelledResult;
+    assert.equal(await (await get("/exact")).text(), "synthetic delivery");
+    await settle("/cancel-fence", cancelPending);
+
+    const foreign = transport.bind(
+      { fetch: respond(transport.register), chatDisclosures: local },
+      t.signal,
+    );
+    await assert.rejects(
+      foreign.withClosedAdmission(target, t.signal, async () =>
+        assert.fail("A different runtime generation cannot become ready."),
+      ),
+    );
+
+    const holding = createDeferredCore();
+    const disconnect = acquire(async ({ signal, assertCurrent }) => {
+      holding.resolve();
+      await waitForAbortSignal(signal);
+      assert.throws(() => assertCurrent(target), /lost or refused/u);
+    });
+    const disconnected = assert.rejects(disconnect.result, /lost or refused/u);
+    await holding.promise;
+    await close();
+    await disconnected;
+    running = await startEntry(false);
+    await assert.rejects(
+      app.withClosedAdmission(target, t.signal, async () =>
+        assert.fail("A legacy entry cannot confirm closure."),
+      ),
+    );
+    assert.equal(await (await get("/exact")).text(), "synthetic delivery");
+    await close();
+    running = await startEntry();
+    await app.withClosedAdmission(target, t.signal, async ({ assertCurrent }) =>
+      assertCurrent(target),
+    );
+    assert.throws(() => assertFirstLease(target));
+  },
+);
 
 void test("stable status survives runtime shutdown and clears only on verified readiness", async () => {
   let available = true;
@@ -22,8 +330,8 @@ void test("stable status survives runtime shutdown and clears only on verified r
       return Response.json({ forwarded: true });
     },
   });
-  const request = (path: string, method = "GET") =>
-    new Request(`https://synthetic.example${path}`, { method });
+  const request = (route: string, method = "GET") =>
+    new Request(`https://synthetic.example${route}`, { method });
   const status = async () =>
     (await entry.fetch(request("/api/protected/v1/service-status"))).json();
   assert.deepEqual(await status(), { status: "unavailable" });
@@ -64,13 +372,18 @@ void test("proxy preserves request authority, query, downloads and accepted stre
   });
   const response = await entry.fetch(
     new Request("https://synthetic.example/api/protected/v1/files/a?cursor=b", {
-      headers: { "cf-access-jwt-assertion": "synthetic", "x-grogu-profile": "synthetic-profile" },
+      headers: {
+        "cf-access-jwt-assertion": "synthetic",
+        "x-grogu-profile": "synthetic-profile",
+        [proxyDisclosureHeader]: randomUUID(),
+      },
     }),
   );
   await entry.control("begin");
   assert.equal(seen?.url, "http://127.0.0.1:19791/api/protected/v1/files/a?cursor=b");
   assert.equal(new Headers(seen?.init?.headers).get("cf-access-jwt-assertion"), "synthetic");
   assert.equal(new Headers(seen?.init?.headers).get("x-grogu-profile"), "synthetic-profile");
+  assert.equal(new Headers(seen?.init?.headers).has(proxyDisclosureHeader), false);
   assert.equal(
     response.headers.get("content-disposition"),
     "attachment; filename=synthetic.ndjson",
@@ -79,4 +392,202 @@ void test("proxy preserves request authority, query, downloads and accepted stre
   await writer.write(new TextEncoder().encode('{"type":"delta","text":"retained"}\n'));
   await writer.close();
   assert.equal(await bytes, '{"type":"delta","text":"retained"}\n');
+});
+
+void test("public disclosure holds survive overlapping delivery and runtime restart", async (t) => {
+  const origin = "https://synthetic.example";
+  const directory = await mkdtemp(path.join(tmpdir(), "gde-"));
+  const socketPath = path.join(directory, "entry.sock");
+  const disclosures = createProtectedEntryDisclosures();
+  const control = await createProtectedDeploymentControl(
+    socketPath,
+    async () => ({ status: "ready" }),
+    "entry",
+    disclosures,
+  );
+  t.after(async () => {
+    await control.close();
+    await rm(directory, { recursive: true });
+  });
+  const target = { ownerProfileId: "owner", chatId: "shared" };
+  const other = { ...target, ownerProfileId: "other" };
+  const backend = () => {
+    const local = createProtectedChatDisclosures();
+    const registrar = createProtectedProxyDisclosureRegistrar(socketPath);
+    const server = createProtectedServer(origin, async (request, onSettled) => {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/legacy") {
+        return new Response("legacy");
+      }
+      const holdAtEntry = registrar(request);
+      assert.equal(request.headers.has(proxyDisclosureHeader), false);
+      assert.equal(local.tryHold(target, onSettled), true);
+      await holdAtEntry?.(target);
+      if (pathname === "/handler-error") {
+        throw new Error("Synthetic handler failure.");
+      }
+      if (pathname === "/body-error") {
+        return new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error("Synthetic source body failure."));
+            },
+          }),
+        );
+      }
+      return new Response("synthetic chat");
+    });
+    return { server, local };
+  };
+  const firstBackend = backend();
+  const runtime = await listen(t, firstBackend.server);
+  const pause = () => ({
+    resume: createDeferredCore<void>(),
+    canceled: createDeferredCore<void>(),
+    cancelCleanup: createDeferredCore<void>(),
+    settled: createDeferredCore<void>(),
+    runtimeId: createDeferredCore<string | null>(),
+  });
+  const paused = new Map([
+    ["/finish", pause()],
+    ["/cancel", pause()],
+    ["/legacy", pause()],
+  ]);
+  const finish = paused.get("/finish")!;
+  const cancel = paused.get("/cancel")!;
+  const legacy = paused.get("/legacy")!;
+  const clientAbort = new AbortController();
+  const entry = createProtectedReleaseEntry({
+    origin,
+    runtimeUrl: runtime.url,
+    disclosures,
+    fetch: async (input, init) => {
+      const state = paused.get(new URL(String(input)).pathname);
+      if (!state) {
+        return fetch(input, init);
+      }
+      const requestHeaders = new Headers(init?.headers);
+      assert.equal(requestHeaders.has(runtimeDisclosureHeader), false);
+      assert.equal(requestHeaders.has(targetDisclosureHeader), false);
+      const id = requestHeaders.get(proxyDisclosureHeader);
+      state.runtimeId.resolve(id);
+      const body = await (await fetch(input, init)).text();
+      init?.signal?.addEventListener("abort", () => state.resume.resolve(), { once: true });
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(Buffer.from("public: "));
+          },
+          async pull(controller) {
+            await state.resume.promise;
+            controller.enqueue(Buffer.from(body));
+            if (!init?.signal?.aborted) {
+              controller.close();
+            }
+          },
+          cancel() {
+            state.canceled.resolve();
+            state.resume.resolve();
+            return state.cancelCleanup.promise;
+          },
+        }),
+        { headers: { [proxyDisclosureHeader]: "private", [runtimeDisclosureHeader]: "private" } },
+      );
+    },
+  });
+  const publicServer = await listen(
+    t,
+    createProtectedServer(origin, (request, onSettled) =>
+      entry.fetch(request, (release) =>
+        onSettled(() => {
+          release();
+          paused.get(new URL(request.url).pathname)?.settled.resolve();
+        }),
+      ),
+    ),
+  );
+  t.after(() => {
+    clientAbort.abort();
+    for (const state of paused.values()) {
+      state.resume.resolve();
+      state.cancelCleanup.resolve();
+    }
+  });
+  const status = (chat = target) => readProtectedEntryDisclosure(socketPath, chat);
+  const supplied = randomUUID();
+  const finishResponse = await fetch(`${publicServer.url}/finish`, {
+    headers: {
+      [proxyDisclosureHeader]: supplied,
+      [runtimeDisclosureHeader]: randomUUID(),
+      [targetDisclosureHeader]: "forged",
+    },
+  });
+  assert.equal(finishResponse.headers.has(proxyDisclosureHeader), false);
+  assert.equal(finishResponse.headers.has(runtimeDisclosureHeader), false);
+  const minted = await finish.runtimeId.promise;
+  assert.ok(minted && minted !== supplied);
+  assert.equal(firstBackend.local.hasActive(target), false);
+  assert.equal(await status(), "active");
+  assert.equal(await status(other), "idle");
+  assert.equal(await status({ ...target, chatId: "different" }), "idle");
+  assert.deepEqual(await callProtectedDeploymentControl(socketPath, "status", "entry"), {
+    status: "ready",
+  });
+
+  for (const id of [supplied, minted]) {
+    const forged = await fetch(`${runtime.url}/forged`, {
+      headers: { [proxyDisclosureHeader]: id },
+    });
+    assert.equal(forged.status, 500);
+    assert.doesNotMatch(await forged.text(), /synthetic chat/u);
+    assert.equal(await status(), "active");
+  }
+
+  const cancelResponse = await fetch(`${publicServer.url}/cancel`, {
+    signal: clientAbort.signal,
+  });
+  const cancelReader = cancelResponse.body!.getReader();
+  assert.equal(Buffer.from((await cancelReader.read()).value!).toString(), "public: ");
+  assert.equal(firstBackend.local.hasActive(target), false);
+  await runtime.close();
+  const secondBackend = backend();
+  const restarted = await listen(t, secondBackend.server, runtime.port);
+  assert.equal(secondBackend.local.hasActive(target), false);
+  assert.equal(await status(), "active", "A new backend must not clear either public hold.");
+
+  finish.resume.resolve();
+  assert.equal(await finishResponse.text(), "public: synthetic chat");
+  await finish.settled.promise;
+  assert.equal(await status(), "active", "The second public response still owns its hold.");
+  clientAbort.abort();
+  await assert.rejects(cancelReader.read(), { name: "AbortError" });
+  await cancel.canceled.promise;
+  assert.equal(await status(), "active", "A closed socket does not settle a canceling body.");
+  cancel.cancelCleanup.resolve();
+  await cancel.settled.promise;
+  assert.equal(await status(), "idle");
+
+  const stale = await fetch(`${restarted.url}/stale`, {
+    headers: { [proxyDisclosureHeader]: minted },
+  });
+  assert.equal(stale.status, 500);
+  await stale.text();
+  assert.equal(await status(), "idle");
+
+  const legacyResponse = await fetch(`${publicServer.url}/legacy`);
+  assert.equal(await status(), "unconfirmed");
+  legacy.resume.resolve();
+  assert.equal(await legacyResponse.text(), "public: legacy");
+  await legacy.settled.promise;
+  assert.equal(await status(), "idle");
+
+  for (const [route, code] of [
+    ["/handler-error", 500],
+    ["/body-error", 503],
+  ] as const) {
+    const failed = await fetch(`${publicServer.url}${route}`);
+    assert.equal(failed.status, code);
+    assert.doesNotMatch(await failed.text(), /synthetic chat/u);
+    assert.equal(await status(), "idle");
+  }
 });

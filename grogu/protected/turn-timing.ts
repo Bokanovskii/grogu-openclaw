@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
+import { createScriptTurnEvidence } from "./script-turn-evidence.js";
 type Phase =
   | "admissionMs"
   | "providerRequestStartMs"
@@ -66,6 +67,23 @@ export const protectedTurnMarks = [
   "budgetSaved",
 ] as const;
 export type ProtectedTurnMark = (typeof protectedTurnMarks)[number];
+export const protectedAdmissionSteps = [
+  "identity",
+  "profile",
+  "sessionAdmission",
+  "body",
+  "storedAccount",
+  "copilotCatalog",
+  "newSessionEntry",
+  "finalAccess",
+  "aliases",
+  "storageLimit",
+  "storageReservation",
+  "sessionEntry",
+  "stagedFileSettlement",
+  "firstMessageCommit",
+] as const;
+type AdmissionStep = (typeof protectedAdmissionSteps)[number];
 
 /** Counts and durations a turn may report about the load it ran under and the work it did. */
 export const protectedTurnNotes = [
@@ -122,22 +140,32 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   };
   // Insertion order is the order the steps first happened.
   const marks: Partial<Record<ProtectedTurnMark, number>> = {};
+  const admissionSteps = new Map<AdmissionStep, { start: number; end: number }>();
   const notes: Partial<Record<Extra, number>> = {};
   let admittedAt: number | undefined;
+  let log = true;
   let accessChecks = 0;
   let accessValidationMs = 0;
   let toolCalls = 0;
   let toolMs = 0;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
+  const scripts = createScriptTurnEvidence();
   return {
+    scripts,
+    elapsedMs: () => Math.round(performance.now() - startedAt),
+    suppressLog() {
+      log = false;
+    },
     mark: (phase: Phase) => {
       const now = performance.now();
       if (phase === "admissionMs") {
         if (admittedAt === undefined) {
           phases.admissionMs = Math.round(now - startedAt);
           admittedAt = now;
-          notes.turnOrdinal = ++admittedTurns;
+          if (log) {
+            notes.turnOrdinal = ++admittedTurns;
+          }
         }
       } else {
         phases[phase] ??= Math.round(now - (admittedAt ?? startedAt));
@@ -145,6 +173,14 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     },
     at: (step: ProtectedTurnMark) => {
       marks[step] ??= Math.round(performance.now() - startedAt);
+    },
+    async admissionStep<T>(step: AdmissionStep, run: () => Promise<T>) {
+      const start = performance.now();
+      try {
+        return await run();
+      } finally {
+        admissionSteps.set(step, { start, end: performance.now() });
+      }
     },
     note: (name: ProtectedTurnNote, value: number) => {
       notes[name] = Math.round(value);
@@ -197,6 +233,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         ...phases,
         completionMs: Math.round(performance.now() - (admittedAt ?? startedAt)),
       };
+      if (!log) {
+        return result;
+      }
       notes.finishedAtSec = Math.round(Date.now() / 1000);
       const processChange = load.since(loadAtStart);
       for (const name of processLoadNotes) {
@@ -212,6 +251,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           notes.fetchMs = Math.round(toolMsByKind.fetch);
         }
       }
+      const scriptReport = scripts.report();
       console.info(
         "[protected-turn-timing]",
         JSON.stringify({
@@ -221,6 +261,16 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           outcome,
           ...notes,
           marks,
+          admissionSteps: Object.fromEntries(
+            [...admissionSteps].map(([step, { start, end }]) => [
+              step,
+              {
+                wallMs: Math.round(end - start),
+                loopStallMs: Math.round(load.loopStallBetween(start, end)),
+              },
+            ]),
+          ),
+          ...(scriptReport ? { scripts: scriptReport } : {}),
         }),
       );
       return result satisfies ProtectedTurnTiming;

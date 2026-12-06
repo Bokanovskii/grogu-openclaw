@@ -41,6 +41,28 @@ struct BootProof {
   let result: BootResult
   let observedAt: UInt64
   let expiresAt: UInt64
+  var maintenance: GuestMaintenance? = nil
+}
+
+struct GuestMaintenance {
+  enum Result: String {
+    case pending, ok, busy, failed
+  }
+
+  let sequence: Int
+  let result: Result
+  let freeBytes: Int
+
+  init(_ value: Any) throws {
+    guard let object = value as? [String: Any],
+      Set(object.keys) == ["sequence", "result", "freeBytes"],
+      let rawResult = object["result"] as? String, let result = Result(rawValue: rawResult)
+    else { throw WorkerError.refused("Invalid guest maintenance status.") }
+    sequence = try boundedInteger(object["sequence"], maximum: Int.max, minimum: 0)
+    freeBytes = try boundedInteger(object["freeBytes"], maximum: Int.max, minimum: 0)
+    try require((sequence == 0) == (result == .pending), "Invalid guest maintenance sequence.")
+    self.result = result
+  }
 }
 
 struct BootExchange {
@@ -121,6 +143,23 @@ struct BootExchange {
         && readback <= epoch + Int(maximumElapsed) + drift
         && readback <= received.unixNs + drift && received.unixNs >= sent.unixNs,
       "Guest clock readback is outside the measured boot interval.")
+    if op == "ready", !control, let failure = object["failure"] {
+      keys.insert("failure")
+      guard Set(object.keys) == keys, try boolean(object["ready"]) == false,
+        let diagnostic = failure as? [String: Any], Set(diagnostic.keys) == ["phase", "reason"],
+        let phase = diagnostic["phase"] as? String,
+        ["bootstrap", "media", "image-import", "engine"].contains(phase),
+        let reason = diagnostic["reason"] as? String, ["refused", "no-space"].contains(reason)
+      else { throw WorkerError.refused("Invalid guest startup diagnostic.") }
+      let label = reason == "no-space" ? "disk_full" : reason
+      throw WorkerError.refused("Guest initialization failed in \(phase) (\(label)).")
+    }
+    var maintenance: GuestMaintenance?
+    if op == "ready", !control, let value = object["maintenance"] {
+      try require(try boolean(object["ready"]), "Maintenance requires guest readiness.")
+      keys.insert("maintenance")
+      maintenance = try GuestMaintenance(value)
+    }
     try require(Set(object.keys) == keys, "Unexpected boot proof fields.")
     if op == "clock" {
       return BootProof(
@@ -133,13 +172,13 @@ struct BootExchange {
     }
     return BootProof(
       result: .ready(try boolean(object["ready"])), observedAt: received.monotonicNs,
-      expiresAt: sent.monotonicNs + 5_000_000_000)
+      expiresAt: sent.monotonicNs + 5_000_000_000, maintenance: maintenance)
   }
 }
 
 // The service's startup projection; no separate VM, clock setter, or member authority.
 struct WorkerStartup {
-  enum Phase { case hello, clock, ready, admitted, closed }
+  enum Phase: String { case hello, clock, ready, admitted, closed }
   let bootId = UUID().uuidString.lowercased()
   let deadline: UInt64
   private(set) var phase = Phase.hello
@@ -148,7 +187,7 @@ struct WorkerStartup {
   private var clock: BootClock?
   var admitted: Bool { phase == .admitted }
 
-  init(now: UInt64) { deadline = now + 120_000_000_000 }
+  init(now: UInt64) { deadline = now + 600_000_000_000 }
 
   mutating func begin(now: UInt64) throws -> UInt64 {
     try require(now < deadline && phase != .closed && !admitted, "Worker startup expired.")
@@ -241,18 +280,36 @@ extension WorkerService {
                 self.acceptBoot(proof, token: token)
               }
             } catch {
+              let reason: String
+              if error is FramedSocket.EndOfStream {
+                reason = "The guest closed before returning a boot frame."
+              } else {
+                reason = (error as? WorkerError)?.errorDescription ?? "Boot exchange failed."
+              }
               DispatchQueue.main.async {
                 if !self.finishing,
                   self.startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
                 {
-                  self.finish(code: 70, message: "Guest boot clock or readiness is unconfirmed.")
+                  #if MEMBER_WORKER_TEST
+                  if self.proofConsole != nil {
+                    FileHandle.standardError.write(
+                      Data("Disposable boot \(exchange.op) refused: \(error.localizedDescription)\n".utf8))
+                  }
+                  #endif
+                  self.finish(code: 70, message: "Guest boot \(exchange.op) refused: \(reason)")
                 } else { connection.close() }
               }
             }
           }
         }
       }
-    } catch { finish(code: 124, message: "Worker startup expired or boot transport is absent.") }
+    } catch {
+      if DispatchTime.now().uptimeNanoseconds >= startup.deadline {
+        finishBootTimeout()
+      } else {
+        finish(code: 124, message: "Worker startup expired or boot transport is absent.")
+      }
+    }
   }
 
   func retryBoot() {
@@ -265,7 +322,12 @@ extension WorkerService {
     else { return }
     do {
       _ = try startup.accept(proof, token: token, now: DispatchTime.now().uptimeNanoseconds)
-      if starting { retryBoot() }
+      if starting {
+        retryBoot()
+      } else if let maintenance = proof.maintenance {
+        recordMaintenance(maintenance)
+        scheduleMaintenanceProbe()
+      }
     } catch { finish(code: 70, message: "Guest boot proof changed phase or expired.") }
   }
 }

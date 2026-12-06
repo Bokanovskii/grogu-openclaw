@@ -5,6 +5,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { onAgentEvent } from "../../src/infra/agent-events.js";
+import { createProtectedMemberMemory } from "./member-memory.js";
 import { protectedOpenClawConfig } from "./settings.js";
 import type { FixtureCleanup } from "./sharing-fixture.test-support.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
@@ -14,7 +15,7 @@ export const priorResearchMarker = "SYNTHETIC_PRIOR_RESEARCH_REPORT";
 /** A local provider exercises the real runner, scoped tools, and saved result. */
 export type SyntheticModelResponder = (
   body: Record<string, unknown>,
-  respond: (delta: object, finished: boolean) => void,
+  respond: (delta: object, finished: boolean, promptTokens?: number) => void,
 ) => void | Promise<void>;
 
 export async function canonicalProtectedTurns(
@@ -23,6 +24,10 @@ export async function canonicalProtectedTurns(
   completion: "active" | "main" | "linked" = "active",
   responder?: SyntheticModelResponder,
   notify = false,
+  memoryFlushTranscriptBytes?: number,
+  includeMainConnectors = false,
+  toolHosts?: Pick<Parameters<typeof createCanonicalProtectedTurns>[0], "browser" | "scripts">,
+  modelId = "synthetic",
 ) {
   const previousStateDir = process.env.OPENCLAW_STATE_DIR;
   if (previousStateDir !== stateDir) {
@@ -79,15 +84,24 @@ export async function canonicalProtectedTurns(
         "Synthetic provider request budget exhausted.",
       );
       requests.push(text);
-      const respond = (delta: object, finished: boolean) => {
+      const respond = (delta: object, finished: boolean, promptTokens?: number) => {
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.end(
           `data: ${JSON.stringify({
             id: `synthetic-completion-${requests.length}`,
             object: "chat.completion.chunk",
             created: Math.floor(Date.now() / 1000),
-            model: "synthetic",
+            model: modelId,
             choices: [{ index: 0, delta, finish_reason: finished ? "stop" : "tool_calls" }],
+            ...(promptTokens === undefined
+              ? {}
+              : {
+                  usage: {
+                    prompt_tokens: promptTokens,
+                    completion_tokens: 1,
+                    total_tokens: promptTokens + 1,
+                  },
+                }),
           })}\n\ndata: [DONE]\n\n`,
         );
         completedRequests += 1;
@@ -230,7 +244,8 @@ export async function canonicalProtectedTurns(
                       sessionKey: "main",
                       contextId: completed.deliveryContextId,
                       operationId: "native-main-finding",
-                      message: "Synthetic queued Research finding.",
+                      message:
+                        "[[GROGU_NOTIFICATION]]\nSynthetic queued Research finding.\n[[/GROGU_NOTIFICATION]]",
                     }),
                   },
                 },
@@ -354,12 +369,25 @@ export async function canonicalProtectedTurns(
   });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const config = protectedOpenClawConfig(stateDir, process.cwd());
+  const config = protectedOpenClawConfig(stateDir, process.cwd(), includeMainConnectors);
+  if (includeMainConnectors) {
+    config.diagnostics = {
+      enabled: true,
+      otel: { enabled: true, captureContent: true },
+    };
+  }
   config.agents = {
     ...config.agents,
     defaults: {
       ...config.agents?.defaults,
-      model: { primary: "sparky/synthetic" },
+      model: { primary: `sparky/${modelId}` },
+      compaction: {
+        ...config.agents?.defaults?.compaction,
+        ...(includeMainConnectors ? { keepRecentTokens: 32 } : {}),
+        ...(memoryFlushTranscriptBytes === undefined
+          ? {}
+          : { memoryFlush: { forceFlushTranscriptBytes: memoryFlushTranscriptBytes } }),
+      },
     },
   };
   config.models = {
@@ -370,7 +398,7 @@ export async function canonicalProtectedTurns(
         api: "openai-completions",
         models: [
           {
-            id: "synthetic",
+            id: modelId,
             name: "Synthetic",
             reasoning: true,
             input: ["text"],
@@ -404,6 +432,11 @@ export async function canonicalProtectedTurns(
     allowGatewaySubagentBinding: false,
     defaultWorkspaceDir: workspaceDir,
   });
+  const memberMemory =
+    memoryFlushTranscriptBytes === undefined ? undefined : createProtectedMemberMemory();
+  if (memberMemory) {
+    t.after(() => memberMemory.close());
+  }
   const turns = createCanonicalProtectedTurns({
     config,
     workspaceDir,
@@ -411,15 +444,18 @@ export async function canonicalProtectedTurns(
     models: [
       {
         provider: "sparky",
-        id: "synthetic",
+        id: modelId,
         label: "Synthetic",
         thinking: { levels: ["medium"], default: "medium" },
       },
     ],
     resolveSparkyKey: async () => "synthetic-proof-key",
+    memberMemory,
+    ...toolHosts,
   });
   return {
     requests,
+    modelBaseUrl: config.models.providers?.sparky?.baseUrl,
     get completedRequests() {
       return completedRequests;
     },

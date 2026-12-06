@@ -27,10 +27,21 @@ the worker's existing storage-encryption owner loads and validates the key.
 authority belongs to the operation binding below, not the constructor.
 There is no inherited-environment or personal-key fallback. The worker refuses an existing
 plaintext ledger, incompatible schema, missing key, or unauthenticatable content.
-Member schema version 100 is separate from personal version 2. A new empty member
+Member schema version 100 is separate from personal version 4. A new empty member
 database establishes its key on the first admitted content commit. Later opens
 authenticate even an empty retained envelope. Do not rotate keys by simply
 changing this option; key rotation/migration is not implemented.
+
+Personal version 3 adds nullable `expiresAtMs`. The encrypted member codec
+reads older topic rows with an empty deadline. A newer write can include the
+deadline, so use the matching plugin for forward recovery. An expired topic
+stays available by ID with its evidence, but no longer takes work or sends a
+completion notice.
+
+Version 4 adds bounded topic observations. Pass `observation` with what the
+source checked or found. The host stamps the source identity and time. Each
+topic keeps its eight most recent observations. Research reads the topic,
+not the automation list, when deciding what to check next.
 
 One native storage-encryption envelope in `member_ledger` contains all relational rows, including
 source IDs, aliases, tags, session links, completion text, receipt data, and closed
@@ -155,6 +166,8 @@ refuses member finalize, confirmed Close, or merge of a source topic. Retention
 can succeed while the final ledger commit fails or conflicts; the result owner
 must make retention retry-safe by the native goal/revision/completion identity.
 The ledger creates neither a result store nor a retention receipt.
+The MEMBER model tool directs Research to update the best match. If it receives
+a merge request without retirement admission, it skips it and leaves both topics intact.
 The callback must not reenter the same ledger operation; use the supplied
 snapshots and the independent host/result owner.
 

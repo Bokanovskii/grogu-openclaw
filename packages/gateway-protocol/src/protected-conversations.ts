@@ -7,6 +7,8 @@ import {
 import { id, node } from "./protected-fields.js";
 
 export const protectedConversationsCapability = "automation-conversations-v1";
+/** Negotiates `conversations.topicDetail`: GET /research/topics/:id and /research/outcomes/:id. */
+export const protectedResearchTopicDetailCapability = "research-topic-detail-v1";
 const requestId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[a-zA-Z0-9._-]+$" });
 const topicId = Type.String({ minLength: 1, maxLength: 96, pattern: "^[a-z0-9][a-z0-9._-]*$" });
 const revision = Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" });
@@ -19,6 +21,7 @@ export const ProtectedConversationCapabilitiesSchema = node({
   outcomes: Type.Boolean(),
   close: Type.Boolean(),
   createAndStart: Type.Boolean(),
+  topicDetail: Type.Optional(Type.Literal(true)),
 });
 export const ProtectedMainConversationSchema = node({ chatId: id });
 export const ProtectedAutomationAlertSchema = node({
@@ -26,6 +29,8 @@ export const ProtectedAutomationAlertSchema = node({
   resultId: id,
   runId: id,
   topicId: Type.Optional(topicId),
+  automationName: Type.Optional(Type.String()),
+  topicTitle: Type.Optional(Type.String()),
   audience: Type.Union([Type.Literal("owner"), Type.Literal("follower")]),
 });
 export const ProtectedAutomationReplyRequestSchema = node({
@@ -72,6 +77,45 @@ export const ProtectedResearchTopicsResponseSchema = node({
   topics: Type.Array(ProtectedResearchTopicSchema, { maxItems: 50 }),
   nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
 });
+const nullableTimestamp = Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]);
+export const ProtectedResearchTopicDetailSchema = node({
+  id: topicId,
+  title: Type.String({ minLength: 1, maxLength: 240 }),
+  revision,
+  lane: Type.Union([Type.Literal("member"), Type.Literal("isolated")]),
+  status: Type.Union([
+    Type.Literal("active"),
+    Type.Literal("completion_pending"),
+    Type.Literal("expired"),
+  ]),
+  workState: Type.Union([
+    Type.Literal("ready"),
+    Type.Literal("monitoring"),
+    Type.Literal("waiting"),
+  ]),
+  brief: Type.String({ maxLength: 65_536 }),
+  why: Type.String({ maxLength: 1_000 }),
+  notes: Type.String({ maxLength: 4_000 }),
+  priority: Type.Union([Type.Literal("high"), Type.Literal("normal"), Type.Literal("low")]),
+  purpose: Type.Union([Type.Literal("answer"), Type.Literal("decision"), Type.Literal("watch")]),
+  completionRule: Type.Union([Type.String({ minLength: 1, maxLength: 2_000 }), Type.Null()]),
+  monitoringReason: Type.String({ maxLength: 1_000 }),
+  notifyBar: Type.String({ maxLength: 1_000 }),
+  aliases: Type.Array(Type.String({ minLength: 1, maxLength: 160 }), { maxItems: 32 }),
+  tags: Type.Array(Type.String({ minLength: 1, maxLength: 80 }), { maxItems: 32 }),
+  origin: Type.Union([Type.Literal("owner"), Type.Literal("noticed"), Type.Literal("automation")]),
+  createdAtMs: Type.Integer({ minimum: 0 }),
+  updatedAtMs: Type.Integer({ minimum: 0 }),
+  lastCheckedAtMs: nullableTimestamp,
+  nextDueAtMs: nullableTimestamp,
+  expiresAtMs: Type.Optional(nullableTimestamp),
+  lastNotifiedAtMs: nullableTimestamp,
+  serviceCount: Type.Integer({ minimum: 0 }),
+  linkedConversationCount: Type.Integer({ minimum: 0 }),
+});
+export const ProtectedResearchTopicDetailResponseSchema = node({
+  topic: ProtectedResearchTopicDetailSchema,
+});
 export const ProtectedTopicOutcomeFilterSchema = Type.Union([
   Type.Literal("all"),
   Type.Literal("evidence-completed"),
@@ -91,6 +135,9 @@ export const ProtectedTopicOutcomeSchema = node({
 export const ProtectedTopicOutcomesResponseSchema = node({
   outcomes: Type.Array(ProtectedTopicOutcomeSchema, { maxItems: 50 }),
   nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+});
+export const ProtectedTopicOutcomeResponseSchema = node({
+  outcome: ProtectedTopicOutcomeSchema,
 });
 export const ProtectedCloseTopicRequestSchema = node({
   requestId,
@@ -134,6 +181,7 @@ export type ProtectedAutomationReplyAvailability = Static<
 >;
 export type ProtectedResearchState = Static<typeof ProtectedResearchStateSchema>;
 export type ProtectedResearchTopic = Static<typeof ProtectedResearchTopicSchema>;
+export type ProtectedResearchTopicDetail = Static<typeof ProtectedResearchTopicDetailSchema>;
 export type ProtectedTopicOutcome = Static<typeof ProtectedTopicOutcomeSchema>;
 export type ProtectedTopicOutcomeFilter = Static<typeof ProtectedTopicOutcomeFilterSchema>;
 export type ProtectedCloseTopicRequest = Static<typeof ProtectedCloseTopicRequestSchema>;
@@ -147,6 +195,9 @@ export const isProtectedAutomationReplyRequest = (
   Value.Check(ProtectedAutomationReplyRequestSchema, value);
 export const isProtectedCloseTopicRequest = (value: unknown): value is ProtectedCloseTopicRequest =>
   Value.Check(ProtectedCloseTopicRequestSchema, value);
+export const isProtectedResearchTopicDetail = (
+  value: unknown,
+): value is ProtectedResearchTopicDetail => Value.Check(ProtectedResearchTopicDetailSchema, value);
 export const isProtectedAutomationStartRequest = (
   value: unknown,
 ): value is ProtectedAutomationStartRequest =>

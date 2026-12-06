@@ -1,6 +1,7 @@
 import { Value } from "typebox/value";
 import {
   isValidProtectedAutomationPacing,
+  isValidProtectedAutomationQuietHours,
   protectedAutomationIntradayLimits,
   ProtectedAutomationDraftSchema,
   type ProtectedAgentCatalogDto,
@@ -60,6 +61,14 @@ function isProtectedAutomationDraft(value: unknown): value is ProtectedAutomatio
   return Value.Check(ProtectedAutomationDraftSchema, value);
 }
 
+/** Automations always run as Grogu; legacy records keep their stored agent ID but run as Grogu. */
+export const protectedAutomationAgentId = "grogu";
+
+/** The automation catalog offers only the agent that automations run as. */
+export function protectedAutomationAgents<T extends { id: string }>(agents: readonly T[]): T[] {
+  return agents.filter((agent) => agent.id === protectedAutomationAgentId);
+}
+
 function error(field: string, code: string, message: string) {
   return { field, code, message };
 }
@@ -104,8 +113,8 @@ export function createProtectedAutomationCatalog(input: {
         ...(input.personalModelsAvailable ? { models: true } : {}),
       },
     },
-    defaultAgentId: input.agents.defaultAgentId,
-    agents: input.agents.agents,
+    defaultAgentId: protectedAutomationAgentId,
+    agents: protectedAutomationAgents(input.agents.agents),
     models: input.personalModelsAvailable
       ? input.models.filter(
           (model) => model.provider === "sparky" || model.provider === "github-copilot",
@@ -140,6 +149,9 @@ export function validateProtectedAutomationDraft(
   }
 
   const candidate: Record<string, unknown> = { ...input };
+  if (candidate.agentId === undefined) {
+    candidate.agentId = protectedAutomationAgentId;
+  }
   if (
     typeof candidate.doneWhen === "string" &&
     candidate.doneWhen.trim() === "" &&
@@ -193,7 +205,13 @@ export function validateProtectedAutomationDraft(
       !catalog.agents.some((agent) => agent.id === draft.agentId) &&
       retainedAgent?.id !== draft.agentId
     ) {
-      errors.push(error("agentId", "unsupported_agent", "Choose an available agent."));
+      errors.push(
+        error(
+          "agentId",
+          "unsupported_agent",
+          `Automations always run as Grogu. Use agentId "${protectedAutomationAgentId}" or omit it.`,
+        ),
+      );
     }
     if (!model) {
       errors.push(error("model", "unsupported_model", "Choose a model available to your account."));
@@ -201,7 +219,23 @@ export function validateProtectedAutomationDraft(
     if (draft.thinking && model && !model.thinking?.levels.includes(draft.thinking)) {
       errors.push(error("thinking", "unsupported_thinking", "Choose a supported reasoning level."));
     }
-    if (draft.fallbackModel) {
+    if (
+      draft.contextSize !== undefined &&
+      model &&
+      !model.contextSizes?.options.includes(draft.contextSize)
+    ) {
+      errors.push(
+        error("contextSize", "unsupported_context_size", "Choose a supported context size."),
+      );
+    }
+    const selection = draft.fallbackModel;
+    if (selection) {
+      const fallback = catalog.models.find(
+        (catalogModel) =>
+          catalogModel.provider === selection.provider &&
+          catalogModel.id === selection.id &&
+          catalogModel.accountGrantId === selection.accountGrantId,
+      );
       if (!catalog.capabilities.automations.models) {
         errors.push(
           error(
@@ -210,14 +244,7 @@ export function validateProtectedAutomationDraft(
             "Update Alcove before configuring a fallback model.",
           ),
         );
-      } else if (
-        !catalog.models.some(
-          (catalogModel) =>
-            catalogModel.provider === draft.fallbackModel?.provider &&
-            catalogModel.id === draft.fallbackModel.id &&
-            catalogModel.accountGrantId === draft.fallbackModel.accountGrantId,
-        )
-      ) {
+      } else if (!fallback) {
         errors.push(
           error(
             "fallbackModel",
@@ -225,11 +252,33 @@ export function validateProtectedAutomationDraft(
             "Choose a fallback model available to your account.",
           ),
         );
-      } else if (
-        draft.fallbackModel.provider === draft.model.provider &&
-        draft.fallbackModel.id === draft.model.id
-      ) {
+      } else if (selection.provider === draft.model.provider && selection.id === draft.model.id) {
         errors.push(error("fallbackModel", "invalid_value", "Choose a different fallback model."));
+      } else {
+        if (
+          selection.thinking !== undefined &&
+          !fallback.thinking?.levels.includes(selection.thinking)
+        ) {
+          errors.push(
+            error(
+              "fallbackModel.thinking",
+              "unsupported_thinking",
+              "Choose a supported fallback reasoning level.",
+            ),
+          );
+        }
+        if (
+          selection.contextSize !== undefined &&
+          !fallback.contextSizes?.options.includes(selection.contextSize)
+        ) {
+          errors.push(
+            error(
+              "fallbackModel.contextSize",
+              "unsupported_context_size",
+              "Choose a supported fallback context size.",
+            ),
+          );
+        }
       }
     }
   }
@@ -265,6 +314,18 @@ export function validateProtectedAutomationDraft(
           ),
         );
       }
+    }
+    if (
+      resolvedDraft.quietHours &&
+      !isValidProtectedAutomationQuietHours(resolvedDraft.quietHours)
+    ) {
+      errors.push(
+        error(
+          "quietHours",
+          "invalid_value",
+          "Choose different start and end times in a valid time zone.",
+        ),
+      );
     }
   }
   if (

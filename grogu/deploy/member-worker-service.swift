@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Virtualization
+import os
 
 @_silgen_name("launch_activate_socket")
 func launchActivateSocket(
@@ -233,9 +234,27 @@ func nativeDirectMembers(_ group: gid_t) -> [String] {
 }
 
 struct ControlRequest {
+  private static let copilotEventLimit = 32
+  private static let copilotTextBytes = 512
+  private static let readinessOps: Set<String> = [
+    "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
+    "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
+    "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
+    "readiness.ownerFetch", "readiness.native",
+  ]
   let object: [String: Any]
   let op: String
   let bytes: Data
+  var isOptionalReadiness: Bool {
+    Self.readinessOps.contains(op) && op != "readiness"
+  }
+  var requiresOrchestrationAdmission: Bool {
+    op == "orchestration.start" || op == "orchestration.exchange"
+  }
+  var requiresOwnerAdmission: Bool {
+    op == "owner.start" || op == "owner.inference" ||
+      (op == "workspace.open" && object["parentWorkspaceId"] != nil)
+  }
 
   init(_ bytes: Data) throws {
     let object = try privateJSONObject(bytes)
@@ -244,15 +263,24 @@ struct ControlRequest {
     else { throw WorkerError.refused("Invalid private worker request.") }
     var keys: Set<String> = ["version", "requestId", "op"]
     try require(canonicalUUID(object["requestId"]), "A canonical request UUID is required.")
-    if op != "readiness" {
+    if !Self.readinessOps.contains(op) {
       keys.insert("workspaceId")
       try require(canonicalUUID(object["workspaceId"]), "A canonical workspace UUID is required.")
     }
     switch op {
-    case "readiness", "workspace.close": break
+    case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
+      "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
+      "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
+      "readiness.ownerFetch", "readiness.native", "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
+      if let parent = object["parentWorkspaceId"] {
+        keys.insert("parentWorkspaceId")
+        try require(
+          canonicalUUID(parent) && parent as? String != object["workspaceId"] as? String,
+          "A distinct parent workspace UUID is required.")
+      }
     case "workspace.write":
       keys.formUnion(["path", "transferId", "offset", "totalBytes", "sha256", "data"])
       try require(canonicalUUID(object["transferId"]), "A canonical transfer UUID is required.")
@@ -273,13 +301,119 @@ struct ControlRequest {
       let start = try boundedInteger(object["start"], maximum: 2 * 1024 * 1024)
       _ = try boundedInteger(object["end"], maximum: 2 * 1024 * 1024, minimum: start)
       _ = try chunk(object["data"])
-    case "workspace.execute":
+    case "workspace.execute", "workspace.executeLocal":
       keys.formUnion(["jobId", "language", "path"])
+      let language = object["language"] as? String ?? ""
       try require(
-        ["bash", "python", "node", "browser"].contains(object["language"] as? String ?? ""),
+        ["bash", "python", "node"].contains(language)
+          || (op == "workspace.execute" && language == "browser"),
         "Execution requires a fixed guest language.")
-    case "workspace.status", "workspace.cancel":
+    case "workspace.status", "workspace.cancel", "orchestration.start", "native.start":
       keys.insert("jobId")
+    case "native.exchange":
+      keys.formUnion(["jobId", "frame"])
+      if !(object["frame"] is NSNull) {
+        guard let frame = object["frame"] as? [String: Any],
+          let type = frame["type"] as? String,
+          let fields = [
+            "open": ["sessionId", "model", "github", "sparky"],
+            "turn": ["turnId", "model", "prompt", "tools"],
+            "imageChunk": ["turnId", "mimeType", "data", "last"],
+            "sparkyResponse": ["turnId", "requestId", "phase"],
+            "toolResult": ["turnId", "callId", "text"],
+            "close": [],
+          ][type]
+        else { throw WorkerError.refused("Invalid native session frame.") }
+        var keys = Set(fields + ["type"])
+        if type == "turn" {
+          keys.formUnion(["reasoningEffort", "contextSize", "imageCount"].filter { frame[$0] != nil })
+        }
+        if type == "sparkyResponse" {
+          try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["requestId"]),
+            "Invalid native Sparky response binding.")
+          switch frame["phase"] as? String {
+          case "status":
+            keys.formUnion(["status", "contentType"])
+            _ = try boundedInteger(frame["status"], maximum: 599, minimum: 200)
+            try require(["text/event-stream", "application/json"].contains(frame["contentType"] as? String ?? ""),
+              "Invalid native Sparky response type.")
+            if let retry = frame["retryAfter"] {
+              keys.insert("retryAfter")
+              try require(((retry as? String)?.utf8.count ?? 129) <= 128, "Invalid Sparky retry delay.")
+            }
+          case "data":
+            keys.insert("data")
+            try require(try !chunk(frame["data"]).isEmpty, "Empty native Sparky response chunk.")
+          case "end": break
+          default: throw WorkerError.refused("Invalid native Sparky response phase.")
+          }
+        }
+        try require(Set(frame.keys) == keys, "Unexpected native session frame fields.")
+        if type == "imageChunk" {
+          try require(try !chunk(frame["data"]).isEmpty, "Empty native image chunk.")
+          _ = try boolean(frame["last"])
+        }
+        if let count = frame["imageCount"] {
+          _ = try boundedInteger(count, maximum: 10, minimum: 1)
+        }
+      }
+    case "orchestration.exchange":
+      keys.formUnion(["jobId", "afterSequence"])
+      _ = try boundedInteger(object["afterSequence"], maximum: Self.copilotEventLimit)
+    case "owner.start":
+      keys.formUnion(["jobId", "model", "prompt"])
+      if let webSearch = object["webSearch"] {
+        keys.insert("webSearch")
+        try require(try boolean(webSearch), "Invalid owner search capability.")
+      }
+      if let skillsRead = object["skillsRead"] {
+        keys.insert("skillsRead")
+        try require(try boolean(skillsRead), "Invalid owner skill capability.")
+      }
+      if let tools = object["scriptTools"] {
+        keys.insert("scriptTools")
+        guard let definitions = tools as? [[String: Any]],
+          definitions.compactMap({ $0["name"] as? String }) == ["temporary_file_write", "script_execute"],
+          definitions.count == 2,
+          definitions.allSatisfy({ Set($0.keys) == ["name", "description", "parameters"]
+            && $0["description"] is String && $0["parameters"] is [String: Any] })
+        else { throw WorkerError.refused("Invalid owner script capability.") }
+      }
+      if let tools = object["automationTools"] {
+        keys.insert("automationTools")
+        guard let definitions = tools as? [[String: Any]], (1...12).contains(definitions.count),
+          Set(definitions.compactMap({ $0["name"] as? String })).count == definitions.count,
+          definitions.allSatisfy({
+            Set($0.keys) == ["name", "description", "parameters"]
+              && ["notification_decision", "next_check", "automation_complete", "sessions_send",
+                  "research_topics", "member_context", "attachment_read", "web_fetch",
+                  "browser_open", "browser_snapshot", "browser_follow_link", "browser_back",
+                  "gmail_search_threads", "recent_messages"].contains($0["name"] as? String ?? "")
+              && $0["description"] is String && $0["parameters"] is [String: Any]
+          })
+        else { throw WorkerError.refused("Invalid owner automation tools.") }
+      }
+      guard let model = object["model"] as? String, (1...128).contains(model.utf8.count),
+        model.allSatisfy({ "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-".contains($0) }),
+        let prompt = object["prompt"] as? String, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        prompt.utf8.count <= 32 * 1024
+      else { throw WorkerError.refused("Invalid owner turn input.") }
+    case "owner.inference":
+      keys.formUnion(["jobId", "action"])
+      guard let action = object["action"] as? [String: Any],
+        let phase = action["phase"] as? String
+      else { throw WorkerError.refused("Invalid owner inference action.") }
+      switch phase {
+      case "poll", "finish", "continue":
+        try require(Set(action.keys) == ["phase"], "Unexpected owner inference fields.")
+      case "status":
+        try require(Set(action.keys) == ["phase", "status"], "Unexpected owner inference fields.")
+        _ = try boundedInteger(action["status"], maximum: 200, minimum: 200)
+      case "data":
+        try require(Set(action.keys) == ["phase", "data"], "Unexpected owner inference fields.")
+        try require(try !chunk(action["data"]).isEmpty, "Invalid owner inference data.")
+      default: throw WorkerError.refused("Unknown owner inference action.")
+      }
     case "workspace.output":
       keys.formUnion(["jobId", "offset", "limit"])
       _ = try boundedInteger(object["offset"], maximum: 65536)
@@ -311,7 +445,16 @@ struct ControlRequest {
     return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
   }
 
-  func validateResponse(_ bytes: Data) throws {
+  func forwardResponse(
+    _ bytes: Data, to host: FramedSocket, onValidated: (Bool) throws -> Void = { _ in }
+  ) throws {
+    let accepted = try validateResponse(bytes)
+    try onValidated(accepted)
+    try host.writeFrame(bytes)
+  }
+
+  @discardableResult
+  func validateResponse(_ bytes: Data) throws -> Bool {
     let result = try privateJSONObject(bytes)
     var keys: Set<String> = ["version", "requestId", "op"]
     for key in [
@@ -331,7 +474,10 @@ struct ControlRequest {
         ].contains(error), "Unknown guest error.")
     } else {
       switch op {
-      case "readiness":
+      case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
+        "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
+        "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
+        "readiness.ownerFetch", "readiness.native":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
       case "workspace.open":
@@ -353,16 +499,58 @@ struct ControlRequest {
         let offset = try boundedInteger(object["offset"], maximum: total)
         let data = try chunk(result["data"])
         let limit = try boundedInteger(object["limit"], maximum: chunkLimit)
+        let eof = try boolean(result["eof"])
+        let atEnd = offset + data.count == total
+        // A running job can have no currently buffered output without reaching EOF.
         try require(
           data.count <= limit && offset + data.count <= total
-            && boolean(result["eof"]) == (offset + data.count == total),
+            && (eof ? atEnd : op == "workspace.output" || !atEnd),
           "Invalid returned file chunk.")
       case "workspace.edit":
         keys.insert("writtenBytes")
         _ = try boundedInteger(result["writtenBytes"], maximum: 2 * 1024 * 1024 + chunkLimit)
-      case "workspace.execute":
+      case "workspace.execute", "workspace.executeLocal", "orchestration.start", "owner.start", "native.start":
         keys.insert("accepted")
         try require(try boolean(result["accepted"]), "Guest did not accept execution.")
+      case "native.exchange":
+        keys.formUnion(["admitted", "frame"])
+        let admitted = try boolean(result["admitted"])
+        if !(result["frame"] is NSNull) {
+          guard admitted, let frame = result["frame"] as? [String: Any],
+            let type = frame["type"] as? String,
+            ["ready", "delta", "usage", "activity", "tool", "complete", "requestFailed", "sparkyRequest"].contains(type)
+          else { throw WorkerError.refused("Invalid native session reply.") }
+        }
+      case "orchestration.exchange":
+        if let event = result["event"] as? [String: Any] {
+          keys.insert("event")
+          let previous = try boundedInteger(object["afterSequence"], maximum: Self.copilotEventLimit)
+          let sequence = try boundedInteger(event["sequence"], maximum: Self.copilotEventLimit)
+          guard Set(event.keys) == ["sequence", "text"], sequence == previous + 1,
+            let text = event["text"] as? String, !text.isEmpty,
+            text.utf8.count <= Self.copilotTextBytes
+          else { throw WorkerError.refused("Invalid orchestration event.") }
+        } else {
+          keys.insert("complete")
+          _ = try boolean(result["complete"])
+        }
+      case "owner.inference":
+        let action = object["action"] as? [String: Any]
+        if action?["phase"] as? String == "poll" {
+          if result["pending"] != nil {
+            keys.insert("pending")
+            try require(try boolean(result["pending"]), "Invalid owner inference pending response.")
+          } else {
+            keys.formUnion(["data", "offset", "totalBytes"])
+            let total = try boundedInteger(result["totalBytes"], maximum: 96 * 1024, minimum: 1)
+            let offset = try boundedInteger(result["offset"], maximum: total - 1)
+            let data = try chunk(result["data"])
+            try require(!data.isEmpty && offset + data.count <= total, "Invalid owner inference chunk.")
+          }
+        } else {
+          keys.insert("accepted")
+          try require(try boolean(result["accepted"]), "Guest did not accept inference response.")
+        }
       case "workspace.status":
         keys.formUnion([
           "state", "settled", "executionSettled", "workspaceClosed", "exitCode", "textBytes",
@@ -401,6 +589,7 @@ struct ControlRequest {
       }
     }
     try require(Set(result.keys) == keys, "Unexpected guest response fields.")
+    return result["error"] == nil
   }
 }
 
@@ -462,7 +651,9 @@ final class FramedSocket {
         && fcntl(fd, F_SETFL, O_NONBLOCK) == 0, "Cannot bound control I/O.")
   }
 
-  func transfer(_ bytes: inout [UInt8], writing: Bool) throws {
+  enum EndOfStream: Error { case beforeFrame }
+
+  func transfer(_ bytes: inout [UInt8], writing: Bool, readingHeader: Bool = false) throws {
     var offset = 0
     while offset < bytes.count {
       let now = DispatchTime.now().uptimeNanoseconds
@@ -478,6 +669,7 @@ final class FramedSocket {
           : read(fd, $0.baseAddress!.advanced(by: offset), size)
       }
       if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+      if count == 0 && readingHeader && offset == 0 { throw EndOfStream.beforeFrame }
       try require(count > 0, "Private control peer closed.")
       offset += count
     }
@@ -485,7 +677,7 @@ final class FramedSocket {
 
   func readFrame(maximum: Int = frameLimit) throws -> Data {
     var header = [UInt8](repeating: 0, count: 4)
-    try transfer(&header, writing: false)
+    try transfer(&header, writing: false, readingHeader: true)
     let size = header.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
     try require(size > 0 && size <= min(maximum, frameLimit), "Private frame exceeds its limit.")
     var bytes = [UInt8](repeating: 0, count: Int(size))
@@ -506,11 +698,22 @@ final class WorkerService: VMOwner {
   let disk: Int32
   let peer: PeerIdentity
   let console: Pipe
+  #if MEMBER_WORKER_TEST
+  var proofConsole: (@Sendable (Data) -> Void)?
+  #endif
   var accepting: DispatchSourceRead?
   var clients = Set<Int32>()
   var guests: [Int32: VZVirtioSocketConnection] = [:]
   var startup = WorkerStartup(now: DispatchTime.now().uptimeNanoseconds)
   var bootConnection: VZVirtioSocketConnection?
+  private let maintenanceLog = Logger(subsystem: "ai.grogu.member-worker", category: "guest-disk")
+  private var maintenanceConnection: VZVirtioSocketConnection?
+  private var maintenanceSequence = 0
+  private var lowGuestDisk = false
+  private var maintenanceProbeFailed = false
+  private var networklessAdmitted = false
+  private var orchestrationAdmitted = false
+  private var ownerAdmitted = false
   override var starting: Bool { super.starting || !startup.admitted }
 
   init(
@@ -525,18 +728,107 @@ final class WorkerService: VMOwner {
   }
 
   func run() {
-    // Drain without retaining or printing guest/member content.
+    #if MEMBER_WORKER_TEST
+    let proofConsole = self.proofConsole
+    #endif
     console.fileHandleForReading.readabilityHandler = { handle in
-      _ = handle.availableData
+      let bytes = handle.availableData
+      #if MEMBER_WORKER_TEST
+      proofConsole?(bytes)
+      #else
+      // Installed workers never retain or print guest/member content.
+      _ = bytes
+      #endif
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(120)) {
-      if self.starting { self.finish(code: 124, message: "Worker boot deadline expired.") }
+    DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: startup.deadline)) {
+      if self.starting { self.finishBootTimeout() }
     }
     acceptControls()
     startVM()
   }
 
   override func started() { probeBoot() }
+
+  func recordMaintenance(_ status: GuestMaintenance) {
+    if status.sequence > maintenanceSequence {
+      maintenanceSequence = status.sequence
+      if status.result == .failed {
+        maintenanceLog.error("Guest disk cleanup failed; \(status.freeBytes, privacy: .public) bytes free.")
+      } else {
+        maintenanceLog.notice(
+          "Guest disk cleanup: \(status.result.rawValue, privacy: .public); \(status.freeBytes, privacy: .public) bytes free.")
+      }
+    }
+    let low = status.freeBytes < 1_073_741_824
+    if low && !lowGuestDisk {
+      maintenanceLog.error(
+        "Guest disk below 1 GiB; \(status.freeBytes, privacy: .public) bytes free. Check guest disk cleanup.")
+    } else if !low && lowGuestDisk {
+      maintenanceLog.notice("Guest disk recovered above the warning threshold.")
+    }
+    lowGuestDisk = low
+  }
+
+  func scheduleMaintenanceProbe() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(300)) { self.probeMaintenance() }
+  }
+
+  private func probeMaintenance() {
+    guard !finishing && startup.admitted,
+      let device = vm.socketDevices.first as? VZVirtioSocketDevice,
+      let exchange = try? startup.exchange()
+    else { return }
+    func complete(_ status: GuestMaintenance?, reschedule: Bool = true) {
+      guard !finishing else { return }
+      if let status {
+        maintenanceProbeFailed = false
+        recordMaintenance(status)
+      } else if !maintenanceProbeFailed {
+        maintenanceProbeFailed = true
+        maintenanceLog.error("Authenticated guest disk status is unavailable.")
+      }
+      if reschedule { scheduleMaintenanceProbe() }
+    }
+    var connecting = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
+      guard connecting else { return }
+      connecting = false
+      complete(nil, reschedule: false)
+    }
+    device.connect(toPort: guestPort) { result in
+      guard connecting && !self.finishing else {
+        if case .success(let connection) = result { connection.close() }
+        if !self.finishing { self.scheduleMaintenanceProbe() }
+        return
+      }
+      connecting = false
+      guard case .success(let connection) = result else { complete(nil); return }
+      self.maintenanceConnection = connection
+      DispatchQueue.global().async {
+        let status: GuestMaintenance?
+        do {
+          let socket = try FramedSocket(connection.fileDescriptor, seconds: 5)
+          let sent = try HostClockSample.capture()
+          try socket.writeFrame(exchange.request(sent))
+          let bytes = try socket.readFrame(maximum: bootFrameLimit)
+          let proof = try exchange.validate(bytes, sent: sent, received: HostClockSample.capture())
+          status = proof.maintenance
+        } catch {
+          status = nil
+        }
+        DispatchQueue.main.async {
+          connection.close()
+          self.maintenanceConnection = nil
+          complete(status)
+        }
+      }
+    }
+  }
+
+  func finishBootTimeout() {
+    let phase = vmStartPending ? "vm-start" : startup.phase.rawValue
+    finish(code: 124, message: "Worker boot deadline expired (\(phase)).")
+  }
 
   func acceptControls() {
     let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .main)
@@ -576,13 +868,16 @@ final class WorkerService: VMOwner {
       complete(client)
       return
     }
-    if starting {
+    if starting || (request.requiresOrchestrationAdmission && !orchestrationAdmitted)
+      || (request.requiresOwnerAdmission && !ownerAdmitted)
+      || (request.op == "workspace.executeLocal" && !networklessAdmitted)
+    {
       DispatchQueue.global().async {
         do {
           let host = try FramedSocket(client, seconds: 5)
           try host.writeFrame(request.notReady())
         } catch {
-          FileHandle.standardError.write(Data("Startup refusal could not be delivered.\n".utf8))
+          FileHandle.standardError.write(Data("Worker refusal could not be delivered.\n".utf8))
         }
         DispatchQueue.main.async { self.complete(client) }
       }
@@ -626,16 +921,35 @@ final class WorkerService: VMOwner {
             guard case .ready(true) = proof.result else {
               throw WorkerError.refused("Guest lost admitted boot readiness.")
             }
-            let admitted = DispatchQueue.main.sync {
+            func bootCurrent() -> Bool {
               !self.finishing && !self.starting && self.startup.admitted
                 && DispatchTime.now().uptimeNanoseconds < proof.expiresAt
             }
-            try require(admitted, "Worker boot custody was revoked.")
+            try require(DispatchQueue.main.sync { bootCurrent() }, "Worker boot custody was revoked.")
             try guest.writeFrame(request.bytes)
-            let response = try guest.readFrame()
-            try request.validateResponse(response)
+            let response: Data
+            do {
+              response = try guest.readFrame()
+            } catch FramedSocket.EndOfStream.beforeFrame where request.isOptionalReadiness {
+              // Older guest relays close on unknown operations. Only this read-only
+              // probe can translate clean EOF to a request-bound refusal.
+              response = try request.notReady()
+            }
             let host = try FramedSocket(client, seconds: 5)
-            try host.writeFrame(response)
+            try request.forwardResponse(response, to: host) { accepted in
+              if request.isOptionalReadiness || request.requiresOrchestrationAdmission
+                || request.requiresOwnerAdmission
+              {
+                try DispatchQueue.main.sync {
+                  try require(bootCurrent(), "Worker boot custody was revoked before reply.")
+                  try require(!request.requiresOwnerAdmission || self.ownerAdmitted,
+                              "Owner worker admission was revoked before reply.")
+                  if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
+                  if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
+                  if request.op == "readiness.owner" { self.ownerAdmitted = accepted }
+                }
+              }
+            }
             DispatchQueue.main.async { self.complete(client) }
           } catch {
             // Never replay a possibly executed job. Destroy the VM on uncertain settlement.
@@ -676,6 +990,7 @@ final class WorkerService: VMOwner {
   override func interruptIO() {
     startup.close()
     if let bootConnection { shutdown(bootConnection.fileDescriptor, SHUT_RDWR) }
+    if let maintenanceConnection { shutdown(maintenanceConnection.fileDescriptor, SHUT_RDWR) }
     accepting?.cancel()
     for fd in clients { shutdown(fd, SHUT_RDWR) }
     for connection in guests.values { shutdown(connection.fileDescriptor, SHUT_RDWR) }
@@ -739,7 +1054,7 @@ final class WorkerService: VMOwner {
         let configuration = try makeConfiguration(
           stage: URL(fileURLWithPath: workerBase + "/payload"),
           disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
-          production: true)
+          production: true, nativeNetwork: true)
         let service = WorkerService(
           configuration: configuration, listener: listener, disk: disk,
           peer: peer, console: console)

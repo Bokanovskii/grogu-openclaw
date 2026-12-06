@@ -1,22 +1,20 @@
 import { executeOpenClawStateWorker } from "../../src/state/openclaw-state-worker-store.js";
-import type { ProtectedTurnTelemetryInput } from "../../src/state/protected-feedback.js";
+import type { recordProtectedUsage as recordUsage } from "../../src/state/protected-usage.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
-export function recordProtectedUsage(
-  stateDir: string,
-  input: {
-    runId: string;
-    profileId: string;
-    model: string;
-    messages: number | null;
-    tokens: number | null;
-    failed: boolean;
-    now: number;
-    telemetry?: ProtectedTurnTelemetryInput;
-  },
-) {
+export function recordProtectedUsage(stateDir: string, input: Parameters<typeof recordUsage>[1]) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedUsage.record",
+    input,
+  });
+}
+
+export function recordProtectedAutomationPrecheckSkip(
+  stateDir: string,
+  input: { profileId: string; now: number },
+) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedUsage.automationPrecheckSkip",
     input,
   });
 }

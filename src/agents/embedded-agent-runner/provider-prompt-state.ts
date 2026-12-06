@@ -1,7 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isProxy } from "node:util/types";
 import { modelRequestBodyState, responsesPromptObserver } from "@openclaw/ai/internal/openai";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
@@ -49,8 +51,42 @@ const promptHashPool = resolveGlobalSingleton(
       workerUrl: resolveRuntimeProcessEntrypointUrl("providerPromptState"),
       workerClass: "compute",
       sharedCompute: true,
+      ...(process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1"
+        ? { idleTimeoutMs: 30 * 60_000, burstIdleTimeoutMs: 60_000 }
+        : {}),
     }),
 );
+
+const promptToolObserver = new AsyncLocalStorage<(names: readonly string[]) => void>();
+
+/** Observe outgoing tool names in one caller scope, without retaining request bodies. */
+export function withProviderPromptToolObserver<T>(
+  observe: (names: readonly string[]) => void,
+  run: () => T,
+): T {
+  return promptToolObserver.run(observe, run);
+}
+
+function observeProviderPromptTools(payload: unknown) {
+  const observe = promptToolObserver.getStore();
+  if (
+    !observe ||
+    !isRecord(payload) ||
+    (payload.tools !== undefined && !Array.isArray(payload.tools))
+  ) {
+    return;
+  }
+  const names: string[] = [];
+  for (const raw of payload.tools ?? []) {
+    if (isRecord(raw)) {
+      const name = isRecord(raw.function) ? raw.function.name : raw.name;
+      if (typeof name === "string") {
+        names.push(name);
+      }
+    }
+  }
+  observe(names);
+}
 
 // onPayload accepts arbitrary hook values. Only ordinary data retains exactly the
 // same stable identity across a structured clone; getters and custom objects stay local.
@@ -146,6 +182,9 @@ async function recordProviderPrompt(params: {
     );
   }
   params.state.lastAttempt = snapshot;
+  if (inputBytes !== undefined) {
+    observeProviderPromptTools(params.payload);
+  }
   return payload.encoded;
 }
 

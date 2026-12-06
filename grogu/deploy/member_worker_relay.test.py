@@ -6,7 +6,9 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from contextlib import nullcontext
 import socket
+import socketserver
 import struct
 import subprocess
 import sys
@@ -21,7 +23,7 @@ from unittest.mock import MagicMock, patch
 HERE = Path(__file__).parent
 for name in ("member_worker_resources", "member_worker_relay_network",
              "member_worker_relay_protocol", "member_worker_relay_files",
-             "member_worker_relay_engine", "member_worker_relay"):
+             "member_worker_owner_inference", "member_worker_relay_engine", "member_worker_relay"):
     spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
@@ -40,6 +42,232 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_owner_automation_tools_reject_unknown_duplicate_and_capability_fields(self):
+        definition = {"name": "notification_decision", "description": "Record intent.",
+                      "parameters": {"type": "object"}}
+        start = request("owner.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                        model="fixture-model", prompt="Make a decision.",
+                        automationTools=[definition])
+        self.assertEqual(protocol.validate_request(start), start)
+        for definitions in (
+            [{**definition, "name": "sessions_spawn"}],
+            [definition, definition],
+            [{**definition, "credential": "not a tool definition"}],
+        ):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**start, "automationTools": definitions})
+        research = {**start, "automationTools": [{**definition, "name": "research_topics"}]}
+        self.assertEqual(protocol.validate_request(research), research)
+        member = {**start, "automationTools": [
+            {**definition, "name": name}
+            for name in ("notification_decision", "next_check", "automation_complete",
+                         "sessions_send", "member_context")
+        ]}
+        self.assertEqual(protocol.validate_request(member), member)
+        document = {**start, "automationTools": [{**definition, "name": "attachment_read"}]}
+        self.assertEqual(protocol.validate_request(document), document)
+        web = {**member, "automationTools": member["automationTools"] + [
+            {**definition, "name": name}
+            for name in ("web_fetch", "browser_open", "browser_snapshot", "browser_follow_link",
+                         "browser_back")
+        ]}
+        self.assertEqual(protocol.validate_request(web), web)
+        for op in ("readiness.ownerScheduled", "readiness.ownerResearch",
+                   "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
+                   "readiness.ownerFetch"):
+            readiness = request(op)
+            for available in (True, False):
+                relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=available)
+                self.assertEqual(relay.dispatch(readiness),
+                                 {**readiness, **({"ready": True} if available else {"error": "not-ready"})})
+
+    def test_native_readiness_requires_the_admitted_job_network(self):
+        probe = request("readiness.native")
+        for network, available in ((None, True), ("grogu-native-jobs", False),
+                                   ("grogu-native-jobs", True)):
+            with self.subTest(network=network, available=available):
+                relay = relay_module.Relay(SimpleNamespace(native_network=network, available=available))
+                expected = {"ready": True} if network and available else {"error": "not-ready"}
+                self.assertEqual(relay.dispatch(probe), {**probe, **expected})
+
+    def test_paired_script_requires_live_same_member_owner_and_has_no_network(self):
+        cancel = threading.Event()
+        parent_job = SimpleNamespace(
+            owner_turn=True, cancel=cancel, status=lambda: {"settled": False},
+            request_cancel=cancel.set, request={},
+        )
+        parent = SimpleNamespace(
+            identity=WORKSPACE_ID, member_key=REQUEST_ID, closing=False, job=parent_job,
+        )
+        relay = relay_module.Relay(SimpleNamespace(available=True), owner_turn=True)
+        relay.workspaces[WORKSPACE_ID] = parent
+        child = SimpleNamespace(
+            identity=TRANSFER_ID, member_key=REQUEST_ID, closing=False, job=None,
+            used_jobs=set(), file_busy=False,
+        )
+        opening = request("workspace.open", workspaceId=TRANSFER_ID,
+                          memberKey=REQUEST_ID, parentWorkspaceId=WORKSPACE_ID)
+        execute = request("workspace.executeLocal", workspaceId=TRANSFER_ID,
+                          jobId=REQUEST_ID, language="python", path="check.py")
+        with patch.object(relay_module, "Workspace", return_value=child), \
+                patch.object(relay_module, "Job") as new_job:
+            self.assertEqual(relay.dispatch(opening)["error"], "not-ready")
+            parent_job.request["scriptTools"] = True
+            self.assertEqual(relay.dispatch({**opening, "memberKey": TRANSFER_ID})["error"], "not-ready")
+            self.assertTrue(relay.dispatch(opening)["opened"])
+            self.assertEqual(relay.dispatch({**opening, "workspaceId": REQUEST_ID})["error"], "capacity")
+            self.assertEqual(relay.dispatch({**execute, "op": "workspace.execute"})["error"], "not-ready")
+            self.assertTrue(relay.dispatch(execute)["accepted"])
+            self.assertTrue(new_job.call_args.kwargs["networkless"])
+        parent.settled = False
+        with patch.object(relay_module.threading, "Thread"):
+            closure = relay.dispatch(request("workspace.close", workspaceId=WORKSPACE_ID))
+            self.assertEqual((closure["closing"], closure["settled"]), (True, False))
+            self.assertTrue(cancel.is_set())
+            self.assertTrue(child.closing)
+            child.job.request_cancel.assert_called_once()
+            write = request("workspace.write", workspaceId=TRANSFER_ID, path="check.py",
+                            transferId=REQUEST_ID, offset=0, totalBytes=0, sha256="a" * 64, data="")
+            self.assertEqual(relay.dispatch(write)["error"], "not-ready")
+
+    def test_boot_failure_is_bound_terminal_and_startup_only(self):
+        request = {"version": protocol.BOOT_VERSION, "op": "ready",
+                   "bootId": REQUEST_ID, "guestBootId": WORKSPACE_ID, "control": False}
+        response = {**request, "ready": False, "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2,
+                    "failure": {"phase": "image-import", "reason": "no-space"}}
+        self.assertEqual(protocol.validate_boot_response(request, response), response)
+        for fields in ({"ready": True}, {"bootId": WORKSPACE_ID},
+                       {"failure": {"phase": "image-import", "reason": "private details"}}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_boot_response(request, {**response, **fields})
+        with self.assertRaises(protocol.Refused):
+            protocol.validate_boot_response({**request, "control": True},
+                                            {**response, "control": True})
+
+    def test_maintenance_is_bounded_and_only_present_on_private_readiness(self):
+        request = {"version": protocol.BOOT_VERSION, "op": "ready",
+                   "bootId": REQUEST_ID, "guestBootId": WORKSPACE_ID, "control": False}
+        status = {"sequence": 1, "result": "ok", "freeBytes": 900 * 1024**2}
+        response = {**request, "ready": True, "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2,
+                    "maintenance": status}
+        self.assertEqual(protocol.validate_boot_response(request, response), response)
+        for bad_status in ({**status, "result": "private details"},
+                           {**status, "freeBytes": True}, {**status, "sequence": 0}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_boot_response(request, {**response, "maintenance": bad_status})
+        with self.assertRaises(protocol.Refused):
+            protocol.validate_boot_response({**request, "control": True},
+                                            {**response, "control": True})
+
+    def test_pending_response_data_cannot_cross_the_continuation_boundary(self):
+        adapter = sys.modules["member_worker_owner_inference"]
+        writing = threading.Event()
+        release_write = threading.Event()
+        waiting = threading.Event()
+        results = []
+        write = socketserver._SocketWriter.write
+
+        def block_first_chunk(writer, data):
+            if data == b"first chunk":
+                writing.set()
+                if not release_write.wait(2):
+                    raise TimeoutError("test did not release first chunk")
+            return write(writer, data)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "inference" / "sock"
+            with patch.object(adapter.os, "chown"), \
+                    patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
+                    patch.object(socket.socket, "getsockopt",
+                                 return_value=struct.pack("3i", 1, 10001, 10001)), \
+                    patch.object(socketserver._SocketWriter, "write", block_first_chunk):
+                server = adapter.OwnerInference(path, time.monotonic() + 8)
+                pending = None
+                try:
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(3)
+                        client.connect(str(path))
+                        client.sendall(
+                            b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 1\r\n\r\n1"
+                        )
+                        self.assertEqual(server.exchange({"phase": "poll"})["data"], "MQ==")
+                        server.exchange({"phase": "status", "status": 200})
+                        server.exchange({"phase": "data", "data": "Zmlyc3QgY2h1bms="})
+                        self.assertTrue(writing.wait(2))
+                        wait_for = server.wait_for
+
+                        def observe_wait(predicate, maximum=None):
+                            if threading.current_thread() is pending:
+                                waiting.set()
+                            return wait_for(predicate, maximum)
+
+                        def write_late_data():
+                            try:
+                                results.append(server.exchange({"phase": "data", "data": "bGF0ZQ=="}))
+                            except protocol.Refused as error:
+                                results.append(str(error))
+
+                        pending = threading.Thread(target=write_late_data)
+                        with patch.object(server, "wait_for", observe_wait):
+                            pending.start()
+                            self.assertTrue(waiting.wait(2))
+                            server.exchange({"phase": "continue"})
+                            release_write.set()
+                            pending.join(2)
+                        self.assertFalse(pending.is_alive())
+                        self.assertEqual(results, ["conflict"])
+                        with client.makefile("rb") as response:
+                            self.assertTrue(response.read().endswith(b"\r\n\r\nfirst chunk"))
+                finally:
+                    release_write.set()
+                    if pending is not None:
+                        pending.join(2)
+                    server.settle()
+
+    def test_owner_inference_rearms_only_when_the_host_explicitly_continues(self):
+        for tool, limit in ((None, 7), ("notification_decision", 8), ("research_topics", 16)):
+            with self.subTest(tool=tool):
+                self.check_owner_inference_continuations(tool, limit)
+
+    def check_owner_inference_continuations(self, tool, limit):
+        adapter = sys.modules["member_worker_owner_inference"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "inference" / "sock"
+            with patch.object(adapter.os, "chown"), \
+                    patch.object(adapter.socket, "SO_PEERCRED", 17, create=True), \
+                    patch.object(socket.socket, "getsockopt",
+                                 return_value=struct.pack("3i", 1, 10001, 10001)):
+                server = adapter.OwnerInference(
+                    path, time.monotonic() + 5, automation_tools=[{"name": tool}] if tool else (),
+                )
+                try:
+                    for index in range(limit + 1):
+                        body = f"request {index}".encode()
+                        with socket.socket(socket.AF_UNIX) as client:
+                            client.settimeout(2)
+                            client.connect(str(path))
+                            client.sendall(
+                                b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: "
+                                + str(len(body)).encode() + b"\r\n\r\n" + body)
+                            self.assertEqual(server.exchange({"phase": "poll"}), {
+                                "data": base64.b64encode(body).decode(), "offset": 0,
+                                "totalBytes": len(body),
+                            })
+                            server.exchange({"phase": "status", "status": 200})
+                            server.exchange({"phase": "data", "data": "b2s="})
+                            if index < limit:
+                                server.exchange({"phase": "continue"})
+                            else:
+                                with self.assertRaisesRegex(protocol.Refused, "conflict"):
+                                    server.exchange({"phase": "continue"})
+                                server.exchange({"phase": "finish"})
+                            with client.makefile("rb") as response:
+                                self.assertTrue(response.read().endswith(b"\r\n\r\nok"))
+                    with self.assertRaisesRegex(protocol.Refused, "conflict"):
+                        server.exchange({"phase": "poll"})
+                finally:
+                    server.settle()
+
     def test_actual_fragmented_socket_frame_and_unknown_fields(self):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
@@ -118,6 +346,30 @@ class FramingTest(unittest.TestCase):
                                     capture_output=True, text=True, check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Private member relay unavailable", result.stderr)
+
+    def test_owner_frames_refuse_oversized_input_and_unbound_actions(self):
+        start = request("owner.start", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID,
+                        model="sparky/example", prompt="Hello")
+        for value in (start, {**start, "prompt": "\u00e9" * 100},
+                      {**start, "webSearch": True, "skillsRead": True}):
+            self.assertEqual(protocol.validate_request(value), value)
+        self.assertEqual(json.loads(protocol.owner_input({**start, "webSearch": True, "skillsRead": True})),
+                         {"model": "sparky/example", "prompt": "Hello", "webSearch": True, "skillsRead": True})
+        for changes in ({"prompt": "\ud800"}, {"prompt": "\\" * 16384},
+                        {"model": "https://example.test"}, {"credential": "not-admitted"},
+                        {"webSearch": False}, {"webSearch": 1},
+                        {"skillsRead": False}, {"skillsRead": 1}):
+            with self.subTest(fields=list(changes)), self.assertRaises(protocol.Refused):
+                protocol.validate_request({**start, **changes})
+        exchange = request("owner.inference", workspaceId=WORKSPACE_ID, jobId=TRANSFER_ID,
+                           action={"phase": "poll"})
+        self.assertEqual(protocol.validate_request(exchange), exchange)
+        continuation = {**exchange, "action": {"phase": "continue"}}
+        self.assertEqual(protocol.validate_request(continuation), continuation)
+        for action in ({"phase": "poll", "offset": 1}, {"phase": "status", "status": 201},
+                       {"phase": "data", "data": ""}):
+            with self.subTest(action=action), self.assertRaises(protocol.Refused):
+                protocol.validate_request({**exchange, "action": action})
 
     def test_network_hook_refuses_direction_credit_chunk_and_queue_violations(self):
         network = sys.modules["member_worker_relay_network"]
@@ -206,6 +458,180 @@ class FramingTest(unittest.TestCase):
                                         (15, False, False), (15, True, True)):
             with self.subTest(delay=delay, bind=bind, slow_create=slow_create):
                 self.exercise_delayed_execute_reply(delay, bind, slow_create)
+
+    def test_local_execution_uses_owned_container_without_a_channel(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                self.exercise_local_execution(cancel)
+
+    def test_disposable_orchestration_uses_fixed_entrypoint_and_rejects_late_exchange(self):
+        for cancel, state in ((False, "exited"), (False, "created"), (True, "exited")):
+            with self.subTest(cancel=cancel, state=state):
+                self.exercise_local_execution(cancel, copilot=True, state=state)
+
+    def test_owner_execution_releases_scratch_before_draining_terminal_output(self):
+        for exit_code in (0, 137):
+            with self.subTest(exit_code=exit_code):
+                self.exercise_local_execution(False, owner=True, exit_code=exit_code)
+
+    def exercise_local_execution(self, cancel, copilot=False, state="exited", owner=False, exit_code=0):
+        engine_module = sys.modules["member_worker_relay_engine"]
+        resources = sys.modules["member_worker_resources"]
+        create_entered, release_create = threading.Event(), threading.Event()
+        with tempfile.TemporaryDirectory() as directory:
+            group = Path(directory) / ("grogu-relay-" + WORKSPACE_ID)
+            staging = group / "staging"
+            staging.mkdir(parents=True)
+            worker = MagicMock()
+            fields = dict(
+                identity=WORKSPACE_ID, member_key=REQUEST_ID, name=group.name,
+                group=group, staging_group=staging, used_jobs=set(), file_busy=False,
+                closing=False, settled=False, last_used=0, job=None,
+                mount=Path(directory) / "relay/mounts" / WORKSPACE_ID,
+                worker=worker,
+            )
+            if owner or copilot:
+                workspace = object.__new__(engine_module.Workspace)
+                workspace.__dict__.update(
+                    fields, lock=threading.RLock(), scratch_released=False,
+                    image_path=Path(directory) / "scratch.img", loop="/dev/loop0",
+                )
+                workspace.image_path.touch()
+            else:
+                workspace = SimpleNamespace(**fields)
+                workspace.close = lambda: setattr(workspace, "settled", True)
+            (workspace.mount / "stage").mkdir(parents=True)
+            relay = relay_module.Relay(
+                SimpleNamespace(available=True, image="fixture-image", seccomp=Path("/fixture")),
+                copilot_proof=copilot, owner_turn=owner)
+            relay.workspaces[WORKSPACE_ID] = workspace
+            self.assertTrue(relay.dispatch(request("readiness.networkless"))["ready"])
+            job = {"workspaceId": WORKSPACE_ID, "jobId": TRANSFER_ID}
+            with self.assertRaisesRegex(protocol.Refused, "invalid_language"):
+                relay.dispatch(request("workspace.executeLocal", **job,
+                                       language="browser", path="test.js"))
+            self.assertIsNone(workspace.job)
+            begin = request("orchestration.start", **job) if copilot else request(
+                "workspace.executeLocal", **job, language="python", path="test.py")
+            turn = {"model": "sparky/example", "prompt": "Owner prompt"}
+            if owner:
+                begin = request("owner.start", **job, **turn)
+            exchange_turn = request("orchestration.exchange", **job, afterSequence=0)
+            if copilot:
+                self.assertEqual(relay_module.Relay(relay.engine).dispatch(begin)["error"],
+                                 "not-ready")
+                probe = request("readiness.orchestration")
+                self.assertEqual(relay_module.Relay(relay.engine).dispatch(probe)["error"],
+                                 "not-ready")
+                self.assertTrue(relay.dispatch(probe)["ready"])
+
+            def docker_command(args, **_):
+                if "create" in args:
+                    create_args.append(args)
+                    create_entered.set()
+                    if not release_create.wait(timeout=2):
+                        raise OSError("Fixture did not release create")
+                if "inspect" in args:
+                    return json.dumps({"ExitCode": exit_code, "Status": state, "Error": ""}).encode()
+                if args[0] == "umount":
+                    (workspace.mount / "stage").rmdir()
+                return b""
+
+            def start_container(*_args, **_kwargs):
+                if copilot:
+                    with (workspace.mount / "stage/copilot-events").open("wb") as stream:
+                        stream.write(b'{"text":"Worker "}\n{"text":"complete."}\n')
+                return process
+
+            create_args = []
+            output = b"local fixture\n"
+            read_fd, write_fd = os.pipe()
+            with os.fdopen(read_fd, "rb") as stdout, os.fdopen(write_fd, "wb") as writer:
+                writer.write(output)
+                writer.close()
+                process = SimpleNamespace(stdout=stdout, poll=lambda: 0, wait=lambda timeout: 0)
+                adapter = sys.modules["member_worker_owner_inference"]
+                inference_fixture = patch.object(adapter, "OwnerInference") if owner else nullcontext()
+                with patch.object(resources, "GUEST_ROOT", Path(directory)), \
+                    patch.multiple(engine_module, UID=os.getuid(), GID=os.getgid()), \
+                    inference_fixture, \
+                    patch.object(engine_module, "wait_empty"), \
+                    patch.object(engine_module, "JobNetwork") as channel, \
+                    patch.object(engine_module, "command", side_effect=docker_command) as command, \
+                    patch.object(engine_module.subprocess, "Popen",
+                                 side_effect=start_container) as start_process:
+                    try:
+                        self.assertTrue(relay.dispatch(begin)["accepted"])
+                        if copilot:
+                            self.assertEqual(relay.dispatch({**exchange_turn, "jobId": REQUEST_ID})["error"],
+                                             "not-found")
+                            self.assertFalse(create_entered.is_set())
+                            self.assertFalse(relay.dispatch(exchange_turn)["complete"])
+                        self.assertTrue(create_entered.wait(timeout=2))
+                        exchange = request(
+                            "network.exchange", **job, channelId=REQUEST_ID,
+                            networkVersion=protocol.NETWORK_VERSION, messages=[], maxMessages=1,
+                        )
+                        self.assertEqual(relay.dispatch(exchange)["error"], "not-ready")
+                        self.assertIn("--network=none", create_args[0])
+                        self.assertIn("--user=10001:10001", create_args[0])
+                        self.assertIn(f"type=bind,source={workspace.mount}/work,target=/work",
+                                      create_args[0])
+                        self.assertEqual(create_args[0].count("--mount"), 3 if owner else 2 if copilot else 1)
+                        if owner:
+                            staged = workspace.mount / "stage" / "owner-input"
+                            self.assertEqual(json.loads(staged.read_bytes()), turn)
+                            self.assertIn(f"type=bind,src={staged},dst=/run/grogu-copilot-input,readonly",
+                                          create_args[0])
+                            self.assertEqual(create_args[0][-1], "/opt/member-runtime/copilot-owner-turn.mjs")
+                            worker.call.assert_not_called()
+                        elif copilot:
+                            self.assertEqual(create_args[0][-1], "/opt/member-runtime/copilot-control-proof.mjs")
+                            worker.call.assert_not_called()
+                        else:
+                            worker.call.assert_called_once_with({"op": "script-check", "path": "test.py"})
+                        if cancel:
+                            relay.dispatch(request("workspace.cancel", **job))
+                    finally:
+                        release_create.set()
+                        if workspace.job is not None:
+                            workspace.job.thread.join(timeout=2)
+                    self.assertFalse(workspace.job.thread.is_alive())
+                    if owner:
+                        self.assertFalse(staged.exists())
+                    if owner or copilot:
+                        self.assertFalse(workspace.image_path.exists())
+                        self.assertFalse(workspace.mount.exists())
+                        self.assertFalse(workspace.group.exists())
+                    status = relay.dispatch(request("workspace.status", **job))
+                    self.assertTrue(status["executionSettled"])
+                    expected = "cancelled" if cancel else "failed" if state != "exited" else "exited"
+                    self.assertEqual(status["state"], expected)
+                    self.assertEqual(status["exitCode"], None if cancel or state != "exited" else exit_code)
+                    self.assertEqual(relay.dispatch(exchange)["error"], "not-ready")
+                    self.assertTrue(any("rm" in call.args[0] for call in command.call_args_list))
+                    if cancel:
+                        start_process.assert_not_called()
+                        if copilot:
+                            self.assertIn(relay.dispatch(exchange_turn)["error"], ("conflict", "not-found"))
+                    else:
+                        start_process.assert_called_once()
+                        result = relay.dispatch(request("workspace.output", **job, offset=0, limit=64))
+                        if copilot:
+                            self.assertEqual(result["error"], "not-ready")
+                            if state == "exited":
+                                self.assertEqual(relay.dispatch(exchange_turn)["event"],
+                                                 {"sequence": 1, "text": "Worker "})
+                                self.assertEqual(relay.dispatch({**exchange_turn, "afterSequence": 1})["event"],
+                                                 {"sequence": 2, "text": "complete."})
+                                self.assertEqual(relay.dispatch({**exchange_turn, "afterSequence": 3})["error"],
+                                                 "conflict")
+                                self.assertTrue(relay.dispatch({**exchange_turn, "afterSequence": 2})["complete"])
+                            else:
+                                self.assertEqual(relay.dispatch(exchange_turn)["error"], "execution-failed")
+                        else:
+                            self.assertEqual(base64.b64decode(result["data"]), output)
+                    channel.assert_not_called()
 
     def exercise_delayed_execute_reply(self, delay, bind, slow_create):
         network = sys.modules["member_worker_relay_network"]
@@ -431,6 +857,21 @@ class FramingTest(unittest.TestCase):
 
 
 class IdleLifecycleTest(unittest.TestCase):
+    def test_image_gc_excludes_live_workspaces_and_blocks_new_admission_until_settled(self):
+        prune = MagicMock(return_value=True)
+        self.assertFalse(self.relay.prune_idle_images(prune))
+        prune.assert_not_called()
+        self.relay.workspaces.clear()
+        opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID)
+
+        def prune_while_idle():
+            self.assertEqual(self.relay.dispatch(opening)["error"], "capacity")
+            return True
+
+        with patch.object(relay_module, "Workspace", return_value=self.workspace):
+            self.assertTrue(self.relay.prune_idle_images(prune_while_idle))
+            self.assertTrue(self.relay.dispatch(opening)["opened"])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -547,6 +988,45 @@ class IdleLifecycleTest(unittest.TestCase):
 
 
 class WorkspaceCustodyTest(unittest.TestCase):
+    def test_recovery_removes_native_socket_after_its_container(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+            root = Path(temporary)
+            for name in ("images", "mounts", "channels", "cgroup"):
+                (root / name).mkdir()
+            channel = root / "channels" / WORKSPACE_ID
+            channel.mkdir(mode=0o700)
+            endpoint = channel / "copilot.sock"
+            container = "grogu-relay-" + WORKSPACE_ID
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(endpoint))
+            original_lstat = Path.lstat
+            removed = False
+
+            def owned_inode(path):
+                info = original_lstat(path)
+                if path == endpoint:
+                    self.assertTrue(removed)
+                return SimpleNamespace(st_mode=info.st_mode, st_nlink=info.st_nlink,
+                                       st_uid=10001 if path == endpoint else 0)
+
+            def command(args, **_):
+                nonlocal removed
+                if args[0] == "losetup":
+                    return b'{"loopdevices":[]}'
+                if container in args:
+                    self.assertTrue(endpoint.exists())
+                    removed = True
+                    return b""
+                return container.encode() + b"\n"
+
+            with patch.object(engine, "ROOT", root), patch.object(engine, "CGROUP", root / "cgroup"), \
+                    patch.object(engine, "command", side_effect=command), \
+                    patch.object(Path, "lstat", new=owned_inode):
+                engine.Engine.recover(object())
+            self.assertTrue(removed)
+            self.assertFalse(channel.exists())
+
     def test_mounted_root_satisfies_unchanged_recovery_custody_guard(self):
         engine = sys.modules["member_worker_relay_engine"]
         with tempfile.TemporaryDirectory() as temporary:

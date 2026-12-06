@@ -1,10 +1,15 @@
-import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { SecretRef } from "../../src/config/types.secrets.js";
+import { travelPluginId } from "../plugins/travel/index.js";
 import type { StorageLimits } from "./capacity.js";
+import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
+import { parseDeploySettings } from "./deployment-settings.js";
+import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
+import { protectedOwnerTestDigestPattern } from "./owner-test-grant.js";
+import { reportReaderDigestPattern } from "./report-reader.js";
 import type { ProtectedModel } from "./turns.js";
 
 // Sparky's server rejects prompts above this many tokens ("maximum context length is 262144").
@@ -30,41 +35,28 @@ export const protectedMaxFileBytes = null;
 // budget ended ordinary travel replies. Stop and identity revalidation still end a turn early.
 export const protectedTurnTimeoutMs = 15 * 60_000;
 
-export async function readSettingsJson(filename: string): Promise<unknown> {
-  const info = await lstat(filename);
-  if (!info.isFile() || info.nlink !== 1 || info.size > 64 * 1024 || (info.mode & 0o022) !== 0) {
-    throw new Error("Unsafe runtime configuration file");
-  }
-  return JSON.parse(await readFile(filename, "utf8")) as unknown;
-}
-
-export function parseDeploySettings(value: unknown) {
-  if (!isRecord(value)) {
-    throw new Error("Invalid protected deployment settings");
-  }
-  const { origin, accessIssuer, accessAudience, port } = value;
-  const issuer = typeof accessIssuer === "string" ? URL.parse(accessIssuer) : null;
-  if (
-    origin !== "https://chat.bokanovski.com" ||
-    port !== 19789 ||
-    typeof accessIssuer !== "string" ||
-    issuer?.protocol !== "https:" ||
-    issuer.origin !== accessIssuer ||
-    !issuer.hostname.endsWith(".cloudflareaccess.com") ||
-    typeof accessAudience !== "string" ||
-    !/^[a-f0-9]{64}$/iu.test(accessAudience)
-  ) {
-    throw new Error("Invalid protected deployment settings");
-  }
-  return { origin, accessIssuer, accessAudience, port };
-}
-
 export function parseRuntimeSettings(value: unknown) {
   const deploy = parseDeploySettings(value);
   if (!isRecord(value)) {
     throw new Error("Invalid protected runtime settings");
   }
-  const { stateDir, allowedSubjects, sparkySecret, ownerSubject, browser, memberScripts } = value;
+  const {
+    stateDir,
+    allowedSubjects,
+    sparkySecret,
+    ownerSubject,
+    browser,
+    memberScripts,
+    ownerCopilotChat,
+    ownerCopilotAllChats,
+    ownerCopilotScheduled,
+    copilotTestWebSearch,
+    localPersonalConnections,
+    privateConnectorCopilotOrigin,
+    ownerGmail,
+    reportReaderDigest,
+    ownerTestDigest,
+  } = value;
   const testClientId =
     value.testClientId === undefined ||
     (typeof value.testClientId === "string" && testClientIdPattern.test(value.testClientId))
@@ -85,6 +77,28 @@ export function parseRuntimeSettings(value: unknown) {
     testClientId === null ||
     (browser !== undefined && browser !== "fresh") ||
     (memberScripts !== undefined && typeof memberScripts !== "boolean") ||
+    (copilotTestWebSearch !== undefined && typeof copilotTestWebSearch !== "boolean") ||
+    (ownerCopilotAllChats !== undefined && typeof ownerCopilotAllChats !== "boolean") ||
+    (ownerCopilotAllChats === true && ownerSubject === undefined) ||
+    (ownerCopilotScheduled !== undefined && typeof ownerCopilotScheduled !== "boolean") ||
+    (ownerCopilotScheduled === true && ownerSubject === undefined) ||
+    (ownerCopilotChat !== undefined &&
+      (typeof ownerCopilotChat !== "string" ||
+        !subjectPattern.test(ownerCopilotChat) ||
+        ownerSubject === undefined)) ||
+    (localPersonalConnections !== undefined && typeof localPersonalConnections !== "boolean") ||
+    (privateConnectorCopilotOrigin !== undefined &&
+      (typeof privateConnectorCopilotOrigin !== "string" ||
+        !isPublicCopilotAccountEndpoint(privateConnectorCopilotOrigin) ||
+        ownerSubject === undefined)) ||
+    (ownerGmail !== undefined && typeof ownerGmail !== "boolean") ||
+    (ownerGmail === true && ownerSubject === undefined) ||
+    (reportReaderDigest !== undefined &&
+      (typeof reportReaderDigest !== "string" ||
+        !reportReaderDigestPattern.test(reportReaderDigest))) ||
+    (ownerTestDigest !== undefined &&
+      (typeof ownerTestDigest !== "string" ||
+        !protectedOwnerTestDigestPattern.test(ownerTestDigest))) ||
     !isRecord(sparkySecret) ||
     sparkySecret.source !== sparkyRef.source ||
     sparkySecret.provider !== sparkyRef.provider ||
@@ -105,6 +119,15 @@ export function parseRuntimeSettings(value: unknown) {
     ...(testClientId === undefined ? {} : { testClientId }),
     ...(browser === "fresh" ? { browser } : {}),
     ...(memberScripts === undefined ? {} : { memberScripts }),
+    ...(ownerCopilotChat === undefined ? {} : { ownerCopilotChat }),
+    ...(ownerCopilotAllChats === true ? { ownerCopilotAllChats } : {}),
+    ...(ownerCopilotScheduled === true ? { ownerCopilotScheduled } : {}),
+    ...(copilotTestWebSearch === true ? { copilotTestWebSearch } : {}),
+    ...(localPersonalConnections === undefined ? {} : { localPersonalConnections }),
+    ...(privateConnectorCopilotOrigin === undefined ? {} : { privateConnectorCopilotOrigin }),
+    ...(ownerGmail === true ? { ownerGmail } : {}),
+    ...(reportReaderDigest === undefined ? {} : { reportReaderDigest }),
+    ...(ownerTestDigest === undefined ? {} : { ownerTestDigest }),
     sparkySecret: sparkyRef,
     storageLimits: {
       userBytes: limits.userBytes,
@@ -114,15 +137,25 @@ export function parseRuntimeSettings(value: unknown) {
   };
 }
 
-export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): OpenClawConfig {
+export function protectedOpenClawConfig(
+  stateDir: string,
+  serviceRoot: string,
+  enableMainConnectors = false,
+  searchProvider?: "brave",
+): OpenClawConfig {
   const automationsChatPluginPath = fileURLToPath(new URL("./automations-chat", import.meta.url));
   const browserPluginPath = fileURLToPath(new URL("./alcove-browser", import.meta.url));
   const filesPluginPath = fileURLToPath(new URL("./files", import.meta.url));
   const researchPluginPath = fileURLToPath(new URL("../plugins/research-topics", import.meta.url));
   return {
-    // Keyless public search only; the plugin is shipped as source because it has no bundled dist.
     // The provider cache is process-wide, so a hit would reveal another member's identical query.
-    tools: { web: { search: { enabled: true, provider: "duckduckgo", cacheTtlMinutes: 0 } } },
+    tools: {
+      web: {
+        search: searchProvider
+          ? { enabled: true, provider: searchProvider, cacheTtlMinutes: 0 }
+          : { enabled: false },
+      },
+    },
     agents: {
       ownership: "explicit",
       // Members cannot finish workspace onboarding; a seeded BOOTSTRAP.md would add a
@@ -143,23 +176,29 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         "alcove-browser",
         "alcove-files",
         "alcove-scripts",
+        travelPluginId,
         "anthropic",
-        "duckduckgo",
+        ...(searchProvider ? [searchProvider] : []),
         "github-copilot",
         "memory-core",
         "openai",
         "research-topics",
+        ...(enableMainConnectors ? [MAIN_CONNECTOR_PLUGIN_ID] : []),
       ],
       load: {
         paths: [
           fileURLToPath(new URL("./attachment-tools", import.meta.url)),
-          path.join(serviceRoot, "extensions", "duckduckgo"),
+          ...(searchProvider ? [path.join(serviceRoot, "extensions", searchProvider)] : []),
           automationsChatPluginPath,
           browserPluginPath,
           filesPluginPath,
           fileURLToPath(new URL("./script-tools", import.meta.url)),
           researchPluginPath,
+          fileURLToPath(new URL("../plugins/travel", import.meta.url)),
           path.join(serviceRoot, "extensions", "memory-core"),
+          ...(enableMainConnectors
+            ? [fileURLToPath(new URL("./main-connector-tools", import.meta.url))]
+            : []),
         ],
       },
       entries: {
@@ -168,12 +207,14 @@ export function protectedOpenClawConfig(stateDir: string, serviceRoot: string): 
         "alcove-browser": { enabled: true },
         "alcove-files": { enabled: true },
         "alcove-scripts": { enabled: true },
+        [travelPluginId]: { enabled: true },
         anthropic: { enabled: true },
-        duckduckgo: { enabled: true },
+        ...(searchProvider ? { [searchProvider]: { enabled: true } } : {}),
         "github-copilot": { enabled: true },
         "memory-core": { enabled: true, config: { dreaming: { enabled: false } } },
         openai: { enabled: true },
         "research-topics": { enabled: true, config: { ledgerMode: "member" } },
+        ...(enableMainConnectors && { [MAIN_CONNECTOR_PLUGIN_ID]: { enabled: true } }),
       },
       slots: { memory: "memory-core" },
     },

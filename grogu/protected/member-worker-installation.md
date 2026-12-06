@@ -13,20 +13,31 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The admitted replacement candidate was composed from production producer
-`41a7cb70b2e5dac672d1f1b64215f57fa99437ff`, targeting the literal guest closure
-`7e5be083fae124fabd0c41922b9fa8a8bd8b1722`, integrated at
-`8a5727219a62deda97cc028ec5cac2498e516b71`.
+The replacement builds the native worker, guest relay, and owner Copilot image
+from `7c270d4d0daa1fb00af46f5b3481eaa4510a35b8`. This image contains the shared
+prompt, continuation, tool, and search transport changes. The replacement does
+not enable search in production. The prior installation uses the owner-capable
+media from `97085869d635ded1a96a8bd4da2e0a69d08f3375` and the native worker from
+`386a417df96d1e9800f7037d9ecb12722791a26f`.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
-The `worker` pin now binds the supplemental-group and socket-directory repairs below. It was built with
-`member-worker-build.sh --service` from this source on the arm64 target host (Swift 6.4.2).
-The other five pins and guest artifacts are unchanged.
+`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. For this
+transition, use the disposable search proof on the same test disk. It exercises
+an ordinary owner SDK turn on the prior media and a fixed search round on the
+replacement. It does not qualify the installed worker or a live provider.
+The transition replaces only the worker, seed, and control files.
+The kernel, initrd, and root image pins stay unchanged.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.
+
+Owner Copilot is a separate media selection. `member-worker-media.py` accepts
+`--owner-copilot` only for `service` composition and only with the pinned OCI
+archive. The owner-capable seed and control media must agree before the guest
+answers owner readiness. Composition does not install these files or switch
+any chat to the worker.
 
 ## Required production cutover
 
@@ -124,19 +135,65 @@ cloud-final, so guest initialization alone is too late to prevent it.
 The prototype and finite operator command lines stay unchanged. This does not
 delete backups, create another cleanup scheduler, or change installed state.
 
+For replacement media, the production seed derives its NoCloud instance ID
+from the guest configuration and network seed. The production launcher adds
+one NAT interface, and the production seed configures IPv4 DHCP on `eth0`.
+Native job readiness requires the guest's admitted job network. Ordinary
+script containers stay networkless unless their existing policy admits a
+separate network bridge. Pair the launcher with the matching seed and relay;
+do not install it against older networkless media. The prototype and finite
+operator boots still have no NIC.
+
+A changed seed runs the guest setup again on the retained disk. The native boot
+masks both legacy units,
+`grogu-member-worker.service` and `grogu-member-runtime.service`, even if an
+older seed enabled them. Cloud-init queues the new service on every boot.
+The service waits for cloud-final to succeed, so it cannot start while
+cloud-init is updating the guest files. The guest verifies OCI contents
+directly on the pinned, read-only control medium rather than treating a
+previously extracted layout as the current image. This does not remove
+existing guest state.
+
 The native service owns the live host clock; the sole guest initializer owns
 setting and admitting guest time. Neither the broker nor member requests can
 choose a clock, boot identity, command, or seed epoch. Production preparation
 must not embed the prototype's build-time `OPERATOR_EPOCH`.
 
-The 120-second startup bound remains active until actual guest relay-ready
-proof, not just completion of `VZ.start`. During startup, authenticated host
+The 600-second host startup bound remains active until actual guest relay-ready
+proof, not just completion of `VZ.start`. This does not extend the guest's
+120-second initialization bound or individual exchanges. An expired host
+startup logs only the last native boot phase. During startup, authenticated host
 requests receive the existing bound `not-ready` error without guest dispatch.
 Client requests are not held for boot, replayed, or forwarded to an unready guest.
 Transient startup guest connection refusal retries within that original bound.
 Malformed, missing, expired, or unconfirmed clock/readiness replies fail closed;
 clock handoff is never replayed after an uncertain acknowledgement.
 Expiry interrupts I/O and settles through the shared VM stop owner.
+
+The guest journal stays in RAM, capped at 16 MiB. VM boot removes the old
+persistent journal and retires obsolete Grogu runtime images before admitting
+work. An hourly systemd timer cleans unused `/tmp` files after 7 days,
+`/var/tmp` files after 30 days, and downloaded package caches. The relay
+removes a Copilot container, its child processes, and its scratch disk as part
+of handling exit, failure, or cancellation. It keeps bounded terminal output
+in memory until the caller reads it and closes the workspace, or the idle
+timeout expires. If cancellation arrives during container creation, the relay
+waits within the existing deadline so it can remove the container. The timer
+is a backstop for aged system files. Boot recovery cleans up owned work that a
+guest crash interrupts.
+
+The relay only runs image cleanup when no workspace is open or opening. The
+existing container inventory guards protect stored containers, the pinned
+image, and unrelated images.
+
+Bounded cleanup results and free-space samples cross the private boot control
+channel. The host checks every five minutes and keeps the results and a warning
+below 1 GiB in the host's rotated unified log. It does not collect raw guest
+journal, console, or member content. Use `log show --predicate 'subsystem ==
+"ai.grogu.member-worker" AND category == "guest-disk"'` on the host to inspect it.
+Readiness requires 256 MiB of free guest space after cleanup and image import.
+If the listener starts but this floor fails, the native worker reports
+`disk_full` and does not admit member work. Never delete member files to make room.
 
 Only native-generated traffic uses `member-worker-boot-v1` on the existing
 private virtio port `4051`. Port `4050`, the protected host socket, and
@@ -211,6 +268,16 @@ The guest initializer and optional relay bootstrap adapter remain separate
 source prerequisites. Source checks do not satisfy production pins, real clock,
 guest boot, credential, or installed acceptance.
 
+The fixed Copilot fixture is off in the current production pins. A separately
+reviewed guest closure can opt in by pinning an accepted SDK image and setting
+the literal `copilotControlProof: true`. `readiness.orchestration` must then
+return a bound success over the authenticated ready exchange before Swift
+forwards start or exchange. Each such request still checks the current boot.
+The capability runs only the baked, networkless fixture and cannot carry a
+prompt, account, model, tools, or credentials. A normal ready reply does not
+enable it. Installed media adoption and protected-service acceptance remain
+separate gates.
+
 ## Private client and guest contract
 
 This source implements `member-worker-private-v1`.
@@ -243,19 +310,21 @@ Responses echo version, request ID, operation, and the workspace/job handles pre
 They do not echo `memberKey`.
 Unknown fields, duplicate keys, and operations refuse.
 
-| Operation           | Additional request fields                                         | Success response fields                                                                             |
-| ------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `readiness`         | None                                                              | `ready: true`                                                                                       |
-| `workspace.open`    | `memberKey`                                                       | `opened: true`                                                                                      |
-| `workspace.write`   | `path`, `transferId`, `offset`, `totalBytes`, `sha256`, `data`    | `nextOffset`, `complete`                                                                            |
-| `workspace.read`    | `path`, `offset`, `limit`                                         | `data`, `eof`, `totalBytes`                                                                         |
-| `workspace.edit`    | `path`, `start`, `end`, `data`                                    | `writtenBytes`                                                                                      |
-| `workspace.execute` | `jobId`, `language`, `path`                                       | `accepted: true`                                                                                    |
-| `workspace.status`  | `jobId`                                                           | `state`, `settled`, `executionSettled`, `workspaceClosed`, `exitCode`, `textBytes`, `textTruncated` |
-| `workspace.cancel`  | `jobId`                                                           | `cancelRequested: true`, `settled`                                                                  |
-| `workspace.output`  | `jobId`, `offset`, `limit`                                        | `data`, `eof`, `totalBytes`                                                                         |
-| `workspace.close`   | None                                                              | `closing: true`, `settled`                                                                          |
-| `network.exchange`  | `jobId`, `channelId`, `networkVersion`, `messages`, `maxMessages` | `messages`                                                                                          |
+| Operation                | Additional request fields                                         | Success response fields                                                                             |
+| ------------------------ | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `readiness`              | None                                                              | `ready: true`                                                                                       |
+| `readiness.networkless`  | None                                                              | `ready: true`                                                                                       |
+| `workspace.open`         | `memberKey`                                                       | `opened: true`                                                                                      |
+| `workspace.write`        | `path`, `transferId`, `offset`, `totalBytes`, `sha256`, `data`    | `nextOffset`, `complete`                                                                            |
+| `workspace.read`         | `path`, `offset`, `limit`                                         | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.edit`         | `path`, `start`, `end`, `data`                                    | `writtenBytes`                                                                                      |
+| `workspace.execute`      | `jobId`, `language`, `path`                                       | `accepted: true`                                                                                    |
+| `workspace.executeLocal` | `jobId`, `language` (`bash`, `python`, or `node`), `path`         | `accepted: true`                                                                                    |
+| `workspace.status`       | `jobId`                                                           | `state`, `settled`, `executionSettled`, `workspaceClosed`, `exitCode`, `textBytes`, `textTruncated` |
+| `workspace.cancel`       | `jobId`                                                           | `cancelRequested: true`, `settled`                                                                  |
+| `workspace.output`       | `jobId`, `offset`, `limit`                                        | `data`, `eof`, `totalBytes`                                                                         |
+| `workspace.close`        | None                                                              | `closing: true`, `settled`                                                                          |
+| `network.exchange`       | `jobId`, `channelId`, `networkVersion`, `messages`, `maxMessages` | `messages`                                                                                          |
 
 `data` is canonical base64 with at most 48 KiB decoded bytes per chunk.
 Input images and CSV files use multiple chunks, not an execution-source field.
@@ -306,6 +375,23 @@ The guest closes idle workspaces after ten minutes without an active execution.
 An active execution still has its own 60-second limit.
 The protected broker must close each workspace at turn cleanup.
 No browser resource option, grant credential, resource override, engine socket, or host path enters this contract.
+
+The two additive private operations keep the existing version and permission
+boundary. Only the authenticated host can request local execution; the broker
+selects it from the durable private Main marker, not from model arguments.
+The guest retains the ordinary scheduler, script-path check, container limits,
+and cleanup. Local jobs use `--network=none` without a network endpoint, socket
+mount, or browser profile. `network.exchange` refuses these jobs for their
+entire lifetime without creating a channel.
+
+The broker advertises local execution only after a request-bound capability
+reply. Older host controls reject the new probe; a newer control translates
+a clean, empty reply from an older guest into a request-bound `not-ready` only
+for this read-only probe. Each native worker instance requires its own confirmed
+probe before forwarding local execution. A confirmed refusal after replacement
+closes the private workspace and withdraws local availability without disabling
+ordinary scripts. An unsupported or uncertain local execute never retries as
+ordinary execution. Existing operations and replies are unchanged.
 
 `network.exchange` is the only network bridge operation.
 It carries `networkVersion: "member-network-private-v1"` on an existing broker-owned job and channel.
@@ -574,6 +660,97 @@ It refuses when any other installed pin differs. It then stops the fixed service
 atomically replaces `payload/worker`, updates the installed installer helper and the
 receipt, and runs the normal `start` admission. The disk, guest media, identities,
 daemon definition, and socket ownership stay unchanged.
+
+`replace-guest-media` is a separate, stopped replacement. It is disabled until
+the reviewed installer pins both the exact previous installation and its
+replacement. Stage only the changed `seed.iso`, `control.iso`, and optional
+`worker` in the same root-owned input directory. The kernel, initrd, and root
+image pins must stay unchanged. The production media owner must first prove
+that the new seed takes effect on an already booted disk; a fresh-disk boot is
+not enough.
+
+On boot, the guest checks the retained Docker and BuildKit cache against the
+verified read-only archives. It restores changed bytes only in known root-owned
+cache files before launching either engine. Unknown or incomplete cache trees,
+links, and unsafe ownership still refuse startup. The repair does not modify
+engine state directories.
+
+For that pre-installation proof, use a fresh, private operator run stage and a
+separate administrator-owned input directory. `old/` contains the admitted old
+`kernel`, `initrd`, `seed.iso`, `control.iso`, and original root image, not the
+installed disk. `next/` contains the same kernel and initrd with reviewed
+replacement ISOs from a service-mode candidate that admits the fixed synthetic
+Copilot fixture. The generic production composition does not supply that
+fixture.
+
+For the fixed SDK candidate, the media owner may compose `service` media with
+`--copilot-control-proof` and the qualified OCI archive and SHA-256. It accepts
+only the reviewed SDK image and relay closure, and the guest requires the
+seed and control manifest to agree on the proof mode. This generates
+candidate artifacts; it does not change installed payload pins or enable
+member or owner chat routing.
+
+In `pins.json`, record the SHA-256 of each file under `old` and `next`, and the
+diagnostic launcher SHA-256 under `worker`. The release owner independently
+admits the manifest digest and adopts the inputs and launcher into root custody.
+Use non-writable, ACL-free ancestors, root-owned mode `0750` input directories,
+mode `0440` input files, and a mode `0550` launcher. Grant read access only to
+the approved proof group. Keep the inputs unchanged until both boots settle.
+
+```sh
+bash grogu/deploy/member-worker-build.sh "$stage" --retained-proof
+/usr/bin/python3 -B -I grogu/deploy/member-worker-retained-proof.py "$stage" "$reviewed_inputs" "$pins_sha"
+```
+
+The diagnostic boots the old media without a NIC and requires native network
+readiness on the replacement boot. It uses the real boot protocol with a private
+operator peer, not the installed launchd socket or account. It requires the old guest to reach
+readiness without orchestration, then boots the replacement against the same
+disposable disk. It requires an ordered fixed Copilot stream, confirmed workspace
+and VM settlement, and disk removal for a passing receipt. Do not retry or remove
+the proof disk if shutdown or ownership is uncertain. This is not installed
+acceptance.
+
+For owner-capable media, append `--owner-copilot` to the proof command. Use the
+admitted non-owner seed and control as `old/` and the owner-capable seed and
+control as `next/`. The driver requires the old worker to refuse owner execution.
+It then sends fixed input through the new worker and answers the SDK request with
+a fixed SSE response. The run contacts no model provider and uses no credentials.
+An `ownerCopilot: true` receipt records ordered text, usage, completion, and
+confirmed cleanup on the disposable disk. It does not qualify a live provider
+or enable the installed chat pilot.
+
+When the old media already supports owner Copilot, use `--owner-copilot-search`
+instead. Use the exact prior owner-capable seed and control as `old/`. The
+driver makes one ordinary SDK turn on the old media and one synthetic search
+round on the replacement. Require positive `oldOwnerEvents` and
+`ownerWebSearch: true` in the same-disk receipt before installation.
+
+The disposable launcher retains up to 128 KiB of serial output per boot in its
+private run stage on failure and names the boot handshake phase if it refused.
+Inspect only the synthetic proof logs; the installed worker still discards its
+console. A fixed synthetic job refusal reports its private error code; guest
+serial logs can include the failed job stage and up to 512 bytes of synthetic
+command output per refusal. The fixed job's first Docker create can unpack the
+pinned image and spends that job's existing deadline, not the short metadata
+command timeout. A passing run deletes both logs.
+
+The installer validates the existing custody and stages the candidate before
+stopping launchd. It checks disk headroom again after staging and persistently
+disables the fixed launchd job so a host reboot cannot boot unverified media.
+It exchanges the payload directory, updates the installer and receipt, and
+verifies the result without booting the guest. The disk, identities, peer,
+daemon definition, and socket directory stay in place. The separate `start`
+action rechecks custody and removes the launchd inhibit. Installed acceptance
+is a separate action.
+
+If a host write fails before the new guest boots, the installer tries to
+restore the prior payload, receipt, and installer. It resumes the old service
+only if it was previously loaded and prior custody verifies. On success or
+confirmed restoration, it removes the temporary payload. If interrupted or
+restoration is unconfirmed, preserve the fixed `.payload-media-next` directory
+and reconcile through the native owner; do not retry, remove it manually, or
+start unknown custody. This does not roll back changes made by a later guest boot.
 
 There is no update, restart, arbitrary command, reset, uninstall, or caller-selected target.
 Use `stop` and a separately authorized `start` for a deliberate lifecycle transition.

@@ -37,6 +37,7 @@ import {
   type PluginSourceLoadMode,
 } from "./plugin-source-build.js";
 import { inspectPluginTypeScriptExecutionFacts } from "./plugin-source-references.js";
+import { getReleaseCompiledPluginEntrypoint } from "./release-compiled-entrypoints.js";
 import { getPluginRuntimeLoadContextState } from "./runtime/load-context-state.js";
 import { preparePluginLoaderAliases, isPluginSdkAliasSpecifier } from "./sdk-alias.js";
 
@@ -168,6 +169,42 @@ function retainedNativeEsmExecution(retained: RetainedNativeEsm) {
 /** Runtime and setup share code identity policy while keeping separate instance authority. */
 export function bindPluginInstanceModuleLoader(params: PluginInstanceModuleLoaderParams): void {
   const cache = getPluginCache();
+  const compiled =
+    params.origin === "config" &&
+    params.expectedSourceDigest === undefined &&
+    !params.nativeRecovery &&
+    !params.recoverySourceMap &&
+    getReleaseCompiledPluginEntrypoint(params.instance.pluginId, params.source);
+  if (compiled) {
+    const bind = (instance: PluginInstanceModuleLoaderParams["instance"]) => {
+      instance.bindModuleLoader(
+        (source) => {
+          if (source !== compiled.source) {
+            throw new Error("Source is not part of this compiled plugin entry.");
+          }
+          return withPluginCache(cache, compiled.load);
+        },
+        (source) => source === compiled.source,
+      );
+      instance.bindModuleLoaderRecovery(() => {
+        let released = false;
+        return {
+          bind(target) {
+            if (released) {
+              throw new Error("Plugin module recovery has already been consumed or released");
+            }
+            released = true;
+            bind(target);
+          },
+          dispose() {
+            released = true;
+          },
+        };
+      });
+    };
+    bind(params.instance);
+    return;
+  }
   if (params.origin === "bundled") {
     if (params.expectedSourceDigest !== undefined) {
       throw new Error("Source digest validation is not applicable to core-bundled runtime modules");

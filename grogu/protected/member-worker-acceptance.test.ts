@@ -6,6 +6,7 @@ import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scr
 import {
   MemberWorkerAcceptanceFailure,
   createProtectedMemberWorkerAcceptance,
+  memberWorkerAcceptanceControlMs,
   runMemberWorkerAcceptance,
   type MemberWorkerAcceptanceEvidence,
 } from "./member-worker-acceptance.js";
@@ -345,8 +346,28 @@ for (const [language, kind, reason, cleanup] of [
     assert.ok("value" in result);
     assert.equal(result.value.outcome, "failed");
     assert.equal(result.value.failure, reason);
+    if (kind === "execution") {
+      assert.deepEqual(result.value.settlementFailure, {
+        failedChecks: ["exitCode"],
+        status: {
+          state: "exited",
+          settled: true,
+          executionSettled: true,
+          workspaceClosed: false,
+          exitCode: 1,
+          textBytes: 8,
+          textTruncated: false,
+        },
+      });
+    } else {
+      assert.equal(result.value.settlementFailure, undefined);
+    }
     assert.equal(result.value.idleElapsedNs, undefined);
     assert.equal(result.value.cleanup, cleanup ? "unconfirmed" : "confirmed");
+    assert.equal(
+      result.value.failedStageBeforeRetirement,
+      cleanup ? "runtime-python-packages" : undefined,
+    );
     assert.ok(Buffer.byteLength(JSON.stringify(f.owner.currentResult())) < 8192);
     assert.equal(f.broker.availability().available, false);
     if (cleanup) {
@@ -396,13 +417,14 @@ test("restricted test admission mints only held synthetic identities and refuses
   );
   f.controller.abort();
   await f.observed;
+  let replacement = false;
   const broker = createProtectedScriptBroker({
     enabled: false,
     control: {
       async exchange(request, current) {
         current();
         assert.equal(request.op, "readiness");
-        return { ...request, ready: true };
+        return replacement ? { ...request, error: "capacity" } : { ...request, ready: true };
       },
     },
     onCleanupError(error) {
@@ -429,7 +451,100 @@ test("restricted test admission mints only held synthetic identities and refuses
   );
   await admission.retire();
   assert.throws(() => admission.openSession(new AbortController().signal), /abort|unavailable/u);
+  replacement = true;
+  const replacementOwner = createProtectedMemberWorkerAcceptance({ broker, assertCurrent() {} });
+  const result = await replacementOwner.run(new AbortController().signal);
+  assert.equal(result.evidence.stage, "admission");
+  assert.equal(result.evidence.cleanup, "not-opened");
+  assert.deepEqual(result.evidence.admissionFailure, {
+    phase: "native-readiness",
+    code: "capacity",
+  });
+  await replacementOwner.shutdown();
   await broker.shutdown();
+});
+
+test("operator admission runs only the fixed boot-qualified stream and closes its workspace", async () => {
+  for (const mode of ["unavailable", "out-of-order", "ready"] as const) {
+    const operations: string[] = [];
+    let workspace: string | undefined;
+    let job: string | undefined;
+    const broker = createProtectedScriptBroker({
+      enabled: false,
+      control: {
+        async supportsOrchestrationProof(current) {
+          current();
+          return mode !== "unavailable";
+        },
+        async exchange(request, current) {
+          current();
+          const { op } = request;
+          operations.push(op);
+          if (op === "readiness") {
+            return { ...request, ready: true };
+          }
+          if (op === "workspace.open") {
+            workspace = request.workspaceId;
+            const { memberKey: _memberKey, ...binding } = request;
+            return { ...binding, opened: true };
+          }
+          assert.ok("workspaceId" in request);
+          assert.equal(request.workspaceId, workspace);
+          if (op === "orchestration.start") {
+            job = request.jobId;
+            return { ...request, accepted: true };
+          }
+          if (op === "orchestration.exchange") {
+            assert.equal(request.jobId, job);
+            const { afterSequence, ...binding } = request;
+            if (afterSequence === 0) {
+              return {
+                ...binding,
+                event: { sequence: mode === "out-of-order" ? 2 : 1, text: "Worker " },
+              };
+            }
+            if (afterSequence === 1) {
+              return { ...binding, event: { sequence: 2, text: "complete." } };
+            }
+            assert.equal(afterSequence, 2);
+            return { ...binding, complete: true };
+          }
+          assert.equal(op, "workspace.close");
+          return { ...request, closing: true, settled: true };
+        },
+      },
+      onCleanupError(error) {
+        throw error;
+      },
+    });
+    const signal = new AbortController().signal;
+    const admission = await broker.admitTest({ signal, assertCurrent() {} });
+    try {
+      if (mode === "out-of-order") {
+        await assert.rejects(admission.runOrchestrationProof(signal), /invalid-request/u);
+      } else {
+        assert.deepEqual(
+          await admission.runOrchestrationProof(signal),
+          mode === "ready" ? { outcome: "passed", events: 2 } : { outcome: "unavailable" },
+        );
+      }
+      assert.deepEqual(operations, [
+        "readiness",
+        ...(mode === "unavailable"
+          ? []
+          : [
+              "workspace.open",
+              "orchestration.start",
+              "orchestration.exchange",
+              ...(mode === "ready" ? ["orchestration.exchange", "orchestration.exchange"] : []),
+              "workspace.close",
+            ]),
+      ]);
+    } finally {
+      await admission.retire();
+      await broker.shutdown();
+    }
+  }
 });
 
 test("service drain or shutdown cancels the held idle test and permanently closes admission", async (t) => {
@@ -669,15 +784,23 @@ test("not-found is not accepted as cleanup and a guest reboot is not idle-expiry
   assert.equal(f.calls.filter((call) => call.op === "workspace.close").length, 5);
 });
 
-for (const [name, probe] of [
-  ["stale clock", (value: ProbeData) => ({ ...value, timeNs: "1" })],
-  ["wrong nonce", (value: ProbeData) => ({ ...value, nonce: "unrelated" })],
+for (const [name, failure, probe] of [
+  ["invalid format", "probe-format", () => []],
+  ["invalid clock fields", "probe-fields", (value: ProbeData) => ({ ...value, timeNs: "0" })],
+  ["stale clock", "probe-clock-before-window", (value: ProbeData) => ({ ...value, timeNs: "1" })],
+  [
+    "future clock",
+    "probe-clock-after-window",
+    (value: ProbeData) => ({ ...value, timeNs: "9223372036854775807" }),
+  ],
+  ["wrong nonce", "probe-nonce", (value: ProbeData) => ({ ...value, nonce: "unrelated" })],
 ] as const) {
   test(`refuses ${name} and retains failure without entering idle`, async (t) => {
     const f = await fixture(t, { probe });
     const result = await f.observed;
     assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
-    assert.equal(result.error.evidence.failure, "invalid-probe");
+    assert.equal(result.error.evidence.failure, failure);
+    assert.equal(result.error.evidence.before, undefined);
     assert.equal(result.error.evidence.idleElapsedNs, undefined);
     assert.equal(result.error.evidence.cleanup, "confirmed");
     assert.equal(f.reports[0]?.outcome, "failed");
@@ -757,7 +880,7 @@ test("late evidence retention cannot produce a passing workflow receipt", async 
 
 test("a stalled authority callback is bounded before any workspace admission", async (t) => {
   const f = await fixture(t, { revalidate: () => new Promise<void>(() => {}) });
-  f.advance(1_996_000);
+  f.advance(memberWorkerAcceptanceControlMs);
   const result = await f.observed;
   assert.ok("error" in result && result.error instanceof MemberWorkerAcceptanceFailure);
   assert.equal(result.error.evidence.failure, "aborted");

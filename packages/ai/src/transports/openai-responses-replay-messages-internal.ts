@@ -22,7 +22,10 @@ import {
   extractToolResultText,
 } from "../providers/tool-result-text.js";
 import { shortHash } from "../utils/hash.js";
-import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import {
+  splitSystemPromptRelocatableBoundary,
+  stripSystemPromptCacheBoundary,
+} from "../utils/system-prompt-cache-boundary.js";
 import {
   buildOpenAIResponsesCompactionReplayPlan,
   isSafeResponsesReplayItemId,
@@ -336,21 +339,32 @@ function convertResponsesMessagesWithStyle(
     transformMessages(replayPlan.messages),
   );
   const includeSystemPrompt = options?.includeSystemPrompt ?? true;
+  // Runtime facts (session key and host details) vary per chat. Providers such as Copilot
+  // cache the system message only as a whole, so keep it identical across chats and carry
+  // those facts in the first user turn instead, as Chat Completions already does.
+  // Native OpenAI caches by token prefix and retains user turns verbatim through server
+  // compaction, so it keeps the facts in place rather than freezing them into a window.
+  const relocatable =
+    includeSystemPrompt && context.systemPrompt && !supportsNativeOpenAIResponsesEndpoint(model)
+      ? splitSystemPromptRelocatableBoundary(context.systemPrompt)
+      : undefined;
+  let systemMessage: ResponseInputItem.Message | undefined;
   if (includeSystemPrompt && context.systemPrompt) {
-    messages.push(
-      buildResponsesInputMessage(resolveResponsesInstructionRole(model), [
-        {
-          type: "input_text",
-          text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(context.systemPrompt)),
-        },
-      ]),
-    );
+    systemMessage = buildResponsesInputMessage(resolveResponsesInstructionRole(model), [
+      {
+        type: "input_text",
+        text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(context.systemPrompt)),
+      },
+    ]);
+    messages.push(systemMessage);
   }
   // The compact endpoint's output is already canonical provider input, not
   // internal user content to normalize or reinterpret as text/image blocks.
   if (replayPlan.compactedWindow) {
     messages.push(...replayPlan.compactedWindow);
   }
+  // Canonical compacted items are provider-owned and must not carry the relocated facts.
+  const firstReplayIndex = messages.length;
   let replayMessages = replayPlan.compaction
     ? [replayPlan.compaction, ...transformedMessages]
     : transformedMessages;
@@ -569,7 +583,44 @@ function convertResponsesMessagesWithStyle(
     }
     msgIndex += 1;
   }
+  if (systemMessage && relocatable?.relocatable) {
+    relocateResponsesRuntimeFacts(messages, firstReplayIndex, systemMessage, relocatable);
+  }
   return messages;
+}
+
+/** Moves the bounded Runtime facts to the first user turn; without one they stay in place. */
+function relocateResponsesRuntimeFacts(
+  messages: ResponseInput,
+  firstReplayIndex: number,
+  system: ResponseInputItem.Message,
+  split: { remainingPrompt: string; relocatable: string },
+): void {
+  // A trailing carrier would rewrite the earlier user turn on every follow-up.
+  const carrier = messages.find(
+    (item, index): item is ResponseInputItem.Message =>
+      index >= firstReplayIndex &&
+      item.type === "message" &&
+      "role" in item &&
+      item.role === "user" &&
+      Array.isArray(item.content),
+  );
+  if (!carrier) {
+    return;
+  }
+  carrier.content = [
+    ...carrier.content,
+    {
+      type: "input_text",
+      text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(split.relocatable)),
+    },
+  ];
+  system.content = [
+    {
+      type: "input_text",
+      text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(split.remainingPrompt)),
+    },
+  ];
 }
 
 export function convertResponsesMessages(

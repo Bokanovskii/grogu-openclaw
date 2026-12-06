@@ -13,11 +13,13 @@ import {
   type AuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import type {
   ProtectedArtifactPending,
   ProtectedArtifactRecord,
   ProtectedArtifactRow,
+  ProtectedArtifactWritePolicy,
 } from "../../src/state/protected-artifacts.js";
 import type { ProtectedArtifactWorkerOperations } from "../../src/state/protected-artifacts.worker.js";
 import {
@@ -31,6 +33,7 @@ import {
 } from "./artifacts.js";
 import {
   chatArtifactsDirectory,
+  chatFilesDirectory,
   chatGeneratedArtifactsDirectory,
   chatWidgetsDirectory,
   isChatAttachmentFilename,
@@ -47,7 +50,7 @@ type Scope = {
   runId?: string;
   automationId?: string;
   isolated?: boolean;
-  readChatId?: string;
+  shared?: { chatId: string; holdSource(chatId: string): Promise<void> };
   files: AuthorizedUserFiles;
   assertCurrent(): void;
   revalidate(): Promise<void>;
@@ -138,13 +141,20 @@ export function createProtectedMemberArtifacts(options: {
 }) {
   const writers = new Map<string, Promise<void>>();
   const migratedProfiles = new Set<string>();
+  const uncertainProfiles = new Set<string>();
   const migrationReceipts = new Map<string, ArtifactWriteReceipt>();
-  const relocationReceipts = new Map<string, ArtifactWriteReceipt>();
+  const relocationReceipts = new Map<
+    string,
+    { profileId: string; receipt: ArtifactWriteReceipt }
+  >();
   const writeReceipts = new Map<
     string,
     { profileId: string; record: ProtectedArtifactRecord; receipt: ArtifactWriteReceipt }
   >();
-  async function exclusive<T>(scope: Scope, use: () => Promise<T>): Promise<T> {
+  async function exclusive<T>(
+    scope: Pick<Scope, "profileId" | "revalidate">,
+    use: () => Promise<T>,
+  ): Promise<T> {
     const previous = writers.get(scope.profileId);
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {
@@ -155,6 +165,11 @@ export function createProtectedMemberArtifacts(options: {
       await previous;
       await scope.revalidate();
       return await use();
+    } catch (error) {
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        uncertainProfiles.add(scope.profileId);
+      }
+      throw error;
     } finally {
       if (writers.get(scope.profileId) === pending) {
         writers.delete(scope.profileId);
@@ -162,7 +177,7 @@ export function createProtectedMemberArtifacts(options: {
       release();
     }
   }
-  const rows = (scope: Scope) =>
+  const rows = (scope: Pick<Scope, "profileId" | "assertCurrent">) =>
     runProtectedArtifacts(
       options.stateDir,
       "protectedArtifacts.list",
@@ -219,14 +234,15 @@ export function createProtectedMemberArtifacts(options: {
     writeReceipts.set(record.artifact.id, { profileId: scope.profileId, record, receipt });
     return receipt;
   };
-  const commit = (
+  const commit = async (
     scope: Scope,
     id: string,
     row: ProtectedArtifactRow | undefined,
     current: ProtectedArtifactRecord | null,
     pending: ProtectedArtifactPending | null,
-  ) =>
-    runProtectedArtifacts(
+    policy?: ProtectedArtifactWritePolicy,
+  ) => {
+    const result = await runProtectedArtifacts(
       options.stateDir,
       "protectedArtifacts.commit",
       {
@@ -236,9 +252,32 @@ export function createProtectedMemberArtifacts(options: {
         generation: randomUUID(),
         current,
         pending,
+        policy,
       },
       scope.assertCurrent,
     );
+    if (result === "private") {
+      throw new ProtectedError(
+        409,
+        "artifact_private",
+        "This change would cross an owner-private chat boundary.",
+      );
+    }
+    return result;
+  };
+  const privateChats = async (scope: Scope, chatIds: Iterable<string>) => {
+    const ids = [...new Set(chatIds)];
+    return new Set(
+      ids.length
+        ? await runProtectedArtifacts(
+            options.stateDir,
+            "protectedArtifacts.privateChats",
+            { profileId: scope.profileId, chatIds: ids },
+            scope.assertCurrent,
+          )
+        : [],
+    );
+  };
   const remove = async (scope: Scope, location: string) => {
     await scope.revalidate();
     try {
@@ -376,8 +415,8 @@ export function createProtectedMemberArtifacts(options: {
         continue;
       }
       if (
-        scope.readChatId &&
-        !(row.current ?? row.pending?.next)?.artifact.chatIds.includes(scope.readChatId)
+        scope.shared &&
+        !(row.current ?? row.pending?.next)?.artifact.chatIds.includes(scope.shared.chatId)
       ) {
         continue;
       }
@@ -435,7 +474,7 @@ export function createProtectedMemberArtifacts(options: {
       if (recovered?.current) {
         const receipt = relocationReceipts.get(row.id);
         if (receipt) {
-          receipt.settle();
+          receipt.receipt.settle();
           relocationReceipts.delete(row.id);
         }
       }
@@ -450,18 +489,32 @@ export function createProtectedMemberArtifacts(options: {
       }
     }
   }
-  async function rewrite(scope: Scope, row: ProtectedArtifactRow, record: ProtectedArtifactRecord) {
+  async function rewrite(
+    scope: Scope,
+    row: ProtectedArtifactRow,
+    record: ProtectedArtifactRecord,
+    policy?: ProtectedArtifactWritePolicy,
+  ) {
     const receipt = await reserve(scope, row, record);
     try {
       await scope.revalidate();
-      await commit(scope, row.id, row, record, null);
+      await commit(scope, row.id, row, record, null, policy);
       receipt?.settle();
     } catch (error) {
-      const current = (await rows(scope)).find((item) => item.id === row.id);
-      if (current?.current?.artifact.version === record.artifact.version) {
-        receipt?.settle();
-      } else {
-        receipt?.rollback();
+      try {
+        const current = (await rows(scope)).find((item) => item.id === row.id);
+        if (current?.current?.artifact.version === record.artifact.version) {
+          receipt?.settle();
+        } else {
+          receipt?.rollback();
+        }
+      } catch (recoveryError) {
+        if (!hasSqliteWorkerOutcomeUnknown(error)) {
+          throw recoveryError;
+        }
+        throw new AggregateError([error, recoveryError], "Artifact rewrite recovery failed.", {
+          cause: recoveryError,
+        });
       }
       throw error;
     }
@@ -510,7 +563,7 @@ export function createProtectedMemberArtifacts(options: {
       if (scope.isolated && chat.id !== scope.chatId) {
         continue;
       }
-      if (scope.readChatId && chat.id !== scope.readChatId) {
+      if (scope.shared && chat.id !== scope.shared.chatId) {
         continue;
       }
       if (forceChatId && chat.id !== forceChatId) {
@@ -585,7 +638,7 @@ export function createProtectedMemberArtifacts(options: {
             await measured(scope, record),
           );
           if (receipt) {
-            relocationReceipts.set(id, receipt);
+            relocationReceipts.set(id, { profileId: scope.profileId, receipt });
           }
           try {
             const row = await commit(scope, id, undefined, null, {
@@ -615,7 +668,7 @@ export function createProtectedMemberArtifacts(options: {
         cursor = found.nextCursor ?? null;
       } while (cursor);
     }
-    if (!scope.isolated && !scope.readChatId && !forceChatId) {
+    if (!scope.isolated && !scope.shared && !forceChatId) {
       const receipt = await options.reserve?.(
         scope,
         undefined,
@@ -893,11 +946,52 @@ export function createProtectedMemberArtifacts(options: {
   }
   function permitted(scope: Scope, record: ProtectedArtifactRecord) {
     return (
-      (!scope.readChatId || record.artifact.chatIds.includes(scope.readChatId)) &&
+      (!scope.shared || record.artifact.chatIds.includes(scope.shared.chatId)) &&
       (!scope.isolated || (scope.runId !== undefined && record.runId === scope.runId))
     );
   }
-  async function target(scope: Scope, id: string, expectedVersion?: string) {
+  async function visibleRecords(
+    scope: Scope,
+    records: ProtectedArtifactRecord[],
+    attaching = false,
+  ) {
+    const chatId = scope.shared?.chatId ?? scope.chatId;
+    if (!chatId) {
+      return records;
+    }
+    const sources = new Set(
+      records.flatMap(({ artifact }) => (artifact.source?.chatId ? [artifact.source.chatId] : [])),
+    );
+    if (!scope.shared) {
+      sources.delete(chatId);
+    }
+    const marked = await privateChats(scope, scope.shared ? [...sources, chatId] : sources);
+    if (scope.shared) {
+      if (marked.has(chatId)) {
+        throw absent();
+      }
+      const disclosed = [...sources].filter((source) => source !== chatId && !marked.has(source));
+      for (const source of disclosed) {
+        await scope.shared.holdSource(source);
+      }
+      // Recheck after admission: the source could have been marked while acquiring its hold.
+      for (const source of await privateChats(scope, disclosed)) {
+        marked.add(source);
+      }
+      await scope.revalidate();
+    }
+    const privateTarget =
+      !scope.shared && marked.size > 0 && (await privateChats(scope, [chatId])).has(chatId);
+    return records.filter(({ artifact }) => {
+      const source = artifact.source?.chatId;
+      return (
+        !source ||
+        !marked.has(source) ||
+        (privateTarget && (attaching || artifact.chatIds.includes(chatId)))
+      );
+    });
+  }
+  async function target(scope: Scope, id: string, expectedVersion?: string, attaching = false) {
     const row = (await rows(scope)).find(
       (item) =>
         item.id === id ||
@@ -905,6 +999,9 @@ export function createProtectedMemberArtifacts(options: {
         item.current?.artifact.chatIds.some((chatId) => legacyAlias(item.current!, chatId) === id),
     );
     if (!row?.current || !permitted(scope, row.current)) {
+      throw absent();
+    }
+    if (!(await visibleRecords(scope, [row.current], attaching)).length) {
       throw absent();
     }
     if (expectedVersion !== undefined && row.current.artifact.version !== expectedVersion) {
@@ -923,16 +1020,17 @@ export function createProtectedMemberArtifacts(options: {
         "The member library is unavailable in this isolated run.",
       );
     }
-    const artifacts = (await rows(scope))
-      .flatMap((row) =>
-        row.current && permitted(scope, row.current) ? [row.current.artifact] : [],
-      )
-      .filter(
-        (artifact) =>
-          input.scope === "library" ||
-          (scope.isolated && artifact.chatIds.length === 0) ||
-          (scope.chatId && artifact.chatIds.includes(scope.chatId)),
-      )
+    const records = (await rows(scope)).flatMap(({ current }) =>
+      current &&
+      permitted(scope, current) &&
+      (input.scope === "library" ||
+        (scope.isolated && current.artifact.chatIds.length === 0) ||
+        (scope.chatId && current.artifact.chatIds.includes(scope.chatId)))
+        ? [current]
+        : [],
+    );
+    const artifacts = (await visibleRecords(scope, records))
+      .map(({ artifact }) => artifact)
       .toSorted((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
     let start = 0;
     if (input.cursor) {
@@ -1049,14 +1147,22 @@ export function createProtectedMemberArtifacts(options: {
       ...(scope.runId ? { runId: scope.runId } : {}),
     };
     const receipt = await reserve(scope, previous?.row, record, record.payloadBytes);
+    const policy = { action: "content", chatId: scope.chatId } as const;
     let committed = false;
     try {
-      let row = await commit(scope, id, previous?.row, previous?.record ?? null, {
-        kind: input.action === "create" ? "create" : "replace",
-        next: record,
-        removeLocation: record.location,
-        stagingBytes: record.payloadBytes,
-      });
+      let row = await commit(
+        scope,
+        id,
+        previous?.row,
+        previous?.record ?? null,
+        {
+          kind: input.action === "create" ? "create" : "replace",
+          next: record,
+          removeLocation: record.location,
+          stagingBytes: record.payloadBytes,
+        },
+        policy,
+      );
       if (!row) {
         throw new Error("File write journal was not saved.");
       }
@@ -1075,6 +1181,7 @@ export function createProtectedMemberArtifacts(options: {
               stagingBytes: previous.record.payloadBytes,
             }
           : null,
+        policy,
       );
       if (!row) {
         throw new Error("Saved file was not committed.");
@@ -1088,17 +1195,23 @@ export function createProtectedMemberArtifacts(options: {
     } catch (error) {
       if (!committed) {
         // Reconcile the canonical journal before releasing quota. An uncertain commit stays held.
-        const stored = (await rows(scope)).find((row) => row.id === id);
-        if (stored?.current?.artifact.version === version) {
-          if (stored.pending) {
-            await resume(scope, stored);
-          }
-          receipt?.settle();
-        } else {
+        try {
+          const stored = (await rows(scope)).find((row) => row.id === id);
           if (stored?.pending) {
             await resume(scope, stored);
           }
-          receipt?.rollback();
+          if (stored?.current?.artifact.version === version) {
+            receipt?.settle();
+          } else {
+            receipt?.rollback();
+          }
+        } catch (recoveryError) {
+          if (!hasSqliteWorkerOutcomeUnknown(error)) {
+            throw recoveryError;
+          }
+          throw new AggregateError([error, recoveryError], "File write recovery failed.", {
+            cause: recoveryError,
+          });
         }
       }
       throw error;
@@ -1113,7 +1226,7 @@ export function createProtectedMemberArtifacts(options: {
       );
     }
     const input = value;
-    if (scope.readChatId && input.action !== "list" && input.action !== "read") {
+    if (scope.shared && input.action !== "list" && input.action !== "read") {
       throw new ProtectedError(403, "artifact_read_only", "Shared files are read-only.");
     }
     return exclusive(scope, async () => {
@@ -1127,9 +1240,21 @@ export function createProtectedMemberArtifacts(options: {
       if (input.action === "create" || input.action === "update") {
         return await replace(scope, input);
       }
-      const { row, record } = await target(scope, input.id, input.expectedVersion);
+      const { row, record } = await target(
+        scope,
+        input.id,
+        input.expectedVersion,
+        input.action === "attach",
+      );
       if (input.action === "delete") {
-        const deleting = await commit(scope, row.id, row, null, { kind: "delete", next: record });
+        const deleting = await commit(
+          scope,
+          row.id,
+          row,
+          null,
+          { kind: "delete", next: record },
+          scope.chatId ? { action: "content", chatId: scope.chatId } : undefined,
+        );
         if (!deleting) {
           throw new Error("Artifact deletion was not recorded.");
         }
@@ -1163,7 +1288,10 @@ export function createProtectedMemberArtifacts(options: {
       }
       record.artifact.version = randomUUID();
       record.artifact.updatedAt = Date.now();
-      await rewrite(scope, row, record);
+      await rewrite(scope, row, record, {
+        action: input.action === "rename" ? "content" : "link",
+        chatId: scope.chatId,
+      });
       return { artifact: record.artifact, writeApplied: true as const };
     });
   }
@@ -1178,6 +1306,61 @@ export function createProtectedMemberArtifacts(options: {
       };
     },
     migrate: (scope: Scope) => exclusive(scope, () => migrate(scope)),
+    withChatPrivacyCustody<T>(
+      scope: Pick<Scope, "profileId" | "assertCurrent" | "revalidate">,
+      chatId: string,
+      use: () => Promise<T>,
+    ) {
+      return exclusive(scope, async () => {
+        const { profileId } = scope;
+        const inventory = await runProtectedArtifacts(
+          options.stateDir,
+          "protectedArtifacts.listExisting",
+          profileId,
+          scope.assertCurrent,
+        );
+        if (
+          uncertainProfiles.has(profileId) ||
+          migrationReceipts.has(profileId) ||
+          [...writeReceipts.values(), ...relocationReceipts.values()].some(
+            (receipt) => receipt.profileId === profileId,
+          ) ||
+          inventory.some(({ current, pending }) => {
+            // A journal can refer to a physical location without giving it a chat owner.
+            if (pending) {
+              return true;
+            }
+            if (!current) {
+              return false;
+            }
+            const { source, chatIds } = current.artifact;
+            const ownLocation = current.location.startsWith(`${chatFilesDirectory(chatId)}/`);
+            const ownAlias = (alias: string) =>
+              alias.startsWith(`${chatId}~`) || alias.startsWith(`generated~${chatId}~`);
+            const belongs =
+              source?.chatId === chatId ||
+              chatIds.includes(chatId) ||
+              ownLocation ||
+              current.aliases.some(ownAlias);
+            return (
+              belongs &&
+              (source?.chatId !== chatId ||
+                chatIds.some((id) => id !== chatId) ||
+                (current.location.startsWith("chats/") && !ownLocation) ||
+                current.aliases.some((alias) => !ownAlias(alias)))
+            );
+          })
+        ) {
+          throw new ProtectedError(
+            409,
+            "artifact_custody_unconfirmed",
+            "This chat has unresolved or mixed file custody. No privacy change was made.",
+          );
+        }
+        scope.assertCurrent();
+        return await use();
+      });
+    },
     restoreLegacyLayout: (scope: Scope, dryRun: boolean) =>
       exclusive(scope, () => restoreLegacyLayout(scope, dryRun)),
     savedFileLocations: (scope: Scope) => exclusive(scope, () => savedFileLocations(scope)),
@@ -1208,11 +1391,10 @@ export function createProtectedMemberArtifacts(options: {
         await migrate(scope);
         const visible = new Map(chats.map((chat) => [chat.id, chat]));
         const artifacts: Artifact[] = [];
-        for (const row of await rows(scope)) {
-          const record = row.current;
-          if (!record || !permitted(scope, record)) {
-            continue;
-          }
+        const records = (await rows(scope)).flatMap(({ current }) =>
+          current && permitted(scope, current) ? [current] : [],
+        );
+        for (const record of await visibleRecords(scope, records)) {
           for (const chatId of record.artifact.chatIds) {
             const chat = visible.get(chatId);
             if (!chat) {
@@ -1251,7 +1433,7 @@ export function createProtectedMemberArtifacts(options: {
         do {
           const inputs = await listProtectedArtifacts({
             files: scope.files,
-            chats: chats.filter((chat) => !scope.readChatId || chat.id === scope.readChatId),
+            chats: chats.filter((chat) => !scope.shared || chat.id === scope.shared.chatId),
             cursor: inputCursor,
             maxFileBytes: Number.MAX_SAFE_INTEGER,
           });
@@ -1305,6 +1487,7 @@ export function createProtectedMemberArtifacts(options: {
         await migrate(scope);
         const selected = new Set(chatIds);
         const inventory = await rows(scope);
+        const marked = await privateChats(scope, selected);
         if (retention === "delete-exclusive") {
           const artifacts = inventory.flatMap((row) => (row.current ? [row.current.artifact] : []));
           const version = createHash("sha256")
@@ -1352,11 +1535,19 @@ export function createProtectedMemberArtifacts(options: {
             deletedArtifacts++;
           } else {
             record.artifact.chatIds = record.artifact.chatIds.filter((id) => !selected.has(id));
-            if (record.artifact.source?.chatId && selected.has(record.artifact.source.chatId)) {
+            const source = record.artifact.source?.chatId;
+            const forgetSource =
+              source !== undefined && selected.has(source) && !marked.has(source);
+            if (forgetSource && record.artifact.source) {
               delete record.artifact.source.chatId;
             }
             record.artifact.version = randomUUID();
-            await rewrite(scope, row, record);
+            await rewrite(
+              scope,
+              row,
+              record,
+              forgetSource ? { action: "forget-source" } : undefined,
+            );
             retainedArtifacts++;
           }
         }

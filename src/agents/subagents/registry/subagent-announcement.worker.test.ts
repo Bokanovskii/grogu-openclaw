@@ -571,11 +571,11 @@ it.each(["current", "revoked", "source switched", "yielded"] as const)(
     const ready = createDeferredCore();
     const release = createDeferredCore();
     const preparingHook = vi
-      .spyOn(registryDeps, "loadSubagentRegistryPluginRuntimeHandle")
+      .spyOn(registryDeps, "acquireSubagentRegistryPluginRuntime")
       .mockImplementation(async () => {
         ready.resolve();
         await release.promise;
-        return registry;
+        return { registry, release: async () => {} };
       });
     const sweeping = testing.sweepOnceForTests();
     const sweepOutcome = sweeping.then(

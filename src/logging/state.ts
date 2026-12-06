@@ -19,6 +19,7 @@ function createLoggingState() {
     overrideSettings: null as unknown,
     invalidEnvLogLevelValue: null as string | null,
     consolePatched: false,
+    consoleCaptureGuardInstalled: false,
     forceConsoleToStderr: false,
     earlyConsoleRoutingRestore: null as boolean | null,
     consoleTimestampPrefix: false,

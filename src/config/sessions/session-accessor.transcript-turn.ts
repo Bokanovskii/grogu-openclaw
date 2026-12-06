@@ -116,7 +116,15 @@ function resolveTranscriptTurnAgentId(params: {
 /** Appends one prepared ordered group in the existing transcript turn transaction. */
 export async function appendTranscriptMessages<TMessage>(
   scope: SessionTranscriptWriteScope,
-  options: Pick<SessionTranscriptTurnPersistOptions, "config" | "cwd"> & {
+  options: Pick<
+    SessionTranscriptTurnPersistOptions,
+    | "assertCurrent"
+    | "config"
+    | "cwd"
+    | "expectedLifecycleRevision"
+    | "touchSessionEntry"
+    | "updateMode"
+  > & {
     messages: readonly Omit<
       SessionTranscriptTurnMessageAppend,
       | "config"
@@ -136,17 +144,20 @@ export async function appendTranscriptMessages<TMessage>(
     throw new Error("Cannot append a transcript batch without an exact session id");
   }
   const turn = await persistExpectedSessionTranscriptTurn(scope, {
+    assertCurrent: options.assertCurrent,
     atomicGroup: true,
     config: options.config,
     cwd: options.cwd,
     expectedSessionId,
+    expectedLifecycleRevision: options.expectedLifecycleRevision,
     messages: options.messages.map((append) => ({
       ...append,
       eventId: append.eventId ?? randomUUID(),
       message: redactTranscriptMessageForStorage(append.message, options),
       now: append.now ?? Date.now(),
     })),
-    updateMode: "none",
+    touchSessionEntry: options.touchSessionEntry,
+    updateMode: options.updateMode ?? "none",
   });
   if (turn.rejectedReason) {
     throw new Error("Transcript session changed before batch append");

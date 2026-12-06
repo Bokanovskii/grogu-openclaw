@@ -10,12 +10,13 @@ import { withFileLock } from "../../src/infra/file-lock.js";
 import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
 import { measureStorageLimits } from "./capacity.js";
+import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
+import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
+import { readScriptTurnEvidence } from "./script-turn-evidence.js";
 import {
-  parseDeploySettings,
   parseRuntimeSettings,
   protectedMaxFileBytes,
   protectedOpenClawConfig,
-  readSettingsJson,
   sparkyRef,
   subjectPattern,
   testClientIdPattern,
@@ -25,7 +26,7 @@ import {
   requireProtectedStorageEncryption,
   resolveProtectedStorageKeyFile,
 } from "./storage-key.js";
-import { protectedTurnExtras, protectedTurnMarks } from "./turn-timing.js";
+import { protectedAdmissionSteps, protectedTurnExtras, protectedTurnMarks } from "./turn-timing.js";
 
 class MaintenanceRefused extends Error {}
 
@@ -123,6 +124,58 @@ async function main() {
   resolveProtectedStorageKeyFile();
   const configDir = path.dirname(configPath);
   const runtimePath = path.join(configDir, "protected.json");
+  const withSettingsLock = <T>(run: () => Promise<T>) =>
+    withFileLock(
+      runtimePath,
+      {
+        retries: { retries: 5, factor: 2, minTimeout: 25, maxTimeout: 300 },
+        stale: 10_000,
+        staleRecovery: "remove-if-definitely-stale",
+      },
+      run,
+    );
+  if (action === "luna-test-grant" && (arg === "grant" || arg === "revoke") && rest.length === 0) {
+    const { maintainLunaTestGrant } = await import("./maintain-luna-test-grant.js");
+    const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
+    const { publicError } = await import("./errors.js");
+    try {
+      // The state owner refuses contention immediately, so this cannot wait on a config writer.
+      const result = await withSettingsLock(async () => {
+        const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
+        if (settings.stateDir !== stateDir) {
+          throw new MaintenanceRefused("Alcove config state directory mismatch.");
+        }
+        return withConsoleLogsRoutedToStderr(() => maintainLunaTestGrant(settings, arg));
+      });
+      console.error(
+        `[protected-maintenance] luna-test-grant ${result.operation}: ${result.status}`,
+      );
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+    } catch (error) {
+      const { code, message } = publicError(error);
+      process.stderr.write(`${JSON.stringify({ error: code, message })}\n`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (action === "qualify-owner-copilot" && arg === undefined && rest.length === 0) {
+    const { callProtectedDeploymentControl, ownerCopilotQualificationAction } =
+      await import("./deployment-control.js");
+    const status = await callProtectedDeploymentControl(
+      path.join(configDir, "runtime-control.sock"),
+      ownerCopilotQualificationAction,
+    ).catch(() => {
+      throw new MaintenanceRefused("The installed runtime could not run Copilot qualification.");
+    });
+    if (status !== "qualified" && status !== "unavailable") {
+      throw new MaintenanceRefused("The Copilot qualification status is invalid.");
+    }
+    process.stdout.write(`${JSON.stringify({ status })}\n`);
+    if (status === "unavailable") {
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (
     (action === "drain" || action === "member-worker-acceptance") &&
     arg === undefined &&
@@ -133,6 +186,18 @@ async function main() {
       path.join(configDir, "runtime-control.sock"),
       action,
     );
+    if (action === "member-worker-acceptance" && isRecord(result) && isRecord(result.evidence)) {
+      const { evidence } = result;
+      if (evidence.failure === "program-settlement" || "settlementFailure" in evidence) {
+        const { isMemberWorkerAcceptanceSettlement } = await import("./member-worker-contract.js");
+        if (
+          evidence.outcome !== "failed" ||
+          !isMemberWorkerAcceptanceSettlement(evidence.settlementFailure)
+        ) {
+          throw new MaintenanceRefused("The private worker settlement evidence is invalid.");
+        }
+      }
+    }
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (
       action === "member-worker-acceptance" &&
@@ -167,7 +232,7 @@ async function main() {
     return;
   }
   if (
-    (action === "automations" || action === "research-import") &&
+    (action === "automations" || action === "research-import" || action === "memory-import") &&
     arg === "--json" &&
     rest.length === 0
   ) {
@@ -177,7 +242,9 @@ async function main() {
     ) => Promise<unknown> =
       action === "automations"
         ? (await import("./maintain-automations.js")).maintainProtectedAutomations
-        : (await import("./maintain-research-import.js")).importProtectedResearchTopics;
+        : action === "research-import"
+          ? (await import("./maintain-research-import.js")).importProtectedResearchTopics
+          : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
     const { publicError } = await import("./errors.js");
     const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
     try {
@@ -239,6 +306,7 @@ async function main() {
       throw new MaintenanceRefused("Stop the listener before running release-check.");
     }
     try {
+      const { isSqliteSchemaVersionError } = await import("../../src/infra/sqlite-user-version.js");
       const { createProtectedChats } = await import("./chats.js");
       const { createProtectedAgentCatalog } = await import("./agents.js");
       const { withArtifactPreservingStateReads, withExistingOpenClawStateDatabaseReadOnly } =
@@ -255,8 +323,19 @@ async function main() {
         maxFileBytes: protectedMaxFileBytes,
       });
       const result = await withArtifactPreservingStateReads(
-        () =>
-          chats.inspectTransient(owner.assertCurrent, async (child) => {
+        () => {
+          // Check protected schema compatibility even when there are no transient children.
+          try {
+            withExistingOpenClawStateDatabaseReadOnly(() => undefined, { env: chats.env });
+          } catch (error) {
+            if (isSqliteSchemaVersionError(error)) {
+              throw new MaintenanceRefused(
+                "Release refused: the shared state uses a newer schema. Keep maintenance active and use a compatible release.",
+              );
+            }
+            throw error;
+          }
+          return chats.inspectTransient(owner.assertCurrent, async (child) => {
             child.assertCurrent();
             // Offline maintenance is a one-shot reader; the recovery writer uses this same classifier.
             const inspection = withExistingOpenClawStateDatabaseReadOnly(
@@ -275,7 +354,8 @@ async function main() {
               );
             }
             return inspection.safe;
-          }),
+          });
+        },
         { agentDatabases: true },
       );
       owner.assertCurrent();
@@ -296,6 +376,33 @@ async function main() {
       throw error;
     } finally {
       owner.release();
+    }
+    return;
+  }
+  if (action === "owner-route-counts" && arg === undefined && rest.length === 0) {
+    const log = await open(
+      path.join(stateDir, "logs", "runtime.stdout.log"),
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+    try {
+      const info = await log.stat();
+      if (!info.isFile() || info.nlink !== 1) {
+        throw new MaintenanceRefused("The runtime stdout log is not a regular file.");
+      }
+      const length = Math.min(info.size, 4 * 1024 * 1024);
+      const bytes = Buffer.alloc(length);
+      const { bytesRead } = await log.read(bytes, 0, length, info.size - length);
+      const lines = bytes.subarray(0, bytesRead).toString("utf8").split("\n");
+      const truncated = info.size > length;
+      if (truncated) {
+        lines.shift();
+      }
+      lines.pop();
+      process.stdout.write(
+        `${JSON.stringify({ truncated, days: aggregateOwnerRouteCounts(lines) })}\n`,
+      );
+    } finally {
+      await log.close();
     }
     return;
   }
@@ -358,12 +465,27 @@ async function main() {
             printed[extra] = record[extra];
           }
         }
+        const admissionSteps = record.admissionSteps;
+        if (isRecord(admissionSteps)) {
+          printed.admissionSteps = Object.fromEntries(
+            protectedAdmissionSteps.flatMap((step) => {
+              const sample = admissionSteps[step];
+              return isRecord(sample) && isElapsed(sample.wallMs) && isElapsed(sample.loopStallMs)
+                ? [[step, { wallMs: sample.wallMs, loopStallMs: sample.loopStallMs }]]
+                : [];
+            }),
+          );
+        }
         if (record.marks && typeof record.marks === "object") {
           const marks = Object.entries(record.marks).filter(
             ([name, elapsed]) => knownMarks.has(name) && isElapsed(elapsed),
           );
           if (marks.length > 0) {
             printed.marks = Object.fromEntries(marks);
+          }
+          const scripts = readScriptTurnEvidence(record.scripts);
+          if (scripts) {
+            printed.scripts = scripts;
           }
         }
         records.push(JSON.stringify(printed));
@@ -488,54 +610,121 @@ async function main() {
     );
     return;
   }
+  if (action === "provision-gmail-witness" && arg === undefined && rest.length === 0) {
+    const { configureProtectedRuntimeWorkers } = await import("./runtime-workers.js");
+    const { provisionInitialProtectedGmailAuthority, ProtectedGmailProvisionRefused } =
+      await import("./gmail-credential-provision.js");
+    await configureProtectedRuntimeWorkers(codeRoot);
+    try {
+      await provisionInitialProtectedGmailAuthority(stateDir, runtimePath);
+    } catch (error) {
+      throw new MaintenanceRefused(
+        error instanceof ProtectedGmailProvisionRefused
+          ? error.message
+          : "Gmail witness provisioning failed. Keep the listener stopped and Gmail off; inspect shared state and the witness before taking any recovery action.",
+      );
+    }
+    process.stdout.write(
+      "Initial Gmail recovery witness provisioned. Gmail settings were not changed.\n",
+    );
+    return;
+  }
   const updateSettings = (
     change: (
       settings: ReturnType<typeof parseRuntimeSettings>,
       original: Readonly<Record<string, unknown>>,
     ) => object | undefined,
   ) =>
-    withFileLock(
-      runtimePath,
-      {
-        retries: { retries: 5, factor: 2, minTimeout: 25, maxTimeout: 300 },
-        stale: 10_000,
-        staleRecovery: "remove-if-definitely-stale",
-      },
-      async () => {
-        const original = await readSettingsJson(runtimePath);
-        if (!isRecord(original)) {
-          throw new Error("Invalid protected runtime settings");
-        }
-        const settings = parseRuntimeSettings(original);
-        if (settings.stateDir !== stateDir) {
-          throw new Error("Alcove config state directory mismatch.");
-        }
-        const next = change(settings, original);
-        if (next) {
-          await writeJsonAtomic(runtimePath, next, { mode: 0o600, durable: true });
-        }
-      },
-    );
+    withSettingsLock(async () => {
+      const original = await readSettingsJson(runtimePath);
+      if (!isRecord(original)) {
+        throw new Error("Invalid protected runtime settings");
+      }
+      const settings = parseRuntimeSettings(original);
+      if (settings.stateDir !== stateDir) {
+        throw new Error("Alcove config state directory mismatch.");
+      }
+      const next = change(settings, original);
+      if (next) {
+        await writeJsonAtomic(runtimePath, next, { mode: 0o600, durable: true });
+      }
+    });
   if (
-    action === "member-scripts" &&
+    (action === "report-reader" || action === "owner-test") &&
+    (arg === "issue" || arg === "revoke") &&
+    !rest.length
+  ) {
+    const ownerTest = action === "owner-test";
+    if (ownerTest && arg === "issue" && process.stdout.isTTY) {
+      throw new MaintenanceRefused("Pipe the owner test grant directly to the Keychain helper.");
+    }
+    const digestKey = ownerTest ? "ownerTestDigest" : "reportReaderDigest";
+    const label = ownerTest ? "owner test" : "reports reader";
+    const [{ acquireProtectedStateOwner }, issueGrant] = await Promise.all([
+      import("./state-owner.js"),
+      ownerTest
+        ? import("./owner-test-grant.js").then((module) => module.issueProtectedOwnerTestGrant)
+        : import("./report-reader.js").then((module) => module.issueProtectedReportReader),
+    ]);
+    const owner = await acquireProtectedStateOwner(stateDir);
+    if (!owner) {
+      throw new MaintenanceRefused(`Stop the listener before changing the ${label} grant.`);
+    }
+    let token: string | undefined;
+    try {
+      await updateSettings((settings, original) => {
+        owner.assertCurrent();
+        const { [digestKey]: _previous, ...remaining } = original;
+        if (arg === "revoke") {
+          return remaining;
+        }
+        if (!settings.ownerSubject || !settings.testClientId) {
+          throw new MaintenanceRefused("Configure the owner and protected test client first.");
+        }
+        const grant = issueGrant(settings.ownerSubject, settings.testClientId);
+        token = grant.token;
+        return { ...remaining, [digestKey]: grant.digest };
+      });
+    } finally {
+      owner.release();
+    }
+    process.stderr.write(`Restart the listener to apply the ${label} change.\n`);
+    if (token) {
+      process.stdout.write(`${token}\n`);
+    }
+    return;
+  }
+  const booleanSetting =
+    action === "member-scripts"
+      ? ({ key: "memberScripts", label: "member scripts", refusal: "member script" } as const)
+      : action === "personal-connections"
+        ? ({
+            key: "localPersonalConnections",
+            label: "personal connections",
+            refusal: "personal connection",
+          } as const)
+        : undefined;
+  if (
+    booleanSetting &&
     (arg === "status" || arg === "true" || arg === "false" || arg === "none") &&
     rest.length === 0
   ) {
+    const { key, label, refusal } = booleanSetting;
     const { acquireProtectedStateOwner } = await import("./state-owner.js");
     const owner = await acquireProtectedStateOwner(stateDir);
     if (!owner) {
-      throw new MaintenanceRefused("Stop the listener before changing member script settings.");
+      throw new MaintenanceRefused(`Stop the listener before changing ${refusal} settings.`);
     }
     let previous: boolean | undefined;
     try {
-      await updateSettings(({ memberScripts }, original) => {
+      await updateSettings((parsed, original) => {
         owner.assertCurrent();
-        previous = memberScripts;
+        previous = parsed[key];
         if (arg === "status") {
           return undefined;
         }
-        const { memberScripts: _previous, ...settings } = original;
-        return arg === "none" ? settings : { ...settings, memberScripts: arg === "true" };
+        const { [key]: _previous, ...settings } = original;
+        return arg === "none" ? settings : { ...settings, [key]: arg === "true" };
       });
     } finally {
       owner.release();
@@ -543,7 +732,7 @@ async function main() {
     process.stdout.write(
       arg === "status"
         ? `${previous === undefined ? "none" : String(previous)}\n`
-        : `Alcove member scripts set to ${arg}. Restart the listener.\n`,
+        : `Alcove ${label} set to ${arg}. Restart the listener.\n`,
     );
     return;
   }
@@ -580,14 +769,26 @@ async function main() {
     (arg === "none" || testClientIdPattern.test(arg)) &&
     rest.length === 0
   ) {
-    await updateSettings(({ testClientId: _previous, ...settings }) =>
-      arg === "none" ? settings : { ...settings, testClientId: arg },
-    );
+    await updateSettings((settings, original) => {
+      const testClientId = arg === "none" ? undefined : arg;
+      if (testClientId === settings.testClientId) {
+        return;
+      }
+      const { testClientId: _previous, ownerTestDigest: _grant, ...remaining } = original;
+      return testClientId === undefined ? remaining : { ...remaining, testClientId };
+    });
     process.stdout.write("Alcove test client updated.\n");
     return;
   }
   if (action === "set-owner" && arg && subjectPattern.test(arg) && rest.length === 0) {
-    await updateSettings((settings) => ({ ...settings, ownerSubject: arg.toLowerCase() }));
+    await updateSettings((settings, original) => {
+      const ownerSubject = arg.toLowerCase();
+      if (ownerSubject === settings.ownerSubject) {
+        return;
+      }
+      const { ownerTestDigest: _grant, ...remaining } = original;
+      return { ...remaining, ownerSubject };
+    });
     process.stdout.write("Alcove owner subject updated. Restart the listener.\n");
     return;
   }
@@ -644,7 +845,6 @@ async function main() {
         const result = await cleanupProtectedWebFetchSpills({
           usersRoot,
           assertCurrent: () => owner.assertCurrent(),
-          maxBytes: protectedMaxFileBytes,
           encryption,
           dryRun,
         });
@@ -891,7 +1091,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, add-subject UUID, set-owner UUID, enable-fresh-browser, member-scripts status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, startup-log, release-check, automations --json, research-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, owner-test issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, owner-route-counts, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

@@ -35,13 +35,24 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "57ab3e3825f3bd3ca2baa993e1cd5d0d570385149ef4172db0e62f85a6d0f1a8",
+    "worker": "e57736dc74d906f56b6850d3a4d133b4c8ab3405d57aec7519429ec66c144d06",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
-    "seed.iso": "3c9ef26aedac9b9ccfc93b628adc7bcb11ef7230a427e65eff7390d082225355",
-    "control.iso": "7a4cdf54c5b7cd15ef2c179e7a131a3f379e327144b528c87fa66f94d0cc93a6",
+    "seed.iso": "7687df2074c78a263b56d70e4c426888d6858f541310053b305be7d273ecd359",
+    "control.iso": "c8a764e22478e219353ab33efdc6527400c24e7e52ba0faf261b4e496d42d2f6",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
+MEDIA_REPLACEMENT_FROM_PINS = {
+    "worker": "24aeb2b2515d3514cb56d698208e85d38c502a74cb92be96179307fd0beeea0b",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
+    "seed.iso": "ba8e105a76a8b243a74c4269c71ccaee0490b31f698a1cf6f017361960b4bf5b",
+    "control.iso": "88caac035847edbdb92f3edeb7c5d1ad439aac74983d32d299623cfbef7a6855",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
+MEDIA_STAGE = ".payload-media-next"
+MEDIA_START = ".guest-media-start"
+MEDIA_METADATA_HEADROOM = 1024**2
 LIMITS = {
     "worker": 64 * 1024**2,
     "kernel": 128 * 1024**2,
@@ -73,6 +84,20 @@ def production_pins():
         "Production payload pins are invalid.",
     )
     return PRODUCTION_PINS
+
+
+def media_replacement_contract():
+    pins = production_pins()
+    previous = MEDIA_REPLACEMENT_FROM_PINS
+    require(isinstance(previous, dict) and set(previous) == set(pins)
+            and all(isinstance(pin, str) and re.fullmatch(r"[a-f0-9]{64}", pin)
+                    for pin in previous.values()),
+            "Guest-media replacement requires a reviewed prior installation.")
+    changed = {name for name in pins if previous[name] != pins[name]}
+    require(changed & {"seed.iso", "control.iso"}
+            and changed <= {"worker", "seed.iso", "control.iso"},
+            "Guest-media replacement can change only the seed, control, and native worker.")
+    return previous, pins, changed
 
 
 def no_acl(fd):
@@ -200,8 +225,8 @@ def write_replacement(parent, name, contents, mode):
     os.fsync(parent)
 
 
-def copy_payload(source, destination, name, pin, mode, target=None):
-    source_fd = open_file(source, name, ROOT, 0o600)
+def copy_payload(source, destination, name, pin, mode, target=None, *, source_mode=0o600):
+    source_fd = open_file(source, name, ROOT, source_mode)
     output = None
     try:
         require(digest(source_fd, LIMITS[name]) == pin, "Payload does not match its source pin.")
@@ -335,7 +360,7 @@ def protected_identity():
     return {"uid": uid, "gid": gid, "uuid": values["GeneratedUID"]}
 
 
-def daemon(peer=None, socket=SOCKET):
+def daemon(peer=None, socket=SOCKET, *, process_type="Standard"):
     if peer is None:
         peer = protected_identity()
     return plistlib.dumps({
@@ -344,7 +369,7 @@ def daemon(peer=None, socket=SOCKET):
                              "PATH=/usr/bin:/bin", BASE + "/payload/worker"],
         "WorkingDirectory": BASE,
         "EnvironmentVariables": {"HOME": "/var/empty", "PATH": "/usr/bin:/bin"},
-        "RunAtLoad": False, "KeepAlive": False, "ProcessType": "Background",
+        "RunAtLoad": False, "KeepAlive": False, "ProcessType": process_type,
         "ExitTimeOut": 120, "Umask": 0o077,
         "Sockets": {"Control": {
             "SockFamily": "Unix", "SockType": "stream", "SockPassive": True,
@@ -448,13 +473,13 @@ def reserve_disk(state, source, pin):
 DISK_FREE_FLOOR = 1024**3
 
 
-def verify_disk(fd):
+def verify_disk(fd, headroom=0):
     # Guest discards release host blocks; require host space to back every missing byte.
     info = inspect(fd, IDENTITY, 0o600)
     volume = os.fstatvfs(fd)
     available = volume.f_bavail * volume.f_frsize
     require(info.st_size == DISK_BYTES
-            and available - DISK_FREE_FLOOR >= max(0, DISK_BYTES - info.st_blocks * 512),
+            and available - DISK_FREE_FLOOR - headroom >= max(0, DISK_BYTES - info.st_blocks * 512),
             "The worker disk lost its fixed 8 GiB capacity or host space to back it.")
 
 
@@ -559,13 +584,16 @@ def verify_stop_definition(contents):
     require(type(uid) is int and type(gid) is int and 0 < uid < 2**32
             and uid != IDENTITY and 0 <= gid < 2**32,
             "Cannot stop a service with an unrelated peer definition.")
-    require(contents in (daemon({"uid": uid, "gid": gid}),
-                         daemon({"uid": uid, "gid": gid}, LEGACY_SOCKET)),
+    peer = {"uid": uid, "gid": gid}
+    require(contents in (daemon(peer),
+                         daemon(peer, process_type="Background"),
+                         daemon(peer, LEGACY_SOCKET, process_type="Background")),
             "Cannot stop a service with an unrelated definition.")
 
 
-def admission():
-    pins = production_pins()
+def admission(pins=None, *, disk_headroom=0):
+    if pins is None:
+        pins = production_pins()
     with directory(BASE) as base:
         inspect(base, ROOT, 0o750, True)
         receipt = plistlib.loads(read_small(base, "receipt.plist", 0o600))
@@ -592,7 +620,7 @@ def admission():
             verify_native_worker(payload, 0o550)
             fd = open_file(state, "disk.img", IDENTITY, 0o600)
             try:
-                verify_disk(fd)
+                verify_disk(fd, disk_headroom)
             finally:
                 os.close(fd)
         socket_directory()
@@ -605,6 +633,118 @@ def admission():
                 require(hashlib.sha256(read_small(helpers, name, mode)).hexdigest() == receipt[key],
                         "Installed helper differs from its custody receipt.")
     return receipt
+
+
+def swap_media_payload(base):
+    # Darwin renameatx_np with RENAME_SWAP exchanges sibling directories atomically.
+    swap = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).renameatx_np
+    swap.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    swap.restype = ctypes.c_int
+    if swap(base, b"payload", base, MEDIA_STAGE.encode(), 0x00000002) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def worker_disabled():
+    output = checked(["/bin/launchctl", "print-disabled", "system"])
+    require(output.strip().startswith(b"disabled services = {") and output.strip().endswith(b"}"),
+            "Cannot read launchd's persistent service state.")
+    matches = re.findall(rb'^[ \t]*"' + re.escape(LABEL.encode()) + rb'"[ \t]*=>[ \t]*(.*)$',
+                         output, re.MULTILINE)
+    require(matches in ([], [b"enabled"], [b"disabled"]),
+            "Cannot determine the worker's persistent launchd state.")
+    return matches == [b"disabled"]
+
+
+def set_worker_disabled(disabled):
+    checked(["/bin/launchctl", "disable" if disabled else "enable", "system/" + LABEL])
+    require(worker_disabled() == disabled, "Worker launchd state change is unconfirmed.")
+
+
+def discard_media_stage(base, pins, *, keep_marker=False):
+    with directory(BASE + "/" + MEDIA_STAGE) as stage:
+        for name in pins.keys() - {"root.img"}:
+            discard(stage, name)
+        os.fsync(stage)
+    if not keep_marker:
+        os.rmdir(MEDIA_STAGE, dir_fd=base)
+        os.fsync(base)
+
+
+def replace_guest_media():
+    previous, pins, changed = media_replacement_contract()
+    code = installer_source()
+    receipt = admission(previous)
+    with directory(INPUT) as source, directory(BASE) as base, \
+            directory(BASE + "/payload") as installed, \
+            directory("/Library/PrivilegedHelperTools") as helpers:
+        inspect(source, ROOT, 0o700, True)
+        require(set(os.listdir(source)) == changed, "Unexpected guest-media input contents.")
+        if "worker" in changed:
+            verify_native_worker(source, 0o600)
+        installer_name = LABEL + "-install.py"
+        old_installer = read_small(helpers, installer_name, 0o644)
+        old_receipt = read_small(base, "receipt.plist", 0o600)
+        receipt["pins"] = pins
+        receipt["installerSHA256"] = hashlib.sha256(code).hexdigest()
+        new_receipt = plistlib.dumps(receipt, sort_keys=True)
+
+        require(not {MEDIA_STAGE, MEDIA_START}.intersection(os.listdir(base)),
+                "Previous media replacement needs recovery or start.")
+        require(not worker_disabled(), "Worker is already disabled by another operation.")
+        os.mkdir(MEDIA_STAGE, 0o700, dir_fd=base)
+        retain = False
+        try:
+            with directory(BASE + "/" + MEDIA_STAGE) as stage:
+                # Stage and hash all candidate bytes while the old service still owns its payload.
+                for name in pins.keys() - {"root.img"}:
+                    mode = 0o550 if name == "worker" else 0o440
+                    if name in changed:
+                        copy_payload(source, stage, name, pins[name], mode)
+                    else:
+                        copy_payload(installed, stage, name, pins[name], mode, source_mode=mode)
+                os.fchown(stage, ROOT, GROUP_ID)
+                os.fchmod(stage, 0o750)
+                os.fsync(stage)
+            os.fsync(base)
+            admission(previous, disk_headroom=MEDIA_METADATA_HEADROOM)
+            was_loaded = loaded()
+            retain = True
+            set_worker_disabled(True)
+            lifecycle("stop")
+            swapped = False
+            try:
+                swap_media_payload(base)
+                swapped = True
+                os.fsync(base)
+                write_replacement(helpers, installer_name, code, 0o644)
+                write_replacement(base, "receipt.plist", new_receipt, 0o600)
+                admission()
+                write_new(base, MEDIA_START, b"start\n")
+            except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                try:
+                    if swapped:
+                        swap_media_payload(base)
+                        os.fsync(base)
+                        write_replacement(helpers, installer_name, old_installer, 0o644)
+                        write_replacement(base, "receipt.plist", old_receipt, 0o600)
+                    discard(base, MEDIA_START)
+                    discard_media_stage(base, pins, keep_marker=True)
+                    admission(previous)
+                    set_worker_disabled(False)
+                    if was_loaded:
+                        start_worker()
+                except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as rollback:
+                    raise Refused("Guest-media replacement and recovery failed; retain custody: "
+                                  + str(rollback)) from error
+                retain = False
+                raise Refused("Guest-media replacement failed; previous custody restored: "
+                              + str(error)) from error
+            retain = False
+        finally:
+            if not retain:
+                discard_media_stage(base, pins)
+    print("Replaced pinned guest media. Service is stopped; start and qualify separately.")
 
 
 def replace_worker():
@@ -672,16 +812,30 @@ def loaded():
     return False
 
 
+def start_worker():
+    require(not loaded(), "Worker service is already loaded. Stop through its lifecycle owner.")
+    checked(["/bin/launchctl", "bootstrap", "system", PLIST])
+    require(loaded(), "Worker did not enter launchd. Inspect startup before retrying.")
+    print("Worker loaded. Guest and member readiness require their separate owners.")
+
+
 def lifecycle(action):
     if action in ("start", "verify"):
         admission()
         if action == "verify":
             print("Worker custody verified. This is not member readiness.")
             return
-        require(not loaded(), "Worker service is already loaded. Stop through its lifecycle owner.")
-        checked(["/bin/launchctl", "bootstrap", "system", PLIST])
-        require(loaded(), "Worker did not enter launchd. Inspect startup before retrying.")
-        print("Worker loaded. Guest and member readiness require their separate owners.")
+        with directory(BASE) as base:
+            if MEDIA_START not in os.listdir(base):
+                start_worker()
+            else:
+                require(read_small(base, MEDIA_START, 0o600) == b"start\n"
+                        and worker_disabled() and not loaded(),
+                        "Pending guest-media start requires its stopped, disabled worker.")
+                set_worker_disabled(False)
+                start_worker()
+                discard(base, MEDIA_START)
+                os.fsync(base)
     elif action == "stop":
         # Stop remains available for damaged payloads, but never controls another service.
         with directory("/Library/LaunchDaemons") as daemons:
@@ -696,24 +850,35 @@ def lifecycle(action):
     elif action == "status":
         print("Worker service is loaded." if loaded() else "Worker service is unloaded.")
     else:
-        raise Refused("Only bootstrap, verify, start, stop, status, and replace-worker are supported.")
+        raise Refused("Unknown fixed worker lifecycle operation.")
 
 
 def main(arguments):
     require(len(arguments) == 1 and arguments[0] in (
-        "bootstrap", "verify", "start", "stop", "status", "replace-worker"),
-            "Usage: member-worker-install.py bootstrap|verify|start|stop|status|replace-worker")
+        "bootstrap", "verify", "start", "stop", "status", "replace-worker", "replace-guest-media"),
+            "Usage: member-worker-install.py "
+            "bootstrap|verify|start|stop|status|replace-worker|replace-guest-media")
     # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
     if arguments[0] in ("bootstrap", "verify", "start", "replace-worker"):
         production_pins()
+    elif arguments[0] == "replace-guest-media":
+        media_replacement_contract()
     require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
             "This fixed owner requires a native administrator grant on arm64 macOS.")
     os.umask(0o077)
     with locked():
+        if arguments[0] in ("verify", "start", "replace-worker"):
+            with directory(BASE) as base:
+                entries = set(os.listdir(base))
+                require(MEDIA_STAGE not in entries
+                        and (arguments[0] != "replace-worker" or MEDIA_START not in entries),
+                        "Previous media replacement needs recovery.")
         if arguments[0] == "bootstrap":
             bootstrap()
         elif arguments[0] == "replace-worker":
             replace_worker()
+        elif arguments[0] == "replace-guest-media":
+            replace_guest_media()
         else:
             lifecycle(arguments[0])
 

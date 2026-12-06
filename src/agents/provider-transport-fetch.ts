@@ -35,6 +35,7 @@ import { isRetryableProviderHttpStatus } from "./failover/retry-evidence.js";
 import { loadGroguPrivateProfile } from "./grogu-private-profile.js";
 import { observeModelHttpResponse } from "./model-request-telemetry-wire.js";
 import { instrumentModelFetch } from "./model-request-telemetry.js";
+import { retryRejectedModelRequest } from "./provider-admission-retry.js";
 import {
   ProviderHttpError,
   readResponseTextLimited,
@@ -59,7 +60,36 @@ import {
   isProviderJsonContentType,
   prepareOpenAISdkSseResponse,
 } from "./provider-transport-sse.js";
+import {
+  assertRequestModelDestination,
+  getRequestModelProviderRetry,
+} from "./request-model-credential.js";
 import { queueSparkyFetch } from "./sparky-request-queue.js";
+
+function checkedModelRequestBody(body: RequestInit["body"], expected: string): string | undefined {
+  try {
+    const json =
+      typeof body === "string"
+        ? body
+        : body instanceof Uint8Array
+          ? new TextDecoder("utf-8", { fatal: true }).decode(body)
+          : undefined;
+    if (json !== undefined) {
+      const payload: unknown = JSON.parse(json);
+      if (
+        typeof payload === "object" &&
+        payload !== null &&
+        "model" in payload &&
+        payload.model === expected
+      ) {
+        return json;
+      }
+    }
+  } catch {
+    // Undecodable or invalid requests cannot use a pinned destination.
+  }
+  return undefined;
+}
 
 const DEFAULT_MAX_SDK_RETRY_WAIT_SECONDS = 60;
 const SLOW_MODEL_FETCH_MS = 1_000;
@@ -231,6 +261,7 @@ function buildManagedResponse(
   release: () => Promise<void>,
   refreshTimeout?: () => void,
   localServiceLease?: ProviderLocalServiceLease,
+  assertCurrent?: () => void,
 ): Response {
   const finalizeLocalServiceLease = () => {
     localServiceLease?.release();
@@ -250,6 +281,7 @@ function buildManagedResponse(
       }
     },
     refreshTimeout,
+    assertCurrent,
   });
   return new Response(wrappedBody, response);
 }
@@ -391,11 +423,15 @@ export function buildGuardedModelFetch(
   timeoutMs?: number,
   options?: { sanitizeSse?: boolean; onSseComment?: () => void },
 ): typeof fetch {
+  const pinnedDestination = assertRequestModelDestination(model);
   const requestConfig = resolveModelRequestPolicy(model);
   const dispatcherPolicy = buildProviderRequestDispatcherPolicy(requestConfig);
   const requestTimeoutMs = resolveModelRequestTimeoutMs(model, timeoutMs);
   const groguProfile = loadGroguPrivateProfile();
+  const revalidateRetry = getRequestModelProviderRetry(model.provider, model.id);
   const guardedFetch: typeof fetch = async (input, init) => {
+    const destination = pinnedDestination ?? assertRequestModelDestination(model);
+    destination?.assertCurrent();
     let localServiceLease: ProviderLocalServiceLease | undefined;
     const request = input instanceof Request ? new Request(input, init) : undefined;
     const rawUrl =
@@ -431,9 +467,24 @@ export function buildGuardedModelFetch(
         signal: request.signal,
         ...(request.body ? ({ duplex: "half" } as const) : {}),
       } satisfies RequestInit & { duplex?: "half" });
-    const baseInit =
+    let baseInit =
       requestInit ??
       (swappedEgress.headers && init ? { ...init, headers: swappedEgress.headers } : init);
+    const useEnvProxy = !dispatcherPolicy && shouldUseEnvHttpProxyForUrl(url);
+    if (destination) {
+      const body = checkedModelRequestBody(baseInit?.body, destination.model);
+      if (
+        url !== destination.requestUrl ||
+        baseInit?.method !== "POST" ||
+        new Headers(baseInit.headers).get("authorization") !== destination.authorization ||
+        body === undefined ||
+        dispatcherPolicy !== undefined ||
+        useEnvProxy
+      ) {
+        throw new Error("The private model request could not be routed directly.");
+      }
+      baseInit = { ...baseInit, body };
+    }
     const baseSignal = baseInit?.signal ?? undefined;
     const timeoutSignal =
       requestTimeoutMs === undefined ? undefined : AbortSignal.timeout(requestTimeoutMs);
@@ -444,13 +495,16 @@ export function buildGuardedModelFetch(
     const guardedFetchOptions = {
       url,
       init: baseInit,
-      capture: {
-        meta: {
-          provider: model.provider,
-          api: model.api,
-          model: model.id,
-        },
-      },
+      capture: destination
+        ? (false as const)
+        : { meta: { provider: model.provider, api: model.api, model: model.id } },
+      ...(destination
+        ? {
+            revalidateBeforeRequest: destination.revalidate,
+            beforeRequest: destination.assertCurrent,
+            maxRedirects: 0,
+          }
+        : {}),
       dispatcherPolicy,
       dispatcherPool: getProviderTransportDispatcherPool(),
       timeoutMs: requestTimeoutMs,
@@ -462,7 +516,6 @@ export function buildGuardedModelFetch(
     };
     let result: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
     const fetchStartedAt = Date.now();
-    const useEnvProxy = !dispatcherPolicy && shouldUseEnvHttpProxyForUrl(url);
     emitModelTransportDebug(
       log,
       `[model-fetch] start provider=${model.provider} api=${model.api} model=${model.id} ` +
@@ -510,7 +563,15 @@ export function buildGuardedModelFetch(
     } else {
       emitModelTransportDebug(log, responseMessage);
     }
-    if (!(groguProfile && model.provider === "sparky") && shouldBypassLongSdkRetry(response)) {
+    // Sparky's admission owner enforces its own budget and needs the provider's retry headers.
+    const sparkyOwnsAdmission =
+      model.provider === "sparky" &&
+      (groguProfile || process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1");
+    if (
+      !sparkyOwnsAdmission &&
+      !(revalidateRetry && (response.status === 429 || response.status === 503)) &&
+      shouldBypassLongSdkRetry(response)
+    ) {
       const headers = new Headers(response.headers);
       headers.set("x-should-retry", "false");
       response = new Response(response.body, {
@@ -536,15 +597,28 @@ export function buildGuardedModelFetch(
       result.release,
       result.refreshTimeout,
       localServiceLease,
+      destination?.assertCurrent,
     );
-    return prepareOpenAISdkSseResponse(response, {
+    const prepared = prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       recoverUnframedErrors: Boolean(groguProfile && model.provider === "sparky"),
       synthesizeJsonAsSse,
       onSseComment: options?.onSseComment,
     });
+    // A sanitizer can buffer a frame while the upstream body is still authorized.
+    if (destination && prepared.body && prepared.body !== response.body) {
+      return new Response(
+        wrapGuardedBodyStream({
+          body: prepared.body,
+          cleanup: () => {},
+          assertCurrent: destination.assertCurrent,
+        }),
+        prepared,
+      );
+    }
+    return prepared;
   };
-  return groguProfile
+  const send = groguProfile
     ? instrumentModelFetch(
         model,
         queueSparkyFetch(model, guardedFetch, {
@@ -554,4 +628,25 @@ export function buildGuardedModelFetch(
         { timeoutMs: requestTimeoutMs },
       )
     : guardedFetch;
+  if (!revalidateRetry) {
+    return send;
+  }
+  return (input, init) => {
+    // The SDK passes a lowercase method and can send compressed JSON as bytes.
+    // Do not replay a request stream.
+    if (init?.method?.toUpperCase() !== "POST") {
+      return send(input, init);
+    }
+    const body = init.body;
+    if (typeof body !== "string" && !(body instanceof Uint8Array)) {
+      return send(input, init);
+    }
+    const request = typeof body === "string" ? init : { ...init, body: new Uint8Array(body) };
+    return retryRejectedModelRequest(async (retry) => {
+      if (retry) {
+        await revalidateRetry();
+      }
+      return send(input, request);
+    }, request.signal ?? undefined);
+  };
 }

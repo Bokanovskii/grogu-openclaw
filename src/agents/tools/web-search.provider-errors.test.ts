@@ -54,6 +54,34 @@ beforeEach(() => {
   );
 });
 
+it("reports a DuckDuckGo HTTP 202 human challenge without forwarding its page", async () => {
+  mocks.runWebSearch.mockImplementationOnce((params: RunWebSearchParams) =>
+    executeWebSearchCandidates({
+      ...params,
+      candidates: [duckduckgo],
+      allowFallback: false,
+    }),
+  );
+  mocks.endpoint.mockImplementationOnce(
+    async (_params: unknown, run: (context: { response: Response }) => Promise<unknown>) =>
+      run({ response: new Response(`<form id="challenge-form">${BODY}</form>`, { status: 202 }) }),
+  );
+  const onProviderFailure = vi.fn();
+  const result = await createWebSearchTool({ onProviderFailure })?.execute("search-challenge", {
+    query: "IANA reserved example domains",
+  });
+
+  expect(onProviderFailure).toHaveBeenCalledExactlyOnceWith({
+    kind: "human_challenge",
+    status: 202,
+  });
+  expect(result?.details).toMatchObject({
+    kind: "error",
+    message: expect.stringContaining("requires a human check"),
+  });
+  expect(JSON.stringify(result)).not.toContain(BODY);
+});
+
 it("web_search preserves provider HTTP 403 guidance without exposing the response body", async () => {
   mocks.endpoint.mockImplementationOnce(
     async (_params: unknown, run: (context: { response: Response }) => Promise<unknown>) =>

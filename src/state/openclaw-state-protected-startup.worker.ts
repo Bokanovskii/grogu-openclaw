@@ -1,5 +1,9 @@
 import { existsSync } from "node:fs";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
+import {
+  createSqliteTableContractReader,
+  getCanonicalSqliteNamedIndexContracts,
+} from "../infra/sqlite-schema-contract.js";
 import { invalidateSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
@@ -7,6 +11,10 @@ import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-op
 import { withStateDatabaseSchemaMaintenance } from "../infra/state-database-maintenance.js";
 import { hasSqliteStorageValueEncryption } from "../storage/sqlite-encryption.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db-contract.js";
+import {
+  assertExistingOpenClawStateRuntimeMetadata,
+  assertExistingOpenClawStateRuntimeSchema,
+} from "./openclaw-state-db-existing-schema.js";
 import { openTrackedStateDatabase } from "./openclaw-state-db-handle.js";
 import {
   ensureFirstUseStateColumns,
@@ -16,14 +24,15 @@ import { assertSupportedStateSchemaVersion } from "./openclaw-state-db-schema-ve
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 import { cleanupProtectedSharedStateAfterMigration } from "./openclaw-state-protected-cleanup.js";
 import {
-  LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  isProtectedSharedStateSchemaVersion,
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
 import {
   migrateProtectedSharedStateInTransaction,
-  migrateProtectedUsageRetentionInTransaction,
+  migrateExistingProtectedSharedStateInTransaction,
 } from "./openclaw-state-protected-migration.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import type { WorkerWriteOperationContext } from "./worker-operation-registry.js";
 
 export function prepareProtectedSharedStateInWorker(params: {
@@ -44,10 +53,7 @@ export function prepareProtectedSharedStateInWorker(params: {
       const db = openTrackedStateDatabase(pathname, { existingOnly: true });
       try {
         const version = readSqliteUserVersion(db);
-        if (
-          version === PROTECTED_SHARED_STATE_SCHEMA_VERSION ||
-          version === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION
-        ) {
+        if (isProtectedSharedStateSchemaVersion(version)) {
           const assertCurrent = () => {
             admit("transaction");
             assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
@@ -55,17 +61,51 @@ export function prepareProtectedSharedStateInWorker(params: {
           if (readProtectedSharedStateMarker(db).cleanupPending) {
             cleanupProtectedSharedStateAfterMigration(db, assertCurrent);
           }
-          if (version === LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
+          if (version !== PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
             assertSqliteIntegrity(db, pathname);
             runSqliteImmediateTransactionSync(
               db,
               () => {
                 assertCurrent();
-                migrateProtectedUsageRetentionInTransaction(db);
+                migrateExistingProtectedSharedStateInTransaction(db, version);
                 admit("commit");
                 assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
               },
-              { databaseLabel: pathname, operationLabel: "state.protected.usageRetention" },
+              { databaseLabel: pathname, operationLabel: "state.protected.migrateExisting" },
+            );
+            invalidateSqliteSchemaFacts(db);
+          }
+          const feedbackIndexNames = new Set([
+            "idx_protected_feedback_reports_created",
+            "idx_protected_feedback_reports_run",
+            "idx_protected_feedback_runs_evidence",
+          ]);
+          const readTable = createSqliteTableContractReader(db);
+          const missingIndexes = getCanonicalSqliteNamedIndexContracts(
+            OPENCLAW_STATE_SCHEMA_SQL,
+          ).filter((index) => {
+            if (!feedbackIndexNames.has(index.name)) {
+              return false;
+            }
+            const table = readTable(index.tableName);
+            return table && !table.indexes.some((actual) => actual.name === index.name);
+          });
+          if (missingIndexes.length > 0) {
+            runSqliteImmediateTransactionSync(
+              db,
+              () => {
+                assertCurrent();
+                assertExistingOpenClawStateRuntimeMetadata(db, pathname);
+                assertSqliteIntegrity(db, pathname);
+                // Add only absent release indexes; strict admission below still rejects drift.
+                for (const index of missingIndexes) {
+                  db.exec(`CREATE INDEX IF NOT EXISTS main.${index.name} ${index.definition};`);
+                }
+                assertExistingOpenClawStateRuntimeSchema(db, pathname);
+                admit("commit");
+                assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
+              },
+              { databaseLabel: pathname, operationLabel: "state.protected.feedbackIndexes" },
             );
             invalidateSqliteSchemaFacts(db);
           }

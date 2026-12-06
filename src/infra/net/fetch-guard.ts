@@ -58,6 +58,8 @@ export type GuardedFetchMode = (typeof GUARDED_FETCH_MODE)[keyof typeof GUARDED_
 export type GuardedFetchOptions = {
   url: string;
   fetchImpl?: FetchLike;
+  /** Refresh durable caller authority after transport preparation, once per request or redirect. */
+  revalidateBeforeRequest?: () => Promise<void>;
   /** Final synchronous check after transport preparation and before each request or redirect. */
   beforeRequest?: () => void | undefined;
   /** Observes response headers for each hop, including redirects, before cleanup. */
@@ -659,6 +661,9 @@ async function fetchWithSsrFGuardInternal(
       // Only transport rejection belongs here, not policy or capture failures.
       let initiated = false;
       try {
+        if (params.revalidateBeforeRequest) {
+          await params.revalidateBeforeRequest();
+        }
         response = await effect.initiate(() => {
           const beforeRequestResult: unknown = params.beforeRequest?.();
           if (isPromiseLike(beforeRequestResult)) {

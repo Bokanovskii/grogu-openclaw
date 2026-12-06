@@ -57,18 +57,21 @@ RUN --mount=type=bind,source=artifacts/npm-cache,target=/tmp/npm-seed \
        --disable-pip-version-check --no-cache-dir --no-compile \
        --no-index --find-links /tmp/wheels \
        --require-hashes --only-binary=:all: --target /opt/python-site \
-       -r requirements.txt
+       -r requirements.txt \
+    && find /opt/member-runtime /opt/python-site /opt/chromium /tmp/node/bin/node \
+       ! -type l -perm /022 -exec chmod go-w {} +
 
 FROM system AS runtime
 COPY --from=build /tmp/node/bin/node /usr/local/bin/node
 COPY --from=build /opt/member-runtime /opt/member-runtime
 COPY --from=build /opt/python-site /opt/python-site
 COPY --from=build /opt/chromium /opt/chromium
-COPY smoke.py smoke.mjs browser-process.mjs /opt/member-runtime/
+COPY --chmod=0644 smoke.py smoke.mjs browser-process.mjs copilot-turn.mjs copilot-turn-proof.mjs copilot-control-proof.mjs copilot-owner-turn.mjs /opt/member-runtime/
+COPY --chmod=0644 copilot-native-session.mjs copilot-native-sparky.mjs /opt/member-runtime/
 RUN groupadd --gid 10001 member \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /work/home --shell /bin/bash member \
     && mkdir /work \
-    && chmod -R go-w /opt \
+    && chmod go-w /opt \
     && chmod 0555 /work
 ENV HOME=/work/home TMPDIR=/work \
     PYTHONPATH=/opt/python-site PYTHONDONTWRITEBYTECODE=1 \

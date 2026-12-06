@@ -117,6 +117,75 @@ const fixtures: ParityFixture[] = [
     },
   },
   {
+    name: "reasoning summary completion supplies text missing from deltas",
+    events: [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "rs_done", type: "reasoning", summary: [], content: [] },
+      },
+      {
+        type: "response.reasoning_summary_text.done",
+        output_index: 0,
+        item_id: "rs_done",
+        summary_index: 0,
+        text: "First check.",
+      },
+      {
+        type: "response.reasoning_summary_part.done",
+        output_index: 0,
+        item_id: "rs_done",
+        summary_index: 0,
+        part: { type: "summary_text", text: "First check." },
+      },
+      {
+        type: "response.reasoning_summary_text.delta",
+        output_index: 0,
+        item_id: "rs_done",
+        summary_index: 1,
+        delta: "Second",
+      },
+      {
+        type: "response.reasoning_summary_text.done",
+        output_index: 0,
+        item_id: "rs_done",
+        summary_index: 1,
+      },
+      {
+        type: "response.reasoning_summary_part.done",
+        output_index: 0,
+        item_id: "rs_done",
+        summary_index: 1,
+        part: { type: "summary_text", text: "Second check." },
+      },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          id: "rs_done",
+          type: "reasoning",
+          summary: [{ type: "summary_text", text: "First check." }],
+          content: [],
+        },
+      },
+      completed("resp_done"),
+    ],
+    canonical: {
+      events: [
+        { type: "thinking_start", contentIndex: 0 },
+        { type: "thinking_delta", contentIndex: 0, delta: "First check." },
+        { type: "thinking_delta", contentIndex: 0, delta: "\n\n" },
+        { type: "thinking_delta", contentIndex: 0, delta: "Second" },
+        { type: "thinking_delta", contentIndex: 0, delta: " check.\n\n" },
+        { type: "thinking_end", contentIndex: 0, content: "First check.\n\nSecond check." },
+      ],
+      content: [{ type: "thinking", thinking: "First check.\n\nSecond check.", encrypted: false }],
+      responseId: "resp_done",
+      stopReason: "stop",
+      error: null,
+    },
+  },
+  {
     name: "stream close without terminal response",
     events: [
       {

@@ -6,12 +6,27 @@ import {
 } from "../../src/agents/mcp-client-elicitation.js";
 import { OpenClawStreamableHTTPClientTransport } from "../../src/agents/mcp-http-transport.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
+import {
+  cancelUnreadResponseBody,
+  readResponseWithLimit,
+} from "../../src/infra/http-response-body.js";
 import { fetchWithSsrFGuard } from "../../src/infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../../src/infra/net/guarded-body-stream.js";
+import { isPlainObject } from "../../src/infra/plain-object.js";
+import {
+  gmailProviderErrorReasons,
+  gmailProviderErrorStatuses,
+  gmailProviderRpcErrorCodes,
+  type GmailBadRequestField,
+  type GmailSearchProgress,
+} from "./gmail-search-diagnostics.js";
 
 const ENDPOINT = "https://gmailmcp.googleapis.com/mcp/v1";
 const PROTOCOL_VERSION = "2026-07-28";
+const TOOL_CALL_METHOD = "tools/call";
 const REQUEST_TIMEOUT_MS = 30_000;
+const ERROR_BODY_MAX_BYTES = 8 * 1024;
+const ERROR_BODY_TIMEOUT_MS = 100;
 const CLIENT_META = {
   "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
   "io.modelcontextprotocol/clientInfo": { name: "OpenClaw Alcove", version: "0.0.0" },
@@ -102,7 +117,53 @@ const approvalChallenge = z.object({
   }),
 });
 
+const providerErrorEnvelope = z.object({
+  jsonrpc: z.unknown().optional(),
+  error: z.object({
+    code: z.literal([...gmailProviderRpcErrorCodes, "other"]).catch("other"),
+    status: z.enum(gmailProviderErrorStatuses).catch("other"),
+    details: z.array(z.unknown()).catch([]),
+  }),
+});
+const googleErrorInfoType = "type.googleapis.com/google.rpc.ErrorInfo";
+const googleErrorInfo = z.object({
+  "@type": z.literal(googleErrorInfoType),
+  domain: z.literal("googleapis.com"),
+  reason: z.enum(gmailProviderErrorReasons).catch("other"),
+});
+const googleBadRequestType = "type.googleapis.com/google.rpc.BadRequest";
+const googleBadRequest = z.object({
+  fieldViolations: z.array(z.unknown()),
+});
+const gmailBadRequestFieldAliases: ReadonlyMap<string, GmailBadRequestField> = new Map([
+  ["method", "method"],
+  ["params.name", "tool-name"],
+  ["params.arguments", "arguments"],
+  ["params._meta", "metadata"],
+  ["query", "query"],
+  ["params.arguments.query", "query"],
+  ["view", "view"],
+  ["params.arguments.view", "view"],
+  ["pageSize", "pagination"],
+  ["params.arguments.pageSize", "pagination"],
+  ["pageToken", "pagination"],
+  ["params.arguments.pageToken", "pagination"],
+  ["messageId", "message-id"],
+  ["params.arguments.messageId", "message-id"],
+  ["threadId", "thread-id"],
+  ["params.arguments.threadId", "thread-id"],
+  ["messageFormat", "message-format"],
+  ["params.arguments.messageFormat", "message-format"],
+  ["params.requestState", "request-state"],
+  ["params.inputResponses", "input-responses"],
+]);
+
 type GmailMcpRequest = z.infer<typeof requestSchema>;
+type GmailApprovalHandler = (
+  form: z.infer<typeof approvalChallenge>["inputRequests"]["approval_choice"] & {
+    signal: AbortSignal;
+  },
+) => ReturnType<McpElicitationHandler>;
 
 /** The broker supplies a credential and live authority bound to this exact operation. */
 export type AdmittedGmailMcpOperation = Readonly<{
@@ -110,9 +171,15 @@ export type AdmittedGmailMcpOperation = Readonly<{
   accessToken: string;
   signal: AbortSignal;
   assertCurrent: () => undefined;
+  revalidateCurrent?: () => Promise<void>;
+  diagnostics?: Omit<GmailSearchProgress, "stage">;
 }> &
   (
-    | { readonly mode: "foreground"; readonly approveForm: McpElicitationHandler }
+    | {
+        readonly mode: "foreground";
+        readonly approveForm: GmailApprovalHandler;
+        readonly revalidateApproval?: () => Promise<void>;
+      }
     | { readonly mode: "unattended" }
   );
 
@@ -138,7 +205,7 @@ function providerCall(request: GmailMcpRequest) {
   }
 }
 
-function projectGmailResult(request: GmailMcpRequest, result: unknown) {
+export function projectGmailResult(request: GmailMcpRequest, result: unknown) {
   const envelope = resultEnvelope.parse(result);
   if (envelope.isError) {
     throw new Error("Gmail MCP tool returned an error.");
@@ -175,6 +242,58 @@ function projectGmailResult(request: GmailMcpRequest, result: unknown) {
   }
 }
 
+async function observeProviderError(
+  response: Response,
+  requestSignal: AbortSignal,
+  diagnostics: NonNullable<AdmittedGmailMcpOperation["diagnostics"]>,
+) {
+  if (
+    !response.body ||
+    !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")
+  ) {
+    return;
+  }
+  const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(ERROR_BODY_TIMEOUT_MS)]);
+  let payload: unknown;
+  try {
+    const body = await readResponseWithLimit(response, ERROR_BODY_MAX_BYTES, { signal });
+    signal.throwIfAborted();
+    payload = JSON.parse(body.toString("utf8"));
+  } catch {
+    // Use the header-only classification for unreadable, incomplete or malformed bodies.
+    return;
+  }
+  const envelope = providerErrorEnvelope.safeParse(payload);
+  if (!envelope.success) {
+    return;
+  }
+  const { code, status, details } = envelope.data.error;
+  const errorInfo = details.filter(
+    (detail) => isPlainObject(detail) && detail["@type"] === googleErrorInfoType,
+  );
+  const info = errorInfo.length === 1 ? googleErrorInfo.safeParse(errorInfo[0]) : undefined;
+  const badRequests = details.filter(
+    (detail) => isPlainObject(detail) && detail["@type"] === googleBadRequestType,
+  );
+  const badRequest =
+    badRequests.length === 1 ? googleBadRequest.safeParse(badRequests[0]) : undefined;
+  const fields = new Set<GmailBadRequestField>();
+  if (badRequest?.success) {
+    for (const violation of badRequest.data.fieldViolations) {
+      const field = isPlainObject(violation) ? violation.field : undefined;
+      fields.add(
+        (typeof field === "string" ? gmailBadRequestFieldAliases.get(field) : undefined) ?? "other",
+      );
+    }
+  }
+  diagnostics.providerError({
+    status,
+    reason: info?.success ? info.data.reason : "other",
+    rpcCode: envelope.data.jsonrpc === "2.0" ? code : "other",
+    badRequestFields: fields.size > 0 ? [...fields] : ["other"],
+  });
+}
+
 // Google's stateless 2026-07-28 protocol uses neither initialize nor a server callback.
 // The shared transport still owns JSON/SSE framing and response size limits.
 async function postGmailTool(
@@ -182,8 +301,10 @@ async function postGmailTool(
   operationSignal: AbortSignal,
   rpcId: number,
   params: Record<string, unknown>,
+  diagnostics: AdmittedGmailMcpOperation["diagnostics"],
 ): Promise<unknown> {
-  const signal = AbortSignal.any([operationSignal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = AbortSignal.any([operationSignal, timeout]);
   const transport = new OpenClawStreamableHTTPClientTransport(new URL(ENDPOINT), {
     fetch: (input, init) =>
       fetchGmail(input, {
@@ -208,11 +329,16 @@ async function postGmailTool(
     await transport.start();
     return await racePromiseWithAbortSignal(
       Promise.all([
-        transport.send({ jsonrpc: "2.0", id: rpcId, method: "tools/call", params }),
+        transport.send({ jsonrpc: "2.0", id: rpcId, method: TOOL_CALL_METHOD, params }),
         response.promise,
       ]).then(([, result]) => result),
       signal,
     );
+  } catch (error) {
+    if (timeout.aborted && signal.reason === timeout.reason) {
+      diagnostics?.timedOut("provider");
+    }
+    throw error;
   } finally {
     await transport.close();
   }
@@ -239,10 +365,9 @@ async function requestGmailApproval(operation: AdmittedGmailMcpOperation, result
   }
   choice.enum = options.map(({ value }) => value);
   choice.enumNames = options.map(({ label }) => label);
-  const signal = AbortSignal.any([
-    operation.signal,
-    AbortSignal.timeout(MCP_ELICITATION_TIMEOUT_MS),
-  ]);
+  operation.diagnostics?.parsed("approval");
+  const timeout = AbortSignal.timeout(MCP_ELICITATION_TIMEOUT_MS);
+  const signal = AbortSignal.any([operation.signal, timeout]);
   let answer;
   try {
     answer = await racePromiseWithAbortSignal(
@@ -250,6 +375,9 @@ async function requestGmailApproval(operation: AdmittedGmailMcpOperation, result
       signal,
     );
   } catch {
+    if (timeout.aborted && signal.reason === timeout.reason) {
+      operation.diagnostics?.timedOut("approval");
+    }
     throw new Error("Gmail MCP human approval did not complete.");
   }
   if (answer.action !== "accept" || answer.content?.approval_choice !== "ALLOW_ONCE") {
@@ -263,13 +391,13 @@ async function requestGmailApproval(operation: AdmittedGmailMcpOperation, result
   };
 }
 
-/** Source-only provider adapter. Keep unregistered until the broker and data-policy gates exist. */
+/** Provider adapter for an already admitted Gmail operation. */
 export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperation) {
   const request = requestSchema.safeParse(operation.request);
   if (!request.success) {
     throw new Error("Unsupported or invalid Gmail MCP operation.");
   }
-  const { accessToken, signal } = operation;
+  const { accessToken, signal, diagnostics } = operation;
   if (typeof accessToken !== "string" || !/^[A-Za-z0-9._~+/-]+=*$/.test(accessToken)) {
     throw new Error("Gmail MCP requires an admitted access token.");
   }
@@ -288,17 +416,38 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
     if (url !== ENDPOINT || init?.method !== "POST") {
       throw new Error("Unexpected Gmail MCP HTTP request.");
     }
+    if (operation.revalidateCurrent) {
+      await operation.revalidateCurrent();
+      assertCurrent();
+    }
     const headers = new Headers(init?.headers);
     headers.set("authorization", `Bearer ${accessToken}`);
+    // SDK 1.32 does not mirror the standard 2026-07-28 request metadata headers.
+    headers.set("mcp-method", TOOL_CALL_METHOD);
+    headers.set("mcp-name", request.data.tool);
+    const requestSignal = init.signal ?? signal;
     const { response, release } = await fetchWithSsrFGuard({
       url,
       init: { ...init, headers },
-      signal: init.signal ?? signal,
+      signal: requestSignal,
       maxRedirects: 0,
       requireHttps: true,
       capture: false,
       beforeRequest: assertCurrent,
     });
+    diagnostics?.providerResponse(response.status);
+    if (!response.ok) {
+      try {
+        if (diagnostics && response.status >= 400 && response.status <= 599) {
+          await observeProviderError(response, requestSignal, diagnostics);
+        }
+      } finally {
+        void cancelUnreadResponseBody(response);
+        await release();
+      }
+      // The SDK can include failed response bodies in its errors.
+      throw new Error("Gmail MCP returned an unsuccessful HTTP response.");
+    }
     if (!response.body) {
       await release();
       return response;
@@ -307,7 +456,7 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
       wrapGuardedBodyStream({
         body: response.body,
         cleanup: release,
-        signal: init.signal ?? signal,
+        signal: requestSignal,
       }),
       {
         status: response.status,
@@ -317,14 +466,18 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
   };
 
   const call = { ...providerCall(request.data), _meta: CLIENT_META };
-  const post = async (rpcId: number, params: Record<string, unknown>) => {
+  const post = async (rpcId: 1 | 2, params: Record<string, unknown>) => {
     assertCurrent();
+    diagnostics?.providerRequest(rpcId === 1 ? "initial-tool-call" : "approval-replay");
     let result: unknown;
     try {
-      result = await postGmailTool(fetchGmail, signal, rpcId, params);
+      result = await postGmailTool(fetchGmail, signal, rpcId, params, diagnostics);
     } catch {
       assertCurrent();
       throw new Error("Gmail MCP request failed. Check the connection and provider access.");
+    }
+    if (operation.revalidateCurrent) {
+      await operation.revalidateCurrent();
     }
     assertCurrent();
     return result;
@@ -334,13 +487,19 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
     let approval;
     try {
       approval = await requestGmailApproval(operation, result);
-    } finally {
+    } catch (error) {
       assertCurrent();
+      throw error;
+    }
+    if (operation.mode === "foreground" && operation.revalidateApproval) {
+      await operation.revalidateApproval();
     }
     result = await post(2, { ...call, ...approval });
   }
   try {
-    return projectGmailResult(request.data, result);
+    const projected = projectGmailResult(request.data, result);
+    diagnostics?.parsed("result");
+    return projected;
   } catch {
     // SDK, schema and provider errors can contain mail content or credentials.
     throw new Error("Gmail MCP rejected the request or returned an invalid response.");

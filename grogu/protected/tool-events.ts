@@ -11,6 +11,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
+import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 
 export type Source = { url: string; title: string };
@@ -49,6 +50,10 @@ const toolPresentation: Partial<Record<string, { label: string; tool: string }>>
   memory_get: { label: "Reading a memory", tool: "Memory" },
   memory_store: { label: "Saving a memory", tool: "Memory" },
   attachment_read: { label: "Reading an attachment", tool: "Attachment" },
+  recent_messages: { label: "Reading Messages", tool: "Messages" },
+  gmail_search_threads: { label: "Searching Gmail", tool: "Gmail" },
+  calendar_list_events: { label: "Reading calendar events", tool: "Calendar" },
+  research_topics: { label: "Working on research topics", tool: "Research" },
   browser_open: { label: "Opening a page", tool: "Browser" },
   browser_snapshot: { label: "Reading a page", tool: "Browser" },
   browser_follow_link: { label: "Following a link", tool: "Browser" },
@@ -57,11 +62,15 @@ const toolPresentation: Partial<Record<string, { label: string; tool: string }>>
   automations_read: { label: "Reading an automation", tool: "Automations" },
   automations_propose_create: { label: "Suggesting an automation", tool: "Automations" },
   automations_propose_patch: { label: "Suggesting an automation change", tool: "Automations" },
+  automations_start: { label: "Creating an automation", tool: "Automations" },
+  automations_update: { label: "Updating an automation", tool: "Automations" },
+  automations_run: { label: "Running an automation", tool: "Automations" },
   automation_draft_read: { label: "Reading the automation draft", tool: "Automation draft" },
   automation_draft_update: { label: "Updating the automation draft", tool: "Automation draft" },
   automation_draft_save: { label: "Saving the automation", tool: "Automation draft" },
   next_check: { label: "Choosing the next check", tool: "Schedule" },
   notification_decision: { label: "Deciding whether to notify", tool: "Notification" },
+  automation_complete: { label: "Marking the automation complete", tool: "Automations" },
   temporary_file_read: { label: "Reading a temporary file", tool: "Temporary file" },
   temporary_file_write: { label: "Writing a temporary file", tool: "Temporary file" },
   temporary_file_edit: { label: "Editing a temporary file", tool: "Temporary file" },
@@ -260,6 +269,21 @@ export function projectToolOutcome(name: unknown, details: unknown) {
   }
 }
 
+export function projectConnectorFailure(
+  name: unknown,
+  details: unknown,
+): "unavailable" | undefined {
+  // Only the connector adapter's structured outcome counts, never result content or error text.
+  if (
+    MAIN_CONNECTOR_TOOL_NAMES.some((connector) => connector === name) &&
+    isRecord(details) &&
+    details.status === "unavailable"
+  ) {
+    return "unavailable";
+  }
+  return undefined;
+}
+
 // Saved and live rows keep the artifact behind a file name server-side, so reads can drop
 // the name once the file is deleted. The id never reaches clients.
 const activityFileIds = new WeakMap<ProtectedActivity, string>();
@@ -296,22 +320,24 @@ function copyActivityFile(from: ProtectedActivity, to: ProtectedActivity) {
   return to;
 }
 
-export function detailWithoutFileName(detail: ProtectedActivityDetail | undefined) {
-  if (detail?.file === undefined) {
+export function activityDetailForClient(
+  detail: ProtectedActivityDetail | undefined,
+  fileNames: boolean,
+  connectorFailures: boolean,
+) {
+  const hideFile = !fileNames && detail?.file !== undefined;
+  const hideFailure = !connectorFailures && detail?.failure === "unavailable";
+  if (!hideFile && !hideFailure) {
     return detail;
   }
   const rest = { ...detail };
-  delete rest.file;
-  return Object.keys(rest).length ? rest : undefined;
-}
-
-export function withoutActivityFileName(activity: ProtectedActivity) {
-  const detail = detailWithoutFileName(activity.detail);
-  if (detail) {
-    activity.detail = detail;
-  } else {
-    delete activity.detail;
+  if (hideFile) {
+    delete rest.file;
   }
+  if (hideFailure) {
+    delete rest.failure;
+  }
+  return Object.keys(rest).length ? rest : undefined;
 }
 
 export function activityFileId(activity: ProtectedActivity) {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { resolveAnthropicThinkingEffort } from "@openclaw/ai/internal/anthropic";
 import type { ProtectedModel } from "@openclaw/gateway-protocol/protected";
+import type { QualifiedCopilotRuntimeAuth } from "../../extensions/github-copilot/api.js";
 import { mapThinkingLevel } from "../../src/agents/embedded-agent-runner/utils.js";
 import {
   resolveNativeThinkingChoices,
@@ -10,13 +11,19 @@ import {
   type ThinkingCatalogEntry,
 } from "../../src/auto-reply/thinking.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
+import { fetchWithSsrFGuard, isManagedProxyActive } from "../../src/infra/net/fetch-guard.js";
+import { responseWithRelease } from "../../src/infra/net/guarded-body-stream.js";
+import { hasEnvHttpProxyAgentConfigured } from "../../src/infra/net/proxy-env.js";
+import { isTransientNetworkError } from "../../src/infra/retryable-network-errors.js";
 import {
   DEFAULT_GITHUB_COPILOT_DOMAIN,
   normalizeGithubCopilotDomain,
   parseGithubCopilotBoundToken,
 } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { LiveModelCatalogHttpError } from "../../src/plugin-sdk/provider-catalog-live-runtime.js";
+import { resolveDebugProxySettings } from "../../src/proxy-capture/env.js";
 import { protectedModelAttachments } from "./attachments.js";
+import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { ProtectedError } from "./errors.js";
 
 type CopilotApi = Pick<
@@ -33,15 +40,56 @@ export type ProtectedCopilotModel = {
   model: ProtectedModel;
   definition: CatalogModel;
   baseUrl: string;
+  qualifiedRuntimeAuth?: QualifiedCopilotRuntimeAuth;
 };
 
 // Only GitHub's public account-tier endpoints can receive a parallel probe. Tenant-specific
 // credentials and alternate endpoints always wait for fresh GitHub account discovery.
-const publicTierEndpoints = new Set([
-  "https://api.individual.githubcopilot.com",
-  "https://api.business.githubcopilot.com",
-  "https://api.enterprise.githubcopilot.com",
-]);
+const recentAccountMs = 60_000;
+const catalogRetryTimeoutMs = 5_000;
+
+function pinnedCopilotQualificationFetch(
+  expectedUrl: string,
+  token: string,
+  assertCredential: () => void,
+  revalidate: () => Promise<void>,
+): typeof fetchWithSsrFGuard {
+  const assertDirect = () => {
+    assertCredential();
+    if (
+      isManagedProxyActive() ||
+      hasEnvHttpProxyAgentConfigured() ||
+      resolveDebugProxySettings().enabled
+    ) {
+      throw new ProtectedError(
+        403,
+        "model_unavailable",
+        "Private model qualification requires direct transport without capture.",
+      );
+    }
+  };
+  return async ({ url, init, signal }) => {
+    assertDirect();
+    if (
+      url !== expectedUrl ||
+      init?.method !== "GET" ||
+      init.body != null ||
+      new Headers(init.headers).get("authorization") !== `Bearer ${token}`
+    ) {
+      throw new ProtectedError(403, "model_unavailable", "The private model route is unavailable.");
+    }
+    return await fetchWithSsrFGuard({
+      url,
+      init,
+      signal,
+      requireHttps: true,
+      maxRedirects: 0,
+      capture: false,
+      revalidateBeforeRequest: revalidate,
+      beforeRequest: assertDirect,
+    });
+  };
+}
 
 export function withThinking(model: ProtectedModel, catalogEntry?: ThinkingCatalogEntry) {
   if (!catalogEntry && model.thinking) {
@@ -99,21 +147,28 @@ export function createProtectedCopilotModelLookup(
   loadApi: () => Promise<CopilotApi> = () => import("../../extensions/github-copilot/api.js"),
 ) {
   const routes = new LruCache<{ baseUrl: string; until: number }>(64);
+  // A member's next turn usually follows within a minute. Reusing the confirmed account and its
+  // catalog for that long removes both checks from the turn's critical path; inference still
+  // authenticates every request, and any denial evicts the entry.
+  const recent = new LruCache<{ baseUrl: string; catalog: CatalogModel[]; until: number }>(64);
   return async function fetchProtectedCopilotModels(
     credential: { accessToken: string; expiresAt?: number },
     authority: {
       profileId: string;
       signal: AbortSignal;
+      assertCurrent?: () => void;
       revalidate: () => Promise<void>;
       invalidate?: () => Promise<void>;
     },
     options?: {
       includeVendor?: boolean;
       includeContextSizes?: boolean;
+      freshPublicAccountEndpoint?: string;
       note?: (name: "copilotAccountMs" | "copilotCatalogMs", ms: number) => void;
     },
   ): Promise<ProtectedCopilotModel[]> {
     const assertCredential = () => {
+      authority.assertCurrent?.();
       authority.signal.throwIfAborted();
       if (credential.expiresAt !== undefined && credential.expiresAt <= Date.now()) {
         throw new ProtectedError(
@@ -139,7 +194,66 @@ export function createProtectedCopilotModelLookup(
       assertCredential();
       const domain =
         bound?.githubDomain ?? normalizeGithubCopilotDomain(process.env.COPILOT_GITHUB_DOMAIN);
-      if (domain === DEFAULT_GITHUB_COPILOT_DOMAIN) {
+      const pinnedEndpoint = options?.freshPublicAccountEndpoint;
+      let retried = false;
+      const readWithRetry = async <T>(
+        stage: "account" | "catalog",
+        read: (retrySignal?: AbortSignal) => Promise<T>,
+      ): Promise<T> => {
+        let retrySignal: AbortSignal | undefined;
+        for (;;) {
+          try {
+            return await read(retrySignal);
+          } catch (error) {
+            assertCredential();
+            if (pinnedEndpoint !== undefined || error instanceof ProtectedError) {
+              throw error;
+            }
+            const status =
+              error instanceof api.CopilotRuntimeAuthError ||
+              error instanceof LiveModelCatalogHttpError
+                ? error.status
+                : undefined;
+            const errorClass =
+              status !== undefined
+                ? "http"
+                : error instanceof api.CopilotRuntimeAuthError || retrySignal?.aborted
+                  ? "timeout"
+                  : isTransientNetworkError(error)
+                    ? "network"
+                    : "other";
+            const retry =
+              !retried &&
+              (errorClass === "network" || (status !== undefined && status >= 500 && status < 600));
+            console.warn(
+              "[protected-copilot-model-lookup]",
+              JSON.stringify({ stage, errorClass, status, retry }),
+            );
+            if (!retry) {
+              throw error;
+            }
+            retried = true;
+            await authority.revalidate();
+            assertCredential();
+            retrySignal = AbortSignal.any([
+              authority.signal,
+              AbortSignal.timeout(catalogRetryTimeoutMs),
+            ]);
+          }
+        }
+      };
+      if (
+        pinnedEndpoint !== undefined &&
+        (domain !== DEFAULT_GITHUB_COPILOT_DOMAIN ||
+          !isPublicCopilotAccountEndpoint(pinnedEndpoint))
+      ) {
+        throw new ProtectedError(
+          403,
+          "model_unavailable",
+          "The private model route is unavailable.",
+        );
+      }
+      if (pinnedEndpoint === undefined && domain === DEFAULT_GITHUB_COPILOT_DOMAIN) {
         key = createHash("sha256")
           .update(JSON.stringify([authority.profileId, credential.accessToken]))
           .digest("hex");
@@ -150,50 +264,128 @@ export function createProtectedCopilotModelLookup(
           baseUrl,
           copilotApiToken: apiKey,
           signal,
+          ...(pinnedEndpoint === undefined
+            ? {}
+            : {
+                fetchGuard: pinnedCopilotQualificationFetch(
+                  `${pinnedEndpoint}/models`,
+                  githubToken,
+                  assertCredential,
+                  authority.revalidate,
+                ),
+              }),
         });
         return { catalog, ms: performance.now() - start };
       };
-      const hint = key && routes.get(key);
-      const priorUrl = hint && hint.until > Date.now() ? hint.baseUrl : undefined;
-      const early = priorUrl
-        ? readCatalog(priorUrl, githubToken, AbortSignal.any([authority.signal, probe.signal]))
-        : undefined;
-      // A catalog failure must not mask an account denial or a move to a different endpoint.
-      void early?.catch(() => {});
-      const authStart = performance.now();
-      const auth = await api
-        .resolveCopilotRuntimeAuth({
-          githubToken,
-          ...(bound && { boundGithubDomain: bound.githubDomain }),
-          signal: authority.signal,
-        })
-        .finally(() => options?.note?.("copilotAccountMs", performance.now() - authStart));
-      await authority.revalidate();
-      assertCredential();
-      const matched = early && priorUrl === auth.baseUrl && githubToken === auth.apiKey;
-      if (!matched) {
-        probe.abort();
-      }
-      const { catalog, ms } = await (matched
-        ? early
-        : readCatalog(auth.baseUrl, auth.apiKey, authority.signal));
-      options?.note?.("copilotCatalogMs", ms);
-      await authority.revalidate();
-      assertCredential();
-      if (key && publicTierEndpoints.has(auth.baseUrl)) {
-        routes.set(key, {
-          baseUrl: auth.baseUrl,
-          until: Math.min(Date.now() + 5 * 60_000, credential.expiresAt ?? Infinity),
-        });
-      } else if (key) {
-        routes.delete(key);
+      const confirmAccount = async () => {
+        let qualifiedRuntimeAuth: QualifiedCopilotRuntimeAuth | undefined;
+        const hint = pinnedEndpoint === undefined && key && routes.get(key);
+        const priorUrl = hint && hint.until > Date.now() ? hint.baseUrl : undefined;
+        const early = priorUrl
+          ? readCatalog(priorUrl, githubToken, AbortSignal.any([authority.signal, probe.signal]))
+          : undefined;
+        // A catalog failure must not mask an account denial or a move to a different endpoint.
+        void early?.catch(() => {});
+        const authStart = performance.now();
+        const qualificationUserUrl = `https://api.${DEFAULT_GITHUB_COPILOT_DOMAIN}/copilot_internal/user`;
+        const accountFetch =
+          pinnedEndpoint === undefined
+            ? undefined
+            : pinnedCopilotQualificationFetch(
+                qualificationUserUrl,
+                githubToken,
+                assertCredential,
+                authority.revalidate,
+              );
+        const auth = await readWithRetry("account", (retrySignal) =>
+          api.resolveCopilotRuntimeAuth({
+            githubToken,
+            ...(bound && { boundGithubDomain: bound.githubDomain }),
+            signal: retrySignal ?? authority.signal,
+            ...(accountFetch
+              ? {
+                  onQualified(scope, explicitEndpoint) {
+                    if (explicitEndpoint !== pinnedEndpoint) {
+                      throw new ProtectedError(
+                        403,
+                        "model_unavailable",
+                        "The private model route is unavailable.",
+                      );
+                    }
+                    qualifiedRuntimeAuth = scope;
+                  },
+                  async fetchImpl(input, init) {
+                    if (input !== qualificationUserUrl) {
+                      throw new ProtectedError(
+                        403,
+                        "model_unavailable",
+                        "The private model route is unavailable.",
+                      );
+                    }
+                    const { response, release } = await accountFetch({
+                      url: qualificationUserUrl,
+                      init,
+                    });
+                    return responseWithRelease(response, release);
+                  },
+                }
+              : {}),
+          }),
+        ).finally(() => options?.note?.("copilotAccountMs", performance.now() - authStart));
+        await authority.revalidate();
+        assertCredential();
+        if (pinnedEndpoint !== undefined && auth.baseUrl !== pinnedEndpoint) {
+          throw new ProtectedError(
+            403,
+            "model_unavailable",
+            "The private model route is unavailable.",
+          );
+        }
+        const matched = early && priorUrl === auth.baseUrl && githubToken === auth.apiKey;
+        if (!matched) {
+          probe.abort();
+        }
+        const { catalog, ms } = await readWithRetry("catalog", (retrySignal) =>
+          !retrySignal && matched
+            ? early
+            : readCatalog(auth.baseUrl, auth.apiKey, retrySignal ?? authority.signal),
+        );
+        options?.note?.("copilotCatalogMs", ms);
+        await authority.revalidate();
+        assertCredential();
+        if (key && isPublicCopilotAccountEndpoint(auth.baseUrl)) {
+          routes.set(key, {
+            baseUrl: auth.baseUrl,
+            until: Math.min(Date.now() + 5 * 60_000, credential.expiresAt ?? Infinity),
+          });
+        } else if (key) {
+          routes.delete(key);
+        }
+        return { auth, catalog, qualifiedRuntimeAuth };
+      };
+      const reused = pinnedEndpoint === undefined && key ? recent.get(key) : undefined;
+      let auth: { baseUrl: string };
+      let catalog: CatalogModel[];
+      let qualifiedRuntimeAuth: QualifiedCopilotRuntimeAuth | undefined;
+      if (reused && reused.until > Date.now()) {
+        ({ catalog } = reused);
+        auth = { baseUrl: reused.baseUrl };
+      } else {
+        ({ auth, catalog, qualifiedRuntimeAuth } = await confirmAccount());
+        if (key && isPublicCopilotAccountEndpoint(auth.baseUrl)) {
+          recent.set(key, {
+            baseUrl: auth.baseUrl,
+            catalog,
+            until: Math.min(Date.now() + recentAccountMs, credential.expiresAt ?? Infinity),
+          });
+        }
       }
       return catalog.filter(api.isCopilotCatalogModelVisible).map((definition) => {
         const vendor = options?.includeVendor ? api.getCopilotCatalogVendor(definition) : undefined;
         const contextSizes = options?.includeContextSizes
           ? api.getCopilotCatalogContextSizes(definition)
           : undefined;
-        return {
+        const row: ProtectedCopilotModel = {
           model: withThinking(
             {
               provider: "github-copilot",
@@ -211,10 +403,15 @@ export function createProtectedCopilotModelLookup(
           definition,
           baseUrl: auth.baseUrl,
         };
+        if (qualifiedRuntimeAuth) {
+          row.qualifiedRuntimeAuth = qualifiedRuntimeAuth;
+        }
+        return row;
       });
     } catch (error) {
       if (key) {
         routes.delete(key);
+        recent.delete(key);
       }
       await authority.revalidate();
       assertCredential();

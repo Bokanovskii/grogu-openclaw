@@ -7,7 +7,9 @@ import {
   isNotificationDecisionParameters,
 } from "./contract.ts";
 
-export function createNotificationDecisionTool(context: OpenClawPluginToolContext<2>) {
+export function createNotificationDecisionTool(
+  context: Pick<OpenClawPluginToolContext<2>, "toolRuntimeBindings" | "assertInvocationCurrent">,
+) {
   const bindings = context.toolRuntimeBindings?.[AUTOMATIONS_CHAT_PLUGIN_ID];
   if (
     typeof bindings !== "object" ||

@@ -20,7 +20,7 @@ export function updateCanonicalUserProfileAccess(
     (scope) => scope.execute({ type: "userProfiles.access", input }),
     {
       assertCurrent,
-      ...(input.action === "validate"
+      ...(input.action === "validate" || input.action === "protected-profile-current"
         ? {}
         : {
             createAdmission: () => ({

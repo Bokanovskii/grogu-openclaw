@@ -27,6 +27,7 @@ import type {
   CompletionReceipt,
   LedgerOperations,
   MemberMutationProjection,
+  TopicDetailRecord,
   TopicRecord,
   MemberCommittedBytes,
 } from "./schema.js";
@@ -91,8 +92,10 @@ export type ResearchMemberBinding = {
   ledger: ResearchLedger;
   producer?: true;
   conversation?: NonNullable<LedgerOperations["request"]["input"]["caller"]>;
+  observationSource?: LedgerOperations["request"]["input"]["observationSource"];
   resultScope?: {
     source: HostResultPost["source"];
+    authorizeMainPost?: (text: string) => () => void;
     mainSession(assertCurrent: () => void): Promise<
       NonNullable<LedgerOperations["request"]["input"]["mainSession"]> & {
         lifecycleRevision: string | null;
@@ -679,6 +682,29 @@ export class ResearchLedger {
       assertCurrent,
       (scope) => scope.execute({ type: "memberTopic", input: { id } }),
       () => ({ topic: null, closure: null }),
+    );
+  }
+
+  /** Reads the full native record through the read-only `get` action; null when it is absent. */
+  readTopicDetail(id: string, assertCurrent: () => void): Promise<TopicDetailRecord | null> {
+    return this.readExisting(
+      assertCurrent,
+      async (scope) => {
+        try {
+          // The worker's `get` action returns `Records.get`, a TopicRecord with its links.
+          return (await scope.execute({
+            type: "request",
+            input: { request: { action: "get", id }, now: Date.now() },
+          })) as TopicDetailRecord;
+        } catch (error) {
+          const current = await scope.execute({ type: "memberTopic", input: { id } });
+          if (!current.topic) {
+            return null;
+          }
+          throw error;
+        }
+      },
+      () => null,
     );
   }
   async storedBytes(assertCurrent: () => void, existingOnly = false) {

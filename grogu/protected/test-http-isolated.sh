@@ -10,6 +10,7 @@ test_files=(
   grogu/protected/revocation-http.test.ts
   grogu/protected/sharing-http.test.ts
 )
+selectable_test_files=("${test_files[@]}" grogu/protected/local-connection-rpc.test.ts grogu/protected/owner-gmail.test.ts)
 
 selects() {
   [[ "$1" == "$2" || "$1" == "${2##*/}" ]]
@@ -42,19 +43,19 @@ run_files=("${test_files[@]}")
 if [[ ${#selected[@]} -gt 0 ]]; then
   for name in "${selected[@]}"; do
     known=0
-    for file in "${test_files[@]}"; do
+    for file in "${selectable_test_files[@]}"; do
       if selects "$name" "$file"; then
         known=1
       fi
     done
     if [[ $known -eq 0 ]]; then
       echo "Unknown protected HTTP test file: $name" >&2
-      printf 'Choose one of: %s\n' "${test_files[*]}" >&2
+      printf 'Choose one of: %s\n' "${selectable_test_files[*]}" >&2
       exit 2
     fi
   done
   run_files=()
-  for file in "${test_files[@]}"; do
+  for file in "${selectable_test_files[@]}"; do
     for name in "${selected[@]}"; do
       if selects "$name" "$file"; then
         run_files+=("$file")
@@ -63,6 +64,18 @@ if [[ ${#selected[@]} -gt 0 ]]; then
     done
   done
 fi
+
+for file in "${run_files[@]}"; do
+  if [[ "$file" = grogu/protected/sharing-http.test.ts ]]; then
+    for artifact in grogu/plugins/research-topics/dist/{index,store.worker}.mjs; do
+      if [[ ! -f "$artifact" ]]; then
+        echo "Missing protected HTTP test build artifact: $artifact" >&2
+        echo "Run npm run build --prefix grogu/plugins/research-topics before this fixture." >&2
+        exit 1
+      fi
+    done
+  fi
+done
 
 if [[ "$(uname -s)" != Darwin || ! -x /usr/bin/sandbox-exec ]]; then
   echo "This fixture requires the macOS sandbox-exec isolation launcher." >&2
@@ -91,8 +104,33 @@ node --input-type=module -e '
     ProtectedFileActionSchema: "object",
     ProtectedFileMutationResponseSchema: "object",
     isProtectedPersonalConnectionsStatus: "function",
+    isProtectedPersonalConnectionRead: "function",
+    isProtectedPersonalConnectionReadAnswer: "function",
+    ProtectedPersonalConnectionReadApprovalSchema: "object",
+    PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY: "string",
+    ProtectedForegroundCalendarChoicesSchema: "object",
+    isProtectedForegroundCalendarListInput: "function",
+    ProtectedForegroundCalendarListApprovalSchema: "object",
+    PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY: "string",
+    PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY: "string",
+    isProtectedForegroundGmailSearchInput: "function",
+    isProtectedForegroundGmailSearchAnswer: "function",
+    isProtectedForegroundGmailSearchFrame: "function",
+    PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY: "string",
+    PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS: "number",
+    isProtectedForegroundRecentMessagesInput: "function",
+    ProtectedForegroundRecentMessagesApprovalSchema: "object",
+    isProtectedForegroundRecentMessagesResult: "function",
+    PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY: "string",
+    PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT: "number",
+    isProtectedForegroundMessagesConversationInput: "function",
+    ProtectedForegroundMessagesConversationChoicesSchema: "object",
+    ProtectedForegroundMessagesConversationApprovalSchema: "object",
+    ProtectedForegroundMessagesConversationResultSchema: "object",
     ProtectedScriptActivitySchema: "object",
     isProtectedScriptActivity: "function",
+    PROTECTED_OWNER_AUTOMATION_INVENTORY_CAPABILITY: "string",
+    ProtectedOwnerAutomationInventoryResponseSchema: "object",
   };
   const missing = Object.entries(required)
     .filter(([name, type]) => typeof protocol[name] !== type)
@@ -100,6 +138,10 @@ node --input-type=module -e '
   if (missing.length) {
     console.error(`Stale protected HTTP test protocol artifact: ${missing.join(", ")}`);
     console.error("Run pnpm --dir packages/gateway-protocol build before this fixture.");
+    process.exitCode = 1;
+  }
+  if (protocol.PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY !== "foreground-calendar-list-v2") {
+    console.error("Build the v2 foreground Calendar protocol before running this fixture.");
     process.exitCode = 1;
   }
 '
@@ -113,6 +155,10 @@ mkdir -p .artifacts
 proof="$(mktemp -d "$PWD/.artifacts/protected-proof-XXXXXXXX")"
 trap 'rm -rf "$proof"' EXIT
 mkdir -m 700 "$proof/home" "$proof/state"
+# The native disclosure control uses Unix sockets with a short path limit.
+socket_dir="$(mktemp -d /tmp/gmp-XXXXXXXX)"
+trap 'rm -rf "$proof"; rmdir "$socket_dir"' EXIT
+socket_dir="$(cd "$socket_dir" && pwd -P)"
 
 exec_command=(
   env -i
@@ -122,11 +168,19 @@ exec_command=(
   OPENCLAW_STATE_DIR="$proof/state"
   OPENCLAW_CONFIG_PATH="$proof/state/openclaw.json"
   OPENCLAW_PROTECTED_ISOLATED_TEST=1
+  OPENCLAW_PROTECTED_ISOLATED_SOCKET_DIR="$socket_dir"
   OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR="${OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR:-}"
   OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR="${OPENCLAW_MODEL_ACCOUNTS_CAPTURE_DIR:-}"
   OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE="${OPENCLAW_PERSONAL_CONNECTIONS_CAPTURE_FILE:-}"
+  OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE="${OPENCLAW_PERSONAL_APPROVAL_CAPTURE_FILE:-}"
+  OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE="${OPENCLAW_FOREGROUND_CALENDAR_CAPTURE_FILE:-}"
+  OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE="${OPENCLAW_FOREGROUND_GMAIL_CAPTURE_FILE:-}"
+  OPENCLAW_OWNER_GMAIL_CAPTURE_FILE="${OPENCLAW_OWNER_GMAIL_CAPTURE_FILE:-}"
+  OPENCLAW_FOREGROUND_RECENT_MESSAGES_CAPTURE_FILE="${OPENCLAW_FOREGROUND_RECENT_MESSAGES_CAPTURE_FILE:-}"
   node --experimental-test-module-mocks --import ./scripts/tsx.mjs --test --test-timeout=90000
   ${node_args[@]+"${node_args[@]}"}
   "${run_files[@]}"
 )
-/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*"))' "${exec_command[@]}"
+/usr/bin/sandbox-exec -D "PROTECTED_TEST_SOCKET_DIR=$socket_dir" \
+  -p '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*")) (allow network-outbound (remote unix-socket (subpath (param "PROTECTED_TEST_SOCKET_DIR"))))' \
+  "${exec_command[@]}"

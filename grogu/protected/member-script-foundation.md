@@ -91,6 +91,8 @@ A stop has five seconds to complete.
 An unconfirmed stop exits with an inspection instruction and retains disk custody.
 No command deletes another invocation's run directory.
 Guest diagnostics retain only the last 16 KiB in memory and print them on failure.
+If a trusted guest daemon exits before readiness, the guest reports its exit
+status and at most the last 1 KiB of printable startup stderr.
 
 Exit 64 rejects arguments, 65 rejects a handshake, 69 reports preparation or VM failure,
 70 reports unconfirmed stop, 74 reports cleanup failure, and 124 reports a deadline.
@@ -255,6 +257,9 @@ The fixed `sandbox` operation accepts the same OCI-only inputs as `proof`.
 It repeats only transport/isolation and image-content/Chromium checks after a browser-policy correction.
 Its report records `operation: "sandbox"` and does not claim a new resource campaign.
 Use it to reuse valid resource evidence rather than repeat OOM, fork, I/O, and timeout jobs.
+Both operations run the fixed Chromium content smoke under the existing trusted
+256-task browser budget. Ordinary proof jobs stay at 64 tasks; the separate
+`capacity` diagnostic keeps its fixed 128-task policy.
 
 Trusted control operations have an explicit maximum of 1200 seconds.
 Reports have a 64 KiB limit.
@@ -280,6 +285,23 @@ The immutable publication uses three backward-pinned source revisions: D, P, and
 Diagnostic `relay-proof` uses P's producer with D's nine-module closure, where the relay production pin is `None`.
 F's producer targets P's closure with the restored production literal for `service`.
 Do not use F's producer for diagnostics or change previously consumed metadata.
+
+For the fixed SDK control proof, prepare fresh `relay-proof` media with
+`--copilot-control-proof` and the candidate OCI. This selects a separate pinned
+relay closure and does not change `service` media. Run the signed prototype with
+`--control relay-proof --copilot-control-proof`. The launcher and media must
+both select the SDK proof mode. The guest verifies that a
+framed start and exchange launch only the baked SDK fixture. Its text deltas
+travel through a dedicated job pipe, not stdout, as bounded, numbered exchange
+events. Terminal success still comes from supervised job settlement.
+
+The guest drives start and exchange from a synthetic peer, then sends the SDK
+events over native virtio to the Swift launcher. The launcher validates and
+forwards each event to a local receiver before acknowledging it. The proof
+also checks cancellation before launch and rejection after cleanup. It does
+not exercise the installed service listener or boot-authenticated request
+forwarding. Those operations still refuse in production. No member tools or
+live credentials are used.
 
 For the separately admitted finite MCP browser proof, `relay-proof` also accepts `--browser-proof-artifact /absolute/private/browser.mjs`.
 That artifact must be a private single-link regular file of exactly 32910 bytes.

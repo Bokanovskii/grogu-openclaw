@@ -1,11 +1,41 @@
+import { ProtectedScriptExecutionStatusSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
+import { ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
+import { ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
 import { ProtectedError } from "./errors.js";
 import type { HostNetworkExchange } from "./member-network/contract.js";
 
 export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
+export const MEMBER_WORKER_ORCHESTRATION_PROOF_MS = 60_000;
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
+export const MEMBER_WORKER_TOOL_RESULT_BYTES = 24 * 1024;
+export const OWNER_WORKER_INFERENCE_REQUEST_BYTES = 96 * 1024;
+export const OWNER_WORKER_EXTENDED_PROMPT = "The host supplies the conversation for this turn.";
+export const MEMBER_WORKER_ACCEPTANCE_OUTPUT_BYTES = 2048;
+
+const acceptanceSettlementSchema = Type.Object(
+  {
+    status: ProtectedScriptExecutionStatusSchema,
+    failedChecks: Type.Array(
+      Type.Union([
+        Type.Literal("state"),
+        Type.Literal("exitCode"),
+        Type.Literal("executionSettled"),
+        Type.Literal("workspaceClosed"),
+        Type.Literal("textTruncated"),
+        Type.Literal("textBytes"),
+      ]),
+      { minItems: 1, maxItems: 6, uniqueItems: true },
+    ),
+  },
+  { additionalProperties: false },
+);
+export type MemberWorkerAcceptanceSettlement = Static<typeof acceptanceSettlementSchema>;
+export const isMemberWorkerAcceptanceSettlement = (
+  value: unknown,
+): value is MemberWorkerAcceptanceSettlement => Value.Check(acceptanceSettlementSchema, value);
 
 export const statusFields = {
   state: Type.Union([
@@ -27,8 +57,141 @@ export const readFields = {
   totalBytes: Type.Integer({ minimum: 0, maximum: 256 * 1024 * 1024 }),
 };
 
+export type NativeSessionCredential =
+  | { kind: "member-oauth"; token: string }
+  | { kind: "delegated-copilot"; token: string };
+
+export type NativeSessionFrame =
+  | {
+      type: "open";
+      sessionId: string;
+      model: string;
+      github: NativeSessionCredential | null;
+      sparky: { model: string } | null;
+    }
+  | {
+      type: "turn";
+      turnId: string;
+      model: string;
+      prompt: string;
+      reasoningEffort?: string;
+      contextSize?: number;
+      imageCount?: number;
+      tools: readonly { name: string; description: string; parameters: object }[];
+    }
+  | { type: "imageChunk"; turnId: string; mimeType: string; data: string; last: boolean }
+  | ({
+      type: "sparkyResponse";
+      turnId: string;
+      requestId: string;
+    } & (
+      | {
+          phase: "status";
+          status: number;
+          contentType: "text/event-stream" | "application/json";
+          retryAfter?: string;
+        }
+      | { phase: "data"; data: string }
+      | { phase: "end" }
+    ))
+  | { type: "toolResult"; turnId: string; callId: string; text: string }
+  | { type: "close" };
+
+const nativeId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" });
+const nativeText = Type.String({ maxLength: OWNER_WORKER_INFERENCE_REQUEST_BYTES });
+const nativeTokenCount = Type.Optional(
+  Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+);
+const nativeEvent = Type.Union([
+  Type.Object({ type: Type.Literal("ready") }, { additionalProperties: false }),
+  Type.Object(
+    { type: Type.Literal("delta"), turnId: nativeId, text: nativeText },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("activity"),
+      turnId: nativeId,
+      callId: nativeId,
+      name: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]+$" }),
+      status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("usage"),
+      turnId: nativeId,
+      inputTokens: nativeTokenCount,
+      outputTokens: nativeTokenCount,
+      cacheReadTokens: nativeTokenCount,
+      cacheWriteTokens: nativeTokenCount,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("tool"),
+      turnId: nativeId,
+      callId: nativeId,
+      name: nativeId,
+      arguments: Type.Unknown(),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("sparkyRequest"),
+      turnId: nativeId,
+      requestId: nativeId,
+      data: Type.String({ minLength: 1, maxLength: 4 * Math.ceil(MEMBER_WORKER_CHUNK_BYTES / 3) }),
+      last: Type.Boolean(),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal("complete"), turnId: nativeId, text: nativeText },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("requestFailed"),
+      turnId: nativeId,
+      reason: Type.Union([
+        Type.Literal("rate_limit"),
+        Type.Literal("overloaded"),
+        Type.Literal("server_error"),
+        Type.Literal("timeout"),
+      ]),
+      status: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
+      replaySafe: Type.Boolean(),
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type NativeSessionEvent = Static<typeof nativeEvent>;
+
+export function parseNativeSessionExchange(
+  operation: Extract<MemberWorkerRequest, { op: "native.exchange" }>,
+  value: unknown,
+  turnId: string | null,
+): { admitted: boolean; frame: NativeSessionEvent | null } {
+  const { admitted, frame } = parseMemberWorkerResponse(
+    operation,
+    { admitted: Type.Boolean(), frame: Type.Union([nativeEvent, Type.Null()]) },
+    value,
+  );
+  if (
+    (!admitted && (operation.frame !== null || frame !== null)) ||
+    (frame && (frame.type === "ready" ? turnId !== null : frame.turnId !== turnId))
+  ) {
+    throw new MemberWorkerFailure("invalid-request");
+  }
+  return { admitted, frame };
+}
+
 export type WorkspaceRequest =
-  | { op: "workspace.open"; memberKey: string }
+  | { op: "workspace.open"; memberKey: string; parentWorkspaceId?: string }
   | {
       op: "workspace.write";
       path: string;
@@ -46,21 +209,103 @@ export type WorkspaceRequest =
       language: "bash" | "python" | "node" | "browser";
       path: string;
     }
+  | {
+      op: "workspace.executeLocal";
+      jobId: string;
+      language: "bash" | "python" | "node";
+      path: string;
+    }
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
+  | { op: "orchestration.start"; jobId: string }
+  | { op: "orchestration.exchange"; jobId: string; afterSequence: number }
+  | { op: "native.start"; jobId: string }
+  | { op: "native.exchange"; jobId: string; frame: NativeSessionFrame | null }
+  | {
+      op: "owner.start";
+      jobId: string;
+      model: string;
+      prompt: string;
+      webSearch?: true;
+      skillsRead?: true;
+      scriptTools?: readonly { name: string; description: string; parameters: object }[];
+      automationTools?: readonly { name: string; description: string; parameters: object }[];
+    }
+  | {
+      op: "owner.inference";
+      jobId: string;
+      action:
+        | { phase: "poll" | "finish" | "continue" }
+        | { phase: "status"; status: 200 }
+        | { phase: "data"; data: string };
+    }
   | { op: "workspace.output"; jobId: string; offset: number; limit: number }
   | { op: "workspace.close" };
 
 export type MemberWorkerRequest =
   | HostNetworkExchange
-  | { version: typeof MEMBER_WORKER_VERSION; requestId: string; op: "readiness" }
+  | {
+      version: typeof MEMBER_WORKER_VERSION;
+      requestId: string;
+      op:
+        | "readiness"
+        | "readiness.networkless"
+        | "readiness.orchestration"
+        | "readiness.owner"
+        | "readiness.ownerScripts"
+        | "readiness.ownerSkills"
+        | "readiness.ownerScheduled"
+        | "readiness.ownerResearch"
+        | "readiness.ownerMemberContext"
+        | "readiness.ownerDocuments"
+        | "readiness.ownerWeb"
+        | "readiness.ownerFetch"
+        | "readiness.native";
+    }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
       workspaceId: string;
     });
 
+export const OWNER_RESEARCH_TOOL = "research_topics";
+export const OWNER_MEMBER_CONTEXT_TOOL = "member_context";
+export const OWNER_WEB_FETCH_TOOL = "web_fetch";
+const ownerPublicWebNames = new Set<string>([OWNER_WEB_FETCH_TOOL, ...ALCOVE_BROWSER_TOOL_NAMES]);
+
+export function isOwnerPublicWebTool(name: string) {
+  return ownerPublicWebNames.has(name);
+}
+
+export function ownerWorkerToolLimit(tools?: readonly { name: string }[]) {
+  return tools?.some(
+    ({ name }) =>
+      name === OWNER_RESEARCH_TOOL ||
+      name === OWNER_MEMBER_CONTEXT_TOOL ||
+      name === ATTACHMENT_TOOL_NAME ||
+      isOwnerPublicWebTool(name),
+  )
+    ? 8
+    : tools?.length
+      ? 4
+      : 3;
+}
+
 /** Implemented only by the fixed authenticated native transport, never an exec fallback. */
 export type MemberWorkerControl = {
+  supportsNetworklessExecution?: (
+    assertCurrent: () => void,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+  supportsOrchestrationProof?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerCopilot?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerScripts?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerSkills?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerScheduled?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerResearch?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerMemberContext?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerDocuments?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerWeb?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
+  supportsOwnerFetch?: (assertCurrent: () => void, signal: AbortSignal) => Promise<boolean>;
   exchange: (
     request: MemberWorkerRequest,
     assertCurrent: () => void,

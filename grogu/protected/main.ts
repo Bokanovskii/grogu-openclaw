@@ -1,18 +1,28 @@
+import { loadavg } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createGatewayStartupTrace } from "../../src/gateway/server-startup-trace.js";
 import {
   migrateAuthorizedUserFiles,
   verifyAuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
+import { createSubsystemLogger } from "../../src/logging/subsystem.js";
+import { withReleaseCompiledPluginEntrypoints } from "../../src/plugins/release-compiled-entrypoints.js";
 import { protectedResearchAgent } from "./agents.js";
 import { createProtectedBrowserBroker } from "./browser/broker.js";
-import { createProtectedDeploymentControl } from "./deployment-control.js";
+import { loadProtectedCompiledStartupPlugins } from "./compiled-startup-plugins.js";
+import {
+  createProtectedDeploymentControl,
+  createProtectedRuntimeDisclosureTransport,
+  ownerCopilotQualificationAction,
+} from "./deployment-control.js";
+import { readSettingsJson } from "./deployment-settings.js";
 import { publicError } from "./errors.js";
 import { loadGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
+import { MemberWorkerFailure } from "./member-worker-contract.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
-import type { ProtectedPersonalConnectionSource } from "./personal-mcp.js";
 import {
   prepareProtectedRuntimeDistribution,
   ProtectedWorkerBuildError,
@@ -21,54 +31,112 @@ import {
   parseRuntimeSettings,
   protectedMaxFileBytes,
   protectedOpenClawConfig,
-  readSettingsJson,
   sparky,
 } from "./settings.js";
 import { describeStartupFailure } from "./startup-failure.js";
+import { traceProtectedStartupImport } from "./startup-module-trace.js";
 import {
+  readOptionalProtectedBraveSearchKey,
   requireProtectedStorageEncryption,
   resolveProtectedStorageKeyFile,
 } from "./storage-key.js";
-import { warmProtectedTurnRuntimes } from "./turn-runtime.js";
+import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 import type { ProtectedModel } from "./turns.js";
 
-const anthropic: ProtectedModel = {
-  provider: "anthropic",
-  id: "claude-sonnet-4-6",
-  label: "Claude Sonnet 4.6",
-};
 const copilot: ProtectedModel = {
   provider: "github-copilot",
   id: "gpt-5.3-codex",
   label: "GitHub Copilot",
 };
-const openai: ProtectedModel = { provider: "openai", id: "gpt-5.6-luna", label: "ChatGPT" };
 
 let releaseStateOwner = () => {};
 
 class ProtectedStartupError extends Error {}
 
-export async function startProtectedRuntime(
-  configPath: string | undefined,
-  personalConnectionSource?: ProtectedPersonalConnectionSource,
-) {
+function startPhaseBreakdown() {
+  let startedAt = performance.now();
+  const timings: Array<[string, number]> = [];
+  return {
+    timings,
+    record(name: string) {
+      const now = performance.now();
+      timings.push([name, Math.round(now - startedAt)]);
+      startedAt = now;
+    },
+  };
+}
+
+function startupHostSample(point: "start" | "end"): Array<[string, number]> {
+  return [
+    [`${point}UnixMs`, Date.now()],
+    [`${point}Load1`, Math.round((loadavg()[0] ?? 0) * 100) / 100],
+  ];
+}
+
+export async function startProtectedRuntime(configPath: string | undefined) {
+  const startupTrace = createGatewayStartupTrace(
+    createSubsystemLogger("protected-startup"),
+    0,
+    false,
+    { logPhases: true },
+  );
+  startupTrace.mark("process.bootstrap");
   if (!configPath || !path.isAbsolute(configPath)) {
     throw new Error("Missing absolute runtime configuration path");
   }
-  const settings = parseRuntimeSettings(await readSettingsJson(configPath));
-  const { stateDir, origin, accessIssuer, accessAudience, allowedSubjects, port, sparkySecret } =
-    settings;
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
   const configFile = path.join(path.dirname(configPath), "openclaw.json");
   if (
-    process.env.OPENCLAW_STATE_DIR !== stateDir ||
+    !stateDir ||
+    !path.isAbsolute(stateDir) ||
     process.env.OPENCLAW_CONFIG_PATH !== configFile ||
     process.getuid?.() === 0
   ) {
     throw new Error("Protected runtime requires isolated process state and an unprivileged user");
   }
   const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
-  resolveProtectedStorageKeyFile();
   await prepareProtectedRuntimeDistribution(serviceRoot);
+  const behindReleaseEntry = process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1";
+  const entries = behindReleaseEntry
+    ? await startupTrace.measure("protected.compiled-plugin-admission", () =>
+        loadProtectedCompiledStartupPlugins(serviceRoot),
+      )
+    : [];
+  if (behindReleaseEntry) {
+    startupTrace.detail("protected.compiled-plugins", [["entries", entries.length]]);
+  }
+  return await withReleaseCompiledPluginEntrypoints(entries, () =>
+    startProtectedRuntimeWithEntries({
+      configPath,
+      stateDir,
+      serviceRoot,
+      behindReleaseEntry,
+      startupTrace,
+    }),
+  );
+}
+
+async function startProtectedRuntimeWithEntries({
+  configPath,
+  stateDir,
+  serviceRoot,
+  behindReleaseEntry,
+  startupTrace,
+}: {
+  configPath: string;
+  stateDir: string;
+  serviceRoot: string;
+  behindReleaseEntry: boolean;
+  startupTrace: ReturnType<typeof createGatewayStartupTrace>;
+}) {
+  const storageKeyPath = resolveProtectedStorageKeyFile();
+  const braveSearchKey = await readOptionalProtectedBraveSearchKey(storageKeyPath);
+  if (braveSearchKey === undefined) {
+    delete process.env.BRAVE_API_KEY;
+  } else {
+    process.env.BRAVE_API_KEY = braveSearchKey;
+  }
+  const searchProvider = braveSearchKey === undefined ? undefined : "brave";
   const { acquireProtectedStateOwner } = await import("./state-owner.js");
   const stateOwner = await acquireProtectedStateOwner(stateDir);
   if (!stateOwner) {
@@ -77,13 +145,25 @@ export async function startProtectedRuntime(
     );
   }
   releaseStateOwner = () => stateOwner.release();
+  const settings = parseRuntimeSettings(await readSettingsJson(configPath));
+  startupTrace.mark("protected.distribution-and-state-owner");
+  if (settings.stateDir !== stateDir) {
+    throw new ProtectedStartupError(
+      "Protected runtime settings do not match the admitted state directory.",
+    );
+  }
+  const { origin, accessIssuer, accessAudience, allowedSubjects, port, sparkySecret } = settings;
   const { root } = await import("../../src/infra/fs-safe.js");
   const { createProtectedStaticClient } = await import("./static-client.js");
   const bundleDir = fileURLToPath(new URL("../../protected-client/", import.meta.url));
-  const staticClient =
-    process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1"
-      ? undefined
-      : await createProtectedStaticClient(await root(bundleDir, { symlinks: "reject" }));
+  const disclosureTransport = behindReleaseEntry
+    ? createProtectedRuntimeDisclosureTransport(
+        path.join(path.dirname(configPath), "entry-control.sock"),
+      )
+    : undefined;
+  const staticClient = behindReleaseEntry
+    ? undefined
+    : await createProtectedStaticClient(await root(bundleDir, { symlinks: "reject" }));
   const stateRoot = await root(stateDir);
   await stateRoot.mkdir("users", { private: true });
   await stateRoot.mkdir("workspace", { private: true });
@@ -96,49 +176,66 @@ export async function startProtectedRuntime(
       maxBytes: protectedMaxFileBytes,
       encryption: storageEncryption,
     });
+    startupTrace.mark("protected.file-verification");
     const { prepareProtectedSharedState } = await import("./state-worker-context.js");
     await prepareProtectedSharedState(stateDir, () => stateOwner.assertCurrent());
     const { admitProtectedPhysicalAgentStorage } = await import("./agent-storage.js");
     admitProtectedPhysicalAgentStorage(() => stateOwner.assertCurrent());
+    startupTrace.mark("protected.state-admission");
     await migrateAuthorizedUserFiles({
       usersRoot,
       assertCurrent: () => stateOwner.assertCurrent(),
       maxBytes: protectedMaxFileBytes,
       encryption: storageEncryption,
     });
+    startupTrace.mark("protected.file-migration");
   } finally {
     storageEncryption.dispose();
   }
   const workspaceDir = path.join(stateRoot.rootReal, "workspace");
   const agentDir = path.join(stateRoot.rootReal, "agents", "protected", "agent");
-  const config = protectedOpenClawConfig(stateRoot.rootReal, serviceRoot);
-  const { publishConfiguredModelRuntimeSnapshots } =
-    await import("../../src/gateway/server-startup-model-runtime.js");
-  await publishConfiguredModelRuntimeSnapshots({
-    cfg: config,
-    isCurrent: () => {
-      stateOwner.assertCurrent();
-      return true;
-    },
-    workspaceDir,
-  });
+  const imports = startPhaseBreakdown();
   const { createProviderRelay } = await import("./provider-relay.js");
+  imports.record("providerRelayMs");
   const { resolveSecretRefString } = await import("../../src/secrets/resolve.js");
-  const { createCanonicalProtectedTurns } = await import("./turns.js");
+  imports.record("secretResolverMs");
+  const turnsStart = startupHostSample("start");
+  const turnsImport = await traceProtectedStartupImport(serviceRoot, () => import("./turns.js"));
+  const turnsEnd = startupHostSample("end");
+  const { createCanonicalProtectedTurns } = turnsImport.module;
+  const { createProtectedTravelTools } = await import("./travel-tools.js");
+  imports.record("turnsMs");
   const { withThinking } = await import("./models.js");
+  imports.record("modelsMs");
   const { resolveBundledProviderStaticCatalogModel } =
     await import("../../src/agents/embedded-agent-runner/model.static-catalog.js");
+  imports.record("catalogMs");
   const { createCloudflareAccessVerifier, protectedTestClientSubject } =
     await import("./identity.js");
+  imports.record("identityMs");
   const { createProtectedHttp } = await import("./http.js");
+  imports.record("httpMs");
   const { createProtectedMemberMemory } = await import("./member-memory.js");
+  imports.record("memberMemoryMs");
   const { createProtectedMemoryReview } = await import("./memory-review.js");
+  imports.record("memoryReviewMs");
   const { createProtectedServer } = await import("./server.js");
   const { closeProtectedServer } = await import("./server-close.js");
+  imports.record("serverMs");
   const admissionStore = await import("./admission-store.js");
+  imports.record("admissionStoreMs");
   const { startProtectedUsageRetention } = await import("./usage-retention.js");
+  imports.record("usageRetentionMs");
   const { createProtectedInviteAwarePolicySync, supportsProtectedInvitePolicy } =
     await import("./policy-sync.js");
+  imports.record("policySyncMs");
+  startupTrace.mark("protected.runtime-imports");
+  startupTrace.detail("protected.runtime-import-breakdown", imports.timings);
+  startupTrace.detail("protected.turn-module-loads", [
+    ...turnsStart,
+    ...turnsEnd,
+    ...turnsImport.metrics,
+  ]);
   await admissionStore.migrateProtectedSubjects(stateDir, {
     subjects: allowedSubjects,
     issuer: accessIssuer,
@@ -157,6 +254,47 @@ export async function startProtectedRuntime(
     );
   }
   const admissions = await admissionStore.listProtectedAdmissions(stateDir);
+  startupTrace.mark("protected.member-admission");
+  const runtimeLifetime = new AbortController();
+  const baseConfig = protectedOpenClawConfig(
+    stateRoot.rootReal,
+    serviceRoot,
+    false,
+    searchProvider,
+  );
+  const personalConnection = settings.localPersonalConnections
+    ? await (
+        await import("./installed-seaglass.js")
+      ).loadInstalledSeaglass(
+        settings,
+        admissions,
+        stateOwner.assertCurrent,
+        runtimeLifetime.signal,
+        baseConfig.models?.providers?.[sparky.provider]?.baseUrl,
+        settings.privateConnectorCopilotOrigin,
+      )
+    : undefined;
+  if (settings.localPersonalConnections && !personalConnection) {
+    process.stderr.write("Seaglass pins are staged. Main reads require a qualified model route.\n");
+  }
+  const config =
+    personalConnection ||
+    (behindReleaseEntry && settings.privateConnectorCopilotOrigin && settings.ownerGmail)
+      ? protectedOpenClawConfig(stateRoot.rootReal, serviceRoot, true, searchProvider)
+      : baseConfig;
+  const { publishConfiguredModelRuntimeSnapshots } =
+    await import("../../src/gateway/server-startup-model-runtime.js");
+  startupTrace.mark("protected.provider-config");
+  await publishConfiguredModelRuntimeSnapshots({
+    cfg: config,
+    isCurrent: () => {
+      stateOwner.assertCurrent();
+      return true;
+    },
+    workspaceDir,
+    startupTrace,
+  });
+  startupTrace.mark("sidecars.model-runtime");
   const allowed = new Set(
     admissions
       .filter((admission) => admission.status === "approved" && admission.subject)
@@ -176,10 +314,18 @@ export async function startProtectedRuntime(
       });
     },
     testClientId: settings.testClientId,
+    ownerTestGrant:
+      settings.ownerTestDigest && settings.ownerSubject && settings.testClientId
+        ? (await import("./owner-test-grant.js")).createProtectedOwnerTestGrant(
+            settings.ownerSubject,
+            settings.testClientId,
+            settings.ownerTestDigest,
+          )
+        : undefined,
     origin,
   });
   const models = await Promise.all(
-    [sparky, anthropic, copilot, openai].map(async (model) => {
+    [sparky, copilot].map(async (model) => {
       if (model.provider === "sparky") {
         return withThinking(model, { ...model, reasoning: true });
       }
@@ -198,25 +344,68 @@ export async function startProtectedRuntime(
       );
     }),
   );
-  // Members reach Sparky by default and can connect only Copilot or ChatGPT, so warm those in that
-  // order. The agent id must match the one chats.ts gives every turn, or the warm-up misses.
-  await warmProtectedTurnRuntimes({ config, agentId: "protected", agentDir, workspaceDir }, [
-    sparky,
-    copilot,
-    openai,
-  ]);
+  const sharedTurnRuntime = createProtectedSharedTurnRuntime(
+    { config, agentDir, workspaceDir },
+    models,
+  );
+  startupTrace.mark("protected.catalog");
+  stateOwner.assertCurrent();
+  await sharedTurnRuntime.warm("protected").catch((error: unknown) => {
+    stateOwner.assertCurrent();
+    process.stderr.write(
+      `Protected model warm-up was unavailable (${publicError(error).code}); the first matching turn will prepare it.\n`,
+    );
+  });
+  startupTrace.mark("protected.model-warmup");
+  const ownerProfileId = admissions.find(
+    ({ status, issuer, subject, profileId }) =>
+      status === "approved" &&
+      issuer === accessIssuer &&
+      subject === settings.ownerSubject &&
+      subject !== undefined &&
+      profileId,
+  )?.profileId;
+  if (ownerProfileId) {
+    try {
+      const { warmProtectedOwnerAliasReader } = await import("./state-worker-context.js");
+      await warmProtectedOwnerAliasReader(
+        stateRoot.rootReal,
+        ownerProfileId,
+        stateOwner.assertCurrent,
+      );
+    } catch (error) {
+      stateOwner.assertCurrent();
+      process.stderr.write(
+        `Protected owner alias warm-up unavailable (${publicError(error).code}).\n`,
+      );
+    }
+  }
   const memberMemory = createProtectedMemberMemory();
+  startupTrace.mark("protected.owner-alias-reader");
   const browser = settings.browser === "fresh" ? createProtectedBrowserBroker() : undefined;
+  const copilotTestSubject =
+    settings.memberScripts && settings.ownerSubject && settings.testClientId
+      ? protectedTestClientSubject(settings.testClientId)
+      : undefined;
   const scripts = createProtectedScriptBroker({
     enabled: settings.memberScripts === true,
+    ownerCopilotEnabled:
+      settings.ownerCopilotAllChats === true ||
+      settings.ownerCopilotScheduled === true ||
+      settings.ownerCopilotChat !== undefined ||
+      copilotTestSubject !== undefined,
     control: createMemberWorkerControl(),
     loadBrowserModule: loadGuestBrowserModule,
     onCleanupError: (error) => {
-      process.stderr.write(`Protected script cleanup failed (${publicError(error).code}).\n`);
+      const reason = error instanceof MemberWorkerFailure ? `: ${error.reason}` : "";
+      process.stderr.write(
+        `Protected script cleanup failed (${publicError(error).code}${reason}).\n`,
+      );
     },
   });
   await scripts.start().catch((error: unknown) => {
-    process.stderr.write(`Protected script runtime unavailable (${publicError(error).code}).\n`);
+    const scope = scripts.availability().available ? "networkless execution" : "runtime";
+    process.stderr.write(`Protected script ${scope} unavailable (${publicError(error).code}).\n`);
   });
   const scriptAcceptance = createProtectedMemberWorkerAcceptance({
     broker: scripts,
@@ -236,16 +425,52 @@ export async function startProtectedRuntime(
           },
         })
       : undefined;
-  const personalConnection = personalConnectionSource
-    ? (await import("./personal-mcp.js")).composeProtectedPersonalConnection(
-        personalConnectionSource,
-      )
+  const ownerGmail = settings.ownerGmail
+    ? await (async () => {
+        if (process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY !== "1") {
+          throw new ProtectedStartupError("Owner Gmail requires the installed protected release.");
+        }
+        const { createOwnerGmail } = await import("./owner-gmail.js");
+        const { readOwnerGmailOperator } = await import("./gmail-operator.js");
+        const { createProtectedGmailCredentialStore } = await import("./gmail-credential-store.js");
+        const operator = await readOwnerGmailOperator(storageKeyPath);
+        if (!operator) {
+          throw new ProtectedStartupError("Owner Gmail operator configuration is required.");
+        }
+        const owner = admissions.find(
+          (entry) =>
+            entry.status === "approved" &&
+            entry.issuer === accessIssuer &&
+            entry.subject === settings.ownerSubject &&
+            entry.profileId === operator.profileId,
+        );
+        if (!owner) {
+          throw new ProtectedStartupError("Owner Gmail requires the admitted owner profile.");
+        }
+        return createOwnerGmail({
+          origin,
+          operator,
+          store: createProtectedGmailCredentialStore(stateDir, stateOwner.assertCurrent),
+        });
+      })()
     : undefined;
   const app = createProtectedHttp({
     origin,
     stateDir,
     accessIssuer,
     ownerSubject: settings.ownerSubject,
+    ownerCopilotChat: settings.ownerCopilotChat,
+    ownerCopilotAllChats: settings.ownerCopilotAllChats,
+    ownerCopilotScheduled: settings.ownerCopilotScheduled,
+    copilotTestSubject,
+    reportReader:
+      settings.reportReaderDigest && settings.ownerSubject && settings.testClientId
+        ? (await import("./report-reader.js")).createProtectedReportReader({
+            digest: settings.reportReaderDigest,
+            ownerSubject: settings.ownerSubject,
+            testClientId: settings.testClientId,
+          })
+        : undefined,
     onRemoveSubject: (subject) => {
       allowed.delete(subject);
       verifyIdentity.invalidateSubject(subject);
@@ -265,6 +490,10 @@ export async function startProtectedRuntime(
     maxFileBytes: protectedMaxFileBytes,
     storageLimits: settings.storageLimits,
     assertStorageHostCurrent: () => stateOwner.assertCurrent(),
+    ...(disclosureTransport ? { proxyDisclosures: disclosureTransport.register } : {}),
+    privateConnectorCopilotOrigin: behindReleaseEntry
+      ? settings.privateConnectorCopilotOrigin
+      : undefined,
     agentExtensions: [protectedResearchAgent],
     verifyIdentity,
     answerAccessProof: verifyIdentity.answerProof,
@@ -272,6 +501,7 @@ export async function startProtectedRuntime(
     memberMemory,
     memoryReview: createProtectedMemoryReview(),
     ...personalConnection,
+    ownerGmail,
     turns: createCanonicalProtectedTurns({
       config,
       workspaceDir,
@@ -280,9 +510,13 @@ export async function startProtectedRuntime(
       ...(browser ? { browser } : {}),
       scripts,
       models,
+      sharedTurnRuntime,
+      copilotTestWebSearch: settings.copilotTestWebSearch,
+      bindTravel: createProtectedTravelTools(stateDir),
       resolveSparkyKey: () => resolveSecretRefString(sparkySecret, { config }),
     }),
   });
+  startupTrace.mark("protected.runtime-composition");
   const recovered = await app.recoverTransient(stateOwner.assertCurrent);
   if (recovered.skipped) {
     throw new ProtectedStartupError(
@@ -290,15 +524,38 @@ export async function startProtectedRuntime(
     );
   }
   await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
-  await app.startAutomations(stateOwner.assertCurrent).catch((error: unknown) => {
-    throw new ProtectedStartupError(
-      `Protected automations could not start (${publicError(error).code}). Check owner access and protected storage recovery before restarting.`,
-      { cause: error },
-    );
-  });
+  startupTrace.mark("protected.recovery");
+  const scheduler = startPhaseBreakdown();
+  const schedulerStart = startupHostSample("start");
+  const schedulerCpu = process.cpuUsage();
+  const memberSteps = new Map<string, number>();
+  const recordMemberStep = (name: string, durationMs: number) => {
+    memberSteps.set(name, (memberSteps.get(name) ?? 0) + durationMs);
+  };
+  await app
+    .startAutomations(stateOwner.assertCurrent, scheduler.record, recordMemberStep)
+    .catch((error: unknown) => {
+      throw new ProtectedStartupError(
+        `Protected automations could not start (${publicError(error).code}). Check owner access and protected storage recovery before restarting.`,
+        { cause: error },
+      );
+    });
   const retention = await startProtectedUsageRetention(stateDir);
+  scheduler.record("usageRetentionMs");
+  const schedulerCpuUsed = process.cpuUsage(schedulerCpu);
+  startupTrace.mark("protected.scheduler-and-retention");
+  startupTrace.detail("protected.scheduler-breakdown", scheduler.timings);
+  startupTrace.detail("protected.member-startup-breakdown", [
+    ["schedulerCpuMs", Math.round((schedulerCpuUsed.user + schedulerCpuUsed.system) / 1000)],
+    ...schedulerStart,
+    ...startupHostSample("end"),
+    ...[...memberSteps]
+      .toSorted(([a], [b]) => a.localeCompare(b))
+      .map(([name, ms]): [string, number] => [name, Math.round(ms)]),
+  ]);
   policySync.trigger();
-  const server = createProtectedServer(origin, app.fetch, staticClient);
+  const entryDisclosures = disclosureTransport?.bind(app, runtimeLifetime.signal);
+  const server = createProtectedServer(origin, entryDisclosures?.fetch ?? app.fetch, staticClient);
   const deploymentControl = await createProtectedDeploymentControl(
     path.join(path.dirname(configPath), "runtime-control.sock"),
     async (action, signal) => {
@@ -306,6 +563,8 @@ export async function startProtectedRuntime(
       let result: unknown;
       if (action === "member-worker-acceptance") {
         result = await scriptAcceptance.run(signal);
+      } else if (action === ownerCopilotQualificationAction) {
+        result = await app.qualifyOwnerCopilot(signal);
       } else if (action === "drain") {
         scriptAcceptance.beginClose();
         result = await app.drainUserRequests();
@@ -318,11 +577,14 @@ export async function startProtectedRuntime(
     },
   );
   const stopKeyRefresh = verifyIdentity.startKeyRefresh();
+  startupTrace.mark("protected.deployment-control");
   server.on("error", () => {
+    startupTrace.close();
     process.stderr.write("Protected listener failed.\n");
     process.exitCode = 1;
   });
   process.once("SIGTERM", () => {
+    runtimeLifetime.abort();
     stopKeyRefresh();
     scriptAcceptance.beginClose();
     const deadline = setTimeout(() => {
@@ -358,10 +620,9 @@ export async function startProtectedRuntime(
       })
       .finally(() => clearTimeout(deadline));
   });
-  server.listen(
-    process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1" ? port + 2 : port,
-    "127.0.0.1",
-  );
+  server.listen(behindReleaseEntry ? port + 2 : port, "127.0.0.1", () => {
+    startupTrace.mark("ready");
+  });
 }
 
 function failProtectedStartup(error: unknown): never {

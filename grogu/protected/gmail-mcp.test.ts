@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, mock, test } from "node:test";
 import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
+import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
+import { prepareGmailForegroundRead } from "./gmail-foreground-read.js";
 import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
+import { personalAutomationMirrors } from "./personal-automation-mirrors.fixture.js";
 
 type Rpc = {
   id: number;
@@ -11,6 +14,8 @@ type Rpc = {
 const captured: Array<{ options: GuardedFetchOptions; rpc: Rpc }> = [];
 let reply: (rpc: Rpc) => Response;
 let beforeWire: () => void;
+let releases: number;
+let requireRequestHeaders: boolean;
 const guard = mock.module("../../src/infra/net/fetch-guard.js", {
   exports: {
     fetchWithSsrFGuard: async (options: GuardedFetchOptions) => {
@@ -18,7 +23,21 @@ const guard = mock.module("../../src/infra/net/fetch-guard.js", {
       options.beforeRequest?.();
       const rpc: Rpc = JSON.parse(String(options.init?.body));
       captured.push({ options, rpc });
-      return { response: reply(rpc), release: async () => {} };
+      const headers = new Headers(options.init?.headers);
+      const headerMismatch =
+        requireRequestHeaders &&
+        (headers.get("mcp-method") !== rpc.method || headers.get("mcp-name") !== rpc.params.name);
+      return {
+        response: headerMismatch
+          ? Response.json(
+              { jsonrpc: "2.0", id: rpc.id, error: { code: -32020, message: "HeaderMismatch" } },
+              { status: 400 },
+            )
+          : reply(rpc),
+        release: async () => {
+          releases++;
+        },
+      };
     },
   },
 });
@@ -27,7 +46,11 @@ const { executeGmailMcpOperation } = await import("./gmail-mcp.js");
 const syntheticToken = "synthetic-token";
 const syntheticBody = "synthetic-private-mail";
 const requestState = '{"elicitationId":"synthetic-challenge","requestBinding":"synthetic-binding"}';
-const getMessage = { tool: "get_message", messageId: "message-7" } as const;
+const {
+  search: searchInbox,
+  message: getMessage,
+  thread: getThread,
+} = personalAutomationMirrors.gmail.operations;
 const message = { id: "message-7", plaintextBody: syntheticBody, htmlBody: "<p>Drop</p>" };
 const challenge = {
   resultType: "input_required",
@@ -44,8 +67,8 @@ const challenge = {
           properties: {
             approval_choice: {
               type: "string",
-              enum: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
-              enumNames: ["Allow once", "Always allow", "Do not allow"],
+              enum: ["DENY_ONCE", "ALLOW_TOOL_ALWAYS", "ALLOW_ONCE"],
+              enumNames: ["Do not allow", "Always allow", "Allow once"],
             },
           },
         },
@@ -79,11 +102,14 @@ function admitted(request: AdmittedGmailMcpOperation["request"] = getMessage) {
 
 beforeEach(() => {
   captured.length = 0;
+  releases = 0;
+  requireRequestHeaders = false;
   beforeWire = () => {};
   reply = ({ id }) => complete(id, message);
 });
 
 test("sends only the three read operations to the fixed, nonredirecting endpoint", async () => {
+  requireRequestHeaders = true;
   reply = ({ id, params }) => {
     switch (params.name) {
       case "search_threads":
@@ -102,12 +128,8 @@ test("sends only the three read operations to the fixed, nonredirecting endpoint
         );
     }
   };
-  const page = await executeGmailMcpOperation(
-    admitted({ tool: "search_threads", query: "in:inbox", pageSize: 1, pageToken: "page-1" }),
-  );
-  const thread = await executeGmailMcpOperation(
-    admitted({ tool: "get_thread", threadId: "thread-4" }),
-  );
+  const page = await executeGmailMcpOperation(admitted({ ...searchInbox, pageToken: "page-1" }));
+  const thread = await executeGmailMcpOperation(admitted(getThread));
   const single = await executeGmailMcpOperation(admitted());
   assert.deepEqual(page, {
     kind: "search_page",
@@ -128,7 +150,7 @@ test("sends only the three read operations to the fixed, nonredirecting endpoint
         "tools/call",
         "search_threads",
         {
-          query: "in:inbox",
+          query: "in:inbox subject:fixture",
           pageSize: 1,
           pageToken: "page-1",
           view: "THREAD_VIEW_MINIMAL",
@@ -146,6 +168,7 @@ test("sends only the three read operations to the fixed, nonredirecting endpoint
     const headers = new Headers(options.init?.headers);
     assert.equal(headers.get("authorization"), `Bearer ${syntheticToken}`);
     assert.equal(headers.get("mcp-protocol-version"), "2026-07-28");
+    assert.ok([...headers.keys()].every((header) => !header.startsWith("mcp-param-")));
     assert.deepEqual(rpc.params._meta, {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
       "io.modelcontextprotocol/clientInfo": { name: "OpenClaw Alcove", version: "0.0.0" },
@@ -229,37 +252,111 @@ test("fails explicitly without echoing provider content or retrying failed and u
   assert.ok(captured.every(({ options }) => options.url.endsWith("/mcp/v1")));
 });
 
-test("a foreground approval retries only the identical admitted call with the original challenge", async () => {
-  reply = ({ id }) => (id === 1 ? rpcResponse(id, challenge) : complete(id, message));
-  const result = await executeGmailMcpOperation({
-    ...admitted(),
-    mode: "foreground",
-    approveForm: async ({ method, params }) => {
-      assert.equal(method, "elicitation/create");
-      assert.equal(params.mode, "form");
-      assert.deepEqual(params.requestedSchema, {
-        type: "object",
-        required: ["approval_choice"],
-        properties: {
-          approval_choice: {
-            type: "string",
-            enum: ["ALLOW_ONCE", "DENY_ONCE"],
-            enumNames: ["Allow once", "Do not allow"],
+test("cancels oversized or stalled error bodies and releases the guarded fetch", async (t) => {
+  for (const kind of ["oversized", "stalled"] as const) {
+    let canceled = false;
+    let sent = false;
+    const deadline = new AbortController();
+    const requestDeadline = new AbortController();
+    const timeout = AbortSignal.timeout;
+    let diagnosticBudget: number | undefined;
+    const clock =
+      kind === "stalled"
+        ? t.mock.method(AbortSignal, "timeout", (ms: number) => {
+            if (ms === 30_000) {
+              return requestDeadline.signal;
+            }
+            if (ms > 250) {
+              return timeout(ms);
+            }
+            diagnosticBudget = ms;
+            return deadline.signal;
+          })
+        : undefined;
+    try {
+      reply = () =>
+        new Response(
+          new ReadableStream(
+            {
+              pull(controller) {
+                if (kind === "oversized") {
+                  if (sent) {
+                    controller.close();
+                  } else {
+                    sent = true;
+                    controller.enqueue(new Uint8Array(16 * 1024));
+                  }
+                } else {
+                  (diagnosticBudget === undefined ? requestDeadline : deadline).abort(
+                    new DOMException(syntheticBody, "TimeoutError"),
+                  );
+                }
+              },
+              cancel() {
+                canceled = true;
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          { status: 503, headers: { "content-type": "application/json" } },
+        );
+      const observed: number[] = [];
+      await assert.rejects(
+        executeGmailMcpOperation({
+          ...admitted(searchInbox),
+          diagnostics: {
+            providerRequest() {},
+            providerResponse: (status) => observed.push(status),
+            providerError() {
+              assert.fail("An incomplete body must not yield error codes.");
+            },
+            parsed() {
+              assert.fail("An HTTP error must not be parsed as a tool result.");
+            },
+            timedOut() {
+              assert.fail("The diagnostic deadline is not a provider request timeout.");
+            },
+          },
+        }),
+        { message: "Gmail MCP request failed. Check the connection and provider access." },
+      );
+      assert.deepEqual(observed, [503]);
+      assert.equal(releases, captured.length);
+      assert.ok(canceled);
+      if (kind === "stalled") {
+        assert.ok(diagnosticBudget && diagnosticBudget <= 250);
+      }
+    } finally {
+      clock?.mock.restore();
+    }
+  }
+});
+
+test("discards the error body without reading it outside Settings diagnostics", async () => {
+  let pulled = false;
+  let canceled = false;
+  reply = () =>
+    new Response(
+      new ReadableStream(
+        {
+          pull(controller) {
+            pulled = true;
+            controller.close();
+          },
+          cancel() {
+            canceled = true;
           },
         },
-      });
-      return { action: "accept", content: { approval_choice: "ALLOW_ONCE" } };
-    },
+        { highWaterMark: 0 },
+      ),
+      { status: 403, headers: { "content-type": "application/json" } },
+    );
+  await assert.rejects(executeGmailMcpOperation(admitted(searchInbox)), {
+    message: "Gmail MCP request failed. Check the connection and provider access.",
   });
-  assert.equal(result.kind, "message");
-  assert.equal(captured.length, 2);
-  assert.deepEqual(captured[1]?.rpc.params, {
-    ...captured[0]?.rpc.params,
-    requestState,
-    inputResponses: {
-      approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
-    },
-  });
+  assert.equal(pulled, false);
+  assert.equal(canceled, true);
+  assert.equal(releases, 1);
 });
 
 test("unattended, canceled, persistent or no longer authorized approvals cannot replay the read", async () => {
@@ -301,4 +398,208 @@ test("unattended, canceled, persistent or no longer authorized approvals cannot 
     captured.map(({ rpc }) => rpc.id),
     [1, 1, 1, 1],
   );
+});
+
+type Foreground = Parameters<typeof prepareGmailForegroundRead>[0];
+type Prompt = Parameters<Foreground["presentApproval"]>[0];
+const foregroundBinding = {
+  profileId: "member-1",
+  sessionHash: "session-1",
+  runId: "run-1",
+  connectionId: "gmail-1",
+  googleAccountId: "google-1",
+};
+
+function foregroundFixture() {
+  let version = "grant-1";
+  let account = foregroundBinding.googleAccountId;
+  let current = { ...foregroundBinding };
+  let revalidateDelivery = async () => {};
+  const controller = new AbortController();
+  const shown = Promise.withResolvers<Prompt>();
+  const released: Array<Parameters<Foreground["releasePrivateResult"]>> = [];
+  const store: Parameters<typeof createGmailCredentialCustody>[0]["store"] = {
+    read: async () => ({
+      version,
+      googleAccountId: account,
+      ...(version === "revoked"
+        ? { credential: null, retiredGrantVersion: "grant-1" }
+        : { credential: { accessToken: syntheticToken, expiresAt: Date.now() + 60_000 } }),
+    }),
+    assertCurrent: (_slot, expectedVersion) => {
+      assert.equal(expectedVersion, version);
+      return undefined;
+    },
+    compareAndSet: () => assert.fail("Unexpected Gmail grant write"),
+    assertGrantRetired: () => assert.fail("Unexpected Gmail grant retirement check"),
+  };
+  const request: { tool: "get_message"; messageId: string } = { ...getMessage };
+  const action = {
+    binding: { ...foregroundBinding },
+    request,
+    signal: controller.signal,
+  };
+  const run = prepareGmailForegroundRead({
+    custody: createGmailCredentialCustody({
+      store,
+      verifyGoogleAccount: () => assert.fail("Unexpected Gmail sign-in"),
+      refresh: () => assert.fail("Unexpected Gmail refresh"),
+      revoke: () => assert.fail("Unexpected Google revocation request"),
+      execute: executeGmailMcpOperation,
+    }),
+    action,
+    assertCurrent: (binding) => {
+      assert.deepEqual(binding, current);
+      return undefined;
+    },
+    revalidate: async (assertCurrent) => {
+      assertCurrent();
+      await revalidateDelivery();
+    },
+    presentApproval: (prompt) => {
+      shown.resolve(prompt);
+      return undefined;
+    },
+    releasePrivateResult: (...args) => {
+      released.push(args);
+      return undefined;
+    },
+  });
+  return {
+    action,
+    run,
+    prompt: shown.promise,
+    released,
+    controller,
+    changeAccount: () => (account = "google-2"),
+    replaceGrant: () => (version = "grant-2"),
+    retireGrant: () => (version = "revoked"),
+    changeRun: () => (current = { ...current, runId: "run-2" }),
+    onDeliveryRevalidation: (next: typeof revalidateDelivery) => (revalidateDelivery = next),
+  };
+}
+
+test("a deliberate foreground read snapshots its binding and releases only the exact approved call", async () => {
+  requireRequestHeaders = true;
+  reply = ({ id }) => (id === 1 ? rpcResponse(id, challenge) : complete(id, message));
+  const f = foregroundFixture();
+  const pending = f.run();
+  f.action.binding.runId = "different-run";
+  f.action.request.messageId = "different-message";
+  const prompt = await Promise.race([
+    f.prompt,
+    pending.then((outcome) => assert.fail(`Gmail read ended before approval: ${outcome}`)),
+  ]);
+  assert.deepEqual(Object.keys(prompt).toSorted(), ["form", "respond"]);
+  assert.doesNotMatch(
+    JSON.stringify(prompt.form),
+    /session-1|synthetic-challenge|synthetic-binding/,
+  );
+  assert.equal(prompt.form.method, "elicitation/create");
+  assert.equal(prompt.form.params.mode, "form");
+  assert.deepEqual(prompt.form.params.requestedSchema, {
+    type: "object",
+    required: ["approval_choice"],
+    properties: {
+      approval_choice: {
+        type: "string",
+        enum: ["DENY_ONCE", "ALLOW_ONCE"],
+        enumNames: ["Do not allow", "Allow once"],
+      },
+    },
+  });
+  assert.equal(captured.length, 1);
+  await assert.rejects(f.run(), /already used/);
+  prompt.respond(foregroundBinding, "ALLOW_ONCE");
+  prompt.respond(foregroundBinding, "DENY_ONCE");
+  assert.equal(await pending, "completed");
+  assert.deepEqual(f.released, [
+    [{ kind: "message", id: "message-7", plaintextBody: syntheticBody }, "allowed-once"],
+  ]);
+  assert.deepEqual(
+    captured.map(({ rpc }) => [rpc.id, rpc.method, rpc.params.name]),
+    [
+      [1, "tools/call", "get_message"],
+      [2, "tools/call", "get_message"],
+    ],
+  );
+  assert.deepEqual(captured[0]?.rpc.params.arguments, {
+    messageId: "message-7",
+    messageFormat: "PLAIN_TEXT",
+  });
+  assert.deepEqual(captured[1]?.rpc.params, {
+    ...captured[0]?.rpc.params,
+    requestState,
+    inputResponses: {
+      approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+    },
+  });
+  assert.deepEqual(
+    captured.map(({ options }) => new Headers(options.init?.headers).get("authorization")),
+    [`Bearer ${syntheticToken}`, `Bearer ${syntheticToken}`],
+  );
+});
+
+test("direct completion releases without a Google approval and stale actions send nothing", async () => {
+  const direct = foregroundFixture();
+  assert.equal(await direct.run(), "completed");
+  assert.equal(direct.released[0]?.[1], "not-requested");
+  const wrongRun = foregroundFixture();
+  wrongRun.changeRun();
+  await assert.rejects(wrongRun.run(), /no longer authorized/);
+  const wrongAccount = foregroundFixture();
+  wrongAccount.changeAccount();
+  await assert.rejects(wrongAccount.run(), /does not match the admitted account/);
+  assert.deepEqual(
+    captured.map(({ rpc }) => rpc.id),
+    [1],
+  );
+});
+
+test("deny, malformed, mismatched, canceled and replaced approvals cannot resume or be replayed", async () => {
+  reply = ({ id }) => rpcResponse(id, challenge);
+  const actions: Array<(f: ReturnType<typeof foregroundFixture>, prompt: Prompt) => void> = [
+    (_f, prompt) => prompt.respond(foregroundBinding, "DENY_ONCE"),
+    (_f, prompt) => prompt.respond(foregroundBinding, { approval_choice: "ALLOW_ONCE" }),
+    (_f, prompt) =>
+      prompt.respond({ ...foregroundBinding, sessionHash: "session-2" }, "ALLOW_ONCE"),
+    (f) => f.controller.abort(),
+    (f, prompt) => {
+      prompt.respond(foregroundBinding, "ALLOW_ONCE");
+      f.changeRun();
+    },
+    (f, prompt) => {
+      prompt.respond(foregroundBinding, "ALLOW_ONCE");
+      f.replaceGrant();
+    },
+  ];
+  for (const act of actions) {
+    const f = foregroundFixture();
+    const pending = assert.rejects(f.run(), /Gmail read could not finish/);
+    const prompt = await f.prompt;
+    act(f, prompt);
+    prompt.respond(foregroundBinding, "ALLOW_ONCE");
+    await pending;
+    assert.deepEqual(f.released, []);
+  }
+  assert.deepEqual(
+    captured.map(({ rpc }) => rpc.id),
+    actions.map(() => 1),
+  );
+});
+
+test("revocation during delivery revalidation blocks private data under the old grant", async () => {
+  reply = ({ id }) => (id === 1 ? rpcResponse(id, challenge) : complete(id, message));
+  const f = foregroundFixture();
+  f.onDeliveryRevalidation(async () => {
+    f.retireGrant();
+  });
+  const pending = assert.rejects(f.run(), /Gmail connection changed/);
+  (await f.prompt).respond(foregroundBinding, "ALLOW_ONCE");
+  await pending;
+  assert.deepEqual(
+    captured.map(({ rpc }) => rpc.id),
+    [1, 2],
+  );
+  assert.deepEqual(f.released, []);
 });

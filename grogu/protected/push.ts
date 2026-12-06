@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import {
+  isWithinProtectedAutomationQuietHours,
+  type ProtectedAutomationQuietHours,
+} from "../../packages/gateway-protocol/src/protected-automation.js";
 import type { WebPushMutationGuard } from "../../src/infra/push-web-store.records.js";
 import {
   clearBoundWebPushSubscription,
@@ -72,6 +76,36 @@ export async function unsubscribeProtectedPush(params: {
   return removed;
 }
 
+/** Member removal retires every device subscription bound to the removed profile. */
+export async function clearProtectedMemberPush(params: {
+  stateDir: string;
+  profileId: string;
+  assertCurrent: () => void;
+}) {
+  if (!(await hasBoundWebPushSubscriptions(params.stateDir))) {
+    return;
+  }
+  const owned: Array<{ endpoint: string; deviceId: string }> = [];
+  await withBoundWebPushSubscriptions(params.stateDir, (subscriptions) => {
+    for (const subscription of subscriptions) {
+      if (subscription.userProfileId === params.profileId) {
+        owned.push({ endpoint: subscription.endpoint, deviceId: subscription.deviceId });
+      }
+    }
+    return undefined;
+  });
+  for (const subscription of owned) {
+    params.assertCurrent();
+    await clearBoundWebPushSubscription({
+      baseDir: params.stateDir,
+      endpoint: subscription.endpoint,
+      expectedDeviceId: subscription.deviceId,
+      expectedUserProfileId: params.profileId,
+      guard: ownerGuard(params.profileId, params.assertCurrent),
+    });
+  }
+}
+
 async function notifyProtectedOwner(params: {
   stateDir: string;
   issuer: string;
@@ -81,6 +115,8 @@ async function notifyProtectedOwner(params: {
     profileId: string;
     automationId: string;
     runId: string;
+    /** The automation's push-silence window; the Main alert is already committed. */
+    quietHours?: ProtectedAutomationQuietHours;
     revalidate(): Promise<void>;
     assertCurrent(): void;
   };
@@ -143,6 +179,13 @@ async function notifyProtectedOwner(params: {
             )
           ) {
             outcome = "inbox-ineligible";
+            return undefined;
+          }
+          if (
+            automation.quietHours &&
+            isWithinProtectedAutomationQuietHours(automation.quietHours, Date.now())
+          ) {
+            outcome = "quiet-hours";
             return undefined;
           }
           await automation.revalidate();
@@ -230,20 +273,64 @@ export function notifyProtectedIssueReport(params: {
   });
 }
 
-export function notifyProtectedAutomationAlert(params: {
+const automationAlertPreviewLimit = 120;
+
+/** Plain-text headline of a Main alert: its first meaningful line, Markdown removed, emoji kept. */
+export function automationAlertPreview(text: string): string | undefined {
+  for (const line of text.split(/\r?\n/u)) {
+    if (/^\*\*From .+\*\*$/u.test(line)) {
+      continue;
+    }
+    const plain = line
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
+      .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/u, "")
+      .replace(/\*\*|__|~~|`/gu, "")
+      .replace(/\*(\S(?:[^*]*\S)?)\*/gu, "$1")
+      .replace(/\s+/gu, " ")
+      .trim();
+    if (
+      !/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(plain) ||
+      /^(?:result ready|a new (?:alert|result) is ready)[.!]?$/iu.test(
+        plain.replace(/^[^\p{L}\p{N}]+/u, ""),
+      )
+    ) {
+      continue;
+    }
+    const graphemes = Array.from(
+      new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(plain),
+      ({ segment }) => segment,
+    );
+    if (graphemes.length <= automationAlertPreviewLimit) {
+      return plain;
+    }
+    const cut = graphemes.slice(0, automationAlertPreviewLimit - 1).join("");
+    const word = cut.lastIndexOf(" ");
+    return `${(word > automationAlertPreviewLimit / 2 ? cut.slice(0, word) : cut).trimEnd()}…`;
+  }
+  return undefined;
+}
+
+export async function notifyProtectedAutomationAlert(params: {
   stateDir: string;
   issuer: string;
   ownerSubject?: string;
   automation: NonNullable<Parameters<typeof notifyProtectedOwner>[0]["automation"]>;
   main: { chatId: string; messageId: string };
+  automationName: string;
+  text: string;
 }) {
-  return notifyProtectedOwner({
-    ...params,
+  const { text, automationName, ...owner } = params;
+  const headline = automationAlertPreview(text);
+  if (!headline) {
+    return;
+  }
+  await notifyProtectedOwner({
+    ...owner,
     payload: {
-      title: "Alcove",
-      body: "An automation alert is ready. Open Alcove to read it.",
-      tag: "automation-alert",
-      url: `/#main/${encodeURIComponent(params.main.chatId)}/${encodeURIComponent(params.main.messageId)}`,
+      title: "Grogu",
+      body: `${automationName}: ${headline}`,
+      tag: `automation-alert:${owner.main.messageId}`,
+      url: `/#main/${encodeURIComponent(owner.main.chatId)}/${encodeURIComponent(owner.main.messageId)}`,
     },
   });
 }

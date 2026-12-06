@@ -1,3 +1,4 @@
+import { scopePreparedModelRuntimeLease } from "../../src/agents/prepared-model-runtime-generation-scope.js";
 import type { PreparedModelRuntimeInput } from "../../src/agents/prepared-model-runtime.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 
@@ -9,8 +10,7 @@ type TurnRuntimeScope = {
 };
 
 /**
- * The prepared runtime a protected turn requests for one model. The prepared-runtime owner keys on
- * every field here, so turns and the startup warm-up must build the request in this one place.
+ * The confined prepared runtime used by paths that do not inherit a shared turn lease.
  */
 export function protectedTurnRuntimeInput(
   scope: TurnRuntimeScope,
@@ -24,45 +24,48 @@ export function protectedTurnRuntimeInput(
   };
 }
 
-const warmupBudgetMs = 60_000;
-
-/**
- * Builds each model's runtime before the listener opens. The first request for a model otherwise
- * compiles its plugins on the main thread, which freezes every request in the process for seconds.
- * A build cannot be interrupted, so the budget is checked between models; list the most used first.
- * A failed or skipped warm-up costs only that model's first request, so it never stops startup.
- */
-export async function warmProtectedTurnRuntimes(
-  scope: TurnRuntimeScope,
-  models: readonly { provider: string; id: string }[],
-  options: { budgetMs?: number; now?: () => number } = {},
-): Promise<{ warmed: number; failed: number; skipped: number }> {
-  const { budgetMs = warmupBudgetMs, now = () => performance.now() } = options;
-  const startedAt = now();
-  const result = { warmed: 0, failed: 0, skipped: 0 };
-  for (const model of models) {
-    if (now() - startedAt >= budgetMs) {
-      result.skipped += 1;
-      continue;
-    }
-    try {
-      const { acquireAgentRunPreparedModelRuntime } =
-        await import("../../src/agents/prepared-model-runtime.js");
-      await using _ = await acquireAgentRunPreparedModelRuntime(
-        protectedTurnRuntimeInput(scope, model.provider, model.id),
-        { catalogMode: "static" },
-      );
-      result.warmed += 1;
-    } catch (error) {
-      result.failed += 1;
-      process.stderr.write(
-        `Protected runtime warm-up failed for ${model.provider} (${error instanceof Error ? error.name : "Error"}); its first request will build it.\n`,
-      );
-    }
+/** Keeps one confined registry for the full, fixed protected provider set. */
+export function createProtectedSharedTurnRuntime(
+  scope: Omit<TurnRuntimeScope, "agentId">,
+  models: readonly { provider: string }[],
+) {
+  const providerIds = new Set(models.map((model) => model.provider));
+  const runtimePluginSelections = [...providerIds].map((provider) => ({
+    provider,
+    modelId: "",
+    runtime: "openclaw" as const,
+  }));
+  async function acquire(agentId: string, signal?: AbortSignal) {
+    const { acquireAgentRunPreparedModelRuntime } =
+      await import("../../src/agents/prepared-model-runtime.js");
+    return scopePreparedModelRuntimeLease(
+      await acquireAgentRunPreparedModelRuntime(
+        { ...scope, agentId, allowGatewaySubagentBinding: false, runtimePluginSelections },
+        { catalogMode: "static", abortSignal: signal },
+      ),
+    );
   }
-  console.info(
-    "[protected-runtime-warmup]",
-    JSON.stringify({ ...result, ms: Math.round(now() - startedAt) }),
-  );
-  return result;
+  return {
+    async warm(agentId: string) {
+      await using _ = await acquire(agentId);
+    },
+    async run<T>(agentId: string, provider: string, signal: AbortSignal, run: () => Promise<T>) {
+      if (!providerIds.has(provider)) {
+        return await run();
+      }
+      let prepared: Awaited<ReturnType<typeof acquire>>;
+      try {
+        prepared = await acquire(agentId, signal);
+      } catch {
+        signal.throwIfAborted();
+        process.stderr.write(
+          "Shared protected model runtime unavailable; preparing the requested model.\n",
+        );
+        return await run();
+      }
+      await using runtime = prepared;
+      signal.throwIfAborted();
+      return await runtime.run(run);
+    },
+  };
 }

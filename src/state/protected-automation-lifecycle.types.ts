@@ -1,7 +1,9 @@
 import type { Generated } from "kysely";
+import type { ProtectedAutomationRunError } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import type { SqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import type { KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
+import type { ProtectedAdmissionIdentity } from "./protected-admission-current.js";
 import type {
   ProtectedAutomationCheckColumns,
   ProtectedAutomationCheckDecision,
@@ -36,6 +38,8 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
       result_id: string | null;
       delivered_at_ms: number | null;
       charged_bytes: number;
+      disclosure_class: Generated<string>;
+      private_target_json: Generated<string | null>;
     };
     protected_automation_owner_inbox: {
       sequence: Generated<number>;
@@ -45,6 +49,7 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
       result_id: string;
       created_at_ms: number;
       charged_bytes: number;
+      read_at_ms: Generated<number | null>;
     };
   };
 
@@ -54,22 +59,6 @@ export type ProtectedAutomationRunStatus =
   | "succeeded"
   | "failed"
   | "skipped";
-export type ProtectedAutomationRunError =
-  | "interrupted"
-  | "member_inactive"
-  | "automation_disabled"
-  | "definition_changed"
-  | "quota_exceeded"
-  | "provider_timeout"
-  | "provider_busy"
-  | "provider_rejected"
-  | "provider_failed"
-  | "plan_limit"
-  | "model_unavailable"
-  | "chat_too_long"
-  | "turn_failed"
-  | "result_failed";
-
 export type ProtectedAutomationLifecycleRun = {
   id: string;
   automationId: string;
@@ -92,6 +81,8 @@ export type ProtectedAutomationOwnerInboxEntry = {
   automationId: string;
   resultId: string;
   createdAtMs: number;
+  readAtMs: number | null;
+  automationName: string;
 };
 
 export type ProtectedAutomationLifecycleCommand = {
@@ -118,6 +109,22 @@ export type ProtectedAutomationLifecycleCommand = {
       errorCode: "quota_exceeded" | "member_inactive";
     }
   | { kind: "start"; runId: string; chatId: string; now: number }
+  | {
+      kind: "reserve-private" | "claim-private" | "confirm-private-running";
+      runId: string;
+      definitionRevision: number;
+      scheduledAtMs: number;
+      member: ProtectedAdmissionIdentity;
+      target: { chatId: string; sessionKey: string; lifecycleRevision: string };
+      now: number;
+    }
+  | {
+      kind: "recover-private-interrupted";
+      runId: string;
+      definitionRevision: number;
+      scheduledAtMs: number;
+      now: number;
+    }
   | {
       kind: "finish";
       runId: string;
@@ -152,6 +159,13 @@ export type ProtectedAutomationLifecycleWrite = {
   pruneResultIds: string[];
   pruneInbox: { profileId: string; runId: string }[];
   admission?: { definitionRevision: number; contextAccess: "member" | "isolated" };
+  scheduledStart?: {
+    profileId: string;
+    automationId: string;
+    definitionRevision: number;
+    runId: string;
+    scheduledAtMs: number;
+  };
   check?: ProtectedAutomationCheckDecision;
   retiredDefinition?: { id: string; profileId: string; definitionBytes: number };
   replacement?: {

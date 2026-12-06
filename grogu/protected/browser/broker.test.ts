@@ -486,9 +486,11 @@ void test(
       const pending = cancelled.bindings.open({ url: "http://fixture.test/cancelled" });
       await cancelledRequest.promise;
       controller.abort();
+      const closing = cancelled.close();
+      assert.equal(cancelled.close(), closing);
       assert.equal((await pending).status, "unavailable");
       assert.equal((await cancelled.bindings.snapshot()).status, "unavailable");
-      await cancelled.close();
+      await closing;
     });
     assert.ok(userAgents.every((value) => value === userAgents[0]));
     await session.close();

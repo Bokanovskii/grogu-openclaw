@@ -39,13 +39,13 @@ export function normalizeBrowserUserAgent(userAgent: string): string {
 }
 
 /** One frozen redacted capture, bound to its caller's page and turn lifecycle. */
-export function createBrowserCapture() {
+export function createBrowserCapture(pageChars = snapshotMaxChars) {
   let capture: { id: string; result: AlcoveBrowserPage; text: string } | undefined;
   const portion = (offset: number): AlcoveBrowserPage => {
     if (!capture) {
       throw new Error("No captured snapshot.");
     }
-    const end = Math.min(offset + snapshotMaxChars, capture.text.length);
+    const end = Math.min(offset + pageChars, capture.text.length);
     return {
       ...capture.result,
       snapshot: Buffer.from(capture.text.slice(offset, end), "utf16le").toString("utf16le"),
@@ -89,7 +89,7 @@ export function createBrowserCapture() {
       if (
         !capture ||
         match?.[1] !== capture.id ||
-        offset % snapshotMaxChars !== 0 ||
+        offset % pageChars !== 0 ||
         offset >= capture.text.length
       ) {
         return {

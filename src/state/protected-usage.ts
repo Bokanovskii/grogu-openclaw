@@ -5,12 +5,14 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { ensureProtectedAdmissionSchema } from "./protected-admission.js";
+import { recordProtectedAutomationUsage } from "./protected-automation-usage.js";
 import {
   ensureProtectedFeedbackSchema,
   insertProtectedTurnTelemetry,
   type ProtectedStoredDataEntry,
   type ProtectedTurnTelemetryInput,
 } from "./protected-feedback.js";
+import { isProtectedChatOwnerPrivate } from "./protected-sharing.js";
 
 type UsageDatabase = {
   protected_usage_daily: {
@@ -52,6 +54,7 @@ export function recordProtectedUsage(
   input: {
     runId: string;
     profileId: string;
+    chatId?: string;
     model: string;
     messages: number | null;
     tokens: number | null;
@@ -72,13 +75,21 @@ export function recordProtectedUsage(
   }
   ensureProtectedAdmissionSchema(database);
   if (input.telemetry) {
-    if (input.telemetry.id !== input.runId || input.telemetry.profileId !== input.profileId) {
+    if (
+      input.telemetry.id !== input.runId ||
+      input.telemetry.profileId !== input.profileId ||
+      (input.chatId !== undefined && input.telemetry.chatId !== input.chatId)
+    ) {
       throw new Error("Protected usage telemetry does not match its run.");
     }
     ensureProtectedFeedbackSchema(database);
   }
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
+      const chatId = input.chatId ?? input.telemetry?.chatId;
+      if (chatId && isProtectedChatOwnerPrivate(db, { ownerProfileId: input.profileId, chatId })) {
+        return [];
+      }
       const queries = getNodeSqliteKysely<UsageDatabase>(db);
       const day = dayAt(input.now);
       const inserted = executeSqliteQuerySync(
@@ -123,6 +134,22 @@ export function recordProtectedUsage(
     },
     { path: database.path },
     { operationLabel: "protected.usage.record" },
+  );
+}
+
+/** Counts a scheduled check skipped before any model run; no content or automation id is kept. */
+export function recordProtectedAutomationPrecheckSkip(
+  database: OpenClawStateDatabase,
+  input: { profileId: string; now: number },
+): void {
+  if (!input.profileId || !Number.isSafeInteger(input.now) || input.now < 0) {
+    throw new Error("Protected automation precheck skip is invalid.");
+  }
+  runOpenClawStateWriteTransaction(
+    ({ db }) =>
+      recordProtectedAutomationUsage(db, { ...input, trigger: "scheduled", status: "skipped" }),
+    { path: database.path },
+    { operationLabel: "protected.usage.automationPrecheckSkip" },
   );
 }
 

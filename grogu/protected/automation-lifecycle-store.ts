@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { ProtectedScheduledPersonalReadFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -7,6 +8,7 @@ import {
 } from "../../src/infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../../src/infra/sqlite-worker-operation-settlement.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
+import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
 import type {
   ProtectedAutomationLifecycleAuthority,
   ProtectedAutomationLifecycleCommand,
@@ -31,14 +33,125 @@ export type {
   ProtectedAutomationOwnerInboxEntry,
 } from "../../src/state/protected-automation-lifecycle.types.js";
 
+type ScheduledOccurrenceAuthority = {
+  member: ProtectedAdmissionIdentity;
+  signal: AbortSignal;
+  assertCurrent(): void;
+};
+export type ScheduledReadStartOwner = {
+  start(
+    start: FreshScheduledStart,
+    live: ScheduledOccurrenceAuthority,
+  ):
+    | (() => Promise<
+        | { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void }
+        | "private-consumed"
+        | undefined
+      >)
+    | undefined;
+};
+type LifecycleOptions = {
+  beforeRemove?(): Promise<void>;
+  scheduledRead?: ScheduledOccurrenceAuthority & { owner: ScheduledReadStartOwner };
+};
+
+const freshScheduledStart: unique symbol = Symbol("fresh scheduled automation start");
+const freshScheduledStarts = new WeakMap<object, FreshScheduledStart>();
+const issuedScheduledStarts = new WeakSet<FreshScheduledStart>();
+export type FreshScheduledStart = {
+  [freshScheduledStart]: true;
+  occurrence: NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
+};
+
+export function readFreshScheduledStart(result: object): FreshScheduledStart | undefined {
+  return freshScheduledStarts.get(result);
+}
+
+export function bindFreshScheduledOccurrence(
+  stateDir: string,
+  start: FreshScheduledStart,
+  live: ScheduledOccurrenceAuthority,
+) {
+  if (!issuedScheduledStarts.has(start)) {
+    throw new Error("A settled fresh scheduled start is required.");
+  }
+  const occurrence = Object.freeze({ ...start.occurrence });
+  const member = structuredClone(live.member);
+  const context = captureProtectedStateWorkerContext(stateDir);
+  return {
+    occurrence,
+    async isCurrent() {
+      live.assertCurrent();
+      const allowed = await runOpenClawStateWorkerOperation(
+        context,
+        (worker) =>
+          worker.execute({
+            type: "protectedAutomationLifecycle.scheduledOccurrenceCurrent",
+            input: { occurrence, member },
+          }),
+        { assertCurrent: live.assertCurrent, signal: live.signal },
+      );
+      live.assertCurrent();
+      return allowed;
+    },
+  };
+}
+
 /** Caller owns current member authority, admission closure and uncertain native-write recovery. */
 export async function writeProtectedAutomationLifecycle(
   stateDir: string,
   original: ProtectedAutomationLifecycleCommand,
   authority: ProtectedAutomationLifecycleAuthority,
-  options?: { beforeRemove(): Promise<void> },
+  options?: LifecycleOptions,
 ) {
+  if (
+    original.kind === "reserve-private" ||
+    original.kind === "claim-private" ||
+    original.kind === "confirm-private-running"
+  ) {
+    throw new Error("Private scheduled custody requires a live handoff.");
+  }
   return writeLifecycle(stateDir, original, authority, { kind: "member" }, undefined, options);
+}
+
+export function writeProtectedScheduledCustody(
+  stateDir: string,
+  kind: "reserve-private" | "claim-private" | "confirm-private-running",
+  start: FreshScheduledStart,
+  member: ProtectedAdmissionIdentity,
+  target: { chatId: string; sessionKey: string; lifecycleRevision: string },
+  authority: ProtectedAutomationLifecycleAuthority,
+  assertNativeCurrent: () => void,
+) {
+  if (!issuedScheduledStarts.has(start) || start.occurrence.profileId !== member.profileId) {
+    throw new Error("Private scheduled custody requires a confirmed fresh occurrence.");
+  }
+  const exactTarget = { ...target };
+  const command = {
+    ...start.occurrence,
+    member: { ...member },
+    target: exactTarget,
+    kind,
+    now: Date.now(),
+  };
+  const write = (assertCurrent: () => void) =>
+    writeLifecycle(stateDir, command, authority, { kind: "member" }, assertCurrent);
+  if (kind !== "confirm-private-running") {
+    return write(assertNativeCurrent);
+  }
+  return Promise.all([import("./chats.js"), import("./research-storage.js")]).then(
+    ([{ requirePrivateScheduledNativeHandoff }, { requirePrivateScheduledResearchDrain }]) =>
+      write(() => {
+        const researchGuard = requirePrivateScheduledNativeHandoff(
+          stateDir,
+          start.occurrence,
+          exactTarget,
+          assertNativeCurrent,
+        );
+        requirePrivateScheduledResearchDrain(stateDir, start.occurrence, researchGuard);
+        assertNativeCurrent();
+      }),
+  );
 }
 
 export async function writeProtectedAutomationLifecycleForOwner(
@@ -54,7 +167,11 @@ export async function writeProtectedAutomationLifecycleForOwner(
     { kind: "owner", ...structuredClone(authority.operator) },
     () => {
       authority.assertOwnerCurrent();
-      if (captured.kind === "finish" || captured.kind === "delete") {
+      if (
+        captured.kind === "finish" ||
+        captured.kind === "recover-private-interrupted" ||
+        captured.kind === "delete"
+      ) {
         authority.assertRunStopped(captured.automationId);
       }
     },
@@ -67,7 +184,7 @@ async function writeLifecycle(
   authority: ProtectedAutomationLifecycleAuthority,
   access: ProtectedAutomationLifecycleAccess,
   assertOwnerCurrent?: () => void,
-  options?: { beforeRemove(): Promise<void> },
+  options?: LifecycleOptions,
 ) {
   const command = structuredClone(original);
   if (command.profileId !== authority.profileId) {
@@ -271,7 +388,7 @@ async function writeLifecycle(
     }
     await authority.revalidate();
     assertCurrent();
-    if (command.kind === "remove" && options) {
+    if (command.kind === "remove" && options?.beforeRemove) {
       // Native preparation rejects stale, foreign, bound or busy definitions before chat cleanup.
       // The held lifecycle lease prevents runs and definition edits throughout cleanup and removal.
       await options.beforeRemove();
@@ -333,6 +450,33 @@ async function writeLifecycle(
         throw outcome.error;
       }
       assertCurrent();
+      // The exact native receipt matched this plan. This is commit evidence, not live authority.
+      if (outcome.value.status === "committed" && receipt.write.scheduledStart) {
+        const scheduledRead = options?.scheduledRead;
+        const freshStart = Object.freeze<FreshScheduledStart>({
+          [freshScheduledStart]: true,
+          occurrence: Object.freeze({ ...receipt.write.scheduledStart }),
+        });
+        issuedScheduledStarts.add(freshStart);
+        const runScheduledRead =
+          scheduledRead && !scheduledRead.signal.aborted
+            ? scheduledRead.owner.start(freshStart, {
+                member: scheduledRead.member,
+                signal: scheduledRead.signal,
+                assertCurrent: () => {
+                  assertCurrent();
+                  scheduledRead.assertCurrent();
+                },
+              })
+            : undefined;
+        const value = {
+          ...outcome.value,
+          scheduledStart: receipt.write.scheduledStart,
+          ...(runScheduledRead ? { runScheduledRead } : {}),
+        };
+        freshScheduledStarts.set(value, freshStart);
+        return value;
+      }
       return outcome.value;
     }
     if (
@@ -389,6 +533,7 @@ export async function listProtectedAutomationLifecycleRuns(
   stateDir: string,
   automationId: string,
   authority: ReadAuthority,
+  runId?: string,
 ) {
   const context = captureProtectedStateWorkerContext(stateDir);
   const profileId = authority.profileId;
@@ -398,7 +543,7 @@ export async function listProtectedAutomationLifecycleRuns(
     (scope) =>
       scope.execute({
         type: "protectedAutomationLifecycle.runs",
-        input: { profileId, automationId },
+        input: { profileId, automationId, runId },
       }),
     {
       assertCurrent: () => {
@@ -430,6 +575,44 @@ export async function listProtectedAutomationOwnerInbox(
   );
   authority.assertCurrent();
   return result;
+}
+
+export async function markProtectedAutomationInboxRead(
+  stateDir: string,
+  runIds: string[],
+  authority: ReadAuthority,
+) {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const assertCurrent = () => {
+    context.admission.assertCurrent();
+    authority.assertCurrent();
+  };
+  await authority.revalidate();
+  const receipt = await runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({
+        type: "protectedAutomationLifecycle.markInboxRead",
+        input: { profileId: authority.profileId, runIds, now: Date.now() },
+      }),
+    {
+      assertCurrent,
+      createAdmission: () => ({
+        nativeLocations: [context.admission.databasePath],
+        admission: createSqliteWorkerOperationAdmission((request, grant) => {
+          if (request.stage !== "transaction" && request.stage !== "commit") {
+            throw new Error("Automation inbox read write admission is invalid.");
+          }
+          assertCurrent();
+          if (!grant()) {
+            throw new Error("Automation inbox read write admission expired.");
+          }
+        }),
+      }),
+    },
+  );
+  await authority.revalidate();
+  return receipt;
 }
 
 export async function readProtectedAutomationLastScheduledAttempt(
@@ -537,7 +720,7 @@ export async function readProtectedAutomationLifecycleStorageUsage(
 
 export async function readProtectedAutomationUsage(
   stateDir: string,
-  input: { profileId: string; cursor?: string },
+  input: { profileId?: string; cursor?: string },
   assertCurrent: () => void,
 ) {
   const context = captureProtectedStateWorkerContext(stateDir);
@@ -598,4 +781,42 @@ export async function readProtectedAutomationInterruptedRunForOwner(
   authority.assertCurrent();
   authority.assertOwnerCurrent();
   return result;
+}
+
+export function settleProtectedAutomationInterruptedRunForOwner(
+  stateDir: string,
+  automationId: string,
+  run: NonNullable<Awaited<ReturnType<typeof readProtectedAutomationInterruptedRunForOwner>>>,
+  authority: ProtectedAutomationLifecycleOwnerAuthority,
+) {
+  const identity = {
+    automationId,
+    profileId: authority.profileId,
+    runId: run.runId,
+    now: Date.now(),
+  };
+  if (run.kind !== undefined) {
+    if (
+      run.kind !== "private" ||
+      typeof run.definitionRevision !== "number" ||
+      typeof run.scheduledAtMs !== "number"
+    ) {
+      throw new Error("Protected scheduled custody awaits native reconciliation.");
+    }
+    return writeProtectedAutomationLifecycleForOwner(
+      stateDir,
+      {
+        ...identity,
+        kind: "recover-private-interrupted",
+        definitionRevision: run.definitionRevision,
+        scheduledAtMs: run.scheduledAtMs,
+      },
+      authority,
+    );
+  }
+  return writeProtectedAutomationLifecycleForOwner(
+    stateDir,
+    { ...identity, kind: "finish", outcome: { status: "failed", errorCode: "interrupted" } },
+    authority,
+  );
 }

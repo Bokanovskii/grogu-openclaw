@@ -1,14 +1,27 @@
 import { toUSVString } from "node:util";
+import { ProtectedCalendarEventListFields } from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
+import { Memory } from "typebox/system";
+import { Value } from "typebox/value";
+import {
+  createTimeZoneDayKeyFormatter,
+  resolveTimezone,
+} from "../../src/infra/format-time/format-datetime.js";
+import { isPlainObject } from "../../src/infra/plain-object.js";
 import type { PersonalMcpReadTool } from "./personal-mcp.js";
 
 const secondsPerDay = 86_400;
 const maxWindowSeconds = 31 * secondsPerDay;
 const nativeReferenceSeconds = Date.UTC(2001, 0, 1) / 1000;
-const instant = Type.String({
-  pattern:
-    "^[0-9]{4}-(0[1-9]|1[0-2])-([0-2][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,3})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$",
-});
+export const appleCalendarEventListTool = "calendar_list_events";
+export const scheduledAppleCalendarProviderMode = "apple-calendar-scheduled-v1";
+export const scheduledAppleCalendarEventListTool = "calendar_list_scheduled_events_v1";
+export const appleCalendarReadModeEnv = "GROGU_CALENDAR_READ_MODE";
+const privateTextBytes = 1024;
+const unsafePrivateText =
+  /[\p{Cc}\p{Bidi_Control}]|\/\/|(?:www\.|\b(?:https?|ftp|mailto|file|data|tel):)|[^\s@]+@[^\s@]+/iu;
+const urlLikeText =
+  /\b[a-z][a-z0-9+.-]*:[^\s]|(?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,63}(?=$|[\s/:?#),;])/iu;
 
 function nativeInstantSeconds(text: string): number {
   const date = text.slice(0, 10);
@@ -35,6 +48,191 @@ function nativeInstantSeconds(text: string): number {
   return (unixMs + correctionDays * secondsPerDay * 1000) / 1000 - nativeReferenceSeconds;
 }
 
+type CalendarEvent = { title: string; start: string; end: string } & (
+  | { isAllDay: false }
+  | { isAllDay: true; startDate: string; endDateExclusive: string; timeZone: string }
+);
+
+export function projectAppleCalendarEvents(
+  text: string,
+  operation: { calendarId: string; start: string; end: string; limit: number },
+  selectedIds: readonly string[],
+): string {
+  return JSON.stringify(validateAppleCalendarEvents(text, operation, selectedIds));
+}
+
+type ScheduledCalendarFields = {
+  location?: string;
+  calendarName?: string;
+  attendeeCount?: number;
+};
+
+export type ScheduledCalendarEvents = Readonly<{
+  events: readonly Readonly<
+    Pick<CalendarEvent, "title" | "start" | "end" | "isAllDay"> & ScheduledCalendarFields
+  >[];
+  truncated: boolean;
+}>;
+
+export function projectScheduledCalendarEvents(
+  text: string,
+  operation: Parameters<typeof projectAppleCalendarEvents>[1],
+  selectedIds: readonly string[],
+  mode?: typeof scheduledAppleCalendarProviderMode,
+): ScheduledCalendarEvents {
+  const withFields = mode === scheduledAppleCalendarProviderMode;
+  const { events, truncated } = validateAppleCalendarEvents(
+    text,
+    operation,
+    selectedIds,
+    withFields,
+  );
+  return Object.freeze({
+    events: Object.freeze(
+      events.map(({ title, start, end, isAllDay, location, calendarName, attendeeCount }) => {
+        if (
+          Buffer.byteLength(title) > privateTextBytes ||
+          unsafePrivateText.test(title) ||
+          (withFields && urlLikeText.test(title))
+        ) {
+          throw new Error("The personal connection returned an invalid Calendar title.");
+        }
+        return Object.freeze({
+          title,
+          start,
+          end,
+          isAllDay,
+          ...(location !== undefined && { location }),
+          ...(calendarName !== undefined && { calendarName }),
+          ...(attendeeCount !== undefined && { attendeeCount }),
+        });
+      }),
+    ),
+    truncated,
+  });
+}
+
+function validateScheduledFields(event: Record<string, unknown>): ScheduledCalendarFields {
+  const fields: ScheduledCalendarFields = {};
+  const invalid = () =>
+    new Error("The personal connection returned invalid scheduled Calendar fields.");
+  for (const key of ["location", "calendarName"] as const) {
+    if (!Object.hasOwn(event, key)) {
+      continue;
+    }
+    const text = event[key];
+    if (
+      typeof text !== "string" ||
+      toUSVString(text) !== text ||
+      Buffer.byteLength(text) > privateTextBytes ||
+      unsafePrivateText.test(text) ||
+      urlLikeText.test(text)
+    ) {
+      throw invalid();
+    }
+    fields[key] = text;
+  }
+  if (Object.hasOwn(event, "attendeeCount")) {
+    const { attendeeCount } = event;
+    if (
+      typeof attendeeCount !== "number" ||
+      !Number.isSafeInteger(attendeeCount) ||
+      attendeeCount < 0
+    ) {
+      throw invalid();
+    }
+    fields.attendeeCount = attendeeCount;
+  }
+  return fields;
+}
+
+function validateAppleCalendarEvents(
+  text: string,
+  operation: { calendarId: string; start: string; end: string; limit: number },
+  selectedIds: readonly string[],
+  withScheduledFields = false,
+) {
+  const { calendarId, limit } = operation;
+  const windowStart = nativeInstantSeconds(operation.start);
+  const windowEnd = nativeInstantSeconds(operation.end);
+  const invalid = () => new Error("The personal connection returned an invalid Calendar result.");
+  const reply: unknown = JSON.parse(text);
+  if (!isPlainObject(reply)) {
+    throw invalid();
+  }
+  const { events, truncated } = reply;
+  if (
+    !Array.isArray(events) ||
+    events.length > limit ||
+    typeof truncated !== "boolean" ||
+    (truncated && events.length !== limit)
+  ) {
+    throw invalid();
+  }
+  const projected = events.map((event: unknown): CalendarEvent & ScheduledCalendarFields => {
+    if (!isPlainObject(event) || event.calendarId !== calendarId) {
+      throw invalid();
+    }
+    const { title, start, end, isAllDay } = event;
+    if (
+      typeof title !== "string" ||
+      toUSVString(title) !== title ||
+      !Value.Check(ProtectedCalendarEventListFields.start, start) ||
+      !Value.Check(ProtectedCalendarEventListFields.end, end) ||
+      typeof isAllDay !== "boolean"
+    ) {
+      throw invalid();
+    }
+    const eventStart = nativeInstantSeconds(start);
+    const eventEnd = nativeInstantSeconds(end);
+    if (
+      !(
+        eventStart < windowEnd &&
+        eventEnd >= eventStart &&
+        (eventEnd > windowStart || (eventStart === windowStart && eventEnd === windowStart))
+      )
+    ) {
+      throw invalid();
+    }
+    const row = { title, start, end, ...(withScheduledFields && validateScheduledFields(event)) };
+    let projectedEvent: CalendarEvent & ScheduledCalendarFields;
+    if (isAllDay) {
+      const { timeZone } = event;
+      if (typeof timeZone !== "string" || timeZone.length > 128) {
+        throw invalid();
+      }
+      const zone = resolveTimezone(timeZone.replace(/^GMT(?=[+-])/u, ""));
+      if (!zone) {
+        throw invalid();
+      }
+      const dayKey = createTimeZoneDayKeyFormatter(zone);
+      const startDate = dayKey(new Date(Math.round((eventStart + nativeReferenceSeconds) * 1000)));
+      const endDateExclusive = dayKey(
+        new Date(Math.round((eventEnd + nativeReferenceSeconds) * 1000)),
+      );
+      if (
+        event.startDate !== startDate ||
+        event.endDateExclusive !== endDateExclusive ||
+        endDateExclusive <= startDate
+      ) {
+        throw invalid();
+      }
+      projectedEvent = { ...row, isAllDay, startDate, endDateExclusive, timeZone };
+    } else {
+      projectedEvent = { ...row, isAllDay };
+    }
+    if (
+      Object.values(projectedEvent).some(
+        (value) => typeof value === "string" && selectedIds.some((id) => value.includes(id)),
+      )
+    ) {
+      throw invalid();
+    }
+    return projectedEvent;
+  });
+  return { events: projected, truncated };
+}
+
 function freezePolicy<T>(value: T): T {
   if (value !== null && typeof value === "object") {
     // TypeBox stores refinements in non-enumerable schema properties.
@@ -49,6 +247,7 @@ function freezePolicy<T>(value: T): T {
 /** The composition owner must supply the same reviewed IDs used to launch CalendarMCP. */
 export function createAppleCalendarReadPolicy(
   selectedCalendarIds: readonly string[],
+  mode?: typeof scheduledAppleCalendarProviderMode,
 ): readonly PersonalMcpReadTool[] {
   const ids = [...selectedCalendarIds];
   if (
@@ -63,13 +262,18 @@ export function createAppleCalendarReadPolicy(
   }
 
   const empty = Type.Object({}, { additionalProperties: false });
+  const {
+    start: startSchema,
+    end: endSchema,
+    limit,
+  } = Memory.Clone(ProtectedCalendarEventListFields);
   const events = Type.Refine(
     Type.Object(
       {
         calendarId: Type.Enum(ids),
-        start: instant,
-        end: instant,
-        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, default: 50 })),
+        start: startSchema,
+        end: endSchema,
+        limit: Type.Optional(limit),
       },
       { additionalProperties: false },
     ),
@@ -78,9 +282,13 @@ export function createAppleCalendarReadPolicy(
       return duration > 0 && duration <= maxWindowSeconds;
     },
   );
-  return freezePolicy([
-    { name: "calendar_status", arguments: empty },
-    { name: "calendar_list_calendars", arguments: empty },
-    { name: "calendar_list_events", arguments: events },
-  ]);
+  return freezePolicy(
+    mode === scheduledAppleCalendarProviderMode
+      ? [{ name: scheduledAppleCalendarEventListTool, arguments: events }]
+      : [
+          { name: "calendar_status", arguments: empty },
+          { name: "calendar_list_calendars", arguments: empty },
+          { name: appleCalendarEventListTool, arguments: events },
+        ],
+  );
 }

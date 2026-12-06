@@ -3,9 +3,18 @@ import { access, lstat, open } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { isPlainObject } from "../../src/infra/plain-object.js";
-import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
+import {
+  appleCalendarReadModeEnv,
+  createAppleCalendarReadPolicy,
+  scheduledAppleCalendarProviderMode,
+} from "./personal-mcp-calendar-policy.js";
 import { seaglassMessagesOnlyPolicy } from "./personal-mcp-seaglass-policy.js";
 import type { PersonalMcpReadTool } from "./personal-mcp.js";
+import {
+  sealedSeaglassCommand,
+  sealedSeaglassMode,
+  sealedSeaglassReadTools,
+} from "./personal-reader-seaglass.js";
 
 const maxFileBytes = 64 * 1024;
 const maxLeaseMs = 2 ** 31 - 1;
@@ -42,20 +51,48 @@ function strings(value: unknown): string[] {
   return value.map(text);
 }
 
-function providerPolicy(provider: unknown): {
+function providerPolicy(
+  provider: unknown,
+  sealedLaunch: boolean,
+): {
   manifest: Record<"command" | "env" | "stateDir", unknown>;
   args: string[];
   readTools: readonly PersonalMcpReadTool[];
+  transport?: typeof sealedSeaglassMode;
   catalog?: readonly string[];
   unavailableTools?: ReadonlyMap<string, string>;
   fixedEnv?: Record<string, string>;
 } {
+  if (sealedLaunch) {
+    const manifest = record(provider, "mode", "stateDir");
+    if (manifest.mode !== sealedSeaglassMode) {
+      throw new Error("Sealed launcher requires the native Seaglass provider.");
+    }
+    return {
+      manifest: { command: sealedSeaglassCommand, env: {}, stateDir: manifest.stateDir },
+      args: [],
+      readTools: sealedSeaglassReadTools,
+      transport: sealedSeaglassMode,
+    };
+  }
   const common = ["command", "env", "stateDir"] as const;
   if (isPlainObject(provider) && Object.hasOwn(provider, "mode")) {
-    if (provider.mode === "apple-calendar") {
+    if (
+      provider.mode === "apple-calendar" ||
+      provider.mode === scheduledAppleCalendarProviderMode
+    ) {
       const manifest = record(provider, ...common, "mode", "selectedCalendarIds");
       const args = strings(manifest.selectedCalendarIds);
-      return { manifest, args, readTools: createAppleCalendarReadPolicy(args) };
+      const mode = provider.mode === scheduledAppleCalendarProviderMode ? provider.mode : undefined;
+      if (mode && (!isPlainObject(manifest.env) || Object.keys(manifest.env).length !== 0)) {
+        throw new Error("Scheduled Calendar requires an empty provider environment.");
+      }
+      return {
+        manifest,
+        args,
+        readTools: createAppleCalendarReadPolicy(args, mode),
+        ...(mode && { fixedEnv: { [appleCalendarReadModeEnv]: mode } }),
+      };
     }
     if (provider.mode === "seaglass-messages-only") {
       const manifest = record(provider, ...common, "mode", "chatDbSource");
@@ -157,7 +194,7 @@ async function readFile(value: unknown, owners: readonly number[], privateOwner?
   }
 }
 
-export async function loadPersonalMcpServiceConfig(configFile: string) {
+export async function loadPersonalMcpServiceConfig(configFile: string, sealedLaunch: boolean) {
   const uid = process.getuid?.();
   if (uid === undefined || uid === 0 || uid !== process.geteuid?.()) {
     throw new Error("Run the helper as the non-root service account.");
@@ -195,8 +232,11 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
   if (new Set(Object.values(files)).size !== 3) {
     throw new Error("Peer trust, service certificate, and service key need separate files.");
   }
-  const { manifest, args, readTools, catalog, unavailableTools, fixedEnv } =
-    providerPolicy(provider);
+  const { manifest, args, readTools, catalog, unavailableTools, fixedEnv, transport } =
+    providerPolicy(provider, sealedLaunch);
+  if (!transport && manifest.command === sealedSeaglassCommand) {
+    throw new Error("The sealed Seaglass executable is not an MCP provider.");
+  }
   if (!isPlainObject(manifest.env)) {
     throw new Error("Provider requires an explicit environment.");
   }
@@ -206,6 +246,7 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
         !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
         name === "__proto__" ||
         name === "NODE_V8_COVERAGE" ||
+        name === appleCalendarReadModeEnv ||
         (fixedEnv && Object.hasOwn(fixedEnv, name))
       ) {
         throw new Error("Invalid provider environment name.");
@@ -253,6 +294,7 @@ export async function loadPersonalMcpServiceConfig(configFile: string) {
         env: { ...env, ...fixedEnv },
         stateDir: state.file,
         ...(catalog && { catalog }),
+        ...(transport && { transport }),
       },
       readTools,
       ...(unavailableTools && { unavailableTools }),

@@ -603,6 +603,18 @@ no source checkout or machine-specific paths. Its run history records failures
 and deferred work. No new operating-system scheduler or model-backed watcher
 is required. Repeating bootstrap converges the same declaration-key job.
 
+Each sweep reports the available bytes on the Grogu state volume before and
+after cleanup. If less than 20 GB remains, the command writes a warning.
+Low space alone does not cause a failure or delay the next sweep.
+
+To opt in to daily pnpm pruning, set `operator.pnpmCachePrune` in the private
+profile. Set `entry` to the installed `pnpm.mjs` file. Set `storeDir` and
+`cacheDir` to the package store base and metadata cache that this operator uses. All three paths
+must be absolute, owned by the operator, and inside the operator's home.
+The sweep calls `pnpm store prune` and `pnpm cache prune` once per UTC day.
+It records each success separately and retries only unfinished commands. Preview does not run
+either command. The sweep never deletes other applications' caches.
+
 Completed Grogu backup archives, failed package builds, and completed maintenance
 receipts are eligible for the next sweep without a retention window.
 Unactivated release packages are installation candidates, not state backups.

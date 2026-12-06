@@ -1,0 +1,1865 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rm, watch, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import * as copilotApi from "../../extensions/github-copilot/api.js";
+import {
+  PROTECTED_AUTOMATION_MODELS_CAPABILITY,
+  PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
+} from "../../packages/gateway-protocol/src/protected-model-accounts.js";
+import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
+import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
+import {
+  authorizedUserFilesDirectory,
+  createAuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
+import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
+import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { captureEnv } from "../../src/test-utils/env.js";
+import { parseRequest } from "../plugins/research-topics/schema.js";
+import { attachmentPath } from "./attachments.js";
+import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
+import { createStorageAdmission } from "./capacity.js";
+import { ProtectedError } from "./errors.js";
+import { maintainLunaTestGrant } from "./maintain-luna-test-grant.js";
+import { createProtectedMemberMemory } from "./member-memory.js";
+import { createProtectedScriptBroker } from "./member-scripts.js";
+import { createProtectedModelAccounts } from "./model-accounts.js";
+import { createProtectedResearchStorage } from "./research-storage.js";
+import { parseRuntimeSettings, protectedOpenClawConfig, sparkyRef } from "./settings.js";
+import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";
+import { acquireProtectedStateOwner } from "./state-owner.js";
+import { useTestStorageKey } from "./storage-key.test-support.js";
+import { protectedStorageMeasurement } from "./storage-measurement.js";
+import { createProtectedTravelTools } from "./travel-tools.js";
+import { createCanonicalProtectedTurns } from "./turns.js";
+import { listProtectedUsage } from "./usage-store.js";
+
+test("native turns preserve chat history and retire before a scheduled private handoff", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-native-chat-test-${randomUUID()}`);
+  await mkdir(path.dirname(stateDir), { recursive: true });
+  const cleanup = await useTestStorageKey(t, stateDir);
+  const env = captureEnv(["OPENCLAW_CONFIG_PATH"]);
+  cleanup.defer(() => env.restore());
+  const fixture = await createSharingFixture(
+    { after: (callback) => cleanup.defer(callback) },
+    undefined,
+    undefined,
+    { stateDir },
+  );
+  const { call, ok } = fixture;
+  process.env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
+  const workspaceDir = path.join(stateDir, "workspace");
+  const agentDir = path.join(stateDir, "agents", "protected", "agent");
+  await mkdir(workspaceDir, { recursive: true });
+  await mkdir(agentDir, { recursive: true });
+  const config = protectedOpenClawConfig(stateDir, process.cwd());
+  const provider = config.models?.providers?.sparky;
+  const modelDefinition = provider?.models[0];
+  assert.ok(provider && modelDefinition);
+  provider.baseUrl = "https://synthetic.example/v1";
+  const model = { provider: "sparky", id: "synthetic", label: "Synthetic" } as const;
+  provider.models = [{ ...modelDefinition, id: model.id }];
+  await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(config), { mode: 0o600 });
+  await refreshPreparedModelRuntimeSnapshots(config, {
+    gatewayLifecycle: true,
+    startup: true,
+    catalogMode: "static",
+    allowGatewaySubagentBinding: false,
+    defaultWorkspaceDir: workspaceDir,
+  });
+
+  const prompts: string[] = [];
+  const pending = new Map<string, { turnId: string; finished: boolean }>();
+  let scheduledWorkspace: string | undefined;
+  let scheduledWorkspaceClosed = false;
+  let schedulePrivateRead = false;
+  const scripts = createProtectedScriptBroker({
+    enabled: true,
+    onCleanupError: (error) => assert.fail(String(error)),
+    control: {
+      async exchange(request, assertCurrent) {
+        assertCurrent();
+        const base = {
+          version: request.version,
+          requestId: request.requestId,
+          op: request.op,
+          ...("workspaceId" in request ? { workspaceId: request.workspaceId } : {}),
+          ...("jobId" in request ? { jobId: request.jobId } : {}),
+        };
+        switch (request.op) {
+          case "readiness":
+          case "readiness.networkless":
+          case "readiness.native":
+            return { ...base, ready: true };
+          case "native.start":
+            return { ...base, accepted: true };
+          case "workspace.open":
+            return { ...base, opened: true };
+          case "workspace.close":
+            if (scheduledWorkspace && request.workspaceId === scheduledWorkspace) {
+              scheduledWorkspaceClosed = true;
+            }
+            return { ...base, closing: true, settled: true };
+          case "native.exchange": {
+            const frame = request.frame;
+            if (frame?.type === "open") {
+              return { ...base, admitted: true, frame: { type: "ready" } };
+            }
+            if (frame?.type === "turn") {
+              if (schedulePrivateRead) {
+                assert.ok(frame.tools.some(({ name }) => name === "recent_messages"));
+                scheduledWorkspace = request.workspaceId;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "scheduled-private-request",
+                    name: "recent_messages",
+                    arguments: {},
+                  },
+                };
+              }
+              prompts.push(frame.prompt);
+              assert.ok(!frame.tools.some(({ name }) => name === "recent_messages"));
+              assert.ok(!frame.tools.some(({ name }) => name === "web_search" || name === "exec"));
+              assert.equal(frame.tools.filter(({ name }) => name === "travel_awards").length, 1);
+              pending.set(request.jobId, { turnId: frame.turnId, finished: false });
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "activity",
+                  turnId: frame.turnId,
+                  callId: "synthetic-search",
+                  name: "web_search",
+                  status: "running",
+                },
+              };
+            }
+            assert.ok(
+              !frame || frame.type !== "toolResult",
+              "A retired call must not get a reply.",
+            );
+            const turn = pending.get(request.jobId);
+            if (turn && frame === null) {
+              if (!turn.finished) {
+                turn.finished = true;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "activity",
+                    turnId: turn.turnId,
+                    callId: "synthetic-search",
+                    name: "web_search",
+                    status: "done",
+                  },
+                };
+              }
+              pending.delete(request.jobId);
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "complete",
+                  turnId: turn.turnId,
+                  text: `Synthetic native reply.${prompts.length === 2 ? "x".repeat(84 * 1024) : ""}`,
+                },
+              };
+            }
+            return { ...base, admitted: true, frame: null };
+          }
+          default:
+            assert.fail(`Unexpected synthetic worker request: ${request.op}`);
+        }
+      },
+    },
+  });
+  cleanup.defer(() => scripts.shutdown());
+  await scripts.start();
+  const turns = createCanonicalProtectedTurns({
+    config,
+    workspaceDir,
+    agentDir,
+    models: [{ ...model, thinking: { levels: ["low"], default: "low" } }],
+    resolveSparkyKey: async () => "synthetic-only",
+    scripts,
+    bindTravel: createProtectedTravelTools(stateDir),
+    nativeDispatcher: true,
+  });
+  let failure: unknown;
+  fixture.useCanonicalTurns({
+    ...turns,
+    async run(turn) {
+      try {
+        return await turns.run(turn);
+      } catch (error) {
+        failure = error;
+        throw error;
+      }
+    },
+  });
+
+  const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  for (const text of ["First synthetic question.", "What was the first question?"]) {
+    const response = await call(
+      "admin",
+      `/chats/${chat.id}/turns`,
+      {
+        method: "POST",
+        body: { provider: model.provider, model: model.id, text, requestId: randomUUID() },
+      },
+      "activity-details-v1",
+    );
+    assert.equal(response.status, 200);
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.ifError(failure);
+    assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
+    assert.ok(
+      events.some(
+        (event) => event.type === "delta" && event.text.startsWith("Synthetic native reply."),
+      ),
+    );
+    assert.deepEqual(
+      events
+        .filter((event) => event.type === "activity")
+        .map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
+      [
+        ["Web search", "running"],
+        ["Web search", "done"],
+      ],
+    );
+  }
+  assert.equal(prompts.length, 2);
+  const secondPrompt = prompts[1];
+  assert.ok(secondPrompt);
+  assert.match(secondPrompt, /First synthetic question\./u);
+  assert.match(secondPrompt, /Synthetic native reply\./u);
+  const rejectedRequestId = randomUUID();
+  const rejected = await call("admin", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: {
+      provider: model.provider,
+      model: model.id,
+      text: "y".repeat(16_000),
+      requestId: rejectedRequestId,
+    },
+  });
+  assert.match(await rejected.text(), /native_turn_size/u);
+  assert.equal(prompts.length, 2);
+  const result = await ok(await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1"));
+  assert.ok(
+    !result.chat.messages.some(
+      ({ requestId }: { requestId?: string }) => requestId === rejectedRequestId,
+    ),
+  );
+  const replies = result.chat.messages.filter(({ role }: { role: string }) => role === "assistant");
+  assert.equal(replies.length, 2);
+  for (const reply of replies) {
+    assert.deepEqual(
+      reply.activity.map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
+      [["Web search", "done"]],
+    );
+  }
+
+  const capabilities =
+    "automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
+  const { automation } = await ok(
+    await call(
+      "admin",
+      "/automations",
+      {
+        method: "POST",
+        body: {
+          name: "Scheduled native custody",
+          instructions: "Request the synthetic Messages read.",
+          whenToNotify: "Never",
+          agentId: "grogu",
+          model: { provider: model.provider, id: model.id },
+          contextAccess: "member",
+          schedule: { kind: "every", everyMs: 3_600_000 },
+        },
+      },
+      capabilities,
+    ),
+    201,
+  );
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  const originalSchedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automation.id}`) {
+        return originalSchedule.call(this, input);
+      }
+      scheduled = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await fixture.app.startAutomations(() => {});
+  await ok(
+    await call(
+      "admin",
+      `/automations/${automation.id}`,
+      { method: "PATCH", headers: { "if-match": automation.version }, body: { enabled: true } },
+      capabilities,
+    ),
+  );
+  schedulePrivateRead = true;
+  failure = undefined;
+  assert.ok(scheduled && "atMs" in scheduled);
+  await scheduled.run();
+  assert.ifError(failure);
+  assert.ok(
+    scheduledWorkspaceClosed,
+    "The worker must settle before the scheduler claims custody.",
+  );
+  using database = new DatabaseSync(fixture.databasePath, { readOnly: true });
+  const row = database
+    .prepare(
+      `SELECT disclosure_class, result_id, private_target_json
+       FROM protected_automation_run_lifecycle WHERE automation_id = ?`,
+    )
+    .get(automation.id);
+  assert.ok(row && typeof row.private_target_json === "string");
+  assert.equal(row.disclosure_class, "owner-private");
+  assert.equal(row.result_id, null);
+  const target = JSON.parse(row.private_target_json);
+  assert.equal(target.phase, "confirmed");
+  const authority = { profileId: fixture.id("admin"), assertCurrent() {} };
+  assert.equal(await fixture.chats.isOwnerPrivate(authority, target.chatId), true);
+  assert.deepEqual((await fixture.chats.read(authority, target.chatId)).messages, []);
+});
+
+test("the configured owner chat uses the worker for Sparky and its own Copilot account", async (t) => {
+  const luna = "gpt-6-luna";
+  const copilotBase = "https://api.individual.githubcopilot.com";
+  const token = "synthetic-owner-oauth";
+  const accessIssuer = "https://synthetic.cloudflareaccess.com";
+  let accountChecks = 0;
+  const searchCalls: unknown[] = [];
+  t.mock.module(new URL("../../src/agents/tools/web-search.ts", import.meta.url).href, {
+    namedExports: {
+      createWebSearchTool() {
+        return {
+          async execute(id: string, args: unknown, signal: AbortSignal) {
+            signal.throwIfAborted();
+            searchCalls.push({ id, args });
+            if (id === "call_failed_search") {
+              return {
+                content: [{ type: "text", text: "Synthetic search failure." }],
+                details: { kind: "error" },
+              };
+            }
+            return {
+              content: [{ type: "text", text: "Synthetic search result." }],
+              details: { results: [{ title: "Test", url: "https://example.com/" }] },
+            };
+          },
+        };
+      },
+    },
+  });
+  let longContextSurcharge = true;
+  t.mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {
+    namedExports: {
+      ...copilotApi,
+      async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
+        accountChecks++;
+        assert.equal(githubToken, token);
+        return { apiKey: token, source: "fixture", baseUrl: copilotBase };
+      },
+      async fetchCopilotModelCatalog() {
+        return [
+          {
+            id: luna,
+            name: "Luna",
+            api: "openai-responses",
+            reasoning: true,
+            input: ["text", "image"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 1_000_000,
+            maxTokens: 1024,
+          },
+        ];
+      },
+      isCopilotCatalogModelVisible: () => true,
+      getCopilotCatalogContextSizes: () => ({
+        options: [272_000, 872_000],
+        default: longContextSurcharge ? 272_000 : 872_000,
+        longContextSurcharge,
+      }),
+    },
+  });
+  const home = path.resolve(".artifacts", `owner-copilot-chat-${randomUUID()}`);
+  const stateDir = path.join(home, "state");
+  const secretsDir = path.join(home, "secrets");
+  await mkdir(secretsDir, { recursive: true, mode: 0o700 });
+  const cleanup = await useTestStorageKey(t, stateDir, path.join(secretsDir, "storage-key"));
+  const serviceEnv = captureEnv(["HOME", "OPENCLAW_CONFIG_PATH"]);
+  process.env.HOME = home;
+  process.env.OPENCLAW_CONFIG_PATH = path.join(home, "config", "openclaw.json");
+  cleanup.defer(async () => {
+    serviceEnv.restore();
+    await rm(home, { recursive: true, force: true });
+  });
+  const fixture = await createSharingFixture(
+    { after: (callback) => cleanup.defer(callback) },
+    undefined,
+    undefined,
+    { stateDir, accessIssuer, maxChatsPerUser: 10, maxFileBytes: 16 * 1024 },
+  );
+  const { call, ok } = fixture;
+  const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  await createProtectedModelAccounts(stateDir, () => {}).connect(
+    { profileId: fixture.id("admin"), assertCurrent() {}, async revalidate() {} },
+    { accessToken: token },
+  );
+  const automationCapabilities = `automation-conversations-v1, automations-context-v1, automation-runs-v1, automation-results-v1, automations-pacing-v1, ${PROTECTED_AUTOMATION_MODELS_CAPABILITY}, ${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY}`;
+  const automationCall = (route: string, init?: Parameters<typeof call>[2]) =>
+    call("admin", route, init, automationCapabilities);
+  await fixture.restart();
+  const { automation } = await ok(
+    await automationCall("/automations", {
+      method: "POST",
+      body: {
+        name: "Scheduled SDK pilot",
+        instructions: "Report the synthetic lighthouse result.",
+        whenToNotify: "Report a confirmed result.",
+        doneWhen: "The synthetic result is confirmed.",
+        agentId: "grogu",
+        model: { provider: "github-copilot", id: luna },
+        contextAccess: "isolated",
+        schedule: { kind: "every", everyMs: 60_000 },
+        pacing: { minMs: 60_000, maxMs: 180_000 },
+      },
+    }),
+    201,
+  );
+  async function waitForRun(
+    trigger: "manual" | "scheduled",
+    request = automationCall,
+    automationId = automation.id,
+    expectedError?: string,
+    previousRunId?: string,
+  ) {
+    for await (const _ of watch(stateDir, { recursive: true, signal: t.signal })) {
+      const { runs } = await ok(await request(`/automations/${automationId}/run-history`));
+      const run = runs.find((entry: { trigger: string }) => entry.trigger === trigger);
+      if (run?.id === previousRunId) {
+        continue;
+      }
+      if (expectedError && run?.status === "failed") {
+        assert.equal(run.errorCode, expectedError);
+        return run;
+      }
+      assert.notEqual(run?.status, "failed", run?.errorCode);
+      assert.notEqual(run?.status, "skipped", run?.errorCode);
+      if (run?.delivery === "delivered") {
+        assert.equal(expectedError, undefined);
+        assert.equal(run.status, "succeeded");
+        return run;
+      }
+    }
+    return assert.fail("The scheduler stopped before result delivery.");
+  }
+  const manual = waitForRun("manual");
+  await ok(await automationCall(`/automations/${automation.id}/run`, { method: "POST" }), 202);
+  const { runChatId } = await manual;
+  assert.ok(runChatId);
+  const { chatId: mainChatId } = await ok(await automationCall("/conversations/main"));
+  const stagedReport =
+    "[[GROGU_NOTIFICATION]]\n💡 Lighthouse signal confirmed\n\nThe synthetic lighthouse is visible again.\n[[/GROGU_NOTIFICATION]]";
+  const researchReport =
+    "[[GROGU_NOTIFICATION]]\n☀️ Weather check complete\n\nThe synthetic weather changed.\n[[/GROGU_NOTIFICATION]]";
+  const memberResearchFinding = "The member's synthetic weather changed.";
+  const memberResearchReport = researchReport.replace(
+    "The synthetic weather changed.",
+    memberResearchFinding,
+  );
+  const researchObservation = "The synthetic forecast calls for sun.";
+  accountChecks = 0;
+  const prompts: string[] = [];
+  const embeddedProviders: string[] = [];
+  const extendedText = `Extended context fixture. ${"漢".repeat(14_000)}`;
+  let extendedDispatches = 0;
+  const documentText = `Synthetic document marker. ${"Page contents. ".repeat(188)}`;
+  let documentsReady = false;
+  let webReady = false;
+  let fetchReady = false;
+  let browserSessions = 0;
+  let browserCloses = 0;
+  const webPrompt = "Check a public page through the host.";
+  let documentDispatches = 0;
+  let documentFailure: unknown;
+  let imageDispatches = 0;
+  let imageHistoryDispatches = 0;
+  let imageFailure: unknown;
+  const scheduledProfiles: string[] = [];
+  const memberMemory = createProtectedMemberMemory();
+  cleanup.defer(() => memberMemory.close());
+  let memberContextReady = false;
+  let memberContextDispatches = 0;
+  let rejectMemberContext = false;
+  let memberContextFailure: unknown;
+  const broker = createProtectedScriptBroker({
+    onCleanupError(error) {
+      throw new Error("Unexpected broker cleanup failure.", { cause: error });
+    },
+  });
+  const canonicalOptions = {
+    config: {
+      models: { providers: { sparky: { baseUrl: "https://provider.test/v1", models: [] } } },
+    },
+    workspaceDir: path.join(stateDir, "workspace"),
+    agentDir: path.join(stateDir, "agent"),
+    models: [
+      {
+        provider: "sparky",
+        id: "synthetic",
+        label: "Synthetic",
+        thinking: { levels: ["off", "low", "medium"], default: "off" },
+      },
+    ],
+    resolveSparkyKey: async () => assert.fail("Credentials are resolved by the real broker only."),
+    browser: {
+      async shutdown() {},
+      openSession({ snapshotPageChars }) {
+        if (snapshotPageChars !== undefined) {
+          browserSessions++;
+        }
+        const page = {
+          status: "ok" as const,
+          httpStatus: 200,
+          readiness: "settled" as const,
+          url: "https://example.test/",
+          title: "Synthetic title",
+          snapshot: "A synthetic browser marker.",
+          truncated: false,
+          snapshotOffset: 0,
+          snapshotTotalChars: 27,
+          captureLimited: false,
+        };
+        return {
+          bindings: {
+            browser: "fresh" as const,
+            async open({ url }) {
+              assert.equal(url, page.url);
+              return page;
+            },
+            snapshot: async () => page,
+            followLink: async () => page,
+            back: async () => page,
+          },
+          async close() {
+            if (snapshotPageChars !== undefined) {
+              browserCloses++;
+            }
+          },
+        };
+      },
+    },
+    memberMemory,
+    sharedTurnRuntime: {
+      async warm() {},
+      async run(_agentId: string, provider: string) {
+        embeddedProviders.push(provider);
+        throw new ProtectedError(503, "provider_unavailable", "Synthetic embedded route.");
+      },
+    },
+    scripts: {
+      ...broker,
+      async supportsOwnerDocuments() {
+        return documentsReady;
+      },
+      async supportsOwnerWeb(_assertCurrent, _signal, fetch) {
+        return fetch ? fetchReady : webReady;
+      },
+      async supportsOwnerScheduled(...args: Parameters<typeof broker.supportsOwnerScheduled>) {
+        return !args[3] || memberContextReady;
+      },
+      async runOwnerCopilotTurn(invocation, input) {
+        await invocation.revalidate();
+        if (input.prompt.includes(webPrompt)) {
+          if (!webReady) {
+            assert.equal(input.publicWebTools, undefined);
+            return "Older media keeps this reply.";
+          }
+          const fetch = input.publicWebTools?.find((tool) => tool.name === "web_fetch");
+          const browser = input.publicWebTools?.find((tool) => tool.name === "browser_open");
+          assert.ok(browser);
+          assert.equal(Boolean(fetch), fetchReady);
+          assert.equal(input.webSearch, undefined);
+          if (fetch) {
+            assert.match(
+              (
+                await fetch.execute(
+                  "call_blocked",
+                  { url: "https://127.0.0.1/" },
+                  invocation.assertCurrent,
+                  invocation.signal,
+                )
+              ).content[0]?.text ?? "",
+              /public web fetch policy/u,
+            );
+          }
+          const page = await browser.execute(
+            "call_browser",
+            { url: "https://example.test/" },
+            invocation.assertCurrent,
+            invocation.signal,
+          );
+          assert.match(page.content[0]?.text ?? "", /A synthetic browser marker/u);
+          return "The fresh browser read the page.";
+        }
+        if (input.extendedContext) {
+          extendedDispatches++;
+          assert.ok(input.prompt.includes(extendedText));
+          assert.ok(input.prompt.includes("First-turn owner-wide reply."));
+          assert.equal(input.extendedContext.size, 872_000);
+          assert.ok(input.onProviderUsage);
+          input.onProviderUsage({ input: 14_010, output: 4 });
+          return "Extended reply.";
+        }
+        if (input.imageHistory) {
+          imageHistoryDispatches++;
+          try {
+            const imageMessage = input.imageHistory.findIndex(
+              (message) => message.role === "user" && message.images.length > 0,
+            );
+            assert.deepEqual(input.imageHistory[imageMessage], {
+              role: "user",
+              text: "",
+              images: [{ type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
+            });
+            assert.deepEqual(input.imageHistory[imageMessage + 1], {
+              role: "assistant",
+              text: "The worker used the image.",
+            });
+            assert.ok(!input.prompt.includes(INLINE_PNG_BASE64));
+            assert.equal(input.images?.length ?? 0, imageHistoryDispatches - 1);
+            await input.onEvent({ type: "usage", inputTokens: 7, outputTokens: 2 });
+            return "The worker used earlier images.";
+          } catch (error) {
+            imageFailure = error;
+            throw error;
+          }
+        }
+        if (input.images) {
+          imageDispatches++;
+          try {
+            assert.deepEqual(input.images, [
+              { type: "image", mimeType: "image/png", data: INLINE_PNG_BASE64 },
+            ]);
+            assert.ok(!input.prompt.includes(INLINE_PNG_BASE64));
+            if (!input.documentTool) {
+              await input.onEvent({ type: "usage", inputTokens: 7, outputTokens: 2 });
+              return "The worker used the image.";
+            }
+          } catch (error) {
+            imageFailure = error;
+            throw error;
+          }
+        }
+        if (input.documentTool) {
+          documentDispatches++;
+          try {
+            const id = /"id":"([^"]+)","name":"proof\.txt"/u.exec(input.prompt)?.[1];
+            assert.ok(id);
+            assert.ok(!input.prompt.includes(documentText.slice(0, 40)));
+            const read = async (args: object) => {
+              const result = await input.documentTool?.execute(
+                "document",
+                args,
+                invocation.assertCurrent,
+                invocation.signal,
+              );
+              const text = result?.content[0]?.text;
+              assert.ok(text);
+              return JSON.parse(text);
+            };
+            const first = await read({ id });
+            assert.equal(first.text, documentText.slice(0, first.nextOffset));
+            assert.ok(first.nextOffset > 0 && first.nextOffset < documentText.length);
+            assert.deepEqual(await read({ id, offset: first.nextOffset }), {
+              text: documentText.slice(first.nextOffset),
+            });
+            await assert.rejects(read({ id: randomUUID() }), { code: "attachment_not_found" });
+            input.onProviderUsage?.({ input: 7, output: 2 });
+            return input.images
+              ? "The worker used the image and read the document."
+              : "The worker read the saved document.";
+          } catch (error) {
+            documentFailure = error;
+            throw error;
+          }
+        }
+        if (input.automationTools) {
+          let toolCall = 0;
+          const execute = async (name: string, args: unknown) => {
+            const tool = input.automationTools?.find((candidate) => candidate.name === name);
+            assert.ok(tool);
+            return JSON.stringify(
+              await tool.execute(
+                `call_${name}_${++toolCall}`,
+                args,
+                invocation.assertCurrent,
+                invocation.signal,
+              ),
+            );
+          };
+          const memberContext = input.automationTools.some(({ name }) => name === "member_context");
+          const research = input.automationTools.some(({ name }) => name === "research_topics");
+          if (memberContext) {
+            memberContextDispatches++;
+            if (rejectMemberContext) {
+              throw new ProtectedError(503, "provider_unavailable", "Synthetic worker failure.");
+            }
+            try {
+              const read = (args: object) => execute("member_context", args);
+              assert.doesNotMatch(input.prompt, /synthetic blue boats|Synthetic Main history/u);
+              assert.match(
+                await read({ action: "history", sessionKey: "main" }),
+                /Synthetic Main history/u,
+              );
+              for (const sessionKey of research
+                ? [privateChatId]
+                : [foreignChatId, privateChatId, runChatId]) {
+                assert.match(
+                  await read({ action: "history", sessionKey }),
+                  /"status"\s*:\s*"unavailable"/u,
+                );
+              }
+              assert.match(
+                await read({ action: "memory_get", path: "MEMORY.md" }),
+                /synthetic blue boats/u,
+              );
+              if (!research) {
+                assert.match(
+                  await read({ action: "memory_search", query: "blue boats" }),
+                  /synthetic blue boats/u,
+                );
+                await assert.rejects(read({ action: "memory_store", content: "Denied" }), {
+                  status: 422,
+                });
+                await execute("notification_decision", { notify: false });
+                return "Member context read complete.";
+              }
+              assert.ok(input.publicWebTools?.some(({ name }) => name === "web_fetch"));
+            } catch (error) {
+              memberContextFailure = error;
+              throw error;
+            }
+          }
+          if (research) {
+            const topicId = memberContext ? "member-weather" : "isolated-weather";
+            const report = memberContext ? memberResearchReport : researchReport;
+            const reportText = memberContext
+              ? memberResearchFinding
+              : "The synthetic weather changed.";
+            assert.equal(invocation.memberId, fixture.id("admin"));
+            assert.match(input.prompt, /least-served|fair due queue/u);
+            assert.deepEqual(
+              input.automationTools.map(({ name }) => name),
+              [
+                "notification_decision",
+                "next_check",
+                "research_topics",
+                "sessions_send",
+                ...(memberContext ? ["member_context"] : []),
+              ],
+            );
+            const due = JSON.parse(await execute("research_topics", { action: "due", limit: 1 }));
+            assert.equal(due.details.topics[0]?.id, topicId);
+            if (memberContext) {
+              await assert.rejects(
+                execute("research_topics", { action: "get", id: "isolated-weather" }),
+                /Unknown research topic/u,
+              );
+            }
+            const before = due.details.topics[0];
+            const checked = JSON.parse(
+              await execute("research_topics", {
+                action: "record_check",
+                id: topicId,
+                expectedRevision: before.revision,
+                operationId: "synthetic-weather-check",
+                observation: researchObservation,
+                workState: "monitoring",
+                monitoringReason: "Wait for the next forecast.",
+                nextDueAtMs: Date.now() + 86_400_000,
+              }),
+            ).details;
+            assert.equal(checked.serviceCount, before.serviceCount + 1);
+            assert.ok(JSON.stringify(checked.observations).includes(researchObservation));
+            assert.match(await execute("notification_decision", { notify: true }), /decided/u);
+            assert.match(
+              await execute("sessions_send", {
+                mode: "post",
+                sessionKey: "main",
+                contextId: checked.deliveryContextId,
+                message: report,
+              }),
+              /pending-source-commit/u,
+            );
+            const { chat: main } = await ok(await automationCall(`/chats/${mainChatId}`));
+            assert.ok(!JSON.stringify(main.messages).includes(reportText));
+            input.onProviderUsage?.({ input: 7, output: 2 });
+            return "A new forecast was checked and a report staged.";
+          }
+          scheduledProfiles.push(invocation.memberId);
+          if (invocation.memberId === fixture.id("admin")) {
+            assert.equal(invocation.sessionId, runChatId);
+          }
+          assert.doesNotMatch(input.prompt, /Synthetic reply for the automation/u);
+          assert.deepEqual(
+            input.automationTools.map((tool) => tool.name),
+            ["notification_decision", "next_check", "automation_complete", "sessions_send"],
+          );
+          assert.match(await execute("notification_decision", { notify: true }), /decided/u);
+          assert.match(await execute("next_check", { in: "2m" }), /proposed/u);
+          assert.match(
+            await execute("automation_complete", { reason: "Signal verified." }),
+            /recorded/u,
+          );
+          assert.match(
+            await execute("sessions_send", {
+              mode: "post",
+              sessionKey: "main",
+              message: stagedReport,
+            }),
+            /pending-source-commit/u,
+          );
+          assert.ok(input.onProviderUsage);
+          input.onProviderUsage({ input: 7, output: 2 });
+          return "The run finished. The full report was staged separately.";
+        }
+        prompts.push(input.prompt);
+        if (input.prompt.includes("Fail delegated search.")) {
+          assert.ok(input.webSearch);
+          assert.ok(input.onProviderUsage);
+          input.onProviderUsage({ input: 11, output: 3 });
+          await input.webSearch("call_failed_search", "synthetic failure", invocation.signal);
+          assert.fail("A failed search must not continue inference.");
+        }
+        if (input.prompt === "Delegated Luna proof.") {
+          assert.ok(input.webSearch);
+          assert.ok(input.onProviderUsage);
+          input.onProviderUsage({ input: 11, output: 3 });
+          assert.equal(
+            await input.webSearch("call_search", "synthetic weather", invocation.signal),
+            "Synthetic search result.",
+          );
+        } else {
+          assert.equal(input.webSearch, undefined);
+        }
+        if (input.model === luna) {
+          assert.equal(input.provider, "github-copilot");
+          assert.equal(input.baseUrl, copilotBase);
+          assert.equal(await input.resolveCredential(invocation.signal), token);
+          assert.equal(input.reasoningEffort, "medium");
+          assert.ok(input.onReasoningSummary);
+          await input.onReasoningSummary("Checking the answer.");
+        }
+        if (input.prompt === "Plain delegated Luna proof.") {
+          assert.equal(input.skills?.catalog[0]?.id, "travel-dashboard");
+          const skill = input.skills?.catalog[0];
+          assert.ok(skill && input.skills);
+          await input.skills.onRead("call_skill", skill.name);
+        }
+        const reply = [
+          "First reply.",
+          "Second reply.",
+          "Luna reply.",
+          "Plain delegated reply.",
+          "Delegated reply.",
+          undefined,
+          "Owner-wide reply.",
+          "First-turn owner-wide reply.",
+        ][prompts.length - 1];
+        assert.ok(reply);
+        await input.onEvent({ type: "delta", text: reply });
+        if (input.onProviderUsage) {
+          input.onProviderUsage({ input: 7, output: 2 });
+          await input.onEvent({ type: "usage", inputTokens: 700, outputTokens: 200 });
+        } else {
+          await input.onEvent({ type: "usage", inputTokens: 7, outputTokens: 2 });
+        }
+        return reply;
+      },
+    },
+  } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
+  fixture.useCanonicalTurns(createCanonicalProtectedTurns(canonicalOptions));
+  await fixture.restart({
+    ownerCopilotChat: chat.id,
+    copilotTestSubject: subjects.development,
+  });
+  const rejected = await call("admin", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: {
+      text: "Reject this client token before provider discovery.",
+      provider: "github-copilot",
+      model: luna,
+      credential: { accessToken: "synthetic-client-token" },
+      requestId: randomUUID(),
+    },
+  });
+  assert.equal(rejected.status, 422);
+  assert.equal(await fixture.errorCode(rejected), "model_unavailable");
+  assert.equal(accountChecks, 0);
+  const f15Capabilities =
+    "sharing-v1, model-accounts-server-v1, model-context-v1, specialist-stream-v1, automation-conversations-v1";
+  for (const [text, reply, route] of [
+    ["First question.", "First reply.", { provider: "sparky", model: "synthetic" }],
+    ["What was my first question?", "Second reply.", { provider: "sparky", model: "synthetic" }],
+    [
+      "Try the same chat with Luna.",
+      "Luna reply.",
+      { provider: "github-copilot", model: luna, account: "server", contextSize: 272_000 },
+    ],
+  ] as const) {
+    const response = await call(
+      "admin",
+      `/chats/${chat.id}/turns`,
+      {
+        method: "POST",
+        body: {
+          text,
+          ...route,
+          thinking: route.provider === "github-copilot" ? "medium" : "off",
+          ...(route.provider === "sparky" ? { requestId: randomUUID() } : {}),
+        },
+      },
+      f15Capabilities,
+    );
+    assert.equal(response.status, 200, await response.clone().text());
+    const events = (await response.text())
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line));
+    assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
+    assert.ok(events.some((event) => event.type === "delta" && event.text === reply));
+    if (route.provider === "github-copilot") {
+      assert.deepEqual(
+        events.filter((event) => event.type === "reasoning"),
+        [{ type: "reasoning", text: "Checking the answer." }],
+      );
+    }
+  }
+  assert.equal(prompts[0], "First question.");
+  assert.ok(prompts[1]?.includes("First question."));
+  assert.ok(prompts[1]?.includes("First reply."));
+  const { chat: saved } = await ok(await call("admin", `/chats/${chat.id}`));
+  assert.equal(saved.messages.at(-1)?.reasoning, "Checking the answer.");
+  assert.deepEqual(
+    saved.messages.map(({ role, text }: { role: string; text: string }) => [role, text]),
+    [
+      ["user", "First question."],
+      ["assistant", "First reply."],
+      ["user", "What was my first question?"],
+      ["assistant", "Second reply."],
+      ["user", "Try the same chat with Luna."],
+      ["assistant", "Luna reply."],
+    ],
+  );
+  const denied = await call("owner", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: { text: "Not my chat", provider: "sparky", model: "synthetic", requestId: randomUUID() },
+  });
+  assert.equal(denied.status, 404);
+  assert.equal(prompts.length, 3);
+
+  const delegation = `${f15Capabilities}, model-account-delegation-v1`;
+  const picker = "/model-accounts/test-grant-recipient";
+  assert.equal((await call("owner", picker, {}, delegation)).status, 404);
+  assert.equal((await call("development", picker, {}, delegation)).status, 404);
+  assert.deepEqual(await ok(await call("admin", picker, {}, delegation)), {
+    recipient: { personId: fixture.id("development"), displayName: "Alcove test account" },
+    modelId: luna,
+  });
+  const { people } = await ok(await call("admin", "/people", {}, delegation));
+  assert.ok(people.every(({ id }: { id: string }) => id !== fixture.id("development")));
+  const grantPath = "/model-accounts/grants";
+  const grantBody = {
+    recipientPersonId: fixture.id("development"),
+    provider: "github-copilot",
+    modelId: luna,
+  };
+  assert.equal(
+    (await call("owner", grantPath, { method: "POST", body: grantBody }, delegation)).status,
+    404,
+  );
+  assert.equal(
+    (
+      await call(
+        "admin",
+        grantPath,
+        { method: "POST", body: { ...grantBody, modelId: "other-model" } },
+        delegation,
+      )
+    ).status,
+    422,
+  );
+  const { chat: testChat } = await ok(
+    await call("development", "/chats", { method: "POST", body: {} }),
+  );
+  const settings = parseRuntimeSettings({
+    stateDir,
+    origin: "https://chat.bokanovski.com",
+    port: 19789,
+    accessIssuer,
+    accessAudience: "a".repeat(64),
+    allowedSubjects: [],
+    ownerSubject: subjects.admin,
+    testClientId: `${"d".repeat(32)}.access`,
+    memberScripts: true,
+    sparkySecret: sparkyRef,
+    storageLimits: {
+      globalBytes: 64 * 1024 * 1024,
+      userBytes: 32 * 1024 * 1024,
+      freeFloorBytes: 1,
+    },
+  });
+  const stopListener = async () => {
+    await fixture.stop();
+    await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(process.env));
+  };
+  await stopListener();
+  const listenerOwner = await acquireProtectedStateOwner(stateDir);
+  assert.ok(listenerOwner);
+  try {
+    await assert.rejects(maintainLunaTestGrant(settings, "grant"), { code: "state_busy" });
+  } finally {
+    listenerOwner.release();
+  }
+  assert.deepEqual(await maintainLunaTestGrant(settings, "grant"), {
+    operation: "grant",
+    status: "granted",
+  });
+  assert.deepEqual(await maintainLunaTestGrant(settings, "grant"), {
+    operation: "grant",
+    status: "present",
+  });
+  await fixture.restart({ ownerCopilotChat: chat.id, copilotTestSubject: subjects.development });
+  const { grants } = await ok(await call("admin", grantPath, {}, delegation));
+  assert.equal(grants.length, 1);
+  const [grant] = grants;
+  const catalogPath = "/providers/github-copilot/models";
+  const catalogRequest = {
+    method: "POST",
+    body: { account: "server", accountGrantId: grant.id },
+  };
+  const enabledCatalog = await ok(
+    await call("development", catalogPath, catalogRequest, delegation),
+  );
+  assert.deepEqual(
+    enabledCatalog.models.map(({ id, accountGrantId }: { id: string; accountGrantId: string }) => ({
+      id,
+      accountGrantId,
+    })),
+    [{ id: luna, accountGrantId: grant.id }],
+  );
+  const delegated = {
+    method: "POST",
+    body: {
+      text: "Delegated Luna proof.",
+      provider: "github-copilot",
+      model: luna,
+      account: "server",
+      accountGrantId: grant.id,
+      thinking: "medium",
+      contextSize: 272_000,
+    },
+  };
+  const first = await call(
+    "development",
+    "/first-turns",
+    { ...delegated, body: { ...delegated.body, requestId: randomUUID() } },
+    `${delegation}, first-turn-v1`,
+  );
+  assert.equal(first.status, 403);
+  assert.equal(await fixture.errorCode(first), "model_account_grant_unavailable");
+  await fixture.restart({ ownerCopilotChat: chat.id });
+  const checksBeforeRetiredCatalog = accountChecks;
+  const retiredCatalog = await call("development", catalogPath, catalogRequest, delegation);
+  assert.equal(retiredCatalog.status, 403);
+  assert.equal(await fixture.errorCode(retiredCatalog), "model_account_grant_unavailable");
+  assert.equal(accountChecks, checksBeforeRetiredCatalog);
+  const unconfigured = await call(
+    "development",
+    `/chats/${testChat.id}/turns`,
+    delegated,
+    delegation,
+  );
+  assert.equal(unconfigured.status, 403);
+  assert.equal(await fixture.errorCode(unconfigured), "model_account_grant_unavailable");
+  await fixture.restart({ ownerCopilotChat: chat.id, copilotTestSubject: subjects.development });
+  const { chat: plainTestChat } = await ok(
+    await call("development", "/chats", { method: "POST", body: {} }),
+  );
+  const plainDelegatedTurn = await call(
+    "development",
+    `/chats/${plainTestChat.id}/turns`,
+    { ...delegated, body: { ...delegated.body, text: "Plain delegated Luna proof." } },
+    delegation,
+  );
+  assert.equal(plainDelegatedTurn.status, 200);
+  const plainStream = await plainDelegatedTurn.text();
+  assert.match(plainStream, /"type":"delta","text":"Plain delegated reply\."/);
+  assert.match(plainStream, /"id":"call_skill"[^\n]*"status":"done"/);
+  assert.deepEqual(searchCalls, []);
+  fixture.useCanonicalTurns(
+    createCanonicalProtectedTurns({ ...canonicalOptions, copilotTestWebSearch: true }),
+  );
+  const delegatedTurn = await call(
+    "development",
+    `/chats/${testChat.id}/turns`,
+    delegated,
+    delegation,
+  );
+  assert.equal(delegatedTurn.status, 200);
+  const stream = await delegatedTurn.text();
+  assert.match(stream, /"type":"reasoning","text":"Checking the answer\."/);
+  assert.match(stream, /"type":"delta","text":"Delegated reply\."/);
+  assert.deepEqual(searchCalls, [
+    { id: "call_search", args: { query: "synthetic weather", count: 3 } },
+  ]);
+  const delegatedEvents = stream
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const contextUsage = delegatedEvents.find(({ type }) => type === "usage");
+  assert.equal(contextUsage?.inputTokens, 7);
+  assert.equal(contextUsage?.outputTokens, 2);
+  const usage = await listProtectedUsage(stateDir, fixture.id("development"), Date.now());
+  assert.equal(usage.find(({ models }) => models.includes(`github-copilot/${luna}`))?.tokens, 32);
+  assert.deepEqual(
+    delegatedEvents
+      .filter((event) => event.type === "activity")
+      .map(({ id, status }) => [id, status]),
+    [
+      ["call_search", "running"],
+      ["call_search", "done"],
+    ],
+  );
+  assert.deepEqual(delegatedEvents.find(({ type }) => type === "sources")?.sources, [
+    { url: "https://example.com/", title: "Test" },
+  ]);
+  const { chat: delegatedSaved } = await ok(await call("development", `/chats/${testChat.id}`));
+  assert.deepEqual(
+    delegatedSaved.messages.map(({ role, text }: { role: string; text: string }) => [role, text]),
+    [
+      ["user", "Delegated Luna proof."],
+      ["assistant", "Delegated reply."],
+    ],
+  );
+  assert.deepEqual(delegatedSaved.messages[1].sources, [
+    { url: "https://example.com/", title: "Test" },
+  ]);
+  assert.deepEqual(
+    delegatedSaved.messages[1].activity.map(({ id, status }: { id: string; status: string }) => [
+      id,
+      status,
+    ]),
+    [["call_search", "done"]],
+  );
+  const failedSearch = await call(
+    "development",
+    `/chats/${testChat.id}/turns`,
+    { ...delegated, body: { ...delegated.body, text: "Fail delegated search." } },
+    delegation,
+  );
+  assert.equal(failedSearch.status, 200);
+  const failedEvents = (await failedSearch.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ok(failedEvents.some(({ type, status }) => type === "activity" && status === "failed"));
+  assert.ok(!failedEvents.some(({ type }) => type === "sources" || type === "delta"));
+  const failedUsage = await listProtectedUsage(stateDir, fixture.id("development"), Date.now());
+  assert.equal(
+    failedUsage.find(({ models }) => models.includes(`github-copilot/${luna}`))?.tokens,
+    46,
+  );
+  await stopListener();
+  assert.deepEqual(await maintainLunaTestGrant(settings, "revoke"), {
+    operation: "revoke",
+    status: "revoked",
+  });
+  assert.deepEqual(await maintainLunaTestGrant(settings, "revoke"), {
+    operation: "revoke",
+    status: "absent",
+  });
+  await fixture.restart({ ownerCopilotChat: chat.id, copilotTestSubject: subjects.development });
+  const revoked = await call("development", `/chats/${testChat.id}/turns`, delegated, delegation);
+  assert.equal(revoked.status, 403);
+  assert.equal(await fixture.errorCode(revoked), "model_account_grant_unavailable");
+  assert.equal(prompts.length, 6);
+  assert.deepEqual(embeddedProviders, []);
+
+  const { chat: secondChat } = await ok(
+    await call("admin", "/chats", { method: "POST", body: {} }),
+  );
+  const ownerWideBody = {
+    text: "An owner chat with no individually configured UUID.",
+    provider: "github-copilot",
+    model: luna,
+    account: "server",
+    thinking: "medium",
+  };
+  await fixture.restart();
+  assert.match(
+    await (
+      await call(
+        "admin",
+        `/chats/${secondChat.id}/turns`,
+        { method: "POST", body: ownerWideBody },
+        f15Capabilities,
+      )
+    ).text(),
+    /"code":"provider_unavailable"/,
+  );
+  assert.equal(prompts.length, 6);
+  await fixture.restart({ ownerCopilotAllChats: true });
+  assert.match(
+    await (
+      await call(
+        "admin",
+        `/chats/${secondChat.id}/turns`,
+        { method: "POST", body: ownerWideBody },
+        f15Capabilities,
+      )
+    ).text(),
+    /"type":"delta","text":"Owner-wide reply\."/,
+  );
+  const firstOwnerResponse = await call(
+    "admin",
+    "/first-turns",
+    { method: "POST", body: { ...ownerWideBody, requestId: randomUUID() } },
+    `${f15Capabilities}, first-turn-v1`,
+  );
+  const firstOwnerEvents = (await firstOwnerResponse.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ok(
+    firstOwnerEvents.some(
+      (event) => event.type === "delta" && event.text === "First-turn owner-wide reply.",
+    ),
+  );
+  const extendedChatId = firstOwnerEvents.find((event) => event.type === "start")?.chatId;
+  assert.equal(typeof extendedChatId, "string");
+  assert.equal(prompts.length, 8);
+  assert.deepEqual(embeddedProviders, ["github-copilot"]);
+  await fixture.restart({ ownerCopilotScheduled: true });
+  t.after(() => t.mock.timers.reset());
+  const runScheduled = async (
+    request: typeof automationCall,
+    id: string,
+    options?: { cadenceMs: number; expectedError?: string; previousRunId?: string; now?: number },
+  ) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: options?.now ?? Date.now() });
+    const { automation: beforeEnable } = await ok(await request(`/automations/${id}`));
+    await ok(
+      await request(`/automations/${id}`, {
+        method: "PATCH",
+        headers: { "if-match": beforeEnable.version },
+        body: { enabled: true },
+      }),
+    );
+    const scheduled = waitForRun(
+      "scheduled",
+      request,
+      id,
+      options?.expectedError,
+      options?.previousRunId,
+    );
+    t.mock.timers.tick(options?.cadenceMs ?? 60_000);
+    const wake = Date.now();
+    t.mock.timers.reset();
+    t.mock.timers.enable({ apis: ["Date"], now: wake });
+    try {
+      return await scheduled;
+    } finally {
+      t.mock.timers.reset();
+    }
+  };
+  const run = await runScheduled(automationCall, automation.id);
+  const { chat: main } = await ok(await automationCall(`/chats/${mainChatId}`));
+  assert.equal(
+    main.messages.filter((message: { text: string }) =>
+      message.text.includes("The synthetic lighthouse is visible again."),
+    ).length,
+    1,
+  );
+  assert.equal(run.runChatId, runChatId);
+  const { automation: completed } = await ok(await automationCall(`/automations/${automation.id}`));
+  assert.equal(completed.enabled, false);
+
+  await stopListener();
+  assert.equal((await maintainLunaTestGrant(settings, "grant")).status, "granted");
+  await fixture.restart({ copilotTestSubject: subjects.development });
+  const { grants: scheduledGrants } = await ok(await call("admin", grantPath, {}, delegation));
+  const scheduledGrant = scheduledGrants.find(
+    ({ status }: { status: string }) => status === "ready",
+  );
+  assert.ok(scheduledGrant);
+  const hiddenCall: typeof automationCall = (route, init) =>
+    call("development", route, init, `${automationCapabilities}, ${delegation}`);
+  const { automation: hidden } = await ok(
+    await hiddenCall("/automations", {
+      method: "POST",
+      body: {
+        name: "Scheduled SDK journey",
+        instructions: "Report the synthetic lighthouse result.",
+        whenToNotify: "Report a confirmed result.",
+        doneWhen: "The synthetic result is confirmed.",
+        agentId: "grogu",
+        model: { provider: "github-copilot", id: luna, accountGrantId: scheduledGrant.id },
+        contextAccess: "isolated",
+        schedule: { kind: "every", everyMs: 60_000 },
+        pacing: { minMs: 60_000, maxMs: 180_000 },
+      },
+    }),
+    201,
+  );
+  const deniedManual = waitForRun("manual", hiddenCall, hidden.id, "turn_failed");
+  await ok(await hiddenCall(`/automations/${hidden.id}/run`, { method: "POST" }), 202);
+  await deniedManual;
+  await runScheduled(hiddenCall, hidden.id);
+  assert.deepEqual(scheduledProfiles, [fixture.id("admin"), fixture.id("development")]);
+  assert.deepEqual(embeddedProviders, ["github-copilot"]);
+
+  await fixture.restart({ ownerCopilotScheduled: true });
+  const research = await ok(await automationCall("/research"));
+  const routeBatches: { day: string; counts: Record<string, number> }[] = [];
+  const originalInfo = console.info;
+  t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
+    if (tag === "[protected-owner-route-counts]" && typeof payload === "string") {
+      routeBatches.push(JSON.parse(payload));
+    } else {
+      originalInfo(tag, payload);
+    }
+  });
+  const admission = createStorageAdmission({
+    ...protectedStorageMeasurement({
+      stateDir,
+      usersRoot: fixture.usersRoot,
+      encryption: fixture.encryption,
+      chats: fixture.chats,
+      maxFileBytes: 4096,
+    }),
+    limits: fixture.storageLimits,
+  });
+  const recovery = createProtectedAutomationStorageRecoveryOwner(() => {});
+  const storage = createProtectedResearchStorage({
+    stateDir,
+    assertCurrent() {},
+    admit: (memberGrant, operation) =>
+      admission(
+        memberGrant.profileId,
+        memberGrant.assertCurrent,
+        operation,
+        fixture.storageLimits.userBytes,
+      ),
+    retireStoredData: (entries) =>
+      admission.retiredStoredData(entries.map((removed) => ({ removed }))),
+    enrollPublication: recovery.enrollPublication,
+    retainUncertainCommit: recovery.retainUncertainRemovalCommit,
+  });
+  const authority = { profileId: fixture.id("admin"), assertCurrent() {}, async revalidate() {} };
+  const seedTopic = async (
+    lane: "isolated" | "member",
+    id: string,
+    title: string,
+    brief?: string,
+  ) => {
+    const ledger = storage.ledger(authority, lane);
+    await storage.mutate(authority, lane, (assertCurrent, mutation) =>
+      ledger.run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: {
+              request: parseRequest({
+                action: "add",
+                id,
+                title,
+                ...(brief !== undefined ? { brief } : {}),
+              }),
+              now: Date.now(),
+            },
+          }),
+        assertCurrent,
+        true,
+        mutation,
+      ),
+    );
+  };
+  await seedTopic("isolated", "isolated-weather", "Synthetic isolated weather topic");
+  cleanup.defer(() => storage.close());
+  await ok(
+    await automationCall(`/automations/${research.automationId}`, {
+      method: "PATCH",
+      headers: { "if-match": research.version },
+      body: { enabled: false, model: { provider: "github-copilot", id: luna } },
+    }),
+  );
+  const researchRun = await runScheduled(automationCall, research.automationId, {
+    cadenceMs: 1_200_000,
+  });
+  const { chat: researchMain } = await ok(await automationCall(`/chats/${mainChatId}`));
+  assert.equal(
+    researchMain.messages.filter((message: { text: string }) =>
+      message.text.includes("The synthetic weather changed."),
+    ).length,
+    1,
+  );
+  const { chat: foreign } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const foreignChatId = foreign.id;
+  const owner = { profileId: fixture.id("admin"), assertCurrent() {} };
+  const privateChat = await fixture.chats.create(
+    owner,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "owner-private",
+  );
+  const privateChatId = privateChat.id;
+  assert.equal(await fixture.chats.isOwnerPrivate(owner, privateChatId), true);
+  const mainEntry = await fixture.chats.readEntry(owner, mainChatId);
+  await fixture.chats.saveUserMessage(owner, mainChatId, {
+    runId: randomUUID(),
+    text: "Synthetic Main history",
+    timestamp: Date.now(),
+    parentLifecycleRevision: mainEntry.lifecycleRevision ?? null,
+  });
+  const files = await createAuthorizedUserFiles({
+    ...owner,
+    usersRoot: fixture.usersRoot,
+    maxBytes: null,
+    encryption: fixture.encryption,
+  });
+  try {
+    await files.write("member-memory/MEMORY.md", "This member prefers synthetic blue boats.");
+  } finally {
+    files.dispose();
+  }
+  const pauseResearch = async () => {
+    const { automation: definition } = await ok(
+      await automationCall(`/automations/${research.automationId}`),
+    );
+    await ok(
+      await automationCall(`/automations/${research.automationId}`, {
+        method: "PATCH",
+        headers: { "if-match": definition.version },
+        body: { enabled: false },
+      }),
+    );
+  };
+  await pauseResearch();
+  await seedTopic("member", "member-weather", "Synthetic member weather topic");
+  memberContextReady = true;
+  const beforeMemberResearch = embeddedProviders.length;
+  const oldMediaResearch = await runScheduled(automationCall, research.automationId, {
+    cadenceMs: 1_200_000,
+    expectedError: "turn_failed",
+    previousRunId: researchRun.id,
+    now: researchRun.finishedAtMs,
+  });
+  assert.equal(memberContextDispatches, 0);
+  assert.deepEqual(embeddedProviders.slice(beforeMemberResearch), ["github-copilot"]);
+  await pauseResearch();
+  fetchReady = true;
+  const memberResearch = await runScheduled(automationCall, research.automationId, {
+    cadenceMs: 1_200_000,
+    previousRunId: oldMediaResearch.id,
+    now: oldMediaResearch.finishedAtMs,
+  }).catch((error: unknown) => {
+    throw memberContextFailure ?? error;
+  });
+  assert.equal(memberContextDispatches, 1);
+  fetchReady = false;
+  const { chat: memberResearchMain } = await ok(await automationCall(`/chats/${mainChatId}`));
+  assert.equal(
+    memberResearchMain.messages.filter((message: { text: string }) =>
+      message.text.includes(memberResearchFinding),
+    ).length,
+    1,
+  );
+  memberContextReady = false;
+  await pauseResearch();
+  await seedTopic(
+    "isolated",
+    "large-weather",
+    "Next unchecked topic with a large brief",
+    "x".repeat(30_000),
+  );
+  const beforeEmbedded = embeddedProviders.length;
+  const oversizedResearch = await runScheduled(automationCall, research.automationId, {
+    cadenceMs: 1_200_000,
+    expectedError: "turn_failed",
+    previousRunId: memberResearch.id,
+    now: memberResearch.finishedAtMs,
+  });
+  assert.deepEqual(embeddedProviders.slice(beforeEmbedded), ["github-copilot"]);
+  await pauseResearch();
+
+  const createMemberRun = async (explicit: boolean) => {
+    const { automation: definition } = await ok(
+      await call(
+        "admin",
+        "/automations",
+        {
+          method: "POST",
+          body: {
+            name: "Scheduled member context",
+            instructions: "Look up this member's Main history and boat preference.",
+            whenToNotify: "Never notify.",
+            agentId: "grogu",
+            model: { provider: "github-copilot", id: luna },
+            ...(explicit ? { contextAccess: "member" } : {}),
+            schedule: { kind: "every", everyMs: 60_000 },
+          },
+        },
+        explicit
+          ? automationCapabilities
+          : automationCapabilities.replace("automations-context-v1, ", ""),
+      ),
+      201,
+    );
+    const { automation: normalized } = await ok(
+      await automationCall(`/automations/${definition.id}`),
+    );
+    assert.equal(normalized.contextAccess, "member");
+    return definition.id;
+  };
+  const oldMedia = await createMemberRun(true);
+  const beforeMemberRuns = embeddedProviders.length;
+  const declined = await runScheduled(automationCall, oldMedia, {
+    cadenceMs: 60_000,
+    expectedError: "turn_failed",
+    now: oversizedResearch.finishedAtMs,
+  });
+  assert.equal(memberContextDispatches, 1);
+  assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
+  const { automation: oldMediaDefinition } = await ok(
+    await automationCall(`/automations/${oldMedia}`),
+  );
+  await ok(
+    await automationCall(`/automations/${oldMedia}`, {
+      method: "PATCH",
+      headers: { "if-match": oldMediaDefinition.version },
+      body: { enabled: false },
+    }),
+  );
+
+  memberContextReady = true;
+  const memberRun = await createMemberRun(false);
+  const proof = await runScheduled(automationCall, memberRun, {
+    cadenceMs: 60_000,
+    now: declined.finishedAtMs,
+  }).catch((error: unknown) => {
+    throw memberContextFailure ?? error;
+  });
+  assert.equal(memberContextDispatches, 2);
+  rejectMemberContext = true;
+  const { automation: beforeRetry } = await ok(await automationCall(`/automations/${memberRun}`));
+  await ok(
+    await automationCall(`/automations/${memberRun}`, {
+      method: "PATCH",
+      headers: { "if-match": beforeRetry.version },
+      body: { enabled: false },
+    }),
+  );
+  await runScheduled(automationCall, memberRun, {
+    cadenceMs: 60_000,
+    expectedError: "turn_failed",
+    previousRunId: proof.id,
+    now: proof.finishedAtMs,
+  });
+  assert.equal(memberContextDispatches, 3);
+  assert.deepEqual(embeddedProviders.slice(beforeMemberRuns), ["github-copilot"]);
+
+  await fixture.restart({ ownerCopilotAllChats: true });
+  const scheduledRouteBatches = routeBatches.splice(0);
+  for (const rule of ["worker-unavailable", "worker-scheduled-not-ready"]) {
+    assert.equal(
+      scheduledRouteBatches.reduce((sum, { counts }) => sum + (counts[rule] ?? 0), 0),
+      1,
+    );
+  }
+  const documentTurn = (
+    text: string,
+    attachments?: { name: string; mimeType: string; data: string }[],
+  ) =>
+    call(
+      "admin",
+      `/chats/${chat.id}/turns`,
+      {
+        method: "POST",
+        body: {
+          text,
+          provider: "github-copilot",
+          model: luna,
+          account: "server",
+          requestId: randomUUID(),
+          attachments,
+        },
+      },
+      `${f15Capabilities}, chat-attachments-v1`,
+    );
+  documentsReady = true;
+  for (const response of [
+    () =>
+      documentTurn("", [
+        {
+          name: "proof.txt",
+          mimeType: "text/plain",
+          data: Buffer.from(documentText).toString("base64"),
+        },
+      ]),
+    () => documentTurn("Check the saved report again."),
+  ]) {
+    const body = await (await response()).text();
+    if (documentFailure) {
+      throw documentFailure;
+    }
+    assert.match(body, /The worker read the saved document\./u);
+    assert.match(body, /"type":"done"/u);
+  }
+  assert.equal(documentDispatches, 2);
+  documentsReady = false;
+  const beforeDocumentDecline = embeddedProviders.length;
+  const declinedDocument = await documentTurn("Check the saved report using older media.");
+  assert.match(await declinedDocument.text(), /"code":"provider_unavailable"/u);
+  documentsReady = true;
+  const oversizedDocument = await documentTurn("Keep this larger document on the embedded route.", [
+    {
+      name: "large.txt",
+      mimeType: "text/plain",
+      data: Buffer.alloc(12 * 1024 + 1, "x").toString("base64"),
+    },
+  ]);
+  assert.match(await oversizedDocument.text(), /"code":"provider_unavailable"/u);
+  assert.deepEqual(embeddedProviders.slice(beforeDocumentDecline), [
+    "github-copilot",
+    "github-copilot",
+  ]);
+  assert.equal(documentDispatches, 2);
+  const imageTurn = (text: string, upload: boolean) =>
+    call(
+      "admin",
+      `/chats/${secondChat.id}/turns`,
+      {
+        method: "POST",
+        body: {
+          text,
+          provider: "github-copilot",
+          model: luna,
+          account: "server",
+          requestId: randomUUID(),
+          ...(upload && {
+            attachments: [{ name: "proof.png", mimeType: "image/png", data: INLINE_PNG_BASE64 }],
+          }),
+        },
+      },
+      `${f15Capabilities}, chat-attachments-v1`,
+    );
+  const imageReply = await (await imageTurn("", true)).text();
+  if (imageFailure) {
+    throw imageFailure;
+  }
+  assert.match(imageReply, /The worker used the image\./u);
+  assert.match(imageReply, /"type":"done"/u);
+  for (const upload of [false, true]) {
+    const imageHistory = await (await imageTurn("What was in the earlier image?", upload)).text();
+    if (imageFailure) {
+      throw imageFailure;
+    }
+    assert.match(imageHistory, /The worker used earlier images\./u);
+    assert.match(imageHistory, /"type":"done"/u);
+  }
+  const { chat: savedImageChat } = await ok(
+    await call(
+      "admin",
+      `/chats/${secondChat.id}`,
+      undefined,
+      `${f15Capabilities}, chat-attachments-v1`,
+    ),
+  );
+  const savedImage = savedImageChat.messages.find(
+    (message: { attachments?: unknown[] }) => message.attachments?.length,
+  )?.attachments[0];
+  assert.ok(savedImage);
+  const imagePath = attachmentPath(savedImage);
+  const storedPath = path.join(
+    fixture.usersRoot.rootReal,
+    authorizedUserFilesDirectory(owner.profileId),
+    imagePath,
+  );
+  const sealed = await readFile(storedPath);
+  const corrupt = Buffer.from(sealed);
+  corrupt[corrupt.length - 1] = (corrupt.at(-1) ?? 0) ^ 1;
+  await writeFile(storedPath, corrupt);
+  const damagedImage = await (await imageTurn("What was in the damaged image?", false)).text();
+  assert.match(damagedImage, /"code":"provider_unavailable"/u);
+  const imageFiles = await createAuthorizedUserFiles({
+    ...owner,
+    usersRoot: fixture.usersRoot,
+    maxBytes: null,
+    encryption: fixture.encryption,
+  });
+  try {
+    await imageFiles.removeFile(imagePath);
+  } finally {
+    imageFiles.dispose();
+  }
+  const missingImage = await (await imageTurn("What was in the missing image?", false)).text();
+  assert.match(missingImage, /"code":"provider_unavailable"/u);
+  assert.equal(imageHistoryDispatches, 2);
+  assert.equal(imageDispatches, 1);
+
+  longContextSurcharge = false;
+  const extended = await call(
+    "admin",
+    `/chats/${extendedChatId}/turns`,
+    {
+      method: "POST",
+      body: { ...ownerWideBody, text: extendedText, contextSize: 872_000 },
+    },
+    f15Capabilities,
+  );
+  assert.equal(extended.status, 200);
+  const extendedEvents = (await extended.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(extendedEvents.at(-1)?.type, "done", JSON.stringify(extendedEvents));
+  assert.ok(
+    extendedEvents.some((event) => event.type === "delta" && event.text === "Extended reply."),
+  );
+  assert.deepEqual(
+    extendedEvents.find((event) => event.type === "usage"),
+    {
+      type: "usage",
+      contextTokens: 14_010,
+      inputTokens: 14_010,
+      outputTokens: 4,
+      contextSize: 872_000,
+    },
+  );
+  const { usage: extendedUsage } = await ok(
+    await call("admin", `/chats/${extendedChatId}`, undefined, f15Capabilities),
+  );
+  assert.equal(extendedUsage?.contextSize, 872_000);
+  const standard = await call(
+    "admin",
+    `/chats/${extendedChatId}/turns`,
+    {
+      method: "POST",
+      body: { ...ownerWideBody, contextSize: 272_000 },
+    },
+    f15Capabilities,
+  );
+  assert.match(await standard.text(), /"code":"provider_unavailable"/u);
+  assert.equal(extendedDispatches, 1);
+
+  const { chat: mixedChat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const mixedTurn = () =>
+    call(
+      "admin",
+      `/chats/${mixedChat.id}/turns`,
+      {
+        method: "POST",
+        body: {
+          ...ownerWideBody,
+          text: "",
+          requestId: randomUUID(),
+          attachments: [
+            { name: "proof.png", mimeType: "image/png", data: INLINE_PNG_BASE64 },
+            {
+              name: "proof.txt",
+              mimeType: "text/plain",
+              data: Buffer.from(documentText).toString("base64"),
+            },
+          ],
+        },
+      },
+      `${f15Capabilities}, chat-attachments-v1`,
+    );
+  documentsReady = false;
+  assert.match(await (await mixedTurn()).text(), /"code":"provider_unavailable"/u);
+  assert.equal(imageDispatches, 1);
+  documentsReady = true;
+  const mixed = await mixedTurn();
+  const mixedReply = await mixed.text();
+  if (imageFailure || documentFailure) {
+    throw imageFailure ?? documentFailure;
+  }
+  assert.equal(mixed.status, 200, mixedReply);
+  assert.match(mixedReply, /The worker used the image and read the document\./u);
+  assert.match(mixedReply, /"type":"done"/u);
+  assert.equal(imageDispatches, 2);
+  assert.equal(documentDispatches, 3);
+
+  const extendedWithMedia = await call(
+    "admin",
+    `/chats/${mixedChat.id}/turns`,
+    {
+      method: "POST",
+      body: { ...ownerWideBody, contextSize: 872_000 },
+    },
+    f15Capabilities,
+  );
+  assert.match(await extendedWithMedia.text(), /"code":"provider_unavailable"/u);
+  const { chat: webChat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const webTurn = () =>
+    call(
+      "admin",
+      `/chats/${webChat.id}/turns`,
+      { method: "POST", body: { ...ownerWideBody, text: webPrompt } },
+      f15Capabilities,
+    );
+  assert.match(await (await webTurn()).text(), /Older media keeps this reply\./u);
+  assert.equal(browserSessions, 0);
+  webReady = true;
+  assert.match(await (await webTurn()).text(), /The fresh browser read the page\./u);
+  assert.equal(browserSessions, 1);
+  assert.equal(browserCloses, 1);
+  fetchReady = true;
+  assert.match(await (await webTurn()).text(), /The fresh browser read the page\./u);
+  assert.equal(browserSessions, 2);
+  assert.equal(browserCloses, 2);
+
+  assert.equal(routeBatches.length, 0);
+  await fixture.stop();
+  const totals: Record<string, number> = {};
+  for (const batch of routeBatches) {
+    assert.deepEqual(Object.keys(batch).toSorted(), ["counts", "day"]);
+    assert.match(batch.day, /^\d{4}-\d{2}-\d{2}$/u);
+    for (const [rule, count] of Object.entries(batch.counts)) {
+      totals[rule] = (totals[rule] ?? 0) + count;
+    }
+  }
+  assert.deepEqual(totals, {
+    sdk: 10,
+    "worker-documents-not-ready": 2,
+    "unsupported-attachment": 1,
+    "saved-image-unavailable": 2,
+    "unsupported-context": 1,
+    "extended-context-attachments": 1,
+  });
+});

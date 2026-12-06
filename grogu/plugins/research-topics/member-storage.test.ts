@@ -2,25 +2,31 @@ import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import type { SqliteWorkerStoreContextV1 } from "openclaw/plugin-sdk/sqlite-runtime";
 import {
   openNodeSqliteDatabase,
   openSqliteStorageBytes,
   sealSqliteStorageBytes,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { Check } from "typebox/value";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import researchPlugin from "./index.js";
 import {
   ResearchLedger,
   type MemberMutationAdmission,
   type MemberNativeSettlement,
   type MemberRetirementAdmission,
+  type ResearchMemberBinding,
 } from "./ledger.js";
 import type { HostResultPost } from "./member-publication.schema.js";
 import {
   parseRequest,
   type MemberMutationProjection,
   type MemberCommittedBytes,
+  type TopicObservationSource,
 } from "./schema.js";
 
 const runtimeSource = fileURLToPath(new URL("./index.ts", import.meta.url));
@@ -78,6 +84,7 @@ const run = (
   admission: MemberMutationAdmission = admit,
   owner = ledger,
   selectedCaller = caller,
+  observationSource?: TopicObservationSource,
 ) => {
   const request = parseRequest(value);
   const mutation = !["get", "lookup", "list", "due", "source_list"].includes(request.action);
@@ -85,7 +92,7 @@ const run = (
     (scope) =>
       scope.execute({
         type: "request",
-        input: { request, now, caller: selectedCaller, mainSession },
+        input: { request, now, caller: selectedCaller, mainSession, observationSource },
       }),
     assertCurrent,
     mutation,
@@ -115,6 +122,174 @@ beforeAll(() => {
 });
 
 describe("encrypted MEMBER research owner", () => {
+  it("quietly skips duplicate consolidation without host retirement admission", async () => {
+    let factory: OpenClawPluginToolFactory<2> | undefined;
+    researchPlugin.register(
+      createTestPluginApi({
+        id: "research-topics",
+        pluginConfig: { ledgerMode: "member" },
+        runtimeSource,
+        registerTool: (registration) => {
+          if (
+            typeof registration === "object" &&
+            "contextVersion" in registration &&
+            registration.contextVersion === 2
+          ) {
+            factory = registration;
+          }
+        },
+      }),
+    );
+    const binding: ResearchMemberBinding = {
+      ledger: open(path.join(path.dirname(databasePath), "member-tool-merge.sqlite")),
+      conversation: caller,
+      assertCurrent,
+      withMutationAdmission: (operation) => operation(assertCurrent, admit),
+    };
+    const tool = factory?.create({
+      ...caller,
+      assertInvocationCurrent: assertCurrent,
+      toolRuntimeBindings: { "research-topics": binding },
+    });
+    if (!tool || Array.isArray(tool)) {
+      throw new Error("Expected the registered Research tool");
+    }
+
+    const target = { action: "add", id: "registration", title: "Course registration" };
+    const duplicate = { action: "add", id: "course-watch", title: "Course registration watch" };
+    await tool.execute("add-target", target);
+    await tool.execute("add-duplicate", duplicate);
+    const merge = {
+      action: "merge",
+      id: target.id,
+      expectedRevision: 1,
+      sourceId: duplicate.id,
+      sourceRevision: 1,
+      changes: { title: target.title, brief: "Watch for registration dates." },
+    };
+    expect(Check(tool.parameters, merge)).toBe(true);
+    await expect(tool.execute("stale-merge", merge)).resolves.toMatchObject({
+      details: { status: "skipped" },
+    });
+    for (const { id, title } of [target, duplicate]) {
+      await expect(tool.execute(`get-${id}`, { action: "get", id })).resolves.toMatchObject({
+        details: { id, title, revision: 1 },
+      });
+    }
+  });
+
+  it("retains topic-local observations stamped by chat and automation authority", async () => {
+    const filename = path.join(path.dirname(databasePath), "topic-observations.sqlite");
+    const writer = open(filename);
+    const input = {
+      action: "add",
+      id: "shared-watch",
+      title: "Course registration watch",
+      observation: "The club has not posted dates.",
+    };
+    const chat = { kind: "chat", sessionId: caller.sessionId } as const;
+    await run(input, admit, writer, caller, chat);
+    const automation = {
+      kind: "automation",
+      automationId: "course-watch",
+      runId: "watch-run",
+      automationName: "Course watch",
+    } as const;
+    await run(
+      {
+        action: "update",
+        id: "shared-watch",
+        expectedRevision: 1,
+        changes: { observation: "Checked the club again; no dates. Recheck next week." },
+      },
+      admit,
+      writer,
+      caller,
+      automation,
+    );
+    await writer.close();
+    const reader = open(filename);
+    await expect(run({ action: "get", id: "shared-watch" }, admit, reader)).resolves.toMatchObject({
+      observations: [
+        {
+          atMs: now,
+          source: automation,
+          text: "Checked the club again; no dates. Recheck next week.",
+        },
+        { atMs: now, source: chat, text: input.observation },
+      ],
+    });
+    expect(() => parseRequest({ ...input, observationSource: automation })).toThrow();
+  });
+
+  it("expires a waiting topic without treating its deadline as evidence or delivery", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "topic-expiry.sqlite"));
+    const id = "day-limited";
+    await run(
+      {
+        action: "add",
+        id,
+        title: "Short follow-up",
+        workState: "waiting",
+        expiresAtMs: now,
+        notes: "Keep these observations.",
+        completionRule: "A person confirms the task is done.",
+      },
+      admit,
+      owner,
+    );
+    await expect(run({ action: "due" }, admit, owner)).resolves.toMatchObject({
+      topics: [{ id, expiresAtMs: now }],
+    });
+    await expect(
+      run(
+        {
+          action: "complete",
+          id,
+          expectedRevision: 1,
+          reason: "Synthetic evidence",
+        },
+        admit,
+        owner,
+      ),
+    ).rejects.toThrow("topic expired");
+    const post = (expectedRevision: number) =>
+      owner.run(
+        (scope) =>
+          scope.execute({
+            type: "hostStagePublication",
+            input: {
+              source: { kind: "automation", automationId: "watch", runId: "synthetic-run" },
+              topic: { id, expectedRevision, createdAtMs: now, completionId: null },
+              destination: { kind: "main", ...mainSession, lifecycleRevision: null },
+              mainSession,
+              operationId: "deadline-post",
+              message: "Must not publish an expired finding.",
+              now,
+            },
+          }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    await expect(post(1)).rejects.toThrow("topic expired");
+    await expect(
+      run(
+        {
+          action: "record_check",
+          id,
+          expectedRevision: 1,
+          operationId: "deadline-check",
+        },
+        admit,
+        owner,
+      ),
+    ).resolves.toMatchObject({ status: "expired", notes: "Keep these observations." });
+    await expect(post(2)).rejects.toThrow("topic expired");
+    await expect(run({ action: "due" }, admit, owner)).resolves.toEqual({ topics: [] });
+  });
+
   it("persists a real chat source without inventing a topic or automation and binds only that run", async () => {
     const filename = path.join(path.dirname(databasePath), "chat-publication.sqlite");
     let owner = open(filename);
@@ -146,6 +321,9 @@ describe("encrypted MEMBER research owner", () => {
         false,
       );
     const staged = await stage();
+    if (typeof staged !== "object" || staged === null) {
+      throw new Error("Expected a staged publication receipt");
+    }
     await owner.close();
     owner = open(filename);
     expect(await stage()).toMatchObject({ ...staged, replayed: true });
@@ -601,7 +779,7 @@ describe("encrypted MEMBER research owner", () => {
           input: { automationId: host.automationId, runId: host.runId },
         }),
       ),
-    ).resolves.toEqual({ discarded: 0 });
+    ).resolves.toEqual({ status: "discarded", discarded: 0 });
     expect((await page()).operations).toHaveLength(3);
     await expect(
       write((scope) =>
@@ -610,7 +788,7 @@ describe("encrypted MEMBER research owner", () => {
           input: { automationId: host.automationId, runId: "fixture-failed-run" },
         }),
       ),
-    ).resolves.toEqual({ discarded: 1 });
+    ).resolves.toEqual({ status: "discarded", discarded: 1 });
     expect((await page()).operations).toHaveLength(2);
     await write((scope) =>
       scope.execute({
@@ -696,6 +874,99 @@ describe("encrypted MEMBER research owner", () => {
         scope.execute({ type: "hostStagePublication", input: { ...host, request: post } }),
       ),
     ).rejects.toThrow("closing or closed");
+  });
+
+  it("refuses to drain a run with a bound Research publication without deleting its unbound work", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "publication-drain.sqlite"));
+    const source = { kind: "automation" as const, automationId: "fixture", runId: "run" };
+    const stage = (operationId: string, runId = source.runId) =>
+      owner.run(
+        (scope) =>
+          scope.execute({
+            type: "hostStagePublication",
+            input: {
+              source: { ...source, runId },
+              destination: { kind: "main", ...mainSession, lifecycleRevision: "main-generation" },
+              mainSession,
+              operationId,
+              message: "Synthetic scheduled finding",
+              now,
+            },
+          }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    const discard = (runId: string, requireUnbound?: true) =>
+      owner.run(
+        (scope) =>
+          scope.execute({
+            type: "hostDiscardPublications",
+            input: { automationId: source.automationId, runId, requireUnbound },
+          }),
+        assertCurrent,
+        true,
+        admit,
+        retain,
+      );
+    const bound = await stage("to-bind");
+    const unbound = await stage("to-keep");
+    expect(bound).toMatchObject({ status: "staged" });
+    expect(unbound).toMatchObject({ status: "staged" });
+    if (
+      typeof bound !== "object" ||
+      bound === null ||
+      !("operationId" in bound) ||
+      typeof bound.operationId !== "string" ||
+      typeof unbound !== "object" ||
+      unbound === null ||
+      !("operationId" in unbound) ||
+      typeof unbound.operationId !== "string"
+    ) {
+      throw new Error("Expected native staged publication receipts.");
+    }
+    const operationId = bound.operationId;
+    await stage("to-discard", "other-run");
+    await owner.run(
+      (scope) =>
+        scope.execute({
+          type: "hostBindPublications",
+          input: {
+            automationId: source.automationId,
+            runId: source.runId,
+            operationId,
+            resultId: "native-result",
+          },
+        }),
+      assertCurrent,
+      true,
+      admit,
+      retain,
+    );
+    const page = () =>
+      owner.run(
+        (scope) => scope.execute({ type: "memberPublications", input: { limit: 10 } }),
+        assertCurrent,
+        false,
+      );
+    await expect(discard(source.runId, true)).resolves.toEqual({ status: "bound" });
+    await expect(discard("other-run", true)).resolves.toEqual({
+      status: "discarded",
+      discarded: 1,
+    });
+    const { operations } = await page();
+    expect(operations).toHaveLength(2);
+    expect(operations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ operationId: bound.operationId, resultId: "native-result" }),
+        expect.objectContaining({ operationId: unbound.operationId, resultId: null }),
+      ]),
+    );
+    await expect(discard(source.runId)).resolves.toEqual({ status: "discarded", discarded: 1 });
+    expect((await page()).operations).toEqual([
+      expect.objectContaining({ operationId: bound.operationId, resultId: "native-result" }),
+    ]);
   });
 
   it("erases the native envelope only after host retirement admission and returns exact zero-byte facts", async () => {

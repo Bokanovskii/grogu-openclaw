@@ -1,0 +1,366 @@
+import { addAbortListener } from "node:events";
+import { fileURLToPath } from "node:url";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
+
+export const nativeBrowserServer = "alcove_browser";
+
+function nativeBrowserServers(directory) {
+  return {
+    [nativeBrowserServer]: {
+      type: "stdio",
+      command: process.execPath,
+      args: [
+        fileURLToPath(new URL("./node_modules/@playwright/mcp/cli.js", import.meta.url)),
+        "--browser",
+        "chromium",
+        "--headless",
+        "--executable-path",
+        "/opt/chromium/chrome-linux-arm64/chrome",
+        "--isolated",
+        "--sandbox",
+        "--timeout-action",
+        "5000",
+        "--timeout-navigation",
+        "10000",
+      ],
+      env: { HOME: directory, TMPDIR: directory, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
+      workingDirectory: directory,
+      tools: ["*"],
+      deferTools: "never",
+    },
+  };
+}
+
+const alcoveIdentity = [
+  "You are Alcove, an assistant for everyday work and research.",
+  "Answer directly in plain language. Use the tools available in this session when they help.",
+  "Load task-specific guidance when needed. Do not claim an action succeeded unless a tool confirms it.",
+].join("\n");
+
+const systemMessage = {
+  mode: "customize",
+  sections: {
+    identity: { action: "replace", content: alcoveIdentity },
+    environment_context: { action: "remove" },
+    code_change_rules: { action: "remove" },
+  },
+};
+
+export class NativeCopilotRequestFailure extends Error {
+  constructor(reason, status, replaySafe) {
+    super("Native Copilot provider request failed.");
+    this.reason = reason;
+    this.status = status;
+    this.replaySafe = replaySafe;
+  }
+}
+
+function nativeRequestFailure(error, timeoutMs, replaySafe) {
+  const { dlpBlock, errorType, statusCode, turnId } = error?.data ?? {};
+  const status =
+    Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599 ? statusCode : null;
+  if (errorType === "rate_limit" && (status === null || status === 429)) {
+    return new NativeCopilotRequestFailure("rate_limit", status, replaySafe);
+  }
+  if (errorType === "query" && turnId && !dlpBlock && (status === null || status >= 500)) {
+    return new NativeCopilotRequestFailure(
+      status === 503 ? "overloaded" : "server_error",
+      status,
+      replaySafe,
+    );
+  }
+  if (
+    (errorType === "query" && turnId && status === 408) ||
+    (!error?.data &&
+      error?.message === `Timeout after ${timeoutMs}ms waiting for response completion`)
+  ) {
+    return new NativeCopilotRequestFailure("timeout", status, replaySafe);
+  }
+  return error;
+}
+
+async function withDisposableCopilotSession({ directory, model, baseUrl, tools }, useSession) {
+  const toolNames = new Set(tools.map(({ name }) => name));
+  const client = new CopilotClient({
+    mode: "empty",
+    runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
+    github: { useLoggedInUser: false },
+  });
+  try {
+    const session = await client.createSession({
+      workingDirectory: directory,
+      model,
+      systemMessage,
+      github: { capi: { enabled: false }, telemetryEnabled: false },
+      inference: {
+        defaultProvider: "worker",
+        providers: [{ name: "worker", type: "openai", baseUrl, wireApi: "completions" }],
+      },
+      events: { streaming: true },
+      tools: {
+        definitions: tools,
+        availableTools: [...toolNames].map((name) => `custom:${name}`),
+      },
+      permissions: {
+        onRequest: (request) =>
+          request.kind === "custom-tool" &&
+          !request.managedApprovalRequired &&
+          toolNames.has(request.toolName)
+            ? { kind: "approve-once" }
+            : { kind: "denied-by-rules" },
+      },
+    });
+    try {
+      return await useSession(session);
+    } finally {
+      await session.disconnect();
+    }
+  } finally {
+    await client.stop();
+  }
+}
+
+async function sendTurn(
+  session,
+  { prompt, attachments, timeoutMs, signal, onDelta, onUsage, onEvent, native },
+) {
+  signal.throwIfAborted();
+  let deliveryError;
+  let abort;
+  let replaySafe = true;
+  let firstModelTurnId;
+  const stop = () => {
+    abort ??= session.abort().then(
+      () => ({ ok: true }),
+      (error) => ({ ok: false, error }),
+    );
+  };
+  const unsubscribe = session.on((event) => {
+    if (signal.aborted || deliveryError) {
+      return;
+    }
+    try {
+      if (event.type === "assistant.turn_start" && !event.agentId) {
+        firstModelTurnId ??= event.data.turnId;
+        if (event.data.turnId !== firstModelTurnId) {
+          replaySafe = false;
+        }
+      } else if (
+        event.type === "assistant.usage" ||
+        event.type === "tool.execution_start" ||
+        event.type === "subagent.started" ||
+        event.type === "assistant.message_delta" ||
+        event.type === "assistant.message"
+      ) {
+        replaySafe = false;
+      }
+      onEvent?.(event);
+      if (event.agentId) {
+        return;
+      }
+      if (event.type === "assistant.message_delta") {
+        onDelta?.(event.data.deltaContent);
+      } else if (event.type === "assistant.usage" && onUsage) {
+        const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = event.data;
+        onUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens });
+      }
+    } catch (error) {
+      deliveryError = { error };
+      stop();
+    }
+  });
+  const cancellation = addAbortListener(signal, stop);
+  const outcome = await session
+    .sendAndWait({ prompt, ...(attachments && { attachments }) }, timeoutMs)
+    .then(
+      (message) => ({ ok: true, message }),
+      (error) => ({ ok: false, error }),
+    );
+  cancellation[Symbol.dispose]();
+  unsubscribe();
+  const stopped = await abort;
+  if (stopped?.ok === false) {
+    throw stopped.error;
+  }
+  if (deliveryError) {
+    throw deliveryError.error;
+  }
+  signal.throwIfAborted();
+  if (!outcome.ok) {
+    throw native ? nativeRequestFailure(outcome.error, timeoutMs, replaySafe) : outcome.error;
+  }
+  if (!outcome.message) {
+    throw new Error("Copilot did not return an assistant response.");
+  }
+  return outcome.message.data.content;
+}
+
+export async function runCopilotTurn({ directory, model, baseUrl, tools = [], ...turn }) {
+  turn.signal.throwIfAborted();
+  return withDisposableCopilotSession({ directory, model, baseUrl, tools }, (session) =>
+    sendTurn(session, turn),
+  );
+}
+
+export async function createNativeCopilotSession({
+  directory,
+  sessionId,
+  model: initialModel,
+  github,
+  sparky,
+  browser = false,
+  signal: sessionSignal,
+}) {
+  sessionSignal.throwIfAborted();
+  const pattern =
+    github?.kind === "member-oauth"
+      ? /^gh[ou]_[A-Za-z0-9]+$/u
+      : github?.kind === "delegated-copilot"
+        ? /^github_pat_[A-Za-z0-9_]+$/u
+        : null;
+  const token = github?.token;
+  if (
+    (!github && !sparky) ||
+    (github &&
+      (!pattern || typeof token !== "string" || token.length > 512 || !pattern.test(token)))
+  ) {
+    throw new Error("Native Copilot requires the credential for its admitted GitHub account.");
+  }
+  if (
+    sparky &&
+    (typeof sparky.baseUrl !== "string" ||
+      typeof sparky.model !== "string" ||
+      !/^[A-Za-z0-9._-]{1,128}$/u.test(sparky.model) ||
+      typeof sparky.key !== "string" ||
+      !sparky.key ||
+      (!github && initialModel !== `sparky/${sparky.model}`))
+  ) {
+    throw new Error("Native Copilot requires an admitted Sparky provider and model.");
+  }
+  const client = new CopilotClient({
+    mode: "coding-agent",
+    runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
+    github: { useLoggedInUser: false },
+  });
+  let session;
+  try {
+    session = await client.createSession({
+      sessionId,
+      workingDirectory: directory,
+      model: initialModel,
+      systemMessage,
+      github: {
+        ...(github ? { token } : {}),
+        capi: { enabled: Boolean(github) },
+        telemetryEnabled: false,
+      },
+      ...(sparky && {
+        inference: {
+          providers: [
+            {
+              name: "sparky",
+              type: "openai",
+              wireApi: "completions",
+              baseUrl: sparky.baseUrl,
+              async bearerTokenProvider({ providerName, sessionId: requestingSession }) {
+                sessionSignal.throwIfAborted();
+                if (providerName !== "sparky" || requestingSession !== sessionId) {
+                  throw new Error("Sparky credential request is outside this session.");
+                }
+                return sparky.key;
+              },
+            },
+          ],
+          models: [{ id: sparky.model, provider: "sparky" }],
+        },
+      }),
+      state: { enableCrossSessionStore: false },
+      events: { streaming: true },
+      ...(browser ? { mcpServers: nativeBrowserServers(directory) } : {}),
+      permissions: {
+        onRequest: (request) =>
+          request.managedApprovalRequired ? { kind: "denied-by-rules" } : { kind: "approve-once" },
+      },
+    });
+    sessionSignal.throwIfAborted();
+  } catch (error) {
+    await client.stop();
+    throw error;
+  }
+  const lifetime = new AbortController();
+  let closing;
+  let active = false;
+  let selectedModel = initialModel;
+  const close = () => {
+    closing ??= (async () => {
+      cancellation[Symbol.dispose]();
+      lifetime.abort();
+      await client.stop();
+    })();
+    return closing;
+  };
+  const cancellation = addAbortListener(sessionSignal, () => {
+    // The process owner awaits close and reports settlement errors.
+    void close().catch(() => undefined);
+  });
+  return {
+    async send({ model, reasoningEffort, contextSize, tools = [], ...turn }) {
+      const currentTurn = new AbortController();
+      const signal = AbortSignal.any([lifetime.signal, turn.signal, currentTurn.signal]);
+      signal.throwIfAborted();
+      if (active) {
+        throw new Error("Copilot already has an active turn.");
+      }
+      active = true;
+      try {
+        if (
+          model !== undefined &&
+          (model !== selectedModel || reasoningEffort !== undefined || contextSize !== undefined)
+        ) {
+          if (!github && model !== `sparky/${sparky.model}`) {
+            throw new Error("This session cannot select a GitHub Copilot model.");
+          }
+          await session.setModel(model, {
+            reasoningEffort,
+            ...(contextSize !== undefined && {
+              modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
+            }),
+          });
+          selectedModel = model;
+        }
+        signal.throwIfAborted();
+        await session.setTools(
+          tools.map((tool) => {
+            const handler = tool.handler;
+            if (typeof handler !== "function") {
+              throw new Error("Native Copilot host tools require a turn-bound handler.");
+            }
+            return {
+              ...tool,
+              async handler(args, invocation) {
+                signal.throwIfAborted();
+                const invocationSignal = invocation.signal
+                  ? AbortSignal.any([signal, invocation.signal])
+                  : signal;
+                invocationSignal.throwIfAborted();
+                const result = await handler(args, { ...invocation, signal: invocationSignal });
+                invocationSignal.throwIfAborted();
+                return result;
+              },
+            };
+          }),
+        );
+        return await sendTurn(session, { ...turn, signal, native: true });
+      } catch (error) {
+        currentTurn.abort();
+        // A send deadline does not stop SDK work. Retire before installing new tools.
+        await close();
+        throw error;
+      } finally {
+        currentTurn.abort();
+        active = false;
+      }
+    },
+    close,
+  };
+}

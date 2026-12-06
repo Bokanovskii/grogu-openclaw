@@ -16,6 +16,9 @@ export function readProtectedAutomationLifecycleAuthority(
   access: ProtectedAutomationLifecycleAccess,
 ) {
   if (access.kind === "member") {
+    if (command.kind === "recover-private-interrupted") {
+      return undefined;
+    }
     const automation = readProtectedAutomation(database, command);
     return automation?.relation === "owner" &&
       automation.centralOwnerProfileId === command.profileId
@@ -25,6 +28,7 @@ export function readProtectedAutomationLifecycleAuthority(
   if (
     command.kind !== "refuse" &&
     command.kind !== "delete" &&
+    command.kind !== "recover-private-interrupted" &&
     !(
       command.kind === "finish" &&
       command.outcome.status !== "succeeded" &&

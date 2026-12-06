@@ -14,15 +14,19 @@
       "automations_propose_create",
       "automations_propose_patch",
       "automations_start",
+      "automations_update",
+      "automations_run",
       "automation_draft_read",
       "automation_draft_update",
       "automation_draft_save",
       "next_check",
-      "notification_decision"
+      "notification_decision",
+      "automation_complete"
     ]
   },
   "toolMetadata": {
     "next_check": { "optional": true },
-    "notification_decision": { "optional": true }
+    "notification_decision": { "optional": true },
+    "automation_complete": { "optional": true }
   }
 }

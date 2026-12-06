@@ -1,0 +1,411 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as pause } from "node:timers/promises";
+import { Type } from "typebox";
+import { protectedAttachmentPolicy } from "./attachments.js";
+import {
+  MEMBER_WORKER_CHUNK_BYTES,
+  MEMBER_WORKER_TOOL_RESULT_BYTES,
+  MEMBER_WORKER_VERSION,
+  MemberWorkerFailure,
+  parseMemberWorkerResponse,
+  parseNativeSessionExchange,
+  type MemberWorkerControl,
+  type NativeSessionEvent,
+  type NativeSessionFrame,
+} from "./member-worker-contract.js";
+import {
+  appendNativeSparkyRequest,
+  exchangeNativeSparkyResponse,
+  prepareNativeSparkyRelay,
+  type NativeSparkyRoute,
+} from "./member-worker-native-sparky.js";
+
+type Opening = Extract<NativeSessionFrame, { type: "open" }>;
+type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
+type Tool = Extract<NativeSessionEvent, { type: "tool" }>;
+type Output = Extract<NativeSessionEvent, { type: "delta" | "usage" | "activity" }>;
+type Authority = {
+  signal: AbortSignal;
+  assertCurrent(): void;
+  revalidate(): Promise<void>;
+};
+type RequestFailure = Pick<
+  Extract<NativeSessionEvent, { type: "requestFailed" }>,
+  "reason" | "status"
+>;
+type TurnInput = {
+  turn: Omit<Turn, "type" | "turnId" | "imageCount">;
+  images?: readonly { mimeType: string; bytes: Uint8Array }[];
+  authority: Authority;
+  onEvent(event: Output): void | Promise<void>;
+  onTool(
+    event: Tool,
+    signal: AbortSignal,
+    custody: Readonly<{ jobId: string; workspaceId: string }>,
+  ): Promise<{ type: "reply"; text: string } | { type: "retire" }>;
+};
+type TurnResult =
+  | { type: "complete"; text: string }
+  | { type: "retired"; turnId: string; callId: string; jobId: string; workspaceId: string };
+type Fallback = {
+  prepare(): Promise<{ session: NativeSession; input: TurnInput }>;
+  onAttempt(event: RequestFailure & { primaryModel: string; fallbackModel: string }): void;
+};
+export type NativeSession = {
+  close(): Promise<void>;
+  send(input: TurnInput, fallback?: Fallback): Promise<TurnResult>;
+};
+
+export class NativeWorkerRequestFailure extends Error {
+  constructor(
+    readonly failure: RequestFailure,
+    readonly replaySafe: boolean,
+  ) {
+    super("Native Copilot provider request failed.");
+  }
+}
+
+const unexpected = () => new MemberWorkerFailure("invalid-request");
+
+export async function openMemberWorkerNativeSession(options: {
+  control: MemberWorkerControl;
+  workspaceId: string;
+  opening: Opening;
+  sparky?: NativeSparkyRoute;
+  authority: Authority;
+  settleWorkspace(): Promise<void>;
+}): Promise<NativeSession> {
+  const { control, workspaceId, opening, authority, settleWorkspace } = options;
+  let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
+  const jobId = randomUUID();
+  const lifetime = new AbortController();
+  const startSignal = AbortSignal.any([
+    authority.signal,
+    lifetime.signal,
+    AbortSignal.timeout(30_000),
+  ]);
+  let closing: Promise<void> | undefined;
+  let active = false;
+  const close = () => {
+    lifetime.abort();
+    closing ??= Promise.resolve().then(settleWorkspace);
+    return closing;
+  };
+  const retireAfterError = async (error: unknown): Promise<never> => {
+    try {
+      await close();
+    } catch (settlementError) {
+      throw new AggregateError(
+        [error, settlementError],
+        "Native session retirement was not confirmed.",
+        { cause: settlementError },
+      );
+    }
+    throw error;
+  };
+  const envelope = () =>
+    ({
+      version: MEMBER_WORKER_VERSION,
+      requestId: randomUUID(),
+      workspaceId,
+      jobId,
+    }) as const;
+  async function exchange(
+    frame: NativeSessionFrame | null,
+    current: Authority,
+    signal: AbortSignal,
+    turnId: string | null,
+  ) {
+    signal.throwIfAborted();
+    if (current !== authority) {
+      await authority.revalidate();
+    }
+    await current.revalidate();
+    const request = { ...envelope(), op: "native.exchange" as const, frame };
+    const assertCurrent = () => {
+      authority.assertCurrent();
+      current.assertCurrent();
+    };
+    const response = await control.exchange(request, assertCurrent, signal);
+    signal.throwIfAborted();
+    assertCurrent();
+    return parseNativeSessionExchange(request, response, turnId);
+  }
+  try {
+    if ((options.sparky?.model ?? null) !== (opening.sparky?.model ?? null)) {
+      throw unexpected();
+    }
+    sparky = options.sparky && prepareNativeSparkyRelay(options.sparky);
+    startSignal.throwIfAborted();
+    await authority.revalidate();
+    const request = { ...envelope(), op: "native.start" as const };
+    parseMemberWorkerResponse(
+      request,
+      { accepted: Type.Literal(true) },
+      await control.exchange(request, authority.assertCurrent, startSignal),
+    );
+    for (;;) {
+      const { admitted, frame } = await exchange(null, authority, startSignal, null);
+      if (frame) {
+        throw unexpected();
+      }
+      if (admitted) {
+        break;
+      }
+      await pause(50, undefined, { signal: startSignal });
+    }
+    let event = (
+      await exchange(
+        { ...opening, sparky: options.sparky ? { model: options.sparky.model } : null },
+        authority,
+        startSignal,
+        null,
+      )
+    ).frame;
+    while (!event) {
+      await pause(50, undefined, { signal: startSignal });
+      event = (await exchange(null, authority, startSignal, null)).frame;
+    }
+  } catch (error) {
+    return retireAfterError(error);
+  }
+  return {
+    close,
+    async send(input, fallback) {
+      const { authority: current, images = [], onEvent, onTool } = input;
+      const signal = AbortSignal.any([
+        authority.signal,
+        current.signal,
+        lifetime.signal,
+        AbortSignal.timeout(65_000),
+      ]);
+      signal.throwIfAborted();
+      if (active) {
+        throw new MemberWorkerFailure("conflict");
+      }
+      active = true;
+      const turnId = randomUUID();
+      const tools = new Set(input.turn.tools.map(({ name }) => name));
+      const handled = new Set<string>();
+      const sparkyRequests = new Set<string>();
+      let sparkyInput: { id: string; chunks: Uint8Array[]; bytes: number } | undefined;
+      let sparkyOutput: ReturnType<typeof exchangeNativeSparkyResponse> | undefined;
+      let replaySafe = true;
+      let outbound: NativeSessionFrame | null = {
+        ...input.turn,
+        ...(images.length > 0 && { imageCount: images.length }),
+        type: "turn",
+        turnId,
+      };
+      try {
+        const policy = protectedAttachmentPolicy(null);
+        let imageBytes = 0;
+        if (
+          images.length > policy.maxAttachments ||
+          images.some(({ mimeType, bytes }) => {
+            imageBytes += bytes.byteLength;
+            return (
+              !policy.imageMimeTypes.includes(mimeType) ||
+              bytes.byteLength === 0 ||
+              bytes.byteLength > policy.maxImageBytes ||
+              imageBytes > policy.maxTotalBytes
+            );
+          })
+        ) {
+          throw unexpected();
+        }
+        for (const { mimeType, bytes } of images) {
+          for (let offset = 0; offset < bytes.byteLength; offset += MEMBER_WORKER_CHUNK_BYTES) {
+            const end = Math.min(offset + MEMBER_WORKER_CHUNK_BYTES, bytes.byteLength);
+            const { admitted, frame } = await exchange(
+              {
+                type: "imageChunk",
+                turnId,
+                mimeType,
+                data: Buffer.from(bytes.subarray(offset, end)).toString("base64"),
+                last: end === bytes.byteLength,
+              },
+              current,
+              signal,
+              turnId,
+            );
+            if (!admitted || frame) {
+              throw unexpected();
+            }
+          }
+        }
+        for (;;) {
+          if (!outbound && sparkyOutput) {
+            const next = await sparkyOutput.next();
+            if (next.done) {
+              sparkyOutput = undefined;
+            } else {
+              if (next.value.phase === "end") {
+                sparkyOutput = undefined;
+              }
+              outbound = next.value;
+            }
+          }
+          const { admitted, frame: event } = await exchange(outbound, current, signal, turnId);
+          if (!admitted) {
+            throw unexpected();
+          }
+          outbound = null;
+          switch (event?.type) {
+            case undefined:
+              await pause(25, undefined, { signal });
+              break;
+            case "complete":
+              if (sparkyInput || sparkyOutput) {
+                throw unexpected();
+              }
+              return { type: "complete", text: event.text } as const;
+            case "requestFailed":
+              throw new NativeWorkerRequestFailure(
+                { reason: event.reason, status: event.status },
+                replaySafe && event.replaySafe,
+              );
+            case "delta":
+            case "activity":
+              replaySafe = false;
+              await onEvent(event);
+              break;
+            case "usage":
+              await onEvent(event);
+              break;
+            case "sparkyRequest": {
+              if (
+                !sparky ||
+                !opening.sparky ||
+                input.turn.model !== `sparky/${opening.sparky.model}` ||
+                sparkyOutput ||
+                (sparkyInput && sparkyInput.id !== event.requestId) ||
+                sparkyRequests.has(event.requestId)
+              ) {
+                throw unexpected();
+              }
+              sparkyInput ??= { id: event.requestId, chunks: [], bytes: 0 };
+              appendNativeSparkyRequest(sparkyInput, event.data);
+              if (event.last) {
+                sparkyRequests.add(event.requestId);
+                const body = new TextDecoder("utf-8", { fatal: true }).decode(
+                  Buffer.concat(sparkyInput.chunks, sparkyInput.bytes),
+                );
+                sparkyInput = undefined;
+                sparkyOutput = exchangeNativeSparkyResponse(
+                  sparky,
+                  body,
+                  {
+                    async revalidate() {
+                      await authority.revalidate();
+                      if (current !== authority) {
+                        await current.revalidate();
+                      }
+                    },
+                    assertCurrent() {
+                      authority.assertCurrent();
+                      current.assertCurrent();
+                    },
+                  },
+                  signal,
+                  turnId,
+                  event.requestId,
+                );
+              }
+              break;
+            }
+            case "tool": {
+              replaySafe = false;
+              if (!tools.has(event.name) || handled.size >= 32 || handled.has(event.callId)) {
+                throw unexpected();
+              }
+              handled.add(event.callId);
+              await authority.revalidate();
+              if (current !== authority) {
+                await current.revalidate();
+              }
+              signal.throwIfAborted();
+              authority.assertCurrent();
+              current.assertCurrent();
+              const result = await onTool(event, signal, Object.freeze({ jobId, workspaceId }));
+              if (result.type === "retire") {
+                // The callback remains pending in the SDK until the workspace owner settles it.
+                await close();
+                await authority.revalidate();
+                if (current !== authority) {
+                  await current.revalidate();
+                }
+                authority.assertCurrent();
+                current.signal.throwIfAborted();
+                current.assertCurrent();
+                return {
+                  type: "retired",
+                  turnId,
+                  callId: event.callId,
+                  jobId,
+                  workspaceId,
+                } as const;
+              }
+              if (Buffer.byteLength(result.text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
+                throw unexpected();
+              }
+              outbound = { type: "toolResult", turnId, callId: event.callId, text: result.text };
+              break;
+            }
+            case "ready":
+              throw unexpected();
+          }
+        }
+      } catch (error) {
+        try {
+          return await retireAfterError(error);
+        } catch (settledError) {
+          if (
+            !fallback ||
+            !(settledError instanceof NativeWorkerRequestFailure) ||
+            !settledError.replaySafe
+          ) {
+            throw settledError;
+          }
+          // Closing the old workspace aborts its lifetime, not the logical turn.
+          current.signal.throwIfAborted();
+          await current.revalidate();
+          current.signal.throwIfAborted();
+          current.assertCurrent();
+          const next = await fallback.prepare();
+          try {
+            current.signal.throwIfAborted();
+            current.assertCurrent();
+            const candidate = next.input.authority;
+            const attemptAuthority: Authority = {
+              signal: AbortSignal.any([current.signal, candidate.signal]),
+              assertCurrent() {
+                current.assertCurrent();
+                candidate.assertCurrent();
+              },
+              async revalidate() {
+                await current.revalidate();
+                if (candidate !== current) {
+                  await candidate.revalidate();
+                }
+                current.assertCurrent();
+                candidate.assertCurrent();
+              },
+            };
+            fallback.onAttempt({
+              ...settledError.failure,
+              primaryModel: input.turn.model,
+              fallbackModel: next.input.turn.model,
+            });
+            return await next.session.send({ ...next.input, authority: attemptAuthority });
+          } finally {
+            await next.session.close();
+          }
+        }
+      } finally {
+        await sparkyOutput?.return(undefined);
+        active = false;
+      }
+    },
+  };
+}

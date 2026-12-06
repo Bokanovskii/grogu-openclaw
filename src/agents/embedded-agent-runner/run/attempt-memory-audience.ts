@@ -7,6 +7,7 @@ import {
 } from "../../../plugins/memory-audience.js";
 import type { MemoryAudience } from "../../../plugins/memory-provider-types.js";
 import { resolveLoadedMemoryProviderKind } from "../../../plugins/memory-state.js";
+import { isHostSessionMemoryDisabled } from "../../tools/scoped-session-access.js";
 import { log } from "../logger.js";
 
 const retainedAudience = () => {};
@@ -26,9 +27,13 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
   admission?: { entry: SessionEntry; storePath: string };
   assertCallerCurrent?: () => void;
 }): Promise<{ memoryAudience?: MemoryAudience; release: () => void }> {
-  if (params.contextIsolation === "isolated") {
+  if (params.contextIsolation === "isolated" || isHostSessionMemoryDisabled()) {
     if (params.memoryAudience) {
-      throw new Error("An isolated run cannot receive a memory audience.");
+      throw new Error(
+        params.contextIsolation === "isolated"
+          ? "An isolated run cannot receive a memory audience."
+          : "This host-scoped run cannot receive a memory audience.",
+      );
     }
     return { release: retainedAudience };
   }

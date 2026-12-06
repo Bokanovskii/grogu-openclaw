@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import fs, { stat } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { root as safeRoot } from "@openclaw/fs-safe";
 import { Value } from "typebox/value";
 import { z } from "zod";
 import {
@@ -26,6 +28,7 @@ import {
 
 const STORAGE_CLEANUP_DECLARATION = "grogu-storage-cleanup-v1";
 const LEGACY_BACKUP_MARKER = "GROGU_BACKUP_OBSERVABILITY_V1";
+const LOW_SPACE_BYTES = 20_000_000_000n;
 const execute = promisify(execFile);
 const storageConfigSchema = z
   .object({
@@ -191,8 +194,91 @@ export async function bootstrapGroguStorage(profile: OperatorProfile, apply = fa
   });
 }
 
+async function prunePackageCaches(
+  profile: OperatorProfile,
+  apply: boolean,
+  assertCurrent: () => void,
+) {
+  const config = profile.pnpmCachePrune;
+  if (!config) {
+    return "unconfigured";
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  const root = await safeRoot(profile.recoveryDir, {
+    symlinks: "reject",
+    hardlinks: "reject",
+    assertBeforeMutation: assertCurrent,
+  });
+  const receiptSchema = z
+    .object({ completedUtcDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })
+    .strict();
+  const pending: { command: string; receipt: string }[] = [];
+  for (const command of ["store", "cache"]) {
+    const receipt = `pnpm-${command}-prune.json`;
+    if (
+      !(await root.exists(receipt)) ||
+      receiptSchema.parse(await root.readJson(receipt, { maxBytes: 256 })).completedUtcDay < day
+    ) {
+      pending.push({ command, receipt });
+    }
+  }
+  if (pending.length === 0) {
+    return "already-pruned";
+  }
+  if (!apply) {
+    return "due";
+  }
+  const uid = process.getuid?.();
+  if (!uid) {
+    throw new Error("Run package cache cleanup as the private profile operator, not root");
+  }
+  const home = await fs.realpath(os.userInfo().homedir);
+  for (const [key, target] of Object.entries(config)) {
+    const info = await fs.lstat(target);
+    if (
+      !target.startsWith(`${home}${path.sep}`) ||
+      (await fs.realpath(target)) !== target ||
+      info.uid !== uid ||
+      (key === "entry" ? !info.isFile() || info.nlink !== 1 : !info.isDirectory())
+    ) {
+      throw new Error(
+        `Package cache cleanup requires an operator-owned ${key} under the home directory`,
+      );
+    }
+  }
+  for (const { command, receipt } of pending) {
+    assertCurrent();
+    try {
+      await execute(
+        profile.runtime.node,
+        [config.entry, command, "prune", "--store-dir", config.storeDir],
+        {
+          cwd: home,
+          env: {
+            HOME: home,
+            PATH: `${path.dirname(profile.runtime.node)}:/usr/bin:/bin`,
+            CI: "1",
+            PNPM_CONFIG_CACHE_DIR: config.cacheDir,
+          },
+          timeout: 120_000,
+          maxBuffer: 64 * 1024,
+        },
+      );
+    } catch {
+      throw new Error(`pnpm ${command} prune failed; the daily completion receipt was not written`);
+    }
+    await root.writeJson(receipt, { completedUtcDay: day });
+  }
+  return "pruned";
+}
+
 export async function cleanupGroguStorage(profile: OperatorProfile, apply = false) {
   return withGroguStorageLock(profile, async (assertCurrent) => {
+    const freeBytes = async () => {
+      const { bavail, bsize } = await fs.statfs(profile.stateDir, { bigint: true });
+      return bavail * bsize;
+    };
+    const beforeBytes = await freeBytes();
     const directory = await createPrivateArtifactDirectory(profile.recoveryDir);
     const backups = await disableScheduledBackups(profile, directory, apply);
     const artifacts = await cleanupGroguArtifacts(profile, { apply, assertCurrent });
@@ -208,6 +294,8 @@ export async function cleanupGroguStorage(profile: OperatorProfile, apply = fals
       minimumAgeMs: 0,
       retireSettledManualCopies: { installRoot: path.dirname(profile.runtime.cli) },
     });
+    const packageCaches = await prunePackageCaches(profile, apply, assertCurrent);
+    const afterBytes = await freeBytes();
     await writePrivateReceipt(directory, "storage-maintenance.json", {
       schemaVersion: 1,
       operation: "storage-cleanup",
@@ -219,6 +307,13 @@ export async function cleanupGroguStorage(profile: OperatorProfile, apply = fals
       artifacts,
       configBackups,
       updateCaptures,
+      packageCaches,
+      diskSpace: {
+        beforeBytes: beforeBytes.toString(),
+        afterBytes: afterBytes.toString(),
+        warningBelowBytes: LOW_SPACE_BYTES.toString(),
+        lowSpace: afterBytes < LOW_SPACE_BYTES,
+      },
       privateReceipts: directory,
     };
   });

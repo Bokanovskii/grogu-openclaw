@@ -184,7 +184,13 @@ export function createConversationsFixtureModel() {
             },
           ]);
         } else {
-          respond({ content: "A synthetic bounded automation report." }, true);
+          respond(
+            {
+              content:
+                "[[GROGU_NOTIFICATION]]\nA synthetic bounded automation report.\n[[/GROGU_NOTIFICATION]]",
+            },
+            true,
+          );
         }
         return;
       }
@@ -194,8 +200,22 @@ export function createConversationsFixtureModel() {
     if (JSON.stringify(history).includes(priorResearchMarker)) {
       throw new Error("A fresh Research pass cannot replay a retained report.");
     }
+    if (
+      !isRecord(research.function) ||
+      typeof research.function.description !== "string" ||
+      !research.function.description.includes("need no Research source budget")
+    ) {
+      throw new Error(
+        "Managed Research lacks guidance to use the shared public web tools directly.",
+      );
+    }
     if (!tools.some((tool) => isRecord(tool.function) && tool.function.name === "sessions_send")) {
       throw new Error("Managed Research requires admitted host-owned result posting.");
+    }
+    for (const name of ["web_search", "web_fetch"]) {
+      if (!tools.some((tool) => isRecord(tool.function) && tool.function.name === name)) {
+        throw new Error(`Managed Research did not receive ${name}.`);
+      }
     }
     const researchCalls = previous.filter(
       (call) => isRecord(call.function) && call.function.name === "research_topics",
@@ -206,6 +226,7 @@ export function createConversationsFixtureModel() {
     const last = researchCalls.at(-1);
     if (!last) {
       invoke(respond, `fixture-research-due-${randomUUID()}`, [
+        { name: "research_topics", arguments: { action: "source_list" } },
         {
           name: "research_topics",
           arguments: {
@@ -227,6 +248,12 @@ export function createConversationsFixtureModel() {
     }
     const actual = result(body, last.id);
     if (argumentsValue.action === "due") {
+      const { sources } = result(body, researchCalls[0]?.id);
+      if (!Array.isArray(sources) || sources.length !== 0) {
+        throw new Error(
+          "Managed Research must not provision separate budgets for shared web tools.",
+        );
+      }
       const topic = Array.isArray(actual.topics) ? actual.topics[0] : undefined;
       if (!isRecord(topic) || typeof topic.id !== "string" || typeof topic.revision !== "number") {
         throw new Error("An admitted Research pass must have an actual eligible topic.");
@@ -252,6 +279,7 @@ export function createConversationsFixtureModel() {
         ...(researchMode === "check"
           ? [{ name: "research_topics", arguments: { action: "get", id: topic.id } }]
           : []),
+        { name: "notification_decision", arguments: { notify: true } },
       ]);
       return;
     }
@@ -288,7 +316,7 @@ export function createConversationsFixtureModel() {
             sessionKey: "main",
             contextId: actual.deliveryContextId,
             operationId: `fixture-main-finding-${dueCall.id}`,
-            message: `Synthetic ${completed ? "completed" : "checked"} finding for ${topic.title}.`,
+            message: `[[GROGU_NOTIFICATION]]\nSynthetic ${completed ? "completed" : "checked"} finding for ${topic.title}.\n[[/GROGU_NOTIFICATION]]`,
           },
         },
       ];
@@ -324,6 +352,27 @@ export function createConversationsFixtureModel() {
       ) {
         throw new Error("Research must stage through its actual native owner.");
       }
+    }
+    const lastDecision = previous.findLast(
+      (call) => isRecord(call.function) && call.function.name === "notification_decision",
+    );
+    if (
+      !isRecord(lastDecision?.function) ||
+      lastDecision.function.arguments !== JSON.stringify({ notify: false })
+    ) {
+      invoke(respond, "fixture-research-withdraw", [
+        { name: "notification_decision", arguments: { notify: false } },
+      ]);
+      return;
+    }
+    const withdrawalResult = history.find(
+      (message) => message.role === "tool" && message.tool_call_id === lastDecision.id,
+    )?.content;
+    if (
+      typeof withdrawalResult !== "string" ||
+      !withdrawalResult.includes("the notification decision cannot be withdrawn")
+    ) {
+      throw new Error("A staged Research update must retain its admitted notification decision.");
     }
     respond({ content: priorResearchMarker }, true);
   };

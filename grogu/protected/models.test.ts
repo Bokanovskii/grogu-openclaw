@@ -23,6 +23,8 @@ function fixture() {
     hidden: false,
     denyAccount: false,
     denyCatalog: false,
+    accountFailures: [] as Error[],
+    catalogFailures: [] as Error[],
     accountReady: Promise.resolve(),
   };
   const lookup = createProtectedCopilotModelLookup(async () => ({
@@ -30,6 +32,10 @@ function fixture() {
     async resolveCopilotRuntimeAuth({ githubToken }) {
       calls.push("account");
       await state.accountReady;
+      const failure = state.accountFailures.shift();
+      if (failure) {
+        throw failure;
+      }
       if (state.denyAccount) {
         throw new CopilotRuntimeAuthError({ reason: "http_error", status: 403 });
       }
@@ -37,6 +43,10 @@ function fixture() {
     },
     async fetchCopilotModelCatalog({ baseUrl }) {
       calls.push(baseUrl);
+      const failure = state.catalogFailures.shift();
+      if (failure) {
+        throw failure;
+      }
       if (state.denyCatalog) {
         throw new LiveModelCatalogHttpError("github-copilot", 401);
       }
@@ -60,10 +70,56 @@ function fixture() {
   return { lookup, state, calls };
 }
 
-void test("repeat lookup overlaps both live checks without retaining a model or a grant", async () => {
+void test("a failed catalog probe retries only after account confirmation and logs no provider text", async (t) => {
+  const warn = t.mock.method(console, "warn", (_tag: string, _value: string) => {});
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const { lookup, state, calls } = fixture();
+  await lookup(credential, member);
+  calls.length = 0;
+  t.mock.timers.tick(60_001);
+  state.catalogFailures.push(
+    new TypeError("fetch failed", { cause: new Error("ECONNRESET sensitive content") }),
+  );
+  assert.equal((await lookup(credential, member))[0]?.model.id, "first");
+  assert.deepEqual(calls, [individual, "account", individual]);
+  assert.deepEqual(
+    warn.mock.calls.map(({ arguments: args }) => args),
+    [
+      [
+        "[protected-copilot-model-lookup]",
+        '{"stage":"catalog","errorClass":"network","retry":true}',
+      ],
+    ],
+  );
+});
+
+void test("account and catalog failures share one retry, and HTTP denials are not retried", async (t) => {
+  const warn = t.mock.method(console, "warn", (_tag: string, _value: string) => {});
+  const { lookup, state, calls } = fixture();
+  state.accountFailures.push(new CopilotRuntimeAuthError({ reason: "http_error", status: 503 }));
+  state.catalogFailures.push(new LiveModelCatalogHttpError("github-copilot", 502));
+  await assert.rejects(lookup(credential, member), { code: "provider_failed" });
+  assert.deepEqual(calls.splice(0), ["account", "account", individual]);
+
+  state.catalogFailures.push(new LiveModelCatalogHttpError("github-copilot", 403));
+  await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
+  assert.deepEqual(calls, ["account", individual]);
+  assert.deepEqual(
+    warn.mock.calls.map(({ arguments: args }) => JSON.parse(args[1])),
+    [
+      { stage: "account", errorClass: "http", status: 503, retry: true },
+      { stage: "catalog", errorClass: "http", status: 502, retry: false },
+      { stage: "catalog", errorClass: "http", status: 403, retry: false },
+    ],
+  );
+});
+
+void test("a later lookup overlaps both live checks and keeps no stale model or grant", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const { lookup, state, calls } = fixture();
   assert.equal((await lookup(credential, member))[0]?.model.id, "first");
   assert.deepEqual(calls.splice(0), ["account", individual]);
+  t.mock.timers.tick(60_001);
   const hold = Promise.withResolvers<void>();
   state.accountReady = hold.promise;
   state.hidden = true;
@@ -77,11 +133,13 @@ void test("repeat lookup overlaps both live checks without retaining a model or 
   assert.deepEqual(await repeated, []);
   state.hidden = false;
   state.baseUrl = business;
+  t.mock.timers.tick(60_001);
   const moved = await lookup(credential, member);
   assert.equal(moved[0]?.model.label, business);
   assert.equal(moved[0]?.baseUrl, business);
 
   for (const source of ["denyAccount", "denyCatalog"] as const) {
+    t.mock.timers.tick(60_001);
     state[source] = true;
     await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
     state[source] = false;
@@ -89,6 +147,33 @@ void test("repeat lookup overlaps both live checks without retaining a model or 
     await lookup(credential, member);
     assert.deepEqual(calls, ["account", business], "a denial evicts the hint");
   }
+});
+
+void test("a turn within a minute reuses the confirmed account and catalog", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const { lookup, state, calls } = fixture();
+  await lookup(credential, member);
+  calls.length = 0;
+  state.denyAccount = true;
+  t.mock.timers.tick(59_999);
+  const reused = await lookup(credential, member, { includeVendor: true });
+  assert.equal(reused[0]?.model.id, "first");
+  assert.equal(reused[0]?.baseUrl, individual);
+  assert.deepEqual(calls, [], "no live check within the minute");
+  await lookup(credential, { ...member, profileId: "other" }).catch(() => {});
+  assert.deepEqual(calls.splice(0), ["account"], "reuse never crosses profiles");
+  await assert.rejects(
+    lookup(credential, {
+      ...member,
+      revalidate: async () => {
+        throw new Error("revoked");
+      },
+    }),
+    /revoked/,
+    "Alcove access is still checked on every lookup",
+  );
+  t.mock.timers.tick(1);
+  await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
 });
 
 void test("route hints never cross profiles, credentials, ambient tenants, or a deadline", async (t) => {
@@ -144,10 +229,12 @@ void test("an unbound credential follows the current ambient tenant", async (t) 
       process.env.COPILOT_GITHUB_DOMAIN = previous;
     }
   });
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const { lookup, calls } = fixture();
   const token = { accessToken: "synthetic-unbound" };
   process.env.COPILOT_GITHUB_DOMAIN = "github.com";
   await lookup(token, member);
+  t.mock.timers.tick(60_001);
   await lookup(token, member);
   assert.deepEqual(calls.splice(0), ["account", individual, individual, "account"]);
   process.env.COPILOT_GITHUB_DOMAIN = "one.ghe.com";

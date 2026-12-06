@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import {
   assertSdkJournalPublication,
+  bindSdkJournalWorkerTransfer,
   parseSdkJournalSnapshot,
   stageSdkJournalSnapshotFile,
 } from "./sdk-journal-snapshot.js";
@@ -36,6 +37,53 @@ test("publication cannot reuse a lease after a boot, workspace, job, or generati
       /no longer current/u,
     );
   }
+});
+
+test("worker journal restore advances only after the exact chunk acknowledgement", async () => {
+  const payload = Buffer.alloc(MEMBER_WORKER_CHUNK_BYTES + 1, 0x61);
+  const file = {
+    name: "events.jsonl" as const,
+    bytes: payload.length,
+    sha256: createHash("sha256").update(payload).digest("hex"),
+  };
+  const signal = new AbortController().signal;
+  const received: number[] = [];
+  const attempt = (badAck: boolean) => {
+    const lease = { workspaceId: randomUUID(), jobId: randomUUID(), leaseId: randomUUID() };
+    return bindSdkJournalWorkerTransfer({
+      ...lease,
+      signal,
+      assertCurrent() {},
+      async exchange(request, assertCurrent) {
+        assertCurrent();
+        assert.equal(request.op, "native.journal.restore");
+        assert.equal(request.workspaceId, lease.workspaceId);
+        assert.equal(request.jobId, lease.jobId);
+        assert.equal(request.leaseId, lease.leaseId);
+        const bytes = Buffer.from(request.chunk.data, "base64");
+        received.push(request.offset);
+        assert.deepEqual(bytes, payload.subarray(request.offset, request.offset + bytes.length));
+        return {
+          version: request.version,
+          op: request.op,
+          requestId: request.requestId,
+          workspaceId: request.workspaceId,
+          jobId: request.jobId,
+          nextOffset: badAck ? request.offset : request.offset + bytes.length,
+          complete: request.chunk.eof,
+        };
+      },
+    });
+  };
+  const read = async (_name: string, offset: number, limit: number) => ({
+    data: payload.subarray(offset, offset + limit),
+    totalBytes: payload.length,
+    eof: offset + limit === payload.length,
+  });
+  await assert.rejects(attempt(true).restore([file], read), /invalid operation result/u);
+  assert.deepEqual(received, [0]);
+  await attempt(false).restore([file], read);
+  assert.deepEqual(received, [0, 0, MEMBER_WORKER_CHUNK_BYTES]);
 });
 
 test("admits only the settled journal files for its lease and session", () => {

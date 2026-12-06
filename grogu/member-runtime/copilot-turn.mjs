@@ -70,7 +70,7 @@ export class NativeCopilotRequestFailure extends Error {
   }
 }
 
-function nativeRequestFailure(error, timeoutMs, replaySafe) {
+function nativeRequestFailure(error, replaySafe) {
   const { dlpBlock, errorType, turnId, providerErrorCode, errorCode } = error?.data ?? {};
   const statusCode = error?.data?.statusCode ?? error?.statusCode ?? error?.status;
   const status =
@@ -103,9 +103,11 @@ function nativeRequestFailure(error, timeoutMs, replaySafe) {
   if (
     (errorType === "query" && turnId && status === 408) ||
     (!error?.data &&
-      error?.message === `Timeout after ${timeoutMs}ms waiting for response completion`)
+      /^Timeout after \d+ms waiting for (?:response completion|session\.idle)$/u.test(
+        error?.message ?? "",
+      ))
   ) {
-    return failure("timeout");
+    return failure("timeout", false);
   }
   return failure("unclassified", false);
 }
@@ -172,6 +174,8 @@ async function sendTurn(
   let replaySafe = true;
   let firstModelTurnId;
   let sawText = false;
+  let idleTimer;
+  const stalled = native || timeoutMs === undefined ? Promise.withResolvers() : undefined;
   const startedAt = performance.now();
   const stop = () => {
     abort ??= session.abort().then(
@@ -179,10 +183,28 @@ async function sendTurn(
       (error) => ({ ok: false, error }),
     );
   };
+  const refreshIdle = () => {
+    if (!stalled) {
+      return;
+    }
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      stalled.resolve({
+        ok: false,
+        error: new NativeCopilotRequestFailure(
+          "timeout",
+          null,
+          false,
+          new Error("The Copilot session stopped making progress."),
+        ),
+      });
+    }, 5 * 60_000);
+  };
   const unsubscribe = session.on((event) => {
     if (signal.aborted || deliveryError) {
       return;
     }
+    refreshIdle();
     try {
       if (event.type === "assistant.turn_start" && !event.agentId) {
         firstModelTurnId ??= event.data.turnId;
@@ -269,13 +291,17 @@ async function sendTurn(
     }
   });
   const cancellation = addAbortListener(signal, stop);
+  refreshIdle();
+  // The pinned SDK chunks long waits. Infinity leaves turn expiry to the idle watchdog.
   onSdkSend?.();
-  const outcome = await session
-    .sendAndWait({ prompt, ...(attachments && { attachments }) }, timeoutMs)
+  const completion = session
+    .sendAndWait({ prompt, ...(attachments && { attachments }) }, stalled ? Infinity : timeoutMs)
     .then(
       (message) => ({ ok: true, message }),
       (error) => ({ ok: false, error }),
     );
+  const outcome = await (stalled ? Promise.race([completion, stalled.promise]) : completion);
+  clearTimeout(idleTimer);
   cancellation[Symbol.dispose]();
   unsubscribe();
   const stopped = await abort;
@@ -287,7 +313,9 @@ async function sendTurn(
   }
   signal.throwIfAborted();
   if (!outcome.ok) {
-    throw native ? nativeRequestFailure(outcome.error, timeoutMs, replaySafe) : outcome.error;
+    throw native && !(outcome.error instanceof NativeCopilotRequestFailure)
+      ? nativeRequestFailure(outcome.error, replaySafe)
+      : outcome.error;
   }
   if (!outcome.message) {
     throw new Error("Copilot did not return an assistant response.");
@@ -516,6 +544,18 @@ export async function createNativeCopilotSession({
         throw new Error("Copilot already has an active turn.");
       }
       active = true;
+      const setup = Promise.withResolvers();
+      const setupTimer = setTimeout(() => {
+        setup.reject(
+          new NativeCopilotRequestFailure(
+            "timeout",
+            null,
+            false,
+            new Error("Native Copilot turn setup stopped responding."),
+          ),
+        );
+      }, 30_000);
+      const setupCancellation = addAbortListener(signal, () => setup.reject(signal.reason));
       try {
         const effectiveTier =
           contextTier ?? (selectedModel?.contextTier === "long_context" ? "default" : undefined);
@@ -537,15 +577,18 @@ export async function createNativeCopilotSession({
           if (sparky && model !== `sparky/${sparky.model}`) {
             throw new Error("This session cannot select a GitHub Copilot model.");
           }
-          await session.setModel(model, {
-            reasoningEffort,
-            ...(reasoningSummary && { reasoningSummary }),
-            ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
-            ...(sparky &&
-              contextSize !== undefined && {
-                modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
-              }),
-          });
+          await Promise.race([
+            setup.promise,
+            session.setModel(model, {
+              reasoningEffort,
+              ...(reasoningSummary && { reasoningSummary }),
+              ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
+              ...(sparky &&
+                contextSize !== undefined && {
+                  modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
+                }),
+            }),
+          ]);
           selectedModel = {
             id: model,
             reasoningEffort,
@@ -575,7 +618,9 @@ export async function createNativeCopilotSession({
             },
           });
         }
-        await session.setTools(boundTools);
+        await Promise.race([setup.promise, session.setTools(boundTools)]);
+        clearTimeout(setupTimer);
+        setupCancellation[Symbol.dispose]();
         const reply = await sendTurn(session, {
           ...turn,
           onReasoning: reasoningSummary || streamReasoning ? turn.onReasoning : undefined,
@@ -585,12 +630,14 @@ export async function createNativeCopilotSession({
         completed = true;
         return reply;
       } catch (error) {
+        clearTimeout(setupTimer);
+        setupCancellation[Symbol.dispose]();
         const failure =
           error instanceof NativeCopilotRequestFailure || signal.aborted
             ? error
-            : nativeRequestFailure(error, turn.timeoutMs, false);
+            : nativeRequestFailure(error, false);
         currentTurn.abort();
-        // A send deadline does not stop SDK work. Retire before installing new tools.
+        // A timeout does not stop SDK work. Retire before installing new tools.
         await close();
         throw failure;
       } finally {

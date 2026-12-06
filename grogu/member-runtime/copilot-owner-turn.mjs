@@ -5,7 +5,7 @@ import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
-import { runCopilotTurn } from "./copilot-turn.mjs";
+import { NativeCopilotRequestFailure, runCopilotTurn } from "./copilot-turn.mjs";
 
 const requestBytes = 32 * 1024;
 const inferenceRequestBytes = 96 * 1024;
@@ -265,12 +265,17 @@ export async function runOwnerCopilotTurn({ inputPath, socketPath, workPath, sig
         ...(turn.scriptTools ?? []),
         ...(turn.automationTools ?? []),
       ].map((tool) => bindHostTool(tool, `${origin}${completionPath}`, signal)),
-      timeoutMs: 60_000,
       signal,
       onDelta: (delta) => send({ type: "delta", text: delta }),
       onUsage: (usage) => send({ type: "usage", ...usage }),
     });
     send({ type: "complete", text });
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!(error instanceof NativeCopilotRequestFailure) || error.reason !== "timeout") {
+      throw error;
+    }
+    send({ type: "timeout" });
   } finally {
     const closed = new Promise((resolve) => {
       server.close(resolve);
@@ -290,7 +295,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       inputPath: "/run/grogu-copilot-input",
       socketPath: "/run/grogu-copilot-inference.sock",
       workPath: "/work",
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(60_000)]),
+      signal: lifetime.signal,
       emit(data) {
         if (writeSync(process.stdout.fd, data) !== data.length) {
           throw new Error("Incomplete Copilot turn event.");

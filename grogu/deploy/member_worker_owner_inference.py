@@ -19,13 +19,14 @@ from member_worker_relay_protocol import (
 REQUEST_BYTES = 96 * 1024
 RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_CONTINUATIONS = 7
+SOCKET_IO_SECONDS = 4
 
 
 class OwnerInference:
-    def __init__(self, path, deadline, *, automation_tools=()):
+    def __init__(self, path, *, automation_tools=()):
         self.path = path
-        self.deadline = deadline
         self.condition = threading.Condition()
+        self.last_progress = None
         self.request = None
         self.offset = 0
         self.status = None
@@ -46,7 +47,8 @@ class OwnerInference:
             protocol_version = "HTTP/1.1"
 
             def setup(self):
-                self.request.settimeout(max(0.01, owner.deadline - time.monotonic()))
+                # This bounds socket I/O, not time spent waiting on the provider.
+                self.request.settimeout(SOCKET_IO_SECONDS)
                 super().setup()
 
             def log_message(self, *_):
@@ -72,10 +74,12 @@ class OwnerInference:
                         self.send_error(409)
                         return
                     owner.request = body
+                    owner.note_progress()
                     owner.condition.notify_all()
                     if not owner.wait_for(lambda: owner.status is not None):
                         return
                     status = owner.status
+                    owner.note_progress()
                 self.send_response_only(status)
                 self.send_header("Connection", "close")
                 self.send_header("Content-Type", "text/event-stream")
@@ -96,6 +100,7 @@ class OwnerInference:
                         chunk = owner.chunk
                     self.wfile.write(chunk)
                     with owner.condition:
+                        owner.note_progress()
                         owner.chunk = None
                         owner.condition.notify_all()
 
@@ -138,16 +143,17 @@ class OwnerInference:
             path.parent.rmdir()
             raise
 
+    def note_progress(self):
+        with self.condition:
+            self.last_progress = time.monotonic()
+
     def wait_for(self, condition, maximum=None):
-        remaining = self.deadline - time.monotonic()
-        self.condition.wait_for(lambda: self.closed or condition(),
-                                timeout=max(0, remaining if maximum is None
-                                            else min(maximum, remaining)))
-        return not self.closed and time.monotonic() < self.deadline and condition()
+        self.condition.wait_for(lambda: self.closed or condition(), timeout=maximum)
+        return not self.closed and condition()
 
     def exchange(self, action):
         with self.condition:
-            if self.closed or time.monotonic() >= self.deadline:
+            if self.closed:
                 raise Refused("not-ready")
             phase = action["phase"]
             if phase == "poll":

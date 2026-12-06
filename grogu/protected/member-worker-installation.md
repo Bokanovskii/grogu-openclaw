@@ -371,7 +371,7 @@ The client allows 15 seconds for the response after it finishes writing the comp
 five seconds for guest connection, five for the combined guest request/reply, and five for host response writing.
 Client connection/custody and request writing keep their separate five-second bounds.
 This phase sum is not an exact end-to-end wall-clock guarantee; scheduling latency is not bounded here.
-These are transport deadlines, not the guest's separate 60-second limit for each execution.
+These deadlines bound individual exchanges, not a Copilot turn.
 The worker does not replay requests or keep a competing workspace or job ledger.
 
 Every request contains `version`, a canonical lowercase nonzero UUID `requestId`, and `op`.
@@ -446,7 +446,8 @@ Job IDs are single-use within a workspace.
 File mutation and reads require settled execution.
 Status, cancellation, and execution output remain available during execution.
 The guest closes idle workspaces after ten minutes without an active execution.
-An active execution still has its own 60-second limit.
+Ordinary sandbox executions still have a 60-second limit. Copilot turns
+instead use progress-based idle limits. Setup and cleanup retain finite bounds.
 The protected broker must close each workspace at turn cleanup.
 No browser resource option, grant credential, resource override, engine socket, or host path enters this contract.
 

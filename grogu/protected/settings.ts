@@ -33,7 +33,7 @@ export const testClientIdPattern = /^[a-f0-9]{32}\.access$/u;
 export const protectedMaxFileBytes = null;
 // Sparky streams long reasoning and large widget calls slowly when it shares its GPU; a two-minute
 // budget ended ordinary travel replies. Stop and identity revalidation still end a turn early.
-export const protectedTurnTimeoutMs = 15 * 60_000;
+export const protectedConnectorGrantTimeoutMs = 15 * 60_000;
 
 export function parseRuntimeSettings(value: unknown) {
   const deploy = parseDeploySettings(value);

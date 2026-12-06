@@ -346,6 +346,7 @@ import {
   type ProtectedProducedFile,
   type ProtectedReportRecord,
   type ProtectedTurnTelemetryInput,
+  readProtectedModelHealth,
 } from "./feedback-store.js";
 import {
   beginFirstTurnFiles,
@@ -1249,6 +1250,9 @@ export function createProtectedHttp(options: {
     sessionHash: string;
     controller: AbortController;
   }>();
+  let modelHealth:
+    | { expires: number; result: ReturnType<typeof readProtectedModelHealth> }
+    | undefined;
   const ownerRouteCounts = createOwnerRouteCounts();
   const { localForegroundCalendarList, syntheticForegroundCalendarList } = options;
   if (localForegroundCalendarList && syntheticForegroundCalendarList) {
@@ -4029,6 +4033,7 @@ export function createProtectedHttp(options: {
           let messageCount: number | null = null;
           let failed = true;
           let errorCode: string | null = null;
+          const unavailableModels = new Set<string>();
           let responseId: string | null = null;
           let producedFiles: ProtectedProducedFile[] = [];
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
@@ -4892,6 +4897,20 @@ export function createProtectedHttp(options: {
               failure = sourceError;
             }
             const rejectedAccount = coerceToFailoverError(error);
+            for (const attempt of rejectedAccount?.attempts ??
+              (rejectedAccount ? [rejectedAccount] : [])) {
+              if (
+                attempt.provider &&
+                attempt.model &&
+                (attempt.reason === "rate_limit" ||
+                  attempt.reason === "server_error" ||
+                  attempt.reason === "overloaded" ||
+                  attempt.reason === "timeout" ||
+                  attempt.reason === "model_not_found")
+              ) {
+                unavailableModels.add(`${attempt.provider}/${attempt.model}`);
+              }
+            }
             if (
               rejectedAccount?.provider === "github-copilot" &&
               (rejectedAccount.reason === "auth" || rejectedAccount.reason === "auth_permanent")
@@ -5007,7 +5026,20 @@ export function createProtectedHttp(options: {
               requestId: record.requestId,
               provider: record.provider,
               model: record.model,
-              outcome: record.outcome,
+              outcome:
+                (fallbackReason &&
+                  record.provider === input.provider &&
+                  record.model === input.model &&
+                  (answeringModel?.provider !== input.provider ||
+                    answeringModel.id !== input.model)) ||
+                unavailableModels.has(`${record.provider}/${record.model}`) ||
+                (record.outcome === "http_error" &&
+                  (record.httpStatus === 429 ||
+                    (record.httpStatus != null &&
+                      record.httpStatus >= 500 &&
+                      record.httpStatus < 600)))
+                  ? "provider_unavailable"
+                  : record.outcome,
               usageSource: record.usageSource,
               wallDurationMs:
                 record.wallDurationMs === null ? null : Math.round(record.wallDurationMs),
@@ -8705,6 +8737,34 @@ export function createProtectedHttp(options: {
           return json(await travelOAuth.complete(authority, { callback: input.callback }));
         } finally {
           travelOAuthActions.delete(action);
+        }
+      }
+      if (pathname === "/model-health" && method === "GET") {
+        await revalidate();
+        for (;;) {
+          const now = Date.now();
+          if (!modelHealth || modelHealth.expires <= now) {
+            const result = readProtectedModelHealth(options.stateDir, now);
+            modelHealth = { expires: now + 30_000, result };
+            void result.catch(() => {
+              if (modelHealth?.result === result) {
+                modelHealth = undefined;
+              }
+            });
+          }
+          const cached = modelHealth;
+          const down = await cached.result;
+          await revalidate();
+          if (cached !== modelHealth) {
+            continue;
+          }
+          return json({
+            models: options.turns.models
+              .filter(({ id, provider }) =>
+                down.some((model) => model.id === id && model.provider === provider),
+              )
+              .map(({ id, provider }) => ({ provider, id })),
+          });
         }
       }
       const privacyRegister = options.proxyDisclosures;
@@ -14134,6 +14194,7 @@ export function createProtectedHttp(options: {
             if (result.value !== "marked") {
               throw ownerRequired();
             }
+            modelHealth = undefined;
             assertOwner();
           } finally {
             release();

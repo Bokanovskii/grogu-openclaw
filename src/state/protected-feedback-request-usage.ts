@@ -6,6 +6,70 @@ import { isNotProtectedOwnerPrivateChat } from "./protected-sharing.js";
 
 export const protectedUsageMaxPercentileSamples = 4096;
 
+export function readProtectedModelHealth(
+  db: DatabaseSync,
+  input: { since: number; until: number },
+) {
+  const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
+  return executeSqliteQuerySync(
+    db,
+    queries
+      .with("attempts", (qb) =>
+        qb
+          .selectFrom("protected_feedback_runs as r")
+          .innerJoin("protected_feedback_requests as q", "q.run_id", "r.id")
+          .where("r.created_at", ">=", input.since)
+          .where("r.created_at", "<=", input.until)
+          .where("r.status", "!=", "stopped")
+          .where(isNotProtectedOwnerPrivateChat(db, "r.profile_id", "r.chat_id"))
+          .where("q.provider", "is not", null)
+          .where("q.model", "is not", null)
+          .groupBy(["r.id", "q.provider", "q.model"])
+          .select(["q.provider", "q.model"])
+          .select((eb) =>
+            eb.fn
+              .max(
+                eb
+                  .case()
+                  .when(
+                    eb.or([
+                      eb("q.outcome", "in", [
+                        "provider_unavailable",
+                        "rate_limit",
+                        "server_error",
+                        "overloaded",
+                        "timeout",
+                      ]),
+                      eb.and([
+                        eb("r.status", "=", "failed"),
+                        eb("r.error_code", "in", [
+                          "provider_busy",
+                          "provider_rate_limited",
+                          "rate_limit",
+                          "provider_timeout",
+                          "model_unavailable",
+                          "provider_unavailable",
+                        ]),
+                        eb("r.provider", "=", eb.ref("q.provider")),
+                        eb("r.model", "=", eb.ref("q.model")),
+                      ]),
+                    ]),
+                  )
+                  .then(1)
+                  .else(0)
+                  .end(),
+              )
+              .as("failed"),
+          ),
+      )
+      .selectFrom("attempts")
+      .select(["provider", "model as id"])
+      .groupBy(["provider", "model"])
+      .having((eb) => eb.fn.countAll(), ">=", 3)
+      .having((eb) => eb.fn.sum("failed"), ">", sql`count(*) / 2.0`),
+  ).rows;
+}
+
 export function readProtectedProviderRequestTotals(
   db: DatabaseSync,
   eligible: SelectQueryBuilder<FeedbackDatabase, "protected_feedback_runs", { id: string }>,

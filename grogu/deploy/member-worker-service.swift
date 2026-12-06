@@ -275,6 +275,12 @@ struct ControlRequest {
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
+      if let priority = object["priority"] {
+        keys.insert("priority")
+        try require(
+          priority as? String == "warm" && object["parentWorkspaceId"] == nil,
+          "Invalid speculative workspace priority.")
+      }
       if let parent = object["parentWorkspaceId"] {
         keys.insert("parentWorkspaceId")
         try require(
@@ -308,7 +314,7 @@ struct ControlRequest {
         ["bash", "python", "node"].contains(language)
           || (op == "workspace.execute" && language == "browser"),
         "Execution requires a fixed guest language.")
-    case "workspace.status", "workspace.cancel", "orchestration.start", "native.start":
+    case "workspace.status", "workspace.cancel", "orchestration.start", "native.start", "native.claim":
       keys.insert("jobId")
       if op == "native.start", let trace = object["traceSdk"] {
         keys.insert("traceSdk")
@@ -509,6 +515,15 @@ struct ControlRequest {
           keys.insert("sdkCache")
           try require(try boolean(sdkCache), "Invalid native SDK cache capability.")
         }
+        if op == "readiness.native" {
+          for capability in ["memoryAdmission", "warmAdmission"] where result[capability] != nil {
+            keys.insert(capability)
+            try require(try boolean(result[capability]), "Invalid native admission capability.")
+          }
+        }
+      case "native.claim":
+        keys.insert("claimed")
+        _ = try boolean(result["claimed"])
       case "workspace.open":
         keys.insert("opened")
         try require(try boolean(result["opened"]), "Workspace was not opened.")

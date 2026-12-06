@@ -553,25 +553,23 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     client: {
       async callTool(operation) {
         messagesReads++;
-        const args = operation.arguments as { since_ts: number; before_ts: number; limit: number };
+        assert.deepEqual(operation, { name: "recent_messages", arguments: { day: "today" } });
         const reply = {
           source: "live_chat_db",
-          observed_at_ts: args.before_ts,
-          newest_source_ts: args.before_ts - 1,
-          since_ts: args.since_ts,
-          before_ts: args.before_ts,
-          limit: args.limit,
-          offset: 0,
-          has_more: false,
-          next_offset: null,
+          newest_source_ts: 1_790_000_000,
+          since: "2026-09-21T00:00:00-07:00",
+          until: "2026-09-22T00:00:00-07:00",
+          limit: 50,
+          next_cursor: null,
           messages: [
             {
               message_id: 7,
               chat_id: 9,
-              ts: args.before_ts - 60,
+              ts: 1_789_999_940,
               is_from_me: false,
-              sender: "synthetic@example.invalid",
+              handle: "synthetic@example.invalid",
               has_attachment: false,
+              text: "Synthetic message body.",
             },
           ],
         };
@@ -662,12 +660,14 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     "calendar_list_events",
     "gmail_search_threads",
     "recent_messages",
+    "count_messages",
+    "search_messages",
   ]);
   const assertMessagesResult = (text: string) => {
     const outcome = JSON.parse(text);
     assert.equal(outcome.status, "ok");
-    assert.match(outcome.result, /"isFromMe":false/u);
-    assert.doesNotMatch(outcome.result, /synthetic@example\.invalid/u);
+    assert.match(outcome.result, /"handle":"synthetic@example\.invalid"/u);
+    assert.match(outcome.result, /"text":"Synthetic message body\."/u);
   };
   const scripts = createProtectedScriptBroker({
     enabled: true,
@@ -847,7 +847,14 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   .map(({ name }) => name)
                   .filter((name) => connectionTools.has(name))
                   .toSorted(),
-                memberTurn || isolatedTurn ? [] : ["calendar_list_events", "recent_messages"],
+                memberTurn || isolatedTurn
+                  ? []
+                  : [
+                      "calendar_list_events",
+                      "count_messages",
+                      "recent_messages",
+                      "search_messages",
+                    ],
               );
               if (memberTurn || isolatedTurn) {
                 sawIsolatedTurn ||= isolatedTurn;
@@ -871,7 +878,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                     turnId: frame.turnId,
                     callId: "scheduled-private-request",
                     name: "recent_messages",
-                    arguments: {},
+                    arguments: { day: "today" },
                   },
                 };
               }
@@ -888,7 +895,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                     turnId: frame.turnId,
                     callId: "interactive-private-request",
                     name: "recent_messages",
-                    arguments: {},
+                    arguments: { day: "today" },
                   },
                 };
               }

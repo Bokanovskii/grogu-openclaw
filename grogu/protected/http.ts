@@ -104,6 +104,7 @@ import {
 import { detectMime } from "@openclaw/media-core/mime";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 import {
   isProtectedScheduledPersonalReadFailure,
   PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY,
@@ -395,7 +396,10 @@ import {
   type LocalMainConnectorHost,
 } from "./main-connector-grant.js";
 import {
+  MAIN_CONNECTOR_MESSAGES_TOOL_NAMES,
+  MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_TOOL_NAMES,
+  type MainConnectorArguments,
   type MainConnectorBindings,
   type MainConnectorToolName,
 } from "./main-connector-tools/contract.js";
@@ -1440,18 +1444,23 @@ export function createProtectedHttp(options: {
     assertCurrent: () => void;
     revalidate: () => Promise<void>;
   }): MainConnectorBindings | undefined => {
-    const readers = new Map<MainConnectorToolName, (signal: AbortSignal) => Promise<string>>();
+    const readers = new Map<
+      MainConnectorToolName,
+      (args: MainConnectorArguments, signal: AbortSignal) => Promise<string>
+    >();
     const messages = foregroundMessages?.prepareOwnerRead(authority);
     if (messages) {
-      readers.set("recent_messages", (signal) => messages.read(signal));
+      for (const tool of MAIN_CONNECTOR_MESSAGES_TOOL_NAMES) {
+        readers.set(tool, (args, signal) => messages.read({ tool, args }, signal));
+      }
     }
     const calendar = foregroundCalendar?.prepareOwnerRead(authority);
     if (calendar) {
-      readers.set("calendar_list_events", (signal) => calendar.read(signal));
+      readers.set("calendar_list_events", (_args, signal) => calendar.read(undefined, signal));
     }
     if (ownerGmail?.canSearch(authority.profileId)) {
       const gmail = ownerGmail;
-      readers.set("gmail_search_threads", async (signal) => {
+      readers.set("gmail_search_threads", async (_args, signal) => {
         const read = await gmail.prepareMainInboxRead({
           ...authority,
           signal: AbortSignal.any([authority.signal, signal]),
@@ -1467,7 +1476,7 @@ export function createProtectedHttp(options: {
     }
     return {
       names: MAIN_CONNECTOR_TOOL_NAMES.filter((name) => readers.has(name)),
-      async read(name, toolSignal) {
+      async read(name, args, toolSignal) {
         const signal = toolSignal ?? authority.signal;
         authority.assertCurrent();
         const reader = readers.get(name);
@@ -1475,7 +1484,7 @@ export function createProtectedHttp(options: {
           if (!reader) {
             return { status: "unavailable" };
           }
-          return { status: "ok", text: await reader(signal) };
+          return { status: "ok", text: await reader(args, signal) };
         } catch (error) {
           // Stage and error class only: messages can echo connector or host content.
           process.stderr.write(
@@ -6640,6 +6649,7 @@ export function createProtectedHttp(options: {
           if (turn.hostToolIntent) {
             attemptedPrivateHandoff = true;
             const intent = turn.hostToolIntent;
+            const connector = MAIN_CONNECTOR_TOOL_NAMES.find((name) => name === intent.toolName);
             if (
               trigger !== "scheduled" ||
               !freshStart ||
@@ -6647,12 +6657,11 @@ export function createProtectedHttp(options: {
               !admitStorage ||
               turn.nativeWriteUncertain ||
               !isDeepStrictEqual(automationOperator, member) ||
-              !MAIN_CONNECTOR_TOOL_NAMES.some((name) => name === intent.toolName) ||
+              !connector ||
               typeof intent.callId !== "string" ||
               !intent.callId.length ||
               intent.callId.length > 128 ||
-              !isRecord(intent.arguments) ||
-              Object.keys(intent.arguments).length !== 0
+              !Value.Check(MAIN_CONNECTOR_PARAMETERS[connector], intent.arguments)
             ) {
               throw new Error("Private scheduled handoff was not admitted.");
             }

@@ -78,7 +78,7 @@ const workerBindings = [
       templateId: "messages-metadata-v1",
       schemaSha256,
       toolsAllow: approvedTools,
-      args: { limit: 50, offset: 0, include_text: false },
+      args: { limit: 50, include_text: false },
       maxItems: 50,
       continuation: {
         delayMs: 60_000,

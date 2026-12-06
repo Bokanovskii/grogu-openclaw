@@ -130,7 +130,7 @@ const serviceFixture = String.raw`
       ),
     } : { content: [{ type: "text", text: process.env.FIXTURE_REPLY ?? "synthetic result" }] };
     if (process.env.FIXTURE_MESSAGES && request.method === "tools/call") {
-      if (request.params.name === "recent_messages" && request.params.arguments.limit === 99) {
+      if (request.params.name === "recent_messages" && request.params.arguments.limit === 49) {
         result = { isError: true, content: [{ type: "text", text:
           "Messages-only reply is too large. Use a smaller limit, a narrower time range, or include_text=false."
         }] };
@@ -662,6 +662,7 @@ async function proveForegroundReads(
       chat_id: 54321,
       ts: messagesInput.beforeTs - 0.125,
       is_from_me: false,
+      handle: "synthetic@example.invalid",
       sender: "synthetic@example.invalid",
       has_attachment: true,
     };
@@ -785,14 +786,11 @@ async function proveForegroundReads(
                         messages
                           ? {
                               source: "live_chat_db",
-                              observed_at_ts: messagesInput.beforeTs + 60,
                               newest_source_ts: nativeMessage.ts,
-                              since_ts: messagesInput.sinceTs,
-                              before_ts: messagesInput.beforeTs,
+                              since: new Date(messagesInput.sinceTs * 1000).toISOString(),
+                              until: new Date(messagesInput.beforeTs * 1000).toISOString(),
                               limit: messagesInput.limit,
-                              offset: 0,
-                              has_more: true,
-                              next_offset: 1,
+                              next_cursor: "1798999999875:12345",
                               messages: [nativeMessage],
                             }
                           : {
@@ -1401,10 +1399,9 @@ async function proveForegroundReads(
                     ? {
                         name: "recent_messages",
                         arguments: {
-                          since_ts: messagesInput.sinceTs,
-                          before_ts: messagesInput.beforeTs,
+                          since: new Date(messagesInput.sinceTs * 1000).toISOString(),
+                          until: new Date(messagesInput.beforeTs * 1000).toISOString(),
                           limit: messagesInput.limit,
-                          offset: 0,
                           include_text: false,
                         },
                       }
@@ -1664,7 +1661,8 @@ test("the personal MCP CLI bounds Calendar and Messages reads and consumes each 
       env: {
         ...calendar.env,
         FIXTURE_MESSAGES: "1",
-        FIXTURE_TOOL: "recent_messages,get_conversation,search_messages,index_status",
+        FIXTURE_TOOL:
+          "recent_messages,count_messages,get_conversation,search_messages,index_status",
       },
       chatDbSource: join(dir, "synthetic-source-not-opened"),
     };
@@ -1944,21 +1942,22 @@ syncBuiltinESMExports();
         {
           name: "recent_messages",
           arguments: {
-            since_ts: 12.5,
-            before_ts: null,
-            limit: 100,
-            offset: 201,
-            chat_id: null,
-            include_text: false,
+            day: "2026-01-02",
+            limit: 50,
+            cursor: "-12:34",
+            chat_id: 7,
+            handle: "synthetic-handle@example.invalid",
+            include_text: true,
           },
         },
+        { name: "count_messages", arguments: { since: "2026-01-01T08:00:00Z", until: "today" } },
       ];
       for (const { name, arguments: input } of reads) {
         assert.deepEqual(await readMessages(name, input), {
           content: [{ type: "text", text: "synthetic result" }],
         });
       }
-      const oversizedRead = { name: "recent_messages", arguments: { limit: 99 } };
+      const oversizedRead = { name: "recent_messages", arguments: { limit: 49 } };
       assert.deepEqual(await readMessages(oversizedRead.name, oversizedRead.arguments), {
         isError: true,
         content: [
@@ -1986,9 +1985,11 @@ syncBuiltinESMExports();
         ],
       });
       for (const [tool, input] of [
-        ["recent_messages", { limit: 101 }],
-        ["recent_messages", { offset: -1 }],
-        ["recent_messages", { since_ts: 10, before_ts: 9 }],
+        ["recent_messages", { limit: 51 }],
+        ["recent_messages", { offset: 1 }],
+        ["recent_messages", { cursor: "12" }],
+        ["recent_messages", { day: "today", since: "2026-01-01" }],
+        ["count_messages", { limit: 1 }],
         ["recent_messages", { chatDbSource: "/caller-chosen.db" }],
         ["get_conversation", { chat_id: "1" }],
         ["get_conversation", { chat_id: 1.5 }],

@@ -17,8 +17,13 @@ void test("one-shot reader starts only for a valid operation, sends one object t
     const starts = join(dir, "provider-starts");
     try {
       await connector.start();
+      await assert.rejects(connector.call("sync_index", "{}"), unavailable);
       await assert.rejects(connector.call("search_messages", "{}"), unavailable);
-      await assert.rejects(connector.call("recent_messages", '{"include_text":true}'), unavailable);
+      await assert.rejects(
+        connector.call("recent_messages", '{"day":"today","since":"2026-01-01"}'),
+        unavailable,
+      );
+      await assert.rejects(connector.call("count_messages", '{"limit":5}'), unavailable);
       await assert.rejects(
         connector.call("get_conversation", '{"chat_id":7,"command":"bad"}'),
         unavailable,

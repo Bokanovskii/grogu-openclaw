@@ -62,6 +62,12 @@ The guest independently limits active executions to one per key and two globally
 Two resident workspaces can share one key so an idle parent can hand off to its specialist.
 A third resident workspace receives `capacity` immediately, without an indefinite wait.
 
+When a native chat fails to start or close, the host keeps ownership of any
+possibly open workspace until the worker confirms settlement. The next
+workspace admission retries that close if needed; it never replays the failed
+start or model turn. A capacity refusal occurs before allocation and needs no
+cleanup.
+
 ## Trusted per-boot adapter
 
 The same port `4051` accepts `member-worker-boot-v1` only in bootstrap mode.

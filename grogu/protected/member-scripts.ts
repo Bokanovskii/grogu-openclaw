@@ -92,6 +92,7 @@ type Scope = {
   workspaceId: string;
   memberKey: string;
   parent?: Scope;
+  native?: true;
   inputs: Map<string, Buffer>;
   inputReservation: ScriptBufferReservation;
   opened: boolean;
@@ -300,6 +301,13 @@ export function createProtectedScriptBroker(options: {
   async function open(scope: Scope) {
     await check(scope);
     if (!scope.opened && !scope.opening) {
+      // Retry the bound close, not the uncertain open or native start.
+      for (const item of scopes) {
+        if (item.native && item.closed && (item.opened || item.opening)) {
+          await close(item);
+          await check(scope);
+        }
+      }
       const pendingCleanup = [...scopes]
         .filter((item) => item.closed && item.opened && item.ownerReplySettled)
         .map((item) => close(item).catch(options.onCleanupError));
@@ -334,9 +342,13 @@ export function createProtectedScriptBroker(options: {
             );
             scope.opened = true;
           } catch (error) {
-            // An unknown open outcome still owns a possible workspace until close settles it.
-            scope.opened = true;
-            if (!scope.parent || !scope.closed) {
+            // Capacity is refused before allocation. Other outcomes may still own a workspace.
+            scope.opened = !(
+              scope.native &&
+              error instanceof MemberWorkerFailure &&
+              error.reason === "capacity"
+            );
+            if (!scope.native && (!scope.parent || !scope.closed)) {
               failure = error;
             }
             throw error;
@@ -942,7 +954,7 @@ export function createProtectedScriptBroker(options: {
       }
       await dispatch();
     })().catch((error: unknown) => {
-      if (!scope.ownerReplySettled) {
+      if (!scope.native && !scope.ownerReplySettled) {
         failure = error;
       }
       throw error;
@@ -1167,7 +1179,7 @@ export function createProtectedScriptBroker(options: {
       if (testAdmission) {
         unavailable();
       }
-      const scope = openScope({ ...invocation, runId: randomUUID(), inputs: [] });
+      const scope = openScope({ ...invocation, runId: randomUUID(), inputs: [] }, { native: true });
       try {
         await open(scope);
         markSetup?.("nativeWorkspaceReady");
@@ -1492,7 +1504,10 @@ export function createProtectedScriptBroker(options: {
     shutdown,
   };
 
-  function openScope(invocation: ScriptInvocation, parent?: Scope) {
+  function openScope(
+    invocation: ScriptInvocation,
+    { parent, native }: { parent?: Scope; native?: true } = {},
+  ) {
     if (!ready || closed || failure || (invocation.networkless && !networklessReady)) {
       unavailable();
     }
@@ -1540,6 +1555,7 @@ export function createProtectedScriptBroker(options: {
       workspaceId,
       memberKey,
       parent,
+      native,
       inputs,
       inputReservation,
       opened: false,
@@ -1559,7 +1575,7 @@ export function createProtectedScriptBroker(options: {
   }
 
   function openSession(invocation: ScriptInvocation, parent?: Scope) {
-    const scope = openScope(invocation, parent);
+    const scope = openScope(invocation, { parent });
     let executions = 0;
     const bindings: ScriptBindings = {
       version: 1,

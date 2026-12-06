@@ -24,6 +24,9 @@ type UndiciProxyAgentOptionsRecord = Exclude<UndiciProxyAgentOptions, string | U
 const HTTP1_ONLY_DISPATCHER_OPTIONS = Object.freeze({
   allowH2: false as const,
 });
+// HTTP/1 parsing otherwise inherits Node's 16 KiB header cap, which large public
+// sites (for example finance.yahoo.com at ~43 KiB) exceed; HTTP/2 has no such cap.
+const HTTP1_MAX_HEADER_SIZE_BYTES = 256 * 1024;
 
 export function loadUndiciModule(
   requiredExports: ReadonlyArray<keyof typeof import("undici")>,
@@ -129,6 +132,7 @@ export function buildHttp1AgentOptions(
   const timeout = normalizedTimeout(timeoutMs);
   return {
     factory: createUndiciOriginDispatcher,
+    maxHeaderSize: HTTP1_MAX_HEADER_SIZE_BYTES,
     ...options,
     ...HTTP1_ONLY_DISPATCHER_OPTIONS,
     connect:

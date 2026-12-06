@@ -246,6 +246,7 @@ export type TurnInput = {
 };
 export type ProtectedHostToolIntent = {
   kind: "host_tool_intent";
+  nativeWorkerRetired?: true;
   toolName: string;
   callId: string;
   arguments: unknown;
@@ -261,6 +262,7 @@ export type ProtectedTurn = {
   ownerEmbeddedRule?: OwnerRouteRule;
   nativeHistory?: readonly ProtectedMessage[];
   assertNativePrimaryAccount?: () => void;
+  revalidateNativeScheduledRead?: () => Promise<void>;
   ownerCopilot?: {
     testGrantId?: string;
     scheduled?: true;

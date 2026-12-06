@@ -158,6 +158,9 @@ test("native turns relay named activity and retire before handing off a private 
   let turnId: string | undefined;
   let turns = 0;
   let activityPending = false;
+  const image = Buffer.alloc(64 * 1024, 0xab);
+  const imageChunks: Buffer[] = [];
+  let imageTurnId: string | undefined;
   const { broker, calls } = fixture(async (request) => {
     switch (request.op) {
       case "readiness.native":
@@ -168,9 +171,22 @@ test("native turns relay named activity and retire before handing off a private 
         if (request.frame?.type === "open") {
           return { admitted: true, frame: { type: "ready" } };
         }
+        if (request.frame?.type === "imageChunk") {
+          imageTurnId ??= request.frame.turnId;
+          assert.equal(request.frame.turnId, imageTurnId);
+          assert.equal(request.frame.mimeType, "image/png");
+          const data = Buffer.from(request.frame.data, "base64");
+          assert.ok(data.length <= 48 * 1024);
+          imageChunks.push(data);
+          assert.equal(request.frame.last, imageChunks.length === 2);
+          return { admitted: true, frame: null };
+        }
         if (request.frame?.type === "turn") {
           turnId = request.frame.turnId;
           if (++turns === 1) {
+            assert.equal(request.frame.imageCount, 1);
+            assert.equal(turnId, imageTurnId);
+            assert.deepEqual(Buffer.concat(imageChunks), image);
             activityPending = true;
             return {
               admitted: true,
@@ -183,6 +199,7 @@ test("native turns relay named activity and retire before handing off a private 
               },
             };
           }
+          assert.equal(request.frame.imageCount, undefined);
           return {
             admitted: true,
             frame: {
@@ -228,6 +245,7 @@ test("native turns relay named activity and retire before handing off a private 
     await session.send({
       ...argumentsForTurn,
       turn: { model: "sparky/fixture", prompt: "Read a public page.", tools: [] },
+      images: [{ mimeType: "image/png", bytes: image }],
       onTool: async () => assert.fail("Unexpected bridge call."),
     }),
     { type: "complete", text: "Public reply." },

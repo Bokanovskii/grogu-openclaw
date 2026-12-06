@@ -216,15 +216,22 @@ def validate_request(value):
             fields = {
                 "open": {"sessionId", "model", "github", "sparky"},
                 "turn": {"turnId", "model", "prompt", "tools"},
+                "imageChunk": {"turnId", "mimeType", "data", "last"},
                 "toolResult": {"turnId", "callId", "text"},
                 "close": set(),
             }.get(frame["type"])
-            optional = {"reasoningEffort", "contextSize"} if frame["type"] == "turn" else set()
+            optional = {"reasoningEffort", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
             required = {"type"} | (fields or set())
             if fields is None or not required <= set(frame) <= required | optional:
                 raise Refused("invalid-request")
-            if frame["type"] in ("turn", "toolResult"):
+            if frame["type"] in ("turn", "toolResult", "imageChunk"):
                 handle(frame["turnId"])
+            if "imageCount" in frame:
+                integer(frame["imageCount"], 1, 10)
+            if frame["type"] == "imageChunk" and (
+                    frame["mimeType"] not in ("image/png", "image/jpeg", "image/webp", "image/gif")
+                    or type(frame["last"]) is not bool or not decode_chunk(frame["data"])):
+                raise Refused("invalid-request")
     if op == "network.exchange":
         if value["networkVersion"] != NETWORK_VERSION:
             raise Refused("invalid-request")

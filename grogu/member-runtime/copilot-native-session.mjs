@@ -5,6 +5,10 @@ import { createNativeCopilotSession, NativeCopilotRequestFailure } from "./copil
 const maxFrameBytes = 96 * 1024;
 const maxTools = 32;
 const maxActivity = 128;
+const maxImageBytes = 2 * 1024 * 1024;
+const maxImageChunkBytes = 48 * 1024;
+const maxImages = 10;
+const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const idPattern = /^[a-zA-Z0-9_-]{1,128}$/u;
 const toolNamePattern = /^[a-zA-Z0-9_.:-]{1,128}$/u;
 const modelPattern = /^[a-zA-Z0-9._/-]{1,128}$/u;
@@ -140,13 +144,14 @@ function observeTools(turnId, publish) {
   };
 }
 
-async function run(socket) {
+export async function runNativeCopilotSocket(socket) {
   const lifetime = new AbortController();
   const cancel = () => lifetime.abort();
   socket.once("close", cancel);
   let session;
   let turn;
   let active;
+  let pendingImages;
   try {
     await once(socket, "connect");
     for await (const frame of readFrames(socket)) {
@@ -172,6 +177,44 @@ async function run(socket) {
       if (frame.type === "close") {
         break;
       }
+      if (frame.type === "imageChunk") {
+        if (
+          turn ||
+          !isId(frame.turnId) ||
+          !imageMimeTypes.has(frame.mimeType) ||
+          typeof frame.last !== "boolean" ||
+          typeof frame.data !== "string" ||
+          frame.data.length > (maxImageChunkBytes / 3) * 4
+        ) {
+          throw new Error("Invalid native image chunk.");
+        }
+        const bytes = Buffer.from(frame.data, "base64");
+        pendingImages ??= { turnId: frame.turnId, bytes: 0, blobs: [], chunks: [] };
+        const batch = pendingImages;
+        if (
+          batch.turnId !== frame.turnId ||
+          batch.blobs.length >= maxImages ||
+          (batch.mimeType !== undefined && batch.mimeType !== frame.mimeType) ||
+          bytes.length === 0 ||
+          bytes.toString("base64") !== frame.data ||
+          batch.bytes + bytes.length > maxImageBytes
+        ) {
+          throw new Error("Invalid native image transfer.");
+        }
+        batch.bytes += bytes.length;
+        batch.chunks.push(bytes);
+        batch.mimeType = frame.mimeType;
+        if (frame.last) {
+          batch.blobs.push({
+            type: "blob",
+            mimeType: frame.mimeType,
+            data: Buffer.concat(batch.chunks).toString("base64"),
+          });
+          batch.chunks = [];
+          batch.mimeType = undefined;
+        }
+        continue;
+      }
       if (frame.type === "toolResult" && turn?.id === frame.turnId) {
         const resolve = turn.calls.get(frame.callId);
         if (!resolve || typeof frame.text !== "string") {
@@ -189,12 +232,17 @@ async function run(socket) {
         (frame.reasoningEffort !== undefined && !isId(frame.reasoningEffort)) ||
         (frame.contextSize !== undefined &&
           (!Number.isSafeInteger(frame.contextSize) || frame.contextSize <= 0)) ||
+        (frame.imageCount ?? 0) !== (pendingImages?.blobs.length ?? 0) ||
+        (pendingImages &&
+          (pendingImages.turnId !== frame.turnId || pendingImages.chunks.length > 0)) ||
         typeof frame.prompt !== "string" ||
         !frame.prompt.trim()
       ) {
         throw new Error("Invalid native session turn.");
       }
       const accepted = { id: frame.turnId, calls: new Map() };
+      const attachments = pendingImages?.blobs;
+      pendingImages = undefined;
       turn = accepted;
       active = session
         .send({
@@ -202,6 +250,7 @@ async function run(socket) {
           reasoningEffort: frame.reasoningEffort,
           contextSize: frame.contextSize,
           prompt: frame.prompt,
+          attachments,
           timeoutMs: 60_000,
           signal: lifetime.signal,
           tools: bindTools(frame.tools, accepted, socket),
@@ -244,9 +293,11 @@ async function run(socket) {
   }
 }
 
-try {
-  await run(createConnection("/run/grogu-copilot-session.sock"));
-} catch {
-  process.stderr.write("Native Copilot session did not settle normally.\n");
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    await runNativeCopilotSocket(createConnection("/run/grogu-copilot-session.sock"));
+  } catch {
+    process.stderr.write("Native Copilot session did not settle normally.\n");
+    process.exitCode = 1;
+  }
 }

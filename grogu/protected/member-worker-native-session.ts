@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { Type } from "typebox";
+import { protectedAttachmentPolicy } from "./attachments.js";
 import {
+  MEMBER_WORKER_CHUNK_BYTES,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
   MemberWorkerFailure,
@@ -26,7 +28,8 @@ type RequestFailure = Pick<
   "reason" | "status"
 >;
 type TurnInput = {
-  turn: Omit<Turn, "type" | "turnId">;
+  turn: Omit<Turn, "type" | "turnId" | "imageCount">;
+  images?: readonly { mimeType: string; bytes: Uint8Array }[];
   authority: Authority;
   onEvent(event: Output): void | Promise<void>;
   onTool(
@@ -150,7 +153,7 @@ export async function openMemberWorkerNativeSession(options: {
   return {
     close,
     async send(input, fallback) {
-      const { authority: current, onEvent, onTool } = input;
+      const { authority: current, images = [], onEvent, onTool } = input;
       const signal = AbortSignal.any([
         authority.signal,
         current.signal,
@@ -166,8 +169,49 @@ export async function openMemberWorkerNativeSession(options: {
       const tools = new Set(input.turn.tools.map(({ name }) => name));
       const handled = new Set<string>();
       let replaySafe = true;
-      let outbound: NativeSessionFrame | null = { ...input.turn, type: "turn", turnId };
+      let outbound: NativeSessionFrame | null = {
+        ...input.turn,
+        ...(images.length > 0 && { imageCount: images.length }),
+        type: "turn",
+        turnId,
+      };
       try {
+        const policy = protectedAttachmentPolicy(null);
+        let imageBytes = 0;
+        if (
+          images.length > policy.maxAttachments ||
+          images.some(({ mimeType, bytes }) => {
+            imageBytes += bytes.byteLength;
+            return (
+              !policy.imageMimeTypes.includes(mimeType) ||
+              bytes.byteLength === 0 ||
+              bytes.byteLength > policy.maxImageBytes ||
+              imageBytes > policy.maxTotalBytes
+            );
+          })
+        ) {
+          throw unexpected();
+        }
+        for (const { mimeType, bytes } of images) {
+          for (let offset = 0; offset < bytes.byteLength; offset += MEMBER_WORKER_CHUNK_BYTES) {
+            const end = Math.min(offset + MEMBER_WORKER_CHUNK_BYTES, bytes.byteLength);
+            const { admitted, frame } = await exchange(
+              {
+                type: "imageChunk",
+                turnId,
+                mimeType,
+                data: Buffer.from(bytes.subarray(offset, end)).toString("base64"),
+                last: end === bytes.byteLength,
+              },
+              current,
+              signal,
+              turnId,
+            );
+            if (!admitted || frame) {
+              throw unexpected();
+            }
+          }
+        }
         for (;;) {
           const { admitted, frame: event } = await exchange(outbound, current, signal, turnId);
           if (!admitted) {

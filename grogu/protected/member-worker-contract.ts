@@ -76,8 +76,10 @@ export type NativeSessionFrame =
       prompt: string;
       reasoningEffort?: string;
       contextSize?: number;
+      imageCount?: number;
       tools: readonly { name: string; description: string; parameters: object }[];
     }
+  | { type: "imageChunk"; turnId: string; mimeType: string; data: string; last: boolean }
   | { type: "toolResult"; turnId: string; callId: string; text: string }
   | { type: "close" };
 

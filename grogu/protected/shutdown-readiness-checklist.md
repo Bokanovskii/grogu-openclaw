@@ -7,7 +7,9 @@ Keep the personal Gateway on until the owner approves shutdown. A passing chat j
 - [x] Confirm [#801](https://github.com/Bokanovskii/grogu-openclaw/pull/801) is live (`1d9163dc`, 21:08 PT on December 5). The automatic disk check reported `REPAIRED` on its first boot.
 - [x] Record the [10-run latency comparison](parity-matrix.md#latency-before-and-after-the-release). Both Main send figures fell. One local warm-up stall raised ordinary chat send p95 to 20.8 seconds.
 - [x] Record six passing ordinary chat turns on backend `4c6abb6d` and frontend `53bbce24`.
-- [x] Record native chat recovery after the guest disk filled. Backend `a2c97ae7`, frontend `9b94d9c0`, and the SDK preparation timing worker are live.
+- [x] Record native chat recovery after the guest disk filled.
+- [x] Record the live release: backend `e9be38b0` (schema v31) persists Copilot token alert records, and frontend `b05ac097` includes the inactive chat warm-up client.
+- [ ] After the host warm-up endpoint ships, measure chat warm-up before recording a latency benefit.
 - [x] Record the verified Automations UI and the successful manual run. The run left the queue after 779 ms and saved a native Luna reply without fallback.
 - [ ] Make sure that Sparky replies finish and are saved when worker cleanup is pending. The fix shipped with the current backend.
 - [ ] Make sure that the current release uses the intended fallback policy.

@@ -12,15 +12,17 @@ The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokano
 
 ## Current release and recovery
 
-The live backend is `a2c97ae7` and the live frontend is `9b94d9c0`. The [#847](https://github.com/Bokanovskii/grogu-openclaw/pull/847) worker with SDK preparation timing is live. Native chat resumed after the guest disk filled.
+The live backend is `e9be38b0` (schema v31) and the live frontend is `b05ac097`. Native chat resumed after the guest disk filled. The previous release confirmed the [#847](https://github.com/Bokanovskii/grogu-openclaw/pull/847) worker with SDK preparation timing.
+
+The frontend includes the chat warm-up client ([Bokanovskii/Alcove#456](https://github.com/Bokanovskii/Alcove/pull/456)). It stays inactive until the host warm-up endpoint ships. This release does not establish a latency improvement from chat warm-up.
 
 The live Automations UI omits the “Last run” line and shows a repeat icon in the editor header. At 01:12 PT, a manual run left the queue after 779 ms and succeeded within 9.8 seconds. Native Luna saved its reply without fallback. This does not prove scheduled runs or alert delivery.
 
-The Copilot personal access token form is at `/settings/models/github-copilot`. Token expiry alerts link directly to that page.
+The Copilot personal access token form is at `/settings/models/github-copilot`. Token expiry alerts link directly to that page. The backend now stores alert records across restarts ([#860](https://github.com/Bokanovskii/grogu-openclaw/pull/860)).
 
 Messages lost access because the ad-hoc signature tied its Full Disk Access grant to an old code hash (`cdhash`). [#850](https://github.com/Bokanovskii/grogu-openclaw/pull/850) gives the launcher a stable signing identity (designated requirement). After installing that launcher, the owner must grant Full Disk Access once more. A successful Messages read remains unverified.
 
-Playwright starts on first use in [#852](https://github.com/Bokanovskii/grogu-openclaw/pull/852). [#854](https://github.com/Bokanovskii/grogu-openclaw/pull/854) retains eligible SDK chats across idle worker exits. Both changes are merged and await the signed worker rollout.
+Playwright starts on first use in [#852](https://github.com/Bokanovskii/grogu-openclaw/pull/852). [#854](https://github.com/Bokanovskii/grogu-openclaw/pull/854) retains eligible SDK chats across idle worker exits. The backend includes the qualified worker media pins ([#859](https://github.com/Bokanovskii/grogu-openclaw/pull/859)), but this refresh does not verify the running worker or either behavior.
 
 - [#834](https://github.com/Bokanovskii/grogu-openclaw/pull/834) preserves complete replies when worker cleanup is pending. Retest the Sparky case on this release.
 - [#836](https://github.com/Bokanovskii/grogu-openclaw/pull/836) fails runs that stall before starting.

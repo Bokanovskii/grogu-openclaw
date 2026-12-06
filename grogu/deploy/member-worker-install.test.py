@@ -73,7 +73,8 @@ class WorkerCustodyTest(unittest.TestCase):
     def test_cli_never_accepts_paths_services_programs_or_pin_overrides(self):
         for args in (["start", "/bin/sh"], ["stop", "ai.grogu.protected"],
                      ["bootstrap", "--sha256", "0" * 64],
-                     ["replace-guest-media", "--sha256", "0" * 64], ["restart"], []):
+                     ["replace-guest-media", "--sha256", "0" * 64],
+                     ["rollback-guest-media", "/tmp/installer"], ["restart"], []):
             with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
                 with self.assertRaisesRegex(worker.Refused, "Usage"):
                     worker.main(args)
@@ -95,6 +96,8 @@ class WorkerCustodyTest(unittest.TestCase):
         with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
                 patch.object(worker, "PRODUCTION_PINS", good):
             self.assertIn("initrd", worker.media_replacement_contract()[2])
+            with self.assertRaisesRegex(worker.Refused, "rollback cannot change the initrd"):
+                worker.media_replacement_contract(reverse=True)
         for old, new in ((target, source), (source, "f" * 64)):
             with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", {**previous, "initrd": old}), \
                     patch.object(worker, "PRODUCTION_PINS", {**good, "initrd": new}), \
@@ -532,6 +535,9 @@ class WorkerCustodyTest(unittest.TestCase):
             native_definition = definition.read_bytes()
             socket_before = socket_dir.stat().st_ino
             old_installer = (roots["helpers"] / (worker.LABEL + "-install.py")).read_bytes()
+            old_media = {name: (installed / "payload" / name).read_bytes()
+                         for name in ("seed.iso", "control.iso")}
+            next_media = {name: (roots["inputs"] / name).read_bytes() for name in old_media}
             (roots["adopted"] / SOURCE.name).write_bytes(old_installer + b"\n# Candidate\n")
             write = worker.write_replacement
 
@@ -586,6 +592,37 @@ class WorkerCustodyTest(unittest.TestCase):
                 self.assertTrue(service_loaded)
                 self.assertFalse(service_disabled)
                 self.assertFalse((installed / worker.MEDIA_START).exists())
+                for pending_start in (False, True):
+                    with self.subTest(rollback_pending_start=pending_start):
+                        if pending_start:
+                            for name, data in next_media.items():
+                                (roots["inputs"] / name).write_bytes(data)
+                            worker.replace_guest_media()
+                            self.assertTrue((installed / worker.MEDIA_START).exists())
+                        for name, data in old_media.items():
+                            (roots["inputs"] / name).write_bytes(data)
+                        prior = roots["inputs"] / worker.MEDIA_ROLLBACK_INSTALLER
+                        prior.write_bytes(b"wrong installer")
+                        prior.chmod(0o600)
+                        with patch.object(worker, "MEDIA_ROLLBACK_INSTALLER_SHA256",
+                                          hashlib.sha256(old_installer).hexdigest()):
+                            with self.assertRaisesRegex(worker.Refused, "rollback installer"):
+                                worker.replace_guest_media(reverse=True)
+                            self.assertEqual(service_loaded, not pending_start)
+                            prior.write_bytes(old_installer)
+                            worker.replace_guest_media(reverse=True)
+                        prior.unlink()
+                        self.assertFalse(service_loaded)
+                        self.assertTrue(service_disabled)
+                        self.assertEqual(worker.admission(repaired)["pins"], repaired)
+                        self.assertEqual((roots["helpers"] / (worker.LABEL + "-install.py")).read_bytes(),
+                                         old_installer)
+                        self.assertEqual((installed / "state/disk.img").stat().st_ino, disk_before)
+                        with patch.object(worker, "PRODUCTION_PINS", repaired):
+                            worker.lifecycle("start")
+                        self.assertTrue(service_loaded)
+                        self.assertFalse(service_disabled)
+                        self.assertFalse((installed / worker.MEDIA_START).exists())
 
 
 if __name__ == "__main__":

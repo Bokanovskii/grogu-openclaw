@@ -120,6 +120,15 @@ test("an ordinary Sparky turn can admit Luna from only the owner's connected acc
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {
   const copilotModel = "gpt-6-luna";
+  const timingRecords: Record<string, unknown>[] = [];
+  const originalInfo = console.info;
+  t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
+    if (tag === "[protected-turn-timing]" && typeof payload === "string") {
+      timingRecords.push(JSON.parse(payload));
+    } else {
+      originalInfo(tag, payload);
+    }
+  });
   t.mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {
     namedExports: {
       ...copilotApi,
@@ -440,6 +449,29 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                         : { status: "failed" }),
                     },
                   };
+                case 3:
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "delta",
+                      turnId: turn.turnId,
+                      text: `Synthetic native reply.${prompts.length === 2 ? "x".repeat(84 * 1024) : ""}`,
+                      sdkFirstTextMs: 140,
+                    },
+                  };
+                case 4:
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "usage",
+                      turnId: turn.turnId,
+                      transport: "http",
+                      websocketFallbackStartedThisCall: true,
+                      websocketFallbackAfterMs: 2810,
+                    },
+                  };
               }
               pending.delete(request.jobId);
               return {
@@ -585,6 +617,14 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.ifError(failure);
   assert.equal(prompts.length, 3);
   assert.equal(sharedNativeTurns, 3);
+  const nativeTimings = timingRecords.filter((record) => record.nativeSdkFirstTextMs !== undefined);
+  assert.equal(nativeTimings.length, 3);
+  for (const record of nativeTimings) {
+    assert.equal(record.nativeSdkFirstTextMs, 140);
+    assert.equal(record.nativeFirstRequestWebSocket, 0);
+    assert.equal(record.nativeFirstRequestStartedWsFallback, 1);
+    assert.equal(record.nativeFirstRequestWsFallbackMs, 2810);
+  }
   assert.match(prompts[2]!, /Current question:/u);
   assert.doesNotMatch(prompts[2]!, /x{100}/u);
   const fallbackCapabilities = `${PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY},${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY}`;

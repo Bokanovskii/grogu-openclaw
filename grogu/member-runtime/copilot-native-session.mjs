@@ -372,7 +372,8 @@ export async function runNativeCopilotSocket(socket) {
           timeoutMs: 60_000,
           signal: lifetime.signal,
           tools: bindTools(frame.tools, accepted, socket),
-          onDelta: (text) => writeFrame(socket, { type: "delta", turnId: accepted.id, text }),
+          onDelta: (text, sdkFirstTextMs) =>
+            writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs }),
           onUsage: (usage) => writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
           onEvent: observeTools(accepted.id, (event) => writeFrame(socket, event)),
         })

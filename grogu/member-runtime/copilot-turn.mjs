@@ -140,6 +140,8 @@ async function sendTurn(
   let abort;
   let replaySafe = true;
   let firstModelTurnId;
+  let sawText = false;
+  const startedAt = performance.now();
   const stop = () => {
     abort ??= session.abort().then(
       () => ({ ok: true }),
@@ -171,7 +173,14 @@ async function sendTurn(
         return;
       }
       if (event.type === "assistant.message_delta") {
-        onDelta?.(event.data.deltaContent);
+        const text = event.data.deltaContent;
+        if (native && !sawText && text) {
+          sawText = true;
+          const elapsed = Math.round(performance.now() - startedAt);
+          onDelta?.(text, elapsed <= 120_000 ? elapsed : undefined);
+        } else {
+          onDelta?.(text);
+        }
       } else if (event.type === "assistant.usage" && onUsage) {
         const {
           inputTokens,
@@ -180,6 +189,9 @@ async function sendTurn(
           cacheWriteTokens,
           outputTtftMs,
           requestBodyBytes,
+          transport,
+          websocketFallbackAfterMs,
+          websocketFallbackStartedThisCall,
         } = event.data;
         onUsage({
           inputTokens,
@@ -197,6 +209,17 @@ async function sendTurn(
           requestBodyBytes >= 0 &&
           requestBodyBytes <= 32 * 1024 * 1024
             ? { requestBodyBytes }
+            : {}),
+          ...(native && (transport === "http" || transport === "websocket") ? { transport } : {}),
+          ...(native && typeof websocketFallbackStartedThisCall === "boolean"
+            ? { websocketFallbackStartedThisCall }
+            : {}),
+          ...(native &&
+          websocketFallbackStartedThisCall === true &&
+          Number.isFinite(websocketFallbackAfterMs) &&
+          websocketFallbackAfterMs >= 0 &&
+          websocketFallbackAfterMs <= 120_000
+            ? { websocketFallbackAfterMs: Math.round(websocketFallbackAfterMs) }
             : {}),
         });
       }

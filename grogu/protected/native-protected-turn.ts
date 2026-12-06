@@ -260,7 +260,22 @@ export async function runNativeProtectedTurn(options: {
       if (!metered) {
         firstModelOutputMs = event.outputTtftMs ?? null;
         if (event.requestBodyBytes !== undefined) {
-          turn.noteNativeFirstRequestBytes?.(event.requestBodyBytes);
+          turn.noteTiming?.("nativeFirstRequestBytes", event.requestBodyBytes);
+        }
+        if (event.transport !== undefined) {
+          turn.noteTiming?.("nativeFirstRequestWebSocket", Number(event.transport === "websocket"));
+        }
+        if (event.websocketFallbackStartedThisCall !== undefined) {
+          turn.noteTiming?.(
+            "nativeFirstRequestStartedWsFallback",
+            Number(event.websocketFallbackStartedThisCall),
+          );
+        }
+        if (
+          event.websocketFallbackStartedThisCall === true &&
+          event.websocketFallbackAfterMs !== undefined
+        ) {
+          turn.noteTiming?.("nativeFirstRequestWsFallbackMs", event.websocketFallbackAfterMs);
         }
       }
       metered = true;
@@ -269,6 +284,9 @@ export async function runNativeProtectedTurn(options: {
       usage.cacheRead += event.cacheReadTokens ?? 0;
       usage.cacheWrite += event.cacheWriteTokens ?? 0;
     } else if (event.type === "delta") {
+      if (event.sdkFirstTextMs !== undefined) {
+        turn.noteTiming?.("nativeSdkFirstTextMs", event.sdkFirstTextMs);
+      }
       if (!visible) {
         visible = true;
         turn.markTiming("firstProviderOutputMs");

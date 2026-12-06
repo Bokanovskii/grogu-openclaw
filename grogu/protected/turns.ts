@@ -195,7 +195,7 @@ import {
   protectedTurnRuntimeInput,
   type createProtectedSharedTurnRuntime,
 } from "./turn-runtime.js";
-import type { ProtectedTurnMark } from "./turn-timing.js";
+import type { ProtectedTurnMark, ProtectedTurnTimer } from "./turn-timing.js";
 
 export type { ProtectedModel };
 const protectedTurnExecutionLane = "protected-turns";
@@ -322,7 +322,7 @@ export type ProtectedTurn = {
   revalidate: () => Promise<void>;
   markTiming: (phase: "providerRequestStartMs" | "firstProviderOutputMs") => void;
   markStep: (step: ProtectedTurnMark) => void;
-  noteNativeFirstRequestBytes?: (bytes: number) => void;
+  noteTiming?: ProtectedTurnTimer["note"];
   /** Reports one finished tool call of the turn or of a specialist it started. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;
   scriptEvidence?: Pick<

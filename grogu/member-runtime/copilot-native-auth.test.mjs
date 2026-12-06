@@ -385,13 +385,27 @@ test("native web and Playwright activity crosses the socket without host wrapper
           data: { toolCallId: callId, success: name !== "browser_type" },
         });
       }
+      emit({ type: "assistant.message_delta", data: { deltaContent: "Public sources" } });
+      emit({ type: "assistant.message_delta", data: { deltaContent: " read." } });
       emit({
         type: "assistant.usage",
         data: {
           inputTokens: 51,
           outputTtftMs: 71.7,
           requestBodyBytes: 109_201,
+          transport: "http",
+          websocketFallbackStartedThisCall: true,
+          websocketFallbackAfterMs: 2810.8,
+          websocketFallbackReason: "private",
           providerCallId: "private",
+        },
+      });
+      emit({
+        type: "assistant.usage",
+        data: {
+          transport: "private",
+          websocketFallbackStartedThisCall: false,
+          websocketFallbackAfterMs: 2810.8,
         },
       });
       return { data: { content: "Public sources read." } };
@@ -441,12 +455,24 @@ test("native web and Playwright activity crosses the socket without host wrapper
       status: name === "browser_type" ? "failed" : "done",
     });
   }
+  const { sdkFirstTextMs, ...firstDelta } = await receive();
+  assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
+  assert.deepEqual(firstDelta, { type: "delta", turnId, text: "Public sources" });
+  assert.deepEqual(await receive(), { type: "delta", turnId, text: " read." });
   assert.deepEqual(await receive(), {
     type: "usage",
     turnId,
     inputTokens: 51,
     outputTtftMs: 72,
     requestBodyBytes: 109_201,
+    transport: "http",
+    websocketFallbackStartedThisCall: true,
+    websocketFallbackAfterMs: 2811,
+  });
+  assert.deepEqual(await receive(), {
+    type: "usage",
+    turnId,
+    websocketFallbackStartedThisCall: false,
   });
   assert.deepEqual(await receive(), { type: "complete", turnId, text: "Public sources read." });
   assert.deepEqual(setTools.mock.calls[0].arguments, [[]]);
@@ -641,7 +667,9 @@ test("a Sparky-only SDK turn discovers and calls a deferred browser tool through
     assert.deepEqual(browserStatuses, ["running", "done"], result.content);
   }
   const end = reply(closed.requestId, { role: "assistant", content: "Sparky replied." }, "stop");
-  assert.deepEqual(await receive(), { type: "delta", turnId, text: "Sparky replied." });
+  const { sdkFirstTextMs, ...firstDelta } = await receive();
+  assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
+  assert.deepEqual(firstDelta, { type: "delta", turnId, text: "Sparky replied." });
   await sdkFinished.promise;
   end();
   for (;;) {

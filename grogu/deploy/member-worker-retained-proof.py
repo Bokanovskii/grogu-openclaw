@@ -137,7 +137,12 @@ def exchange(op, **fields):
         client.connect(ENDPOINT)
         client.sendall(struct.pack("!I", len(encoded)) + encoded)
         size = struct.unpack("!I", receive_exact(client, 4))[0]
-        limit = 66 * 1024 if op == "owner.inference" and fields["action"]["phase"] == "poll" else 4096
+        if op == "native.exchange":
+            limit = 96 * 1024
+        elif op == "owner.inference" and fields["action"]["phase"] == "poll":
+            limit = 66 * 1024
+        else:
+            limit = 4096
         require(0 < size <= limit, "The proof reply exceeded its frame limit.")
         reply = json.loads(receive_exact(client, size))
     for key in ("version", "requestId", "op", "workspaceId", "jobId"):
@@ -146,8 +151,10 @@ def exchange(op, **fields):
     return reply
 
 
-def close_workspace(workspace):
-    for _ in range(3):
+def close_workspace(workspace, *, deadline=None):
+    attempts = 0
+    while (attempts < 3 if deadline is None else time.monotonic() < deadline):
+        attempts += 1
         close = exchange("workspace.close", **workspace)
         if close == {"closing": True, "settled": True}:
             return
@@ -309,6 +316,113 @@ def owner_fixture(web_search=False, member_research=False):
         close_workspace(workspace)
 
 
+def native_fixture():
+    workspace = {"workspaceId": str(uuid.uuid4())}
+    job = {**workspace, "jobId": str(uuid.uuid4())}
+    turn_id = str(uuid.uuid4())
+    model = f"sparky/{OWNER_MODEL}"
+    expected_text = f"{OWNER_REPLY} {uuid.uuid4()}"
+    require(exchange("workspace.open", **workspace, memberKey=str(uuid.uuid4())) == {"opened": True},
+            "The disposable native workspace was not admitted.")
+    deadline = time.monotonic() + 120
+
+    def native(frame=None):
+        require(time.monotonic() < deadline, "The disposable native exchange did not settle.")
+        reply = exchange("native.exchange", **job, frame=frame)
+        require(set(reply) == {"admitted", "frame"} and type(reply["admitted"]) is bool
+                and (reply["admitted"] or (frame is None and reply["frame"] is None))
+                and (reply["frame"] is None or isinstance(reply["frame"], dict)),
+                "The disposable native exchange was refused or unbound.")
+        return reply
+
+    def event(frame=None):
+        reply = native(frame)
+        while reply["admitted"] and reply["frame"] is None:
+            time.sleep(0.05)
+            reply = native()
+        require(reply["admitted"], "The disposable native exchange lost admission.")
+        return reply["frame"]
+
+    try:
+        require(exchange("native.start", **job) == {"accepted": True},
+                "The disposable native job was not admitted.")
+        while not (reply := native())["admitted"]:
+            time.sleep(0.05)
+        require(reply["frame"] is None, "Native job sent a frame before session open.")
+        require(event({"type": "open", "sessionId": str(uuid.uuid4()), "model": model,
+                       "github": None, "sparky": {"model": OWNER_MODEL}}) == {"type": "ready"},
+                "The disposable native SDK session did not open.")
+        request = bytearray()
+        part = event({"type": "turn", "turnId": turn_id, "model": model,
+                      "prompt": OWNER_PROMPT, "tools": []})
+        request_id = part.get("requestId")
+        require(isinstance(request_id, str)
+                and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", request_id),
+                "The disposable native SDK did not request inference.")
+        while True:
+            require(set(part) == {"type", "turnId", "requestId", "data", "last"}
+                    and part["type"] == "sparkyRequest" and part["turnId"] == turn_id
+                    and part["requestId"] == request_id and type(part["last"]) is bool,
+                    "The disposable native inference request changed binding.")
+            data = base64.b64decode(part["data"], validate=True)
+            require(0 < len(data) <= 48 * 1024 and len(request) + len(data) <= 4 * 1024**2,
+                    "The disposable native inference request exceeded its byte budget.")
+            request.extend(data)
+            if part["last"]:
+                break
+            part = event()
+        body = json.loads(request)
+        require(body["model"] == OWNER_MODEL and body["stream"] is True
+                and any(item["role"] == "user" and isinstance(item["content"], str)
+                        and OWNER_PROMPT in item["content"] for item in body["messages"]),
+                "The disposable native SDK changed the proof model or prompt.")
+
+        stream = "".join("data: " + json.dumps({
+            "id": "retained-native-proof", "object": "chat.completion.chunk", "created": 1,
+            "model": OWNER_MODEL, "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+        }) + "\n\n" for delta, reason in (
+            ({"role": "assistant", "content": expected_text}, None), ({}, "stop"),
+        )) + "data: [DONE]\n\n"
+        binding = {"type": "sparkyResponse", "turnId": turn_id, "requestId": request_id}
+        require(native({**binding, "phase": "status", "status": 200,
+                        "contentType": "text/event-stream"})["frame"] is None,
+                "Native output arrived before the inference body.")
+        frames = []
+        for response in (
+            {"phase": "data", "data": base64.b64encode(stream.encode()).decode("ascii")},
+            {"phase": "end"},
+        ):
+            frame = native({**binding, **response})["frame"]
+            if frame is not None:
+                frames.append(frame)
+
+        text = ""
+        count = 0
+        while True:
+            frame = frames.pop(0) if frames else event()
+            count += 1
+            require(frame.get("turnId") == turn_id and frame.get("type") in ("delta", "usage", "complete"),
+                    "The disposable native reply was refused, unexpected or unbound.")
+            if frame["type"] == "usage":
+                keys = set(frame) - {"type", "turnId"}
+                require(keys <= {"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"}
+                        and all(type(frame[key]) is int and 0 <= frame[key] <= 2**53 - 1 for key in keys),
+                        "The disposable native reply contained invalid usage.")
+                continue
+            require(set(frame) == {"type", "turnId", "text"} and isinstance(frame["text"], str),
+                    "The disposable native reply contained invalid text fields.")
+            if frame["type"] == "delta":
+                text += frame["text"]
+                require(expected_text.startswith(text), "The disposable native stream changed text.")
+            if frame["type"] == "complete":
+                require(not frames and text == frame["text"] == expected_text,
+                        "The disposable native SDK lost streamed text or completion.")
+                return count
+    finally:
+        # An active native job still owns its container and scratch when close begins.
+        close_workspace(workspace, deadline=time.monotonic() + 120)
+
+
 def probe(phase, child, owner_copilot=False):
     deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
@@ -324,8 +438,10 @@ def probe(phase, child, owner_copilot=False):
     if phase == "next":
         require(exchange("readiness.native") == expected,
                 "The replacement boot did not admit native job networking.")
+        if owner_copilot == "native":
+            return native_fixture()
     if owner_copilot:
-        owner_ready = {"ready": True} if owner_copilot in ("search", "research") else expected
+        owner_ready = {"ready": True} if owner_copilot in ("search", "research", "native") else expected
         require(exchange("readiness.owner") == owner_ready,
                 "The boot did not advertise the expected owner capability.")
         if owner_copilot == "research":
@@ -384,7 +500,7 @@ def run_boot(stage, launcher, phase, owner_copilot=False):
         listener.listen(4)
         try:
             args = [str(launcher), str(stage), str(launcher.parent), phase, str(listener.fileno())]
-            if owner_copilot in ("search", "research") and phase == "old":
+            if owner_copilot in ("search", "research", "native") and phase == "old":
                 args.append("--previous-owner-media")
             child = subprocess.Popen(
                 args,
@@ -417,7 +533,7 @@ def main(stage, inputs, pin, owner_copilot=False):
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
     old_count = run_boot(stage, launcher, "old", owner_copilot)
-    require((old_count > 0) if owner_copilot in ("search", "research") else (old_count == 0),
+    require((old_count > 0) if owner_copilot in ("search", "research", "native") else (old_count == 0),
             "The previous guest did not prove its expected Copilot route.")
     old = private(disk, stat.S_IFREG, 0o600)
     count = run_boot(stage, launcher, "next", owner_copilot)
@@ -437,6 +553,9 @@ def main(stage, inputs, pin, owner_copilot=False):
     if owner_copilot == "research":
         receipt["oldOwnerEvents"] = old_count
         receipt["ownerMemberResearchTools"] = True
+    if owner_copilot == "native":
+        receipt["oldOwnerEvents"] = old_count
+        receipt["nativeSparkyExchange"] = True
     print(json.dumps(receipt))
 
 
@@ -446,12 +565,16 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        require(len(sys.argv) == 4 or sys.argv[4:] in (
-                    ["--owner-copilot"], ["--owner-copilot-search"], ["--owner-copilot-research"]),
+        modes = {
+            "--owner-copilot": True,
+            "--owner-copilot-search": "search",
+            "--owner-copilot-research": "research",
+            "--owner-copilot-native": "native",
+        }
+        require(len(sys.argv) == 4 or (len(sys.argv) == 5 and sys.argv[4] in modes),
                 "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
-                "[--owner-copilot|--owner-copilot-search|--owner-copilot-research]")
-        owner_mode = {"--owner-copilot-search": "search", "--owner-copilot-research": "research"}.get(
-            sys.argv[-1], len(sys.argv) == 5)
+                "[--owner-copilot|--owner-copilot-search|--owner-copilot-research|--owner-copilot-native]")
+        owner_mode = modes[sys.argv[4]] if len(sys.argv) == 5 else False
         main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], owner_mode)
     except KeyboardInterrupt:
         sys.exit("Disposable proof interrupted; retain the run directory for reconciliation.")

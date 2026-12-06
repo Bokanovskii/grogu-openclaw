@@ -118,6 +118,39 @@ class BootstrapTests(unittest.TestCase):
                 self.assertEqual(calls[:3], ["readiness", "readiness.native", "readiness.owner"])
                 self.assertEqual(calls[-1], "workspace.close")
 
+    def test_native_retained_proof_refuses_completion_without_native_inference(self):
+        child = SimpleNamespace(poll=lambda: None)
+        with patch.object(retained_proof, "exchange", return_value={"ready": True}), \
+                patch.object(retained_proof, "owner_fixture", return_value=3) as owner:
+            self.assertEqual(retained_proof.probe("old", child, "native"), 3)
+            owner.assert_called_once_with(web_search=False, member_research=False)
+
+        def exchange(op, **fields):
+            if op in ("readiness", "readiness.native"):
+                return {"ready": True}
+            if op == "workspace.open":
+                return {"opened": True}
+            if op == "native.start":
+                return {"accepted": True}
+            if op == "workspace.close":
+                return {"closing": True, "settled": True}
+            if op == "native.exchange":
+                frame = fields["frame"]
+                reply = None
+                if frame is not None:
+                    if frame["type"] == "open":
+                        reply = {"type": "ready"}
+                    else:
+                        reply = {"type": "complete", "turnId": frame["turnId"],
+                                 "text": retained_proof.OWNER_REPLY}
+                return {"admitted": True, "frame": reply}
+            self.fail(f"Unexpected proof operation: {op}")
+
+        with patch.object(retained_proof, "exchange", side_effect=exchange) as control:
+            with self.assertRaisesRegex(RuntimeError, "did not request inference"):
+                retained_proof.probe("next", child, "native")
+            self.assertEqual(control.call_args.args[0], "workspace.close")
+
     def test_browser_artifact_refuses_wrong_pin_size_links_and_modes_before_fetch(self):
         payload = b"a" * 29905
         pin = hashlib.sha256(payload).hexdigest()

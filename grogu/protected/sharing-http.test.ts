@@ -823,7 +823,7 @@ void test("scheduled host tool intent admits an empty private target without nor
     failOrdinaryTurn = false;
     const postMessage = Worker.prototype.postMessage;
     let blockedDelivery = false;
-    let orphanId: string | undefined;
+    const orphanId = randomUUID();
     let orphanDiagnosticWrittenBeforeSettlement = false;
     t.mock.method(
       Worker.prototype,
@@ -848,7 +848,7 @@ void test("scheduled host tool intent admits an empty private target without nor
               blockedDelivery = true;
               throw new Error("Synthetic inbox write rejected.");
             }
-            if (orphanId && command.kind === "finish" && command.runId === orphanId) {
+            if (command.kind === "finish" && command.runId === orphanId) {
               orphanDiagnosticWrittenBeforeSettlement = Boolean(
                 db
                   .prepare("SELECT diagnostics_json FROM protected_feedback_runs WHERE id = ?")
@@ -873,7 +873,6 @@ void test("scheduled host tool intent admits an empty private target without nor
     assert.equal(saved.diagnostics?.outcome, "degraded");
     assert.equal(saved.diagnostics?.issue.reason, "delivery_failed");
 
-    orphanId = randomUUID();
     const now = Date.now();
     assert.equal(
       db

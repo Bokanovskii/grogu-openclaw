@@ -2093,7 +2093,7 @@ export function createProtectedHttp(options: {
       retainUncertainCommit: automationStorageRecovery.retainUncertainRemovalCommit,
       chatWrite,
     };
-    let pending = false;
+    let publicationPending = false;
     for (const lane of ["member", "isolated"] as const) {
       const reconciled = new Set<string>();
       for await (const publication of researchStorage.publications(authority, lane, {
@@ -2143,7 +2143,7 @@ export function createProtectedHttp(options: {
                 { automationId: null, runId: publication.runId, resultId: responseId },
                 researchPublicationBoundary(admitted),
               );
-              pending ||= result.pending;
+              publicationPending ||= result.pending;
             },
             authority.chatWrite,
           );
@@ -2162,11 +2162,11 @@ export function createProtectedHttp(options: {
             throw error;
           }
           process.stderr.write(`Protected result source remains pending (${error.code}).\n`);
-          pending = true;
+          publicationPending = true;
         }
       }
     }
-    return { pending };
+    return { pending: publicationPending };
   };
   const invalidateProfile = (profileId: string) => {
     deniedProfiles.add(profileId);
@@ -5310,17 +5310,21 @@ export function createProtectedHttp(options: {
             .then(
               async (result) => {
                 if (chatPublicationRequested && !result.hostToolIntent) {
-                  let pending = false;
+                  let publicationPending: boolean;
                   try {
-                    ({ pending } = await reconcileChatResults(profile.id, run.id, chatWrite));
+                    ({ pending: publicationPending } = await reconcileChatResults(
+                      profile.id,
+                      run.id,
+                      chatWrite,
+                    ));
                   } catch (error) {
-                    pending = true;
+                    publicationPending = true;
                     recordWriteFailure(error);
                     process.stderr.write(
                       `Protected result publication remains pending (${publicError(error).code}).\n`,
                     );
                   }
-                  if (pending && result.outcome === "complete") {
+                  if (publicationPending && result.outcome === "complete") {
                     await recordLateTurnDiagnostics(
                       context,
                       {

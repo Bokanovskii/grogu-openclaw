@@ -1731,8 +1731,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   );
   assert.equal(partial.status, 200);
   const partialBody = await partial.text();
-  assert.ok(failure instanceof Error);
-  assert.equal(failure.message, "Synthetic private transport detail.");
+  assert.equal(String(failure), "Error: Synthetic private transport detail.");
   failure = undefined;
   assert.match(partialBody, /Synthetic partial response\./u);
   assert.doesNotMatch(partialBody, /private transport detail/u);

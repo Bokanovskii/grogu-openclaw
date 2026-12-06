@@ -321,7 +321,8 @@ struct ControlRequest {
             "toolResult": ["turnId", "callId", "text"],
             "close": [],
           ][type],
-          Set(frame.keys) == Set(fields + ["type"])
+          Set(frame.keys).subtracting(type == "turn" ? ["reasoningEffort", "contextSize"] : [])
+            == Set(fields + ["type"])
         else { throw WorkerError.refused("Invalid native session frame.") }
       }
     case "orchestration.exchange":
@@ -485,7 +486,7 @@ struct ControlRequest {
         if !(result["frame"] is NSNull) {
           guard admitted, let frame = result["frame"] as? [String: Any],
             let type = frame["type"] as? String,
-            ["ready", "delta", "usage", "activity", "tool", "complete"].contains(type)
+            ["ready", "delta", "usage", "activity", "tool", "complete", "requestFailed"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
         }
       case "orchestration.exchange":

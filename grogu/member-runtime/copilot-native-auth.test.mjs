@@ -84,7 +84,7 @@ test("native Claude bootstraps through GitHub sign-in without a custom provider"
 });
 
 test("a timed-out native send retires the session before a second turn can install tools", async (t) => {
-  const timeout = new Error("SDK send timed out");
+  const timeout = new Error("Timeout after 8000ms waiting for response completion");
   const setTools = t.mock.fn(async () => {});
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools,
@@ -105,10 +105,59 @@ test("a timed-out native send retires the session before a second turn can insta
   });
 
   const turn = { prompt: "Reply with hello.", timeoutMs: 8_000, signal };
-  await assert.rejects(session.send(turn), timeout);
+  await assert.rejects(session.send(turn), { reason: "timeout", status: null, replaySafe: true });
   await assert.rejects(session.send(turn), { name: "AbortError" });
   assert.equal(setTools.mock.callCount(), 1);
   assert.equal(stop.mock.callCount(), 1);
+});
+
+test("native provider refusal emits only bounded request facts and applies model settings", async (t) => {
+  const setModel = t.mock.fn(async () => {});
+  const error = Object.assign(new Error("Private provider response"), {
+    data: { errorType: "query", statusCode: 503, turnId: "fixture-turn" },
+  });
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setModel,
+    setTools: async () => {},
+    on: () => () => {},
+    sendAndWait: async () => {
+      throw error;
+    },
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const signal = new AbortController().signal;
+  const model = "claude-haiku-5.5";
+  const session = await createNativeCopilotSession({
+    directory: process.cwd(),
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    signal,
+  });
+  await assert.rejects(
+    session.send({
+      model,
+      reasoningEffort: "low",
+      contextSize: 32_768,
+      prompt: "Hello.",
+      timeoutMs: 8_000,
+      signal,
+    }),
+    {
+      message: "Native Copilot provider request failed.",
+      reason: "overloaded",
+      status: 503,
+      replaySafe: true,
+    },
+  );
+  assert.deepEqual(setModel.mock.calls[0].arguments, [
+    model,
+    {
+      reasoningEffort: "low",
+      modelCapabilities: { limits: { max_context_window_tokens: 32_768 } },
+    },
+  ]);
 });
 
 test("a Sparky-only session reaches the registered provider without opening Copilot access", async (t) => {

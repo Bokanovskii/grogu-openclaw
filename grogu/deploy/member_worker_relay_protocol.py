@@ -219,7 +219,9 @@ def validate_request(value):
                 "toolResult": {"turnId", "callId", "text"},
                 "close": set(),
             }.get(frame["type"])
-            if fields is None or set(frame) != {"type"} | fields:
+            optional = {"reasoningEffort", "contextSize"} if frame["type"] == "turn" else set()
+            required = {"type"} | (fields or set())
+            if fields is None or not required <= set(frame) <= required | optional:
                 raise Refused("invalid-request")
             if frame["type"] in ("turn", "toolResult"):
                 handle(frame["turnId"])

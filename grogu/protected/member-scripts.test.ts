@@ -271,6 +271,151 @@ test("native turns relay named activity and retire before handing off a private 
   assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
   await broker.shutdown();
 });
+
+test("native backpressure retries on an independently prepared fallback only before output", async (t) => {
+  for (const mode of ["recover", "streamed", "revoked"] as const) {
+    const streamed = mode === "streamed";
+    await t.test(
+      {
+        recover: "opens the admitted fallback",
+        streamed: "does not replay a streamed turn",
+        revoked: "holds original turn authority during separate fallback admission",
+      }[mode],
+      async (subtest) => {
+        const { scope, revoke } = invocation();
+        const fallbackScope = invocation().scope;
+        let primaryTurnId: string | undefined;
+        let primarySettled = false;
+        const { broker, calls } = fixture(async (request) => {
+          switch (request.op) {
+            case "readiness.native":
+              return { ready: true };
+            case "native.start":
+              return { accepted: true };
+            case "workspace.close":
+              primarySettled = true;
+              return { closing: true, settled: true };
+            case "native.exchange": {
+              const frame = request.frame;
+              if (frame === null && !primaryTurnId) {
+                return { admitted: true, frame: null };
+              }
+              if (frame?.type === "open") {
+                return { admitted: true, frame: { type: "ready" } };
+              }
+              if (frame?.type === "turn" && frame.model === "fallback") {
+                assert.equal(primarySettled, true);
+                assert.equal(frame.reasoningEffort, "low");
+                assert.equal(frame.contextSize, 32_768);
+                assert.equal(frame.prompt, "Fallback-sized prompt.");
+                return {
+                  admitted: true,
+                  frame: { type: "complete", turnId: frame.turnId, text: "Recovered." },
+                };
+              }
+              if (frame?.type === "turn") {
+                primaryTurnId = frame.turnId;
+                if (streamed) {
+                  return {
+                    admitted: true,
+                    frame: { type: "delta", turnId: primaryTurnId, text: "Partial" },
+                  };
+                }
+              }
+              const turnId = primaryTurnId;
+              primaryTurnId = undefined;
+              return {
+                admitted: true,
+                frame: {
+                  type: "requestFailed",
+                  turnId,
+                  reason: "overloaded",
+                  status: 503,
+                  replaySafe: true,
+                },
+              };
+            }
+            default:
+              return undefined;
+          }
+        });
+        subtest.after(() => broker.shutdown());
+        const open = (model: string, authority: ScriptInvocation = scope) =>
+          broker.openNativeCopilot(authority, {
+            type: "open",
+            sessionId: randomUUID(),
+            model,
+            github: { kind: "member-oauth", token: "gho_synthetic" },
+            sparky: null,
+          });
+        const primary = await open("primary");
+        const observed: unknown[] = [];
+        const callbacks = {
+          authority: scope,
+          onEvent() {},
+          onTool: async () => assert.fail("Unexpected tool call."),
+        };
+        const result = primary.send(
+          { ...callbacks, turn: { model: "primary", prompt: "Primary prompt.", tools: [] } },
+          {
+            async prepare() {
+              return {
+                session: await open("fallback", fallbackScope),
+                input: {
+                  ...callbacks,
+                  authority: {
+                    ...fallbackScope,
+                    async revalidate() {
+                      await fallbackScope.revalidate();
+                      if (mode === "revoked") {
+                        revoke();
+                      }
+                    },
+                  },
+                  turn: {
+                    model: "fallback",
+                    prompt: "Fallback-sized prompt.",
+                    reasoningEffort: "low",
+                    contextSize: 32_768,
+                    tools: [],
+                  },
+                },
+              };
+            },
+            onAttempt: (event) => observed.push(event),
+          },
+        );
+        if (streamed) {
+          await assert.rejects(result, { replaySafe: false });
+          assert.deepEqual(observed, []);
+        } else if (mode === "revoked") {
+          await assert.rejects(result, /Current invocation revoked/u);
+          assert.equal(
+            calls.some(
+              (request) =>
+                request.op === "native.exchange" &&
+                request.frame?.type === "turn" &&
+                request.frame.model === "fallback",
+            ),
+            false,
+          );
+        } else {
+          assert.deepEqual(await result, { type: "complete", text: "Recovered." });
+          assert.deepEqual(observed, [
+            {
+              reason: "overloaded",
+              status: 503,
+              primaryModel: "primary",
+              fallbackModel: "fallback",
+            },
+          ]);
+        }
+        assert.equal(calls.filter(({ op }) => op === "native.start").length, streamed ? 1 : 2);
+      },
+    );
+  }
+});
+
 function invocation(memberId = "member-a", inputs: ScriptInvocation["inputs"] = []) {
   const controller = new AbortController();
   let current = true;

@@ -613,6 +613,64 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   assert.equal(provider.mock.callCount(), 2);
 });
 
+test("a complete native reply survives an unconfirmed close without releasing workspace custody", async (t) => {
+  const { scope } = invocation();
+  const cleanupError = new Error("Synthetic worker close receipt lost.");
+  let workspaceId: string | undefined;
+  let allowClose = false;
+  const { broker, calls, errors } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true };
+    }
+    if (request.op === "native.start") {
+      workspaceId ??= request.workspaceId;
+      return { accepted: true };
+    }
+    if (request.op === "native.exchange") {
+      if (request.frame?.type === "open") {
+        return { admitted: true, frame: { type: "ready" } };
+      }
+      if (request.frame?.type === "turn") {
+        return {
+          admitted: true,
+          frame: { type: "complete", turnId: request.frame.turnId, text: "Native answer." },
+        };
+      }
+      return { admitted: true, frame: null };
+    }
+    if (request.op === "workspace.close" && request.workspaceId === workspaceId && !allowClose) {
+      throw cleanupError;
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    allowClose = true;
+    await broker.shutdown();
+  });
+  const open = () =>
+    broker.openNativeCopilot(scope, {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "fixture",
+      github: null,
+      sparky: null,
+    });
+  const session = await open();
+  const reply = await session.send({
+    authority: scope,
+    turn: { model: "fixture", prompt: "Reply.", tools: [] },
+    onEvent() {},
+    onTool: async () => assert.fail("Unexpected tool call."),
+  });
+  await session.close();
+  assert.deepEqual(reply, { type: "complete", text: "Native answer." });
+  assert.deepEqual(errors, [cleanupError]);
+  await assert.rejects(open(), cleanupError);
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
+  allowClose = true;
+  await (await open()).close();
+});
+
 test("native turns relay named activity and retire before handing off a private read", async () => {
   const { scope } = invocation();
   const closing = Promise.withResolvers<void>();

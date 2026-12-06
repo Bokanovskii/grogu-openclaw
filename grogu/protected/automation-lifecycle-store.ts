@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ProtectedScheduledPersonalReadFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
+import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -52,6 +53,7 @@ export type ScheduledReadStartOwner = {
 };
 type LifecycleOptions = {
   beforeRemove?(): Promise<void>;
+  startSignal?: AbortSignal;
   scheduledRead?: ScheduledOccurrenceAuthority & { owner: ScheduledReadStartOwner };
 };
 
@@ -187,6 +189,7 @@ async function writeLifecycle(
   options?: LifecycleOptions,
 ) {
   const command = structuredClone(original);
+  const startSignal = command.kind === "start" ? options?.startSignal : undefined;
   if (command.profileId !== authority.profileId) {
     throw new Error("Protected automation lifecycle authority does not match its owner.");
   }
@@ -230,6 +233,7 @@ async function writeLifecycle(
   let writerSettled = false;
   let handedOff = false;
   const assertCurrent = () => {
+    startSignal?.throwIfAborted();
     context.admission.assertCurrent();
     authority.assertCurrent();
     assertOwnerCurrent?.();
@@ -306,8 +310,9 @@ async function writeLifecycle(
       throw new Error("Protected automation deletion requires definition retirement.");
     }
     enrollment = authority.enrollPublication();
-    await lease.wait();
-    await authority.revalidate();
+    await lease.wait(startSignal);
+    startSignal?.throwIfAborted();
+    await racePromiseWithAbortSignal(() => authority.revalidate(), startSignal);
     assertCurrent();
     // A follower that cannot take its receipt is left out; it never blocks the owner or others.
     const skipped: string[] = [];
@@ -316,14 +321,18 @@ async function writeLifecycle(
         command.kind === "deliver" && skipped.length
           ? { ...command, skipRecipients: [...skipped] }
           : command;
-      const prepared = await runOpenClawStateWorkerOperation(
-        context,
-        (scope) =>
-          scope.execute({
-            type: "protectedAutomationLifecycle.prepare",
-            input: { command: planned, access, entryOverheadBytes: storageEntryOverheadBytes },
-          }),
-        { assertCurrent },
+      const prepared = await racePromiseWithAbortSignal(
+        () =>
+          runOpenClawStateWorkerOperation(
+            context,
+            (scope) =>
+              scope.execute({
+                type: "protectedAutomationLifecycle.prepare",
+                input: { command: planned, access, entryOverheadBytes: storageEntryOverheadBytes },
+              }),
+            { assertCurrent, signal: startSignal },
+          ),
+        startSignal,
       );
       assertCurrent();
       if (prepared.status !== "prepared") {
@@ -386,7 +395,7 @@ async function writeLifecycle(
     } else if (bytes > 0) {
       reservation = await authority.reserveStorage(bytes);
     }
-    await authority.revalidate();
+    await racePromiseWithAbortSignal(() => authority.revalidate(), startSignal);
     assertCurrent();
     if (command.kind === "remove" && options?.beforeRemove) {
       // Native preparation rejects stale, foreign, bound or busy definitions before chat cleanup.
@@ -399,11 +408,13 @@ async function writeLifecycle(
     expectedReceipt = { kind: "protected-automation-lifecycle-committed", write };
     const receipt = expectedReceipt;
     commitStarted = true;
+    // The worker cancels a queued request but retains a dispatched write until settlement.
     const outcome = await runOpenClawStateWorkerOperation(
       context,
       (scope) => scope.execute({ type: "protectedAutomationLifecycle.commit", input: facts }),
       {
         assertCurrent,
+        signal: startSignal,
         createAdmission: (operation) => {
           nativeState.retained = operation;
           const admission = createSqliteWorkerOperationAdmission((request, grant) => {
@@ -645,6 +656,7 @@ export async function readProtectedAutomationRunChat(
   stateDir: string,
   automationId: string,
   authority: ReadAuthority,
+  signal?: AbortSignal,
 ) {
   const context = captureProtectedStateWorkerContext(stateDir);
   const profileId = authority.profileId;
@@ -658,9 +670,11 @@ export async function readProtectedAutomationRunChat(
       }),
     {
       assertCurrent: () => {
+        signal?.throwIfAborted();
         context.admission.assertCurrent();
         authority.assertCurrent();
       },
+      signal,
     },
   );
   authority.assertCurrent();

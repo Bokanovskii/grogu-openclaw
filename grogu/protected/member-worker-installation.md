@@ -16,29 +16,28 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The owner Copilot image uses `ee68b4334d4ba9cab90cf9e8c60534704ba1d2ab`.
-The native worker connects to the relay before loading the Copilot SDK. The
-guest exposes Playwright on the first request and streams thinking for
-supported models.
-The owner service relay also uses `ee68b4334d4ba9cab90cf9e8c60534704ba1d2ab`.
-It allows isolated native inference jobs for the same member to overlap
-within the existing worker capacity. The prior installation uses the worker
-and media pinned at `62cda240d6cf04776d107e2446a00890ab2b7de3`.
+The owner Copilot image, service relay, and native worker use
+`21a9e2854a73ed9e2ac8cb6d39177e5c0e11e579`. The worker can report SDK
+timing for a selected owner test turn without sending trace content to the
+host. The prior installation uses the worker and media pinned at
+`d69ac5069af0ebed9bab0e0538b54eee30c89931`.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
-`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. Before
-activation, qualify the exact replacement on the same disposable disk.
-Activation needs separate authorization. Verify one native turn, then two
-overlapping turns for the same member. If that fails, restore the prior
-media before retrying. The transition
-replaces only the worker, seed, and control. The kernel, initrd, root image,
-and installed writable disk stay unchanged.
-Install backend `ee68b4334d4ba9cab90cf9e8c60534704ba1d2ab` or a compatible
+`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The exact
+replacement passed one traced and one untraced synthetic turn on the
+retained disposable disk. Only the selected turn returned timing spans.
+This does not qualify live provider traffic. Activation needs separate
+authorization. Verify one native turn, then two overlapping turns for the
+same member. If that fails, restore the prior media before retrying. The
+transition replaces only the worker, seed, and control. The kernel, initrd,
+root image, and installed writable disk stay unchanged.
+Install backend `21a9e2854a73ed9e2ac8cb6d39177e5c0e11e579` or a compatible
 descendant before starting the replacement guest. The backend must accept
-the new reasoning and failure diagnostic fields. It can still use the older
-worker. Restore compatible worker media before rolling back the backend.
+the selected worker's timing acknowledgment and report. It can still use
+the older worker without tracing. Restore compatible worker media before
+rolling back the backend.
 The guest-media rollback does not certify an older backend that cannot remove
 retained failure diagnostics on deletion or expiry.
 The backend archive must separately include the admitted host browser module at
@@ -196,8 +195,11 @@ clock handoff is never replayed after an uncertain acknowledgement.
 Expiry interrupts I/O and settles through the shared VM stop owner.
 
 The guest journal stays in RAM, capped at 16 MiB. VM boot removes the old
-persistent journal and retires obsolete Grogu runtime images before admitting
-work. An hourly systemd timer cleans unused `/tmp` files after 7 days,
+persistent journal and the obsolete extracted OCI cache. Boot recovers owned
+containers and scratch before retiring obsolete Grogu runtime images.
+Containerd collects unreferenced layers when it removes those images.
+The host holds the pinned rollback media, not a second guest image.
+An hourly systemd timer cleans unused `/tmp` files after 7 days,
 `/var/tmp` files after 30 days, and downloaded package caches. The relay
 removes a Copilot container, its child processes, and its scratch disk as part
 of handling exit, failure, or cancellation. It keeps bounded terminal output
@@ -216,9 +218,12 @@ channel. The host checks every five minutes and keeps the results and a warning
 below 1 GiB in the host's rotated unified log. It does not collect raw guest
 journal, console, or member content. Use `log show --predicate 'subsystem ==
 "ai.grogu.member-worker" AND category == "guest-disk"'` on the host to inspect it.
-Readiness requires 256 MiB of free guest space after cleanup and image import.
-If the listener starts but this floor fails, the native worker reports
-`disk_full` and does not admit member work. Never delete member files to make room.
+If the exact image is absent, import requires room for the verified OCI archive
+plus 256 MiB. The local importer can stage layers before it deduplicates them.
+If the exact image is already registered, boot reuses it after inspection.
+Readiness requires 256 MiB free after cleanup and any import. If space is
+insufficient, the native worker reports `disk_full` and refuses member work.
+Never delete member files to make room.
 
 Only native-generated traffic uses `member-worker-boot-v1` on the existing
 private virtio port `4051`. Port `4050`, the protected host socket, and
@@ -814,7 +819,7 @@ The administrator must reconcile partial writes under a new fixed, reviewed reco
 For the exact relay transition above, `rollback-guest-media` restores the prior
 media and installer on the same disk. Use the fixed `stop` owner to quiesce the
 worker. Stage only the prior pinned `worker`, `seed.iso`, `control.iso`, and
-`member-worker-install.py` from `62cda240d6cf04776d107e2446a00890ab2b7de3` in
+`member-worker-install.py` from `d69ac5069af0ebed9bab0e0538b54eee30c89931` in
 `/private/var/db/ai.grogu.member-worker-payload`. The files must be owned by
 root with mode `0600`. The installer checks the prior source hash before any
 service or payload change.

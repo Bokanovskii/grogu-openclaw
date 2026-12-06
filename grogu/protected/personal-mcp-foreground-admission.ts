@@ -10,6 +10,42 @@ import {
 type StatusBinding = Omit<LocalPersonalMcpBinding, "runId"> & Readonly<{ sessionId: string }>;
 type Binding = StatusBinding & Readonly<{ runId: string; registrationGeneration: string }>;
 
+/**
+ * Where a foreground connector read stopped. Stages name host checks only, so
+ * they can be logged without paths, bindings, or connector content.
+ */
+export type ConnectorReadStage =
+  | "connection-unavailable"
+  | "selection-unavailable"
+  | "contract-unavailable"
+  | "status-disconnected"
+  | "read-slot-busy"
+  | "broker-refused"
+  | "approval-mismatch"
+  | "read-declined"
+  | "run-ended"
+  | "timeout"
+  | "control-failed"
+  | "control-refused"
+  | "admit-binding-mismatch"
+  | "reader-not-ready"
+  | "reader-binding-mismatch"
+  | "retire-unconfirmed"
+  | "read-failed"
+  | "read-error-result"
+  | "read-unsupported-content"
+  | "read-too-large";
+
+export function connectorReadFailure(stage: ConnectorReadStage, message: string) {
+  return Object.assign(new Error(message), { connectorReadStage: stage });
+}
+
+export function connectorReadFailureStage(error: unknown): ConnectorReadStage | "unclassified" {
+  return error instanceof Error && "connectorReadStage" in error
+    ? (error.connectorReadStage as ConnectorReadStage)
+    : "unclassified";
+}
+
 export function createForegroundPersonalReadSlot() {
   let busy = false;
   return {
@@ -93,7 +129,10 @@ export function createForegroundPersonalReadAdmission(
       });
       const release = slot.acquire();
       if (!release) {
-        throw new Error("The foreground personal read helper is occupied or not settled.");
+        throw connectorReadFailure(
+          "read-slot-busy",
+          "The foreground personal read helper is occupied or not settled.",
+        );
       }
       let outcome: { ok: true; value: T } | { ok: false; error: unknown };
       try {
@@ -109,7 +148,10 @@ export function createForegroundPersonalReadAdmission(
           binding.generation !== expected.generation ||
           binding.runId !== expected.runId
         ) {
-          throw new Error("The foreground personal read helper returned a different binding.");
+          throw connectorReadFailure(
+            "admit-binding-mismatch",
+            "The foreground personal read helper returned a different binding.",
+          );
         }
         await verify();
         const client = createBoundLocalPersonalMcpClient(
@@ -124,7 +166,10 @@ export function createForegroundPersonalReadAdmission(
         await retire(expected);
       } catch {
         // Keep the shared slot occupied if a pending launch or reader could still exist.
-        throw new Error("Foreground personal read helper retirement was not confirmed.");
+        throw connectorReadFailure(
+          "retire-unconfirmed",
+          "Foreground personal read helper retirement was not confirmed.",
+        );
       }
       release();
       if (!outcome.ok) {

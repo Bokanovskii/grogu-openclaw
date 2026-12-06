@@ -52,6 +52,26 @@ Poll with `GET /model-accounts/github-copilot/connect/:id` or cancel with `DELET
 Successful polling stores the credential through the canonical member account owner.
 It returns account status, never the credential.
 `DELETE /model-accounts/github-copilot` revokes the current permission link.
+
+A member can instead paste a fine-grained GitHub personal access token with the
+Copilot Requests permission. With `model-account-token-v1`, `/me` reports
+`capabilities.modelAccounts.tokens`, and `PUT /model-accounts/github-copilot/token`
+accepts `{"token":"github_pat_..."}`. The server checks
+`api.github.com/copilot_internal/user` (Copilot access and the
+`github-authentication-token-expiration` header) and then the Copilot `/models`
+endpoint (Copilot Requests). It stores the token as that member's server account
+with its expiry, replacing any earlier one without a restart. Errors use
+`model_account_token_invalid`, `model_account_token_expired`, or
+`model_account_token_permission`. Account status then adds `credential`,
+`expiresAt`, and `tokenLastFour`; the token itself is never returned.
+
+Every hour the Gateway checks each approved member's pasted token. It pushes
+"Grogu · Copilot token" to that member 14, 3, and 1 days before expiry and when
+it expires, linking to `/settings/models/github-copilot`. An expired token fails
+the member's own turns with `model_account_reconnect_required`. Members using
+it through a grant get `model_account_grant_unavailable` with
+"<grantor>'s GitHub Copilot access expired".
+
 Protected storage is required before account reads or writes.
 Generic plaintext secret storage cannot serve these routes.
 
@@ -2462,6 +2482,9 @@ start another one; the schedule continues after it. Clients show "Pausing after
 this run" when `enabled` is `false` and `GET /automations/:id/run-history` has
 a `queued` or `running` entry. Other edits to an isolated automation with a
 queued or running run return 409 `automation_busy`.
+An accepted run has one minute to enter `running`. If admission times out, run
+history records `failed` with `interrupted` once storage settles. The service
+does not replay a late start.
 Clients that negotiate `automation-runs-v1` can enable scheduling after the
 protected scheduler starts. Other clients cannot enable an automation.
 The existing per-profile and global storage budgets cover both operations.

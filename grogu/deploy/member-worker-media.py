@@ -54,28 +54,26 @@ COPILOT_RELAY_SOURCE = (
     },
 )
 SERVICE_RELAY_SOURCE = (
-    "25abf81fee6dc2e991815eda198452fcbd95d46d",
+    "e73a3bb6bf84ec79048a280738537d0f2d443da7",
     {
         **RELAY_SOURCE_PINS,
-        "member_worker_relay.py": "d6b19d0f4b44de6e6a754c280fb44e79634d6a528a25ad630a8fed907636226f",
-        "member_worker_relay_engine.py": "cc3898c9e072baf734102ec9fd11cccdf7711d3edda957f3a10766289938e431",
-        "member_worker_relay_protocol.py": "15f04873b0710b91973b2e5f5a9b8b9eea73e3f6d9b8d8ebc1205d597a2f8a25",
+        "member_worker_relay.py": "3937f9885d7aa839e8cd2c754e3c841df7328ef2f92432f724850022ec7f9d54",
+        "member_worker_relay_engine.py": "40665f22271ef7fa58359571a0b8eab118b6b6b9906aa5f3fd16d43202dbb63c",
+        "member_worker_relay_protocol.py": "ddf77f5912aebd643d4623de89201d064331fff2bbd12930f839aeb47923c577",
         "member_worker_relay_ipc.py": "b1ea9246f3dd996d51fdedc424b0041b4f26be3e8fa721c541abfdcd9fd20d20",
     },
 )
 COPILOT_SERVICE_ARCHIVE = "71e5ba797d5dfdacef415ff05d261cb70aef1bab3aedc515fe5eff680a5fc0cd"
 OWNER_SERVICE_RELAY_SOURCE = (
-    "ee68b4334d4ba9cab90cf9e8c60534704ba1d2ab",
+    SERVICE_RELAY_SOURCE[0],
     {
         **SERVICE_RELAY_SOURCE[1],
-        "member_worker_relay.py": "3937f9885d7aa839e8cd2c754e3c841df7328ef2f92432f724850022ec7f9d54",
-        "member_worker_relay_protocol.py": "497b2c79e52c39445b01ef8cd60d5cb43f8ae2fa51ad9ad4c8f030cbb138d017",
         "member_worker_owner_inference.py": "67d42106348ed3ce44515594606d43bc7c2445f4e80e55db270907cc3ca52b98",
     },
 )
 OWNER_SERVICE_OCI = (
-    "sha256:bc5332b11753557889819126dd47a734c10acd04f1579dce86b413726e33c2e0",
-    "5021d3da11de265a4e020fcd25d1397f598955d61d34a26d56565feb98030e3a",
+    "sha256:a7990118c8227f2d97f01abb40e2a7ddf6966a00a8eb2cf749a940d6edb150e7",
+    "ebc6994d7c3a915d2ecdc132ffe200395692e17572c1e44fa1dd87231bea6065",
 )
 
 
@@ -210,6 +208,10 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         revision, pins = COPILOT_RELAY_SOURCE
     else:
         revision, pins = RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS
+    if production:
+        engine = Path(__file__).with_name("member_worker_relay_engine.py")
+        if digest(engine) != pins[engine.name]:
+            raise ValueError("Production guest and pinned relay engine must use matching source.")
     relay_sources = (fetch_relay_sources(owner, revision, pins, owner_copilot=owner_copilot)
                      if operation in ("relay-proof", "service") else None)
     if browser_proof_artifact is not None:

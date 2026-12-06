@@ -75,6 +75,7 @@ import { getCommandLaneSnapshot } from "../../src/process/command-queue.js";
 import { readActiveOpenClawAgentDatabaseLeasesReadOnly } from "../../src/state/openclaw-agent-db-lease.js";
 import { captureOpenClawStateWorkerContext } from "../../src/state/openclaw-state-worker-context.js";
 import { createProtectedAutomationWithAdmission } from "../../src/state/protected-automation-operations.js";
+import { readSelectedUserModelAccountAsync } from "../../src/state/user-model-account-operations.js";
 import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
@@ -109,6 +110,7 @@ import { readProtectedAutomationResultStorageUsage } from "./automation-results-
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
 import type { ProtectedBrowserBroker } from "./browser/broker.js";
 import { createProtectedChats } from "./chats.js";
+import { sweepCopilotTokenExpiry } from "./copilot-token.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import type { ProtectedIdentityVerifier } from "./identity.js";
@@ -2709,6 +2711,99 @@ void test(
     }
   },
 );
+
+void test("an accepted manual automation fails if its run-chat lookup does not return in time", async (t) => {
+  const { app, call, requests, user } = await getScriptHttpFixture();
+  const stateDir = process.env.OPENCLAW_STATE_DIR;
+  assert.ok(stateDir);
+  await app.startAutomations(() => {});
+  const created = await call("/automations", {
+    method: "POST",
+    body: JSON.stringify({
+      name: "Delayed manual automation",
+      instructions: "Return a synthetic answer.",
+      whenToNotify: "Never notify.",
+      agentId: "grogu",
+      model: { provider: "sparky", id: "synthetic" },
+      contextAccess: "member",
+      schedule: { kind: "every", everyMs: 3_600_000 },
+    }),
+  });
+  assert.equal(created.status, 201, await created.clone().text());
+  const { automation } = (await created.json()) as { automation: { id: string } };
+  const target = `/automations/${automation.id}`;
+  const posted = t.mock.method(Worker.prototype, "postMessage");
+  const heldReply = Promise.withResolvers<() => void>();
+  t.mock.method(
+    Worker.prototype,
+    "emit",
+    function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      const reply = args[0];
+      if (event === "message" && isRecord(reply) && reply.ok === true) {
+        const sent = posted.mock.calls.findLast(
+          ({ this: worker, arguments: [request] }) =>
+            worker === this && isRecord(request) && request.id === reply.id,
+        );
+        const request: unknown = sent?.arguments[0];
+        if (
+          isRecord(request) &&
+          request.type === "execute" &&
+          request.input instanceof Uint8Array
+        ) {
+          const operation: unknown = deserialize(request.input);
+          if (
+            isRecord(operation) &&
+            operation.type === "protectedAutomationLifecycle.runChat" &&
+            isRecord(operation.input) &&
+            operation.input.automationId === automation.id
+          ) {
+            heldReply.resolve(() => EventEmitter.prototype.emit.call(this, event, ...args));
+            return true;
+          }
+        }
+      }
+      return EventEmitter.prototype.emit.call(this, event, ...args);
+    },
+  );
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const requestCount = requests.length;
+  const queued = await call(`${target}/run`, { method: "POST" });
+  assert.equal(queued.status, 202, await queued.clone().text());
+  const { runId } = (await queued.json()) as { runId: string };
+  const release = await heldReply.promise;
+  const changes = watch(path.join(stateDir, "state"), { signal: t.signal });
+  try {
+    t.mock.timers.tick(60_000);
+    // A reply that arrives after the deadline must not resurrect the run.
+    release();
+    for await (const _ of changes) {
+      const runs = await listProtectedAutomationLifecycleRuns(stateDir, automation.id, {
+        profileId: user.id,
+        assertCurrent: () => t.signal.throwIfAborted(),
+        async revalidate() {},
+      });
+      const run = runs?.find(({ id }) => id === runId);
+      if (run && run.status !== "queued") {
+        const history = await call(`${target}/run-history`);
+        assert.equal(history.status, 200);
+        const payload: unknown = await history.json();
+        assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, payload));
+        assert.partialDeepStrictEqual(
+          payload.runs.find(({ id }) => id === runId),
+          {
+            status: "failed",
+            errorCode: "interrupted",
+          },
+        );
+        assert.equal(requests.length, requestCount);
+        return;
+      }
+    }
+    assert.fail("Automation history did not reach a terminal state.");
+  } finally {
+    await changes.return?.();
+  }
+});
 
 void test("a done-when watch pauses itself once and still delivers its result", async (t) => {
   const { app, call, completed, requests, user } = await getScriptHttpFixture();
@@ -7435,6 +7530,9 @@ async function exerciseCanonicalTurns(
   let githubExchange = Promise.withResolvers<void>();
   const suffix = randomUUID();
   const rawGithubToken = `gho_family_${suffix}`;
+  const syntheticPat = `github_pat_synthetic_${"a".repeat(20)}WXYZ`;
+  const syntheticPatWithoutRequests = `github_pat_synthetic_${"b".repeat(24)}`;
+  const syntheticPatExpiration = "2099-01-04 23:27:40 UTC";
   // Clients hold the relay producer's github.com-bound credential.
   const githubToken = bindGithubCopilotToken(rawGithubToken, "github.com");
   const hostTenant = "host-tenant.ghe.com";
@@ -7530,8 +7628,20 @@ async function exerciseCanonicalTurns(
             if (headers.get("authorization") === "Bearer denied-synthetic") {
               return new Response(null, { status: 401 });
             }
-            return Response.json({ endpoints: { api: "https://api.business.githubcopilot.com" } });
+            return Response.json(
+              { endpoints: { api: "https://api.business.githubcopilot.com" } },
+              headers.get("authorization")?.startsWith("Bearer github_pat_")
+                ? {
+                    headers: {
+                      "github-authentication-token-expiration": syntheticPatExpiration,
+                    },
+                  }
+                : undefined,
+            );
           case "https://api.business.githubcopilot.com/models":
+            if (headers.get("authorization") === `Bearer ${syntheticPatWithoutRequests}`) {
+              return new Response(null, { status: 403 });
+            }
             return Response.json({
               data: [
                 {
@@ -9496,6 +9606,70 @@ async function exerciseCanonicalTurns(
       (await (await memberCall("/model-accounts")).json()).accounts[0].status,
       "not-permitted",
     );
+    const putToken = (token: string) =>
+      memberCall("/model-accounts/github-copilot/token", {
+        method: "PUT",
+        body: JSON.stringify({ token }),
+      });
+    const missingRequests = await putToken(syntheticPatWithoutRequests);
+    assert.equal(missingRequests.status, 400);
+    assert.equal((await missingRequests.json()).error.code, "model_account_token_permission");
+    assert.equal((await putToken(rawGithubToken)).status, 400, "only a fine-grained PAT is pasted");
+    const saved = await putToken(` ${syntheticPat} `);
+    const savedText = await saved.text();
+    assert.equal(saved.status, 200, savedText);
+    assert.equal(savedText.includes(syntheticPat), false, "the token is never returned");
+    const patExpiresAt = Date.parse("2099-01-04T23:27:40Z");
+    assert.deepEqual((await (await memberCall("/model-accounts")).json()).accounts[0], {
+      provider: "github-copilot",
+      storage: "server",
+      connected: true,
+      permitted: true,
+      credential: "personal-access-token",
+      expiresAt: patExpiresAt,
+      tokenLastFour: "WXYZ",
+      status: "ready",
+    });
+    const selectedAccountId = async () =>
+      (
+        await readSelectedUserModelAccountAsync(
+          user.id,
+          "github-copilot",
+          { context: captureProtectedStateWorkerContext(stateDir) },
+          true,
+        )
+      )?.id;
+    const patAccountId = await selectedAccountId();
+    assert.ok(patAccountId);
+    const rotated = await putToken(`github_pat_synthetic_${"c".repeat(20)}NEW4`);
+    assert.equal(rotated.status, 200, await rotated.clone().text());
+    assert.equal(
+      (await (await memberCall("/model-accounts")).json()).accounts[0].tokenLastFour,
+      "NEW4",
+    );
+    assert.equal(
+      await selectedAccountId(),
+      patAccountId,
+      "replacing a token keeps the account id its grants use",
+    );
+    const alerts: Array<{ profileId: string; daysLeft: number }> = [];
+    await sweepCopilotTokenExpiry({
+      stateDir,
+      issuer: "https://synthetic.example",
+      now: patExpiresAt - 3 * 24 * 60 * 60_000 + 1,
+      notify: async ({ profileId, daysLeft }) => {
+        alerts.push({ profileId, daysLeft });
+      },
+    });
+    assert.deepEqual(alerts, [{ profileId: user.id, daysLeft: 3 }]);
+    await sweepCopilotTokenExpiry({
+      stateDir,
+      issuer: "https://synthetic.example",
+      now: patExpiresAt - 24 * 60 * 60_000 + 1,
+      notify: async () => {
+        throw new Error("synthetic push failure");
+      },
+    });
     fixtureCompleted = true;
     await shutdown();
     return;

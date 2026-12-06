@@ -29,7 +29,9 @@ import {
   projectAppleCalendarEvents,
 } from "./personal-mcp-calendar-policy.js";
 import {
+  connectorReadFailure,
   createForegroundPersonalReadAdmission,
+  type ConnectorReadStage,
   type ForegroundPersonalReadOperator,
 } from "./personal-mcp-foreground-admission.js";
 import {
@@ -169,7 +171,7 @@ function bindMainForegroundRead(
   };
   const revalidate = async (signal: AbortSignal) => {
     if (!(await status.observe(signal))) {
-      throw unavailable();
+      throw unavailable("status-disconnected");
     }
     assertCurrent();
   };
@@ -191,7 +193,7 @@ function bindMainForegroundRead(
           revalidate: () => revalidate(signal),
           release(text) {
             if (text === null) {
-              throw unavailable();
+              throw unavailable("read-declined");
             }
             return text;
           },
@@ -215,12 +217,15 @@ export function createForegroundRecentMessages(
     sessionId: string,
     input: ProtectedForegroundRecentMessagesInput,
   ) => {
-    if (!available(authority.profileId, sessionId) || (admission && !admission.canPrepare())) {
-      throw unavailable();
+    if (!available(authority.profileId, sessionId)) {
+      throw unavailable("connection-unavailable");
+    }
+    if (admission && !admission.canPrepare()) {
+      throw unavailable("read-slot-busy");
     }
     const read = broker.bindPrivateRead(authority, sessionId);
     if (!read) {
-      throw unavailable();
+      throw unavailable("broker-refused");
     }
     const { sinceTs, beforeTs, limit } = input;
     const { approval, signal } = read.prepare(
@@ -404,7 +409,7 @@ export function createForegroundMessagesConversation(
     forgetChoices: reviewed.forgetChoices,
     choices(member: string, login: string) {
       if (!available(member, login)) {
-        throw unavailable();
+        throw unavailable("connection-unavailable");
       }
       return reviewed.choices(login);
     },
@@ -414,12 +419,14 @@ export function createForegroundMessagesConversation(
       { choiceId }: ProtectedForegroundMessagesConversationInput,
     ) {
       const selected = reviewed.resolve(login, choiceId);
-      if (
-        !selected ||
-        !available(authority.profileId, login) ||
-        (admission && !admission.canPrepare())
-      ) {
-        throw unavailable();
+      if (!selected) {
+        throw unavailable("selection-unavailable");
+      }
+      if (!available(authority.profileId, login)) {
+        throw unavailable("connection-unavailable");
+      }
+      if (admission && !admission.canPrepare()) {
+        throw unavailable("read-slot-busy");
       }
       const read = broker.bindPrivateRead(
         {
@@ -427,14 +434,14 @@ export function createForegroundMessagesConversation(
           assertCurrent() {
             authority.assertCurrent();
             if (!reviewed.resolve(login, choiceId)) {
-              throw unavailable();
+              throw unavailable("selection-unavailable");
             }
           },
         },
         login,
       );
       if (!read) {
-        throw unavailable();
+        throw unavailable("broker-refused");
       }
       const limit = PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT;
       const { chatId: selectedChatId, label: conversationLabel } = selected.entry;
@@ -516,12 +523,15 @@ export function createForegroundCalendarList(
     { calendarId }: Partial<(typeof selection)[number]>,
     window: Pick<ProtectedForegroundCalendarListInput, "start" | "end" | "limit">,
   ) => {
-    if (!available(authority.profileId, sessionHash) || (admission && !admission.canPrepare())) {
-      throw unavailable();
+    if (!available(authority.profileId, sessionHash)) {
+      throw unavailable("connection-unavailable");
+    }
+    if (admission && !admission.canPrepare()) {
+      throw unavailable("read-slot-busy");
     }
     const read = broker.bindPrivateRead(authority, sessionHash);
     if (!read) {
-      throw unavailable();
+      throw unavailable("broker-refused");
     }
     const args = { ...(calendarId !== undefined && { calendarId }), ...window };
     const { approval, signal } = read.prepare(
@@ -557,7 +567,7 @@ export function createForegroundCalendarList(
     forgetChoices: reviewed.forgetChoices,
     choices(member: string, sessionHash: string): ProtectedForegroundCalendarChoices {
       if (!available(member, sessionHash)) {
-        throw unavailable();
+        throw unavailable("connection-unavailable");
       }
       return reviewed.choices(sessionHash);
     },
@@ -568,7 +578,7 @@ export function createForegroundCalendarList(
     ) {
       const selected = reviewed.resolve(sessionHash, choiceId)?.entry;
       if (!selected) {
-        throw unavailable();
+        throw unavailable("selection-unavailable");
       }
       const { approval, signal, complete } = prepare(authority, sessionHash, selected, {
         start,
@@ -588,8 +598,10 @@ export function createForegroundCalendarList(
 const operationMs = 10_000;
 const approvalMs = 60_000;
 const replyBytes = 32 * 1024;
-const unavailable = () => new Error("Personal connection or read tool is unavailable.");
-const ended = () => new Error("The personal connection or chat run has ended.");
+const unavailable = (stage: ConnectorReadStage) =>
+  connectorReadFailure(stage, "Personal connection or read tool is unavailable.");
+const ended = () =>
+  connectorReadFailure("run-ended", "The personal connection or chat run has ended.");
 
 export function composeProtectedPersonalConnection(source?: ProtectedPersonalConnectionSource) {
   if (!source) {
@@ -687,7 +699,7 @@ export function createPersonalMcpBroker(
   const prepareCall = (connection: BoundConnector | undefined, name: string, input: unknown) => {
     const tool = connection?.contracts.get(name);
     if (!connection || !tool || connection.revoked.aborted) {
-      throw unavailable();
+      throw unavailable("contract-unavailable");
     }
     let args: unknown;
     try {
@@ -709,7 +721,7 @@ export function createPersonalMcpBroker(
     assertRun(authority);
     const connection = members.get(authority.profileId)?.get(operation.connectionId);
     if (!connection?.client || connection.syntheticForeground) {
-      throw unavailable();
+      throw unavailable("connection-unavailable");
     }
     const call = prepareCall(connection, operation.tool, operation.arguments);
     return withinRun(
@@ -783,7 +795,7 @@ export function createPersonalMcpBroker(
                     operation.tool === seaglassConversationTool.name) ||
                 !projectText))
           ) {
-            throw unavailable();
+            throw unavailable("broker-refused");
           }
           const call = prepareCall(connection, operation.tool, operation.arguments);
           const id = randomUUID();
@@ -821,7 +833,7 @@ export function createPersonalMcpBroker(
         ): Promise<T> {
           const approval = pending;
           if (!approval || answer.id !== approval.id) {
-            throw unavailable();
+            throw unavailable("approval-mismatch");
           }
           // Take the operation before any await. The answer cannot replace its arguments.
           clear();
@@ -894,7 +906,7 @@ async function withinRun<T, Released>(
   const cancellation = () =>
     authority.signal.aborted || revocationSignals.some((revoked) => revoked.aborted)
       ? ended()
-      : new Error("The personal connection request timed out.");
+      : connectorReadFailure("timeout", "The personal connection request timed out.");
   const check = () => {
     if (signal.aborted || performance.now() >= deadline) {
       throw cancellation();
@@ -945,25 +957,31 @@ async function readText(
     });
   } catch {
     check();
-    throw new Error("The personal connection read failed.");
+    throw connectorReadFailure("read-failed", "The personal connection read failed.");
   }
   check();
   if (reply.isError || !Array.isArray(reply.content) || !reply.content.length) {
-    throw new Error("The personal connection read failed.");
+    throw connectorReadFailure("read-error-result", "The personal connection read failed.");
   }
   // Projected reads use one JSON text item and never release its structured copy.
   if ((projectText || singleText) && reply.content.length !== 1) {
-    throw new Error("The personal connection returned unsupported content.");
+    throw connectorReadFailure(
+      "read-unsupported-content",
+      "The personal connection returned unsupported content.",
+    );
   }
   const parts: string[] = [];
   let bytes = 0;
   for (const item of reply.content) {
     if (item.type !== "text" || typeof item.text !== "string") {
-      throw new Error("The personal connection returned unsupported content.");
+      throw connectorReadFailure(
+        "read-unsupported-content",
+        "The personal connection returned unsupported content.",
+      );
     }
     bytes += Buffer.byteLength(item.text) + (parts.length ? 1 : 0);
     if (bytes > replyBytes) {
-      throw new Error("The personal connection reply exceeds 32 KiB.");
+      throw connectorReadFailure("read-too-large", "The personal connection reply exceeds 32 KiB.");
     }
     parts.push(item.text);
   }
@@ -973,7 +991,7 @@ async function readText(
   }
   const projected = projectText(text);
   if (Buffer.byteLength(projected) > replyBytes) {
-    throw new Error("The personal connection reply exceeds 32 KiB.");
+    throw connectorReadFailure("read-too-large", "The personal connection reply exceeds 32 KiB.");
   }
   return projected;
 }

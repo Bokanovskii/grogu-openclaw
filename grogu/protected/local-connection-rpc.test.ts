@@ -32,6 +32,10 @@ import {
 import { connectionFixtureCertificates as certificates } from "./local-connection-rpc.test-support.js";
 import { createAppleCalendarReadPolicy } from "./personal-mcp-calendar-policy.js";
 import {
+  connectorReadFailureStage,
+  type ConnectorReadStage,
+} from "./personal-mcp-foreground-admission.js";
+import {
   composeProtectedPersonalConnectionHost,
   type ProtectedPersonalConnectionHost,
 } from "./personal-mcp-host.js";
@@ -560,18 +564,25 @@ void test("scheduled Calendar control checks exact receipts, reader identity, an
           if (action === "admit" && mode === "claim ends before readiness") {
             active = false;
           }
+          if (action === "admit" && mode === "controller failed") {
+            callback(new Error("synthetic exec failure"), "");
+            done();
+            return;
+          }
           callback(
             null,
             JSON.stringify(
               action === "status"
                 ? { status: "connected" }
-                : {
-                    status: action === "admit" ? "launched" : "retired",
-                    binding:
-                      mode === "wrong receipt"
-                        ? { ...binding, scheduledAtMs: binding.scheduledAtMs + 1 }
-                        : binding,
-                  },
+                : action === "admit" && mode === "controller refused"
+                  ? { status: "unavailable" }
+                  : {
+                      status: action === "admit" ? "launched" : "retired",
+                      binding:
+                        mode === "wrong receipt"
+                          ? { ...binding, scheduledAtMs: binding.scheduledAtMs + 1 }
+                          : binding,
+                    },
             ),
           );
           done();
@@ -586,15 +597,22 @@ void test("scheduled Calendar control checks exact receipts, reader identity, an
     await assert.rejects(host.admit(binding, signal, verify), /current occurrence claim/u);
     assert.deepEqual(actions, ["status"]);
     active = true;
+    const failsAt = (stage: ConnectorReadStage) => (error: unknown) =>
+      connectorReadFailureStage(error) === stage;
     mode = "wrong receipt";
-    await assert.rejects(host.admit(binding, signal, verify), /control is unavailable/u);
-    await assert.rejects(host.retire(binding), /control is unavailable/u);
+    await assert.rejects(host.admit(binding, signal, verify), failsAt("admit-binding-mismatch"));
+    await assert.rejects(host.retire(binding), failsAt("admit-binding-mismatch"));
+    mode = "controller refused";
+    await assert.rejects(host.admit(binding, signal, verify), failsAt("control-refused"));
+    mode = "controller failed";
+    await assert.rejects(host.admit(binding, signal, verify), failsAt("control-failed"));
+    assert.equal(probes, 0);
     mode = "claim ends before readiness";
     await assert.rejects(host.admit(binding, signal, verify), /current occurrence claim/u);
     assert.equal(probes, 0);
     active = true;
     mode = "wrong reader";
-    await assert.rejects(host.admit(binding, signal, verify), /control is unavailable/u);
+    await assert.rejects(host.admit(binding, signal, verify), failsAt("reader-binding-mismatch"));
     mode = "claim ends during readiness";
     await assert.rejects(host.admit(binding, signal, verify), /current occurrence claim/u);
     active = true;

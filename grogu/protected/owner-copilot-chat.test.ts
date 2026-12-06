@@ -9,6 +9,7 @@ import type {
   ProtectedMessage,
   ProtectedTurnDiagnostics,
 } from "@openclaw/gateway-protocol/protected";
+import { Type } from "typebox";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
 import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
@@ -18,6 +19,7 @@ import {
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
+import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
 import {
   authorizedUserFilesDirectory,
@@ -145,6 +147,7 @@ test("native idle cache uses only exact saved chat history and falls back before
   let refusal: "missing" | "corrupt" | undefined;
   let cacheCapable = true;
   let rejectGithubTools = false;
+  let failHostTool = false;
   const toolAdmissions: boolean[] = [];
   let nativeReady = true;
   const setupMarks: string[] = [];
@@ -211,9 +214,37 @@ test("native idle cache uses only exact saved chat history and falls back before
             if (frame.prompt.includes("Synthetic fork image budget.")) {
               forkImageCount = frame.imageCount;
             }
+            if (failHostTool) {
+              assert.deepEqual(
+                frame.tools.map(({ name }) => name),
+                ["sessions_send"],
+              );
+              return {
+                admitted: true,
+                frame: {
+                  type: "tool",
+                  turnId: frame.turnId,
+                  callId: "rejected-main-post",
+                  name: "sessions_send",
+                  arguments: {},
+                },
+              };
+            }
             return {
               admitted: true,
               frame: { type: "complete", turnId: frame.turnId, text: "Cache fixture reply." },
+            };
+          case "toolResult":
+            assert.equal(frame.callId, "rejected-main-post");
+            assert.match(frame.text, /could not confirm success.*Do not claim it succeeded/u);
+            assert.doesNotMatch(frame.text, /private downstream details/u);
+            return {
+              admitted: true,
+              frame: {
+                type: "complete",
+                turnId: frame.turnId,
+                text: "Report saved without a Main post.",
+              },
             };
           case "park":
             assert.ok(cacheCapable);
@@ -306,7 +337,19 @@ test("native idle cache uses only exact saved chat history and falls back before
             },
         scriptBroker: scripts,
         history: turn.nativeHistory,
-        tools: [],
+        tools: failHostTool
+          ? [
+              {
+                name: "sessions_send",
+                label: "Stage Main report",
+                description: "Stage a report.",
+                parameters: Type.Object({}),
+                async execute() {
+                  throw new ToolInputError("private downstream details");
+                },
+              },
+            ]
+          : [],
         systemPrompt: "Answer from the admitted chat.",
         sparkyBaseUrl: "https://sparky.example/v1",
         resolveSparkyKey: async () => "synthetic-only",
@@ -455,6 +498,12 @@ test("native idle cache uses only exact saved chat history and falls back before
   assert.match(prompts.at(-1) ?? "", /"text":"Parent images 0\.","images":\[0\]/u);
   assert.match(prompts.at(-1) ?? "", /"text":"Parent images 4\.","images":\[7,8\]/u);
   assert.match(prompts.at(-1) ?? "", /"text":"Synthetic fork image budget\.","images":\[9\]/u);
+
+  failHostTool = true;
+  await send("Continue after a staged Main post fails.");
+  const afterToolFailure = await ok(await call("admin", `/chats/${chat.id}`));
+  assert.equal(afterToolFailure.chat.messages.at(-1)?.text, "Report saved without a Main post.");
+  failHostTool = false;
 
   nativeReady = false;
   const refused = await call(

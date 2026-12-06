@@ -20,6 +20,7 @@ import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachmen
 import { ProtectedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
+  MemberWorkerConnectionLost,
   MemberWorkerFailure,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
@@ -403,7 +404,22 @@ export async function runNativeProtectedTurn(options: {
     await turn.revalidate();
     signal.throwIfAborted();
     turn.assertCurrent();
-    const result = await tool.execute(event.callId, event.arguments, signal);
+    let result: Awaited<ReturnType<typeof tool.execute>>;
+    try {
+      result = await tool.execute(event.callId, event.arguments, signal);
+    } catch (error) {
+      if (error instanceof MemberWorkerConnectionLost) {
+        throw error;
+      }
+      await turn.revalidate();
+      signal.throwIfAborted();
+      turn.assertCurrent();
+      turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
+      return {
+        type: "reply",
+        text: "The tool could not confirm success. Do not claim it succeeded or repeat a write. Continue with the available information or choose a different action.",
+      };
+    }
     await turn.revalidate();
     signal.throwIfAborted();
     const text = result.content

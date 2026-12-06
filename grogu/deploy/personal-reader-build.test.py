@@ -348,8 +348,11 @@ class PackageTest(unittest.TestCase):
             pins.write_text(json.dumps(PINS))
             for options, message in (
                 (["--signing", "unsigned"], b"invalid choice"),
-                (["--signing", "local", "--team", "TESTTEAM01"], b"does not accept"),
-                ([], b"certificate fingerprint is required"),
+                (["--calendar-only", "--signing", "local", "--team", "TESTTEAM01"], b"does not accept"),
+                (["--calendar-only"], b"certificate fingerprint is required"),
+                ([], b"refuses every Messages launch"),
+                (["--signing", "local", "--seaglass-payload", stage], b"refuses every Messages launch"),
+                (["--calendar-only", "--seaglass-payload", stage], b"does not accept Seaglass inputs"),
             ):
                 result = subprocess.run(
                     ["/usr/bin/python3", HERE / "personal-reader-build.py",

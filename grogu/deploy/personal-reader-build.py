@@ -411,14 +411,24 @@ def main():
     parser.add_argument("--seaglass-payload", type=Path)
     parser.add_argument("--seaglass-manifest", type=Path)
     parser.add_argument("--seaglass-release-pins", type=Path)
+    parser.add_argument("--calendar-only", action="store_true",
+                        help="Omit the Seaglass seal; the launcher then refuses every Messages launch")
     parser.add_argument("--seaglass-dry-manifest-sha256",
                         help="Separately reviewed post-sign EOF witness inventory; requires --signing local")
     options = parser.parse_args()
     try:
         os.umask(0o077)
         seaglass_inputs = (options.seaglass_payload, options.seaglass_manifest, options.seaglass_release_pins)
-        if any(seaglass_inputs) and not all(seaglass_inputs):
-            raise ValueError("Sealing Seaglass requires the payload, manifest, and reviewed release pins.")
+        # One launcher serves Calendar and Messages; rebuilding it without the seal
+        # silently breaks an installed Messages registration.
+        if options.calendar_only and any(seaglass_inputs):
+            raise ValueError("--calendar-only does not accept Seaglass inputs.")
+        if not options.calendar_only and not all(seaglass_inputs):
+            raise ValueError(
+                "Sealing Seaglass requires the payload, manifest, and reviewed release pins. "
+                "Without them the launcher refuses every Messages launch; "
+                "pass --calendar-only only for a host without Messages."
+            )
         dry = options.seaglass_dry_manifest_sha256
         if dry is not None and (
             not all(seaglass_inputs) or options.signing != "local" or not SHA256.fullmatch(dry)

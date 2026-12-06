@@ -1276,6 +1276,42 @@ async function seedSideParent(t: TestContext) {
   return { chats, authority, parent, append, user, assistant, rawEvents };
 }
 
+void test("saved native fallback metadata works without an artifact and yields to a selection artifact", async (t) => {
+  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
+  const nativeAnswer = (text: string) => ({
+    ...assistant(text),
+    idempotencyKey: `protected-native:${randomUUID()}`,
+    answeringModel: { provider: "github-copilot", id: "native-fallback" },
+    fallbackReason: "rate_limit",
+  });
+  const artifactModel = { provider: "sparky", id: "artifact-fallback" };
+  const requestedModel = { provider: "github-copilot", id: "artifact-primary" };
+  await append(parent.id, [
+    user("Native reply?"),
+    nativeAnswer("Earlier native reply."),
+    user("Artifact reply?"),
+    nativeAnswer("Reply with an artifact."),
+    {
+      ...assistant(""),
+      content: [],
+      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+      provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+      model: "protected-model-selection",
+      protectedAnsweringModel: artifactModel,
+      protectedFallbackReason: "overloaded",
+      protectedRequestedModel: requestedModel,
+    },
+  ]);
+  const { messages } = await chats.reopen().read(authority, parent.id);
+  const [native, artifact] = messages.filter(({ role }) => role === "assistant");
+  assert.deepEqual(native?.answeringModel, { provider: "github-copilot", id: "native-fallback" });
+  assert.equal(native?.fallbackReason, "rate_limit");
+  assert.equal(native?.requestedModel, undefined);
+  assert.deepEqual(artifact?.answeringModel, artifactModel);
+  assert.equal(artifact?.fallbackReason, "overloaded");
+  assert.deepEqual(artifact?.requestedModel, requestedModel);
+});
+
 void test("Research cards preserve native receipt time on replay without replacing model usage", async (t) => {
   const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
   await append(parent.id, [

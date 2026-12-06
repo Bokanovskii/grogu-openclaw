@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
 import {
   createNativeCopilotSession,
+  nativeBrowserServer,
   NativeCopilotRequestFailure,
   prepareNativeCopilotRuntime,
 } from "./copilot-turn.mjs";
@@ -122,6 +123,43 @@ function bindTools(definitions, turn, socket) {
   });
 }
 
+const browserElementTools = new Set([
+  "browser_click",
+  "browser_drop",
+  "browser_hover",
+  "browser_snapshot",
+  "browser_take_screenshot",
+]);
+
+function browserActivityTarget(name, args) {
+  const bounded = (value) =>
+    typeof value === "string" && value.length <= 256 ? value.trim() || undefined : undefined;
+  // Playwright also accepts selectors as targets. Those can contain form values.
+  const reference = (value) =>
+    typeof value === "string" && value.length <= 32 && /^(?:f\d+)?e\d+$/u.test(value)
+      ? value
+      : undefined;
+  if (name === "browser_navigate") {
+    const url =
+      typeof args?.url === "string" && args.url.length <= 8192 ? URL.parse(args.url) : null;
+    return url && ["https:", "http:"].includes(url.protocol) ? bounded(url.host) : undefined;
+  }
+  if (name === "browser_fill_form") {
+    const field = Array.isArray(args?.fields) ? args.fields[0] : undefined;
+    return reference(field?.target) ?? reference(field?.ref);
+  }
+  if (name === "browser_type" || name === "browser_select_option") {
+    return reference(args?.target) ?? reference(args?.ref);
+  }
+  if (name === "browser_drag") {
+    return bounded(args?.endElement) ?? reference(args?.endTarget) ?? reference(args?.endRef);
+  }
+  if (browserElementTools.has(name)) {
+    return bounded(args?.element) ?? reference(args?.target) ?? reference(args?.ref);
+  }
+  return undefined;
+}
+
 function observeTools(turnId, publish) {
   const calls = new Map();
   const hostedSearches = new Map();
@@ -159,7 +197,12 @@ function observeTools(turnId, publish) {
       }
     } else if (type === "tool.execution_start") {
       const { toolCallId: callId } = data;
-      const name = data.mcpToolName ?? data.toolName;
+      const prefix = `${nativeBrowserServer}-`;
+      const prefixed = typeof data.toolName === "string" && data.toolName.startsWith(prefix);
+      const browser =
+        (data.mcpConfigServerName ?? data.mcpServerName) === nativeBrowserServer || prefixed;
+      const name =
+        data.mcpToolName ?? (prefixed ? data.toolName.slice(prefix.length) : data.toolName);
       if (
         !isId(callId) ||
         typeof name !== "string" ||
@@ -170,7 +213,16 @@ function observeTools(turnId, publish) {
         return;
       }
       calls.set(callId, name);
-      publish({ type: "activity", turnId, callId, name, status: "running" });
+      // The worker sends only a target, never the argument bag or input values.
+      const target = browser ? browserActivityTarget(name, data.arguments) : undefined;
+      publish({
+        type: "activity",
+        turnId,
+        callId,
+        name,
+        status: "running",
+        ...(target && { target }),
+      });
     } else if (type === "tool.execution_complete") {
       const { toolCallId: callId, success } = data;
       const name = calls.get(callId);
@@ -320,7 +372,8 @@ export async function runNativeCopilotSocket(socket) {
           timeoutMs: 60_000,
           signal: lifetime.signal,
           tools: bindTools(frame.tools, accepted, socket),
-          onDelta: (text) => writeFrame(socket, { type: "delta", turnId: accepted.id, text }),
+          onDelta: (text, sdkFirstTextMs) =>
+            writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs }),
           onUsage: (usage) => writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
           onEvent: observeTools(accepted.id, (event) => writeFrame(socket, event)),
         })

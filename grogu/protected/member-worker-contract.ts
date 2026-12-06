@@ -105,7 +105,12 @@ const nativeTokenCount = Type.Optional(
 const nativeEvent = Type.Union([
   Type.Object({ type: Type.Literal("ready") }, { additionalProperties: false }),
   Type.Object(
-    { type: Type.Literal("delta"), turnId: nativeId, text: nativeText },
+    {
+      type: Type.Literal("delta"),
+      turnId: nativeId,
+      text: nativeText,
+      sdkFirstTextMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 120_000 })),
+    },
     { additionalProperties: false },
   ),
   Type.Object(
@@ -115,6 +120,7 @@ const nativeEvent = Type.Union([
       callId: nativeId,
       name: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]+$" }),
       status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
+      target: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
     },
     { additionalProperties: false },
   ),
@@ -128,6 +134,9 @@ const nativeEvent = Type.Union([
       cacheWriteTokens: nativeTokenCount,
       outputTtftMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 120_000 })),
       requestBodyBytes: Type.Optional(Type.Integer({ minimum: 0, maximum: 32 * 1024 * 1024 })),
+      transport: Type.Optional(Type.Union([Type.Literal("http"), Type.Literal("websocket")])),
+      websocketFallbackStartedThisCall: Type.Optional(Type.Boolean()),
+      websocketFallbackAfterMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 120_000 })),
     },
     { additionalProperties: true },
   ),

@@ -83,7 +83,6 @@ export async function createSharingFixture(
       },
     },
     ownerSubject: subjects.admin,
-    syntheticPrivateReplay: true,
     reportReader: options.reportReader,
     onRemoveSubject: (subject) => allowed.delete(subject),
     stateDir,
@@ -265,10 +264,6 @@ export async function createSharingFixture(
       httpOptions.turns = turns;
       activeHttpOptions.turns = turns;
     },
-    useSyntheticMainConnectors: (host: typeof httpOptions.syntheticMainConnectors) => {
-      httpOptions.syntheticMainConnectors = host;
-      activeHttpOptions.syntheticMainConnectors = host;
-    },
     admitMember: async (member: Member, route: "/me" | "/account" = "/me") => {
       await addProtectedSubject(stateDir, {
         issuer,
@@ -290,12 +285,10 @@ export async function createSharingFixture(
         | "ownerCopilotScheduled"
         | "copilotTestSubject"
         | "ownerGmail"
-        | "localMainGmail"
         | "localForegroundCalendarList"
         | "localForegroundRecentMessages"
-        | "syntheticPrivateReplay"
+        | "syntheticForegroundRecentMessages"
         | "privateConnectorCopilotOrigin"
-        | "privateConnectorCopilotPilot"
       >,
     ) => {
       await app.shutdown();

@@ -35,7 +35,7 @@ export function createProtectedSharedTurnRuntime(
     modelId: "",
     runtime: "openclaw" as const,
   }));
-  async function acquire(agentId: string, signal?: AbortSignal) {
+  async function lease(agentId: string, signal?: AbortSignal) {
     const { acquireAgentRunPreparedModelRuntime } =
       await import("../../src/agents/prepared-model-runtime.js");
     return scopePreparedModelRuntimeLease(
@@ -45,25 +45,30 @@ export function createProtectedSharedTurnRuntime(
       ),
     );
   }
+  async function acquire(agentId: string, provider: string, signal: AbortSignal) {
+    if (!providerIds.has(provider)) {
+      return undefined;
+    }
+    try {
+      return await lease(agentId, signal);
+    } catch {
+      signal.throwIfAborted();
+      process.stderr.write(
+        "Shared protected model runtime unavailable; preparing the requested model.\n",
+      );
+      return undefined;
+    }
+  }
   return {
+    acquire,
     async warm(agentId: string) {
-      await using _ = await acquire(agentId);
+      await using _ = await lease(agentId);
     },
     async run<T>(agentId: string, provider: string, signal: AbortSignal, run: () => Promise<T>) {
-      if (!providerIds.has(provider)) {
+      await using runtime = await acquire(agentId, provider, signal);
+      if (!runtime) {
         return await run();
       }
-      let prepared: Awaited<ReturnType<typeof acquire>>;
-      try {
-        prepared = await acquire(agentId, signal);
-      } catch {
-        signal.throwIfAborted();
-        process.stderr.write(
-          "Shared protected model runtime unavailable; preparing the requested model.\n",
-        );
-        return await run();
-      }
-      await using runtime = prepared;
       signal.throwIfAborted();
       return await runtime.run(run);
     },

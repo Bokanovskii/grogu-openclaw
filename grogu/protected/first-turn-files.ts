@@ -3,7 +3,7 @@ import {
   forEachAuthorizedUserFiles,
   type AuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
-import { FsSafeError, type Root } from "../../src/infra/fs-safe.js";
+import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { chatFilesDirectory, removeChatFilesDirectory } from "./chat-files.js";
 import { firstTurnChatId, type ProtectedChats } from "./chats.js";
 
@@ -11,24 +11,6 @@ const stagingRoot = "first-turn-files";
 
 function isMissing(error: unknown) {
   return error instanceof FsSafeError && error.code === "not-found";
-}
-
-export async function hasPendingFirstTurnFiles(
-  usersRoot: Pick<Root, "list">,
-  profileId: string,
-  chatId: string,
-) {
-  const directory = authorizedUserFilesDirectory(profileId);
-  let requests: string[];
-  try {
-    requests = await usersRoot.list(`${directory}/${stagingRoot}`);
-  } catch (error) {
-    if (isMissing(error)) {
-      return false;
-    }
-    throw error;
-  }
-  return requests.some((requestId) => firstTurnChatId(directory, requestId) === chatId);
 }
 
 // An empty directory records only the lifetime of the upload. Attachment bytes are never copied.

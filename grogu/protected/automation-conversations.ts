@@ -32,12 +32,6 @@ export type ConversationAdmission = ProtectedChatAuthority & {
 };
 type Result = { alert: Omit<ProtectedAutomationAlert, "runId">; text: string };
 
-export class ProtectedMarkedMainSourceError extends ProtectedError {
-  constructor() {
-    super(409, "delivery_pending", "This chat is private.");
-  }
-}
-
 export function createProtectedAutomationConversations(input: {
   chats: Chats;
   chatDisclosures: Pick<
@@ -135,12 +129,6 @@ export function createProtectedAutomationConversations(input: {
       ownerProfileId: authority.profileId,
       chatId: mainId(authority),
     });
-  const assertUnmarkedMain = async (authority: ConversationAdmission, chatId: string) => {
-    if (await input.chats.isOwnerPrivate(authority, chatId)) {
-      throw new ProtectedMarkedMainSourceError();
-    }
-    authority.assertCurrent();
-  };
   const withMainSource = async <T>(
     authority: ConversationAdmission,
     sourceId: string | undefined,
@@ -152,10 +140,7 @@ export function createProtectedAutomationConversations(input: {
     authority.assertCurrent();
     return input.chatDisclosures.withTranscriptWrite(
       { ownerProfileId: authority.profileId, chatId: sourceId },
-      async (chatWrite) => {
-        await assertUnmarkedMain(authority, sourceId);
-        return operation({ ...authority, chatWrite });
-      },
+      async (chatWrite) => operation({ ...authority, chatWrite }),
       authority.chatWrite,
     );
   };
@@ -228,7 +213,6 @@ export function createProtectedAutomationConversations(input: {
     ) {
       throw new ProtectedError(409, "delivery_pending", "Research destination is unavailable.");
     }
-    await input.chats.assertUnmarkedPublicationChat(authority, chatId);
     const source = await input.assertPublicationSource(
       authority,
       publication,
@@ -449,9 +433,6 @@ export function createProtectedAutomationConversations(input: {
           return [];
         }
         const chat = await input.chats.read(authority, chatId);
-        if (await input.chats.isOwnerPrivate(authority, chatId)) {
-          return [];
-        }
         return chat.messages.flatMap((message) =>
           message.automationAlert
             ? [
@@ -493,7 +474,6 @@ export function createProtectedAutomationConversations(input: {
         const receipt = await append(authority, chatId, {
           operationId: `protected-automation-alert:${result.alert.runId}`,
           text: admitted.text,
-          requireUnmarkedDestination: true,
           allowRoutineAlert: true,
           alert: {
             ...admitted.alert,
@@ -525,7 +505,6 @@ export function createProtectedAutomationConversations(input: {
             operationId: `protected-research-publication:${publication.operationId}`,
             text: publication.message,
             expectedLifecycleRevision: publication.destinationLifecycleRevision,
-            requireUnmarkedDestination: true,
             ...(publication.kind === "main" && publication.automationId !== null
               ? {
                   alert: {
@@ -704,7 +683,6 @@ export function createProtectedAutomationConversations(input: {
         }
         if (usesMain(binding.request)) {
           retainMainSource(admitMain(authority));
-          await assertUnmarkedMain(authority, mainId(authority));
         }
         const result = selectReplyResult(
           await replySource(

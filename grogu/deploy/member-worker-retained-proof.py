@@ -409,12 +409,23 @@ def native_fixture():
                 keys = set(frame) - {"type", "turnId"}
                 limits = dict.fromkeys(("inputTokens", "outputTokens", "cacheReadTokens",
                                         "cacheWriteTokens"), 2**53 - 1)
-                limits.update(outputTtftMs=120_000, requestBodyBytes=32 * 1024**2)
-                require(keys <= limits.keys()
-                        and all(type(frame[key]) is int and 0 <= frame[key] <= limits[key] for key in keys),
+                limits.update(outputTtftMs=120_000, requestBodyBytes=32 * 1024**2,
+                              websocketFallbackAfterMs=120_000)
+                numeric_keys = keys - {"transport", "websocketFallbackStartedThisCall"}
+                require(numeric_keys <= limits.keys()
+                        and all(type(frame[key]) is int and 0 <= frame[key] <= limits[key]
+                                for key in numeric_keys)
+                        and ("transport" not in keys or frame["transport"] in ("http", "websocket"))
+                        and ("websocketFallbackStartedThisCall" not in keys
+                             or type(frame["websocketFallbackStartedThisCall"]) is bool)
+                        and ("websocketFallbackAfterMs" not in keys
+                             or frame.get("websocketFallbackStartedThisCall") is True),
                         "The disposable native reply contained invalid usage.")
                 continue
-            require(set(frame) == {"type", "turnId", "text"} and isinstance(frame["text"], str),
+            text_keys = set(frame) - ({"sdkFirstTextMs"} if frame["type"] == "delta" else set())
+            require(text_keys == {"type", "turnId", "text"} and isinstance(frame["text"], str)
+                    and ("sdkFirstTextMs" not in frame
+                         or type(frame["sdkFirstTextMs"]) is int and 0 <= frame["sdkFirstTextMs"] <= 120_000),
                     "The disposable native reply contained invalid text fields.")
             if frame["type"] == "delta":
                 text += frame["text"]
@@ -521,7 +532,7 @@ def run_boot(stage, launcher, phase, owner_copilot=False):
                 child.stdout.close()
                 if child.poll() is None:
                     child.terminate()
-                require(child.wait(timeout=15) == 143,
+                require(child.wait(timeout=35) == 143,
                         "Native shutdown was not confirmed; retain the proof disk.")
         finally:
             Path(ENDPOINT).unlink()

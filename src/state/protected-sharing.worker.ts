@@ -27,9 +27,9 @@ import {
   createProtectedChatShare,
   deleteProtectedChatShare,
   disableProtectedMainMessagesConsent,
+  enableProtectedMainMessagesConsent,
   isProtectedChatOwnerPrivate,
   listProtectedSharedChats,
-  markExistingProtectedChatPrivate,
   readProtectedChatAccess,
   readProtectedChatShare,
   readProtectedMainMessagesConsent,
@@ -76,10 +76,10 @@ export const protectedSharingOperations = {
     input: Parameters<typeof reserveProtectedOwnerPrivateChat>[1],
     { open },
   ) => reserveProtectedOwnerPrivateChat(open(), input),
-  "protectedSharing.markExistingChatPrivate": (
-    input: Parameters<typeof markExistingProtectedChatPrivate>[1],
+  "protectedSharing.enableMainMessagesConsent": (
+    input: Parameters<typeof enableProtectedMainMessagesConsent>[1],
     { open },
-  ) => markExistingProtectedChatPrivate(open(), input),
+  ) => enableProtectedMainMessagesConsent(open(), input),
   "protectedSharing.readMainMessagesConsent": (
     input: Parameters<typeof readProtectedMainMessagesConsent>[1],
     { open },

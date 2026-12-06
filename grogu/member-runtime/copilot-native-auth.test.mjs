@@ -355,25 +355,57 @@ test("native web and Playwright activity crosses the socket without host wrapper
         type: "tool.execution_complete",
         data: { toolCallId: "fetch-call", success: true },
       });
-      emit({
-        type: "tool.execution_start",
-        data: {
-          toolCallId: "browser-call",
-          toolName: "alcove_browser-browser_click",
-          mcpToolName: "browser_click",
-        },
-      });
-      emit({
-        type: "tool.execution_complete",
-        data: { toolCallId: "browser-call", success: true },
-      });
+      for (const [index, [name, args]] of [
+        ["browser_click", { element: "Log in", target: "e12" }],
+        ["browser_navigate", { url: "https://u:p@example.test/private?token=secret#private" }],
+        ["browser_type", { target: "e17", text: "secret typed value" }],
+        [
+          "browser_type",
+          { element: "Code 739204", target: 'input[value="739204"]', text: "739204" },
+        ],
+        [
+          "browser_fill_form",
+          { fields: [{ name: "Email", target: "f2e18", value: "secret filled value" }] },
+        ],
+        ["browser_snapshot", { filename: "private file name" }],
+      ].entries()) {
+        const callId = `${name}-${index}`;
+        emit({
+          type: "tool.execution_start",
+          data: {
+            toolCallId: callId,
+            toolName: name === "browser_click" ? name : `alcove_browser-${name}`,
+            mcpConfigServerName: name === "browser_click" ? "alcove_browser" : undefined,
+            mcpToolName: name === "browser_navigate" ? undefined : name,
+            arguments: args,
+          },
+        });
+        emit({
+          type: "tool.execution_complete",
+          data: { toolCallId: callId, success: name !== "browser_type" },
+        });
+      }
+      emit({ type: "assistant.message_delta", data: { deltaContent: "Public sources" } });
+      emit({ type: "assistant.message_delta", data: { deltaContent: " read." } });
       emit({
         type: "assistant.usage",
         data: {
           inputTokens: 51,
           outputTtftMs: 71.7,
           requestBodyBytes: 109_201,
+          transport: "http",
+          websocketFallbackStartedThisCall: true,
+          websocketFallbackAfterMs: 2810.8,
+          websocketFallbackReason: "private",
           providerCallId: "private",
+        },
+      });
+      emit({
+        type: "assistant.usage",
+        data: {
+          transport: "private",
+          websocketFallbackStartedThisCall: false,
+          websocketFallbackAfterMs: 2810.8,
         },
       });
       return { data: { content: "Public sources read." } };
@@ -408,15 +440,39 @@ test("native web and Playwright activity crosses the socket without host wrapper
   const fetch = { type: "activity", turnId, callId: "fetch-call", name: "web_fetch" };
   assert.deepEqual(await receive(), { ...fetch, status: "running" });
   assert.deepEqual(await receive(), { ...fetch, status: "done" });
-  const browser = { type: "activity", turnId, callId: "browser-call", name: "browser_click" };
-  assert.deepEqual(await receive(), { ...browser, status: "running" });
-  assert.deepEqual(await receive(), { ...browser, status: "done" });
+  for (const [index, [name, target]] of [
+    ["browser_click", "Log in"],
+    ["browser_navigate", "example.test"],
+    ["browser_type", "e17"],
+    ["browser_type", undefined],
+    ["browser_fill_form", "f2e18"],
+    ["browser_snapshot", undefined],
+  ].entries()) {
+    const browser = { type: "activity", turnId, callId: `${name}-${index}`, name };
+    assert.deepEqual(await receive(), { ...browser, status: "running", ...(target && { target }) });
+    assert.deepEqual(await receive(), {
+      ...browser,
+      status: name === "browser_type" ? "failed" : "done",
+    });
+  }
+  const { sdkFirstTextMs, ...firstDelta } = await receive();
+  assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
+  assert.deepEqual(firstDelta, { type: "delta", turnId, text: "Public sources" });
+  assert.deepEqual(await receive(), { type: "delta", turnId, text: " read." });
   assert.deepEqual(await receive(), {
     type: "usage",
     turnId,
     inputTokens: 51,
     outputTtftMs: 72,
     requestBodyBytes: 109_201,
+    transport: "http",
+    websocketFallbackStartedThisCall: true,
+    websocketFallbackAfterMs: 2811,
+  });
+  assert.deepEqual(await receive(), {
+    type: "usage",
+    turnId,
+    websocketFallbackStartedThisCall: false,
   });
   assert.deepEqual(await receive(), { type: "complete", turnId, text: "Public sources read." });
   assert.deepEqual(setTools.mock.calls[0].arguments, [[]]);
@@ -611,7 +667,9 @@ test("a Sparky-only SDK turn discovers and calls a deferred browser tool through
     assert.deepEqual(browserStatuses, ["running", "done"], result.content);
   }
   const end = reply(closed.requestId, { role: "assistant", content: "Sparky replied." }, "stop");
-  assert.deepEqual(await receive(), { type: "delta", turnId, text: "Sparky replied." });
+  const { sdkFirstTextMs, ...firstDelta } = await receive();
+  assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
+  assert.deepEqual(firstDelta, { type: "delta", turnId, text: "Sparky replied." });
   await sdkFinished.promise;
   end();
   for (;;) {

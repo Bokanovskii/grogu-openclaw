@@ -1,5 +1,5 @@
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
-import type { ExistingOrdinaryChatPrivacyTarget } from "./deployment-control.js";
+import type { ExistingOrdinaryConnectorChat } from "./main-connector-grant.js";
 import {
   createForegroundPersonalReadSlot,
   type ForegroundPersonalReadOperator,
@@ -22,7 +22,7 @@ type Connector = Readonly<{
 type MainRegistration = Readonly<{
   admission: Pick<ProtectedAdmissionIdentity, "id" | "revision">;
   model: string;
-  ordinary?: ExistingOrdinaryChatPrivacyTarget;
+  ordinary?: ExistingOrdinaryConnectorChat;
 }>;
 
 type FixedReader = Omit<Connector, "operator"> &
@@ -30,10 +30,7 @@ type FixedReader = Omit<Connector, "operator"> &
 
 type ReviewedMessages = Pick<LocalForegroundMessagesConversation, "reviewedConversation">;
 type MessagesReader = FixedReader &
-  (
-    | (ReviewedMessages & { main?: MainRegistration })
-    | ({ main: MainRegistration } & Partial<ReviewedMessages>)
-  ) & { mainOnly?: true };
+  Partial<ReviewedMessages> & { main?: MainRegistration; mainOnly?: true };
 
 type CalendarReader = FixedReader &
   Pick<LocalForegroundCalendarList, "selectedCalendars"> & {

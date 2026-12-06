@@ -17,9 +17,9 @@ These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
 The owner Copilot image uses the runtime source from
-`7ac592f85410045d616a4364548ba2e84177dd64`, including deferred tool discovery,
-turn timings, a smaller static prompt, and SDK prewarm. The prior installation
-uses the worker and media pinned at `f04ec623`.
+`d8819ea56055abbc79a0915ad0d03b6b8c4017d8`. The worker requests a clean
+guest shutdown, and the guest reports the names of native browser actions.
+The prior installation uses the worker and media pinned at `1d9163dc34ed`.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
@@ -28,8 +28,12 @@ no distribution certificate identity is claimed.
 transition, use the disposable same-disk proof. It boots the prior media and
 the replacement on one synthetic disk and exercises the native SDK route.
 It does not qualify the installed worker or a live provider. The transition
-replaces only the worker, initrd, seed, and control. The kernel, root image,
+replaces only the worker, seed, and control. The kernel, initrd, root image,
 and installed writable disk stay unchanged.
+Before starting the replacement worker, make sure that the running backend
+accepts the `target` field in native browser activity. Backend `b99a0307bcf`
+introduced this support. An older backend can reject browser activity from
+this worker. If the backend is not compatible, keep activation on hold.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.
@@ -77,10 +81,15 @@ The service must use only these resources:
 | Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, exactly 8 GiB, backed by host space |
 | Host control directory | Private `state/control`, without host mounts or a guest-selected host operation              |
 | VM hardware            | Two CPUs, 2 GiB memory, zero NICs, zero shared directories                                   |
-| Shutdown               | Existing single VM stop owner handles SIGTERM and SIGINT, with bounded settlement            |
+| Shutdown               | SIGTERM and SIGINT request a guest power-off before any forced VM stop                       |
 
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.
+The host stops admitting work first. It gives the guest up to 25 seconds to power
+off, then allows up to five more seconds to confirm the forced VM stop. If the
+guest cannot accept the request, the host falls back to a forced stop immediately.
+The worker boots without Ubuntu's Snap daemon, which it does not use and which
+can otherwise hold up guest power-off.
 Failed or unconfirmed shutdown retains disk custody.
 No ongoing root operation reads or recursively deletes the worker-owned control directory.
 The broker, grants, guest isolation, and image qualification remain separate prerequisites.

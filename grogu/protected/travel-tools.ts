@@ -5,18 +5,12 @@ import type { ProtectedTurn } from "./turns.js";
 export type ProtectedTravelTool = ReturnType<typeof createSeatsAeroTool>;
 export type ProtectedTravelTurn = Pick<
   ProtectedTurn,
-  | "profileId"
-  | "sources"
-  | "revalidate"
-  | "assertCurrent"
-  | "travelEligible"
-  | "privateReplay"
-  | "automationDraft"
+  "profileId" | "sources" | "revalidate" | "assertCurrent" | "travelEligible" | "automationDraft"
 >;
 
 export function createProtectedTravelTools(stateDir: string) {
   return (turn: ProtectedTravelTurn): ProtectedTravelTool | undefined => {
-    if (!turn.travelEligible || turn.privateReplay || turn.automationDraft) {
+    if (!turn.travelEligible || turn.automationDraft) {
       return undefined;
     }
     return createSeatsAeroTool({

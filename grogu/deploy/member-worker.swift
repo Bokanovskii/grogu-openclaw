@@ -121,6 +121,7 @@ func makeConfiguration(
   if production {
     boot.commandLine +=
       " systemd.mask=dpkg-db-backup.service systemd.mask=dpkg-db-backup.timer"
+      + " systemd.mask=snapd.service systemd.mask=snapd.socket"
       + " systemd.mask=grogu-member-worker.service"
       + " systemd.mask=grogu-member-runtime.service"
   }
@@ -167,6 +168,8 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   var starting: Bool { vmStartPending }
   var exitCode: Int32 = 1
   var message = "Worker failed."
+  private var gracefulStopDeadline: DispatchTime?
+  private var awaitingGuestStop = false
 
   init(configuration: VZVirtualMachineConfiguration) {
     vm = VZVirtualMachine(configuration: configuration)
@@ -179,9 +182,13 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
       self.vmStartPending = false
       switch result {
       case .success:
-        if self.finishing { self.stop() } else { self.started() }
+        if self.finishing { self.stopAfterStart() } else { self.started() }
       case .failure(let error):
-        self.finish(code: 69, message: "VM start failed: \(error.localizedDescription)")
+        if self.finishing {
+          self.stop()
+        } else {
+          self.finish(code: 69, message: "VM start failed: \(error.localizedDescription)")
+        }
       }
     }
   }
@@ -190,7 +197,7 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   func interruptIO() {}
   func settle() { exit(exitCode) }
 
-  func finish(code: Int32, message: String) {
+  func finish(code: Int32, message: String, graceful: Bool = false) {
     guard !finishing else { return }
     finishing = true
     exitCode = code
@@ -198,18 +205,49 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
     // launchd discards worker stderr; unified logging keeps the bounded failure reason.
     workerLog.error("Worker finishing with \(code, privacy: .public): \(message, privacy: .public)")
     interruptIO()
-    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
+    let stopDeadline = DispatchTime.now() + .seconds(graceful ? 25 : 0)
+    gracefulStopDeadline = graceful ? stopDeadline : nil
+    watchStop(until: stopDeadline + .seconds(5))
+    if !vmStartPending { stopAfterStart() }
+  }
+
+  private func watchStop(until deadline: DispatchTime) {
+    DispatchQueue.main.asyncAfter(deadline: deadline) {
       FileHandle.standardError.write(
         Data("VM stop unconfirmed. Retain disk custody for inspection.\n".utf8))
       exit(70)
     }
-    if !vmStartPending { stop() }
   }
 
-  func stop() {
+  private func stopAfterStart() {
+    if let deadline = gracefulStopDeadline, DispatchTime.now() < deadline, vm.canRequestStop {
+      do {
+        try vm.requestStop()
+        awaitingGuestStop = true
+        DispatchQueue.main.asyncAfter(deadline: deadline) {
+          guard self.awaitingGuestStop else { return }
+          self.awaitingGuestStop = false
+          workerLog.error("Guest shutdown timed out; forcing VM stop.")
+          self.stop()
+        }
+        return
+      } catch {
+        workerLog.error("Guest shutdown request failed; forcing VM stop.")
+      }
+    } else if gracefulStopDeadline != nil, vm.state != .stopped, vm.state != .error {
+      workerLog.error("Guest shutdown request unavailable; forcing VM stop.")
+    }
+    stop()
+  }
+
+  private func stop() {
     if vm.state == .stopped || vm.state == .error {
       settle()
       return
+    }
+    let now = DispatchTime.now()
+    if let deadline = gracefulStopDeadline, now < deadline {
+      watchStop(until: now + .seconds(5))
     }
     guard vm.canStop else { return }
     vm.stop { error in
@@ -222,10 +260,21 @@ class VMOwner: NSObject, VZVirtualMachineDelegate {
   }
 
   func guestDidStop(_ virtualMachine: VZVirtualMachine) {
+    if awaitingGuestStop {
+      awaitingGuestStop = false
+      settle()
+      return
+    }
     finish(code: 69, message: "Guest stopped.")
   }
 
   func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
+    if awaitingGuestStop {
+      awaitingGuestStop = false
+      workerLog.error("VM failed during guest shutdown.")
+      settle()
+      return
+    }
     finish(code: 69, message: "Guest failed: \(error.localizedDescription)")
   }
 }

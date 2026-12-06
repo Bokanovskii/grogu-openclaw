@@ -245,6 +245,68 @@ async function nativeSocketFixture(t) {
   return { send, receive, worker };
 }
 
+test("native turns register the whole host catalog and can call its last tool", async (t) => {
+  const tools = Array.from({ length: 48 }, (_, index) => ({
+    name: `catalog_tool_${index}`,
+    description: "Synthetic host tool.",
+    parameters: { type: "object", additionalProperties: false },
+  }));
+  let registered;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async (definitions) => {
+      registered = definitions;
+    },
+    on: () => () => {},
+    sendAndWait: async () => {
+      const result = await registered.at(-1).handler({}, { toolCallId: "last-call" });
+      return { data: { content: result.textResultForLlm } };
+    },
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const stopped = worker.then(
+    () => null,
+    (error) => error,
+  );
+  const receiveWhileRunning = () =>
+    Promise.race([
+      receive(),
+      stopped.then((error) => {
+        throw error ?? new Error("Native worker closed before the turn completed.");
+      }),
+    ]);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    sparky: null,
+  });
+  assert.equal((await receiveWhileRunning()).type, "ready");
+  const turnId = "catalog-turn";
+  send({ type: "turn", model, turnId, prompt: "Call the final host tool.", tools });
+  assert.deepEqual(await receiveWhileRunning(), {
+    type: "tool",
+    turnId,
+    name: tools.at(-1).name,
+    callId: "last-call",
+    arguments: {},
+  });
+  assert.deepEqual(
+    registered.map(({ name }) => name),
+    tools.map(({ name }) => name),
+  );
+  send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
+  assert.deepEqual(await receiveWhileRunning(), {
+    type: "complete",
+    turnId,
+    text: "Tool replied.",
+  });
+  send({ type: "close" });
+  await worker;
+});
+
 test("native image chunks reach the SDK as one attachment on only their bound turn", async (t) => {
   const sendAndWait = t.mock.fn(async () => ({ data: { content: "Seen." } }));
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({

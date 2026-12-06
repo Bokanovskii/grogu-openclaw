@@ -4,7 +4,8 @@ import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
 import { createNativeCopilotSession, NativeCopilotRequestFailure } from "./copilot-turn.mjs";
 
 const maxFrameBytes = 96 * 1024;
-const maxTools = 32;
+const maxToolDefinitions = 64;
+const maxPendingToolCalls = 32;
 const maxActivity = 128;
 const maxImageBytes = 2 * 1024 * 1024;
 const maxImageChunkBytes = 48 * 1024;
@@ -64,7 +65,7 @@ function writeFrame(socket, frame) {
 }
 
 function bindTools(definitions, turn, socket) {
-  if (!Array.isArray(definitions) || definitions.length > maxTools) {
+  if (!Array.isArray(definitions) || definitions.length > maxToolDefinitions) {
     throw new Error("Invalid native session tool catalog.");
   }
   const names = new Set();
@@ -87,7 +88,7 @@ function bindTools(definitions, turn, socket) {
       handler(args, invocation) {
         invocation.signal.throwIfAborted();
         const callId = invocation.toolCallId;
-        if (!isId(callId) || turn.calls.has(callId) || turn.calls.size >= maxTools) {
+        if (!isId(callId) || turn.calls.has(callId) || turn.calls.size >= maxPendingToolCalls) {
           throw new Error("Invalid native session tool call.");
         }
         let abort;

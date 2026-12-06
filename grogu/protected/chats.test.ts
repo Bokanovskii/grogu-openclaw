@@ -237,6 +237,7 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   const acknowledged = (await chats.readEntry(authority, chat.id)).protectedSdkJournal;
   assert.ok(acknowledged);
   assert.notEqual(acknowledged.generation, next.generation);
+  assert.deepEqual(await files.list(`chats/${chat.id}/sdk-journal`), [acknowledged.generation]);
   assert.deepEqual(
     await openCommittedSdkJournal({ chatId: chat.id, journal: acknowledged, files })(
       "workspace.yaml",

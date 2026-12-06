@@ -11,9 +11,11 @@ import { migrateProtectedSubjects } from "./admission-store.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 
 void test("members manage their own push devices and only the owner receives request pushes", async (t) => {
-  const sendNotification = mock.fn(async (_subscription: unknown, _payload: string) => ({
-    statusCode: 201,
-  }));
+  const sendNotification = mock.fn(
+    async (_subscription: unknown, _payload: string, _options?: unknown) => ({
+      statusCode: 201,
+    }),
+  );
   const mocked = mock.module("web-push", {
     defaultExport: {
       generateVAPIDKeys: () => ({ publicKey: "synthetic-public", privateKey: "synthetic-private" }),
@@ -212,5 +214,10 @@ void test("members manage their own push devices and only the owner receives req
     body: "A request needs review.",
     tag: "access-request",
     url: "/settings/admin",
+  });
+  assert.deepEqual(sendNotification.mock.calls[0]?.arguments[2], {
+    TTL: 3_600,
+    urgency: "high",
+    timeout: 10_000,
   });
 });

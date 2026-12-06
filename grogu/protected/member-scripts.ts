@@ -860,6 +860,12 @@ export function createProtectedScriptBroker(options: {
               await close(job.scope);
               continue;
             }
+            // A typed capacity refusal launched nothing; fail this job, not the broker.
+            if (error instanceof MemberWorkerFailure && error.reason === "capacity") {
+              job.networkControl?.abort(new NetworkFailure("grant_inactive"));
+              await close(job.scope);
+              continue;
+            }
             throw error;
           }
           await check(job.scope);
@@ -1215,7 +1221,12 @@ export function createProtectedScriptBroker(options: {
       }
       const native = await request(
         { version, requestId: randomUUID(), op: "readiness.native" },
-        { ready: Type.Literal(true), sdkCache: Type.Optional(Type.Literal(true)) },
+        {
+          ready: Type.Literal(true),
+          sdkCache: Type.Optional(Type.Literal(true)),
+          memoryAdmission: Type.Optional(Type.Literal(true)),
+          warmAdmission: Type.Optional(Type.Literal(true)),
+        },
         assertCurrent,
         AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       );

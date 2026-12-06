@@ -222,6 +222,30 @@ let requestID = "b126f4e5-c18d-4f0e-8e61-7a386b5e39c5"
 func json(_ object: [String: Any]) throws -> Data {
   try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
 }
+let claimObject: [String: Any] = [
+  "version": workerVersion, "op": "native.claim", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID,
+]
+let claim = try ControlRequest(json(claimObject))
+var claimReply = claimObject
+claimReply["claimed"] = false
+try claim.validateResponse(json(claimReply))
+claimReply["claimed"] = 0
+expectRefusal { try claim.validateResponse(json(claimReply)) }
+
+let nativeProbeObject: [String: Any] = [
+  "version": workerVersion, "op": "readiness.native", "requestId": requestID,
+]
+let nativeProbe = try ControlRequest(json(nativeProbeObject))
+var nativeProbeReply = nativeProbeObject
+nativeProbeReply["ready"] = true
+try nativeProbe.validateResponse(json(nativeProbeReply))
+nativeProbeReply["memoryAdmission"] = true
+nativeProbeReply["warmAdmission"] = true
+try nativeProbe.validateResponse(json(nativeProbeReply))
+nativeProbeReply["warmAdmission"] = false
+expectRefusal { try nativeProbe.validateResponse(json(nativeProbeReply)) }
+
 let nativeTurn: [String: Any] = [
   "type": "turn", "turnId": requestID, "model": "sparky/fixture", "prompt": "Hello",
   "tools": [],

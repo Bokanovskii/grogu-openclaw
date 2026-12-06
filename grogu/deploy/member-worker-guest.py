@@ -1135,12 +1135,14 @@ class GuestBoot:
             native_network = install_native_job_network() if native_network_requested() else None
             engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"],
                             prepare_image=prepare_image,
+                            disk_reserve=SERVICE_FREE_BYTES if OWNER_COPILOT else None,
                             **({"native_network": native_network} if native_network else {}))
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
                 if OWNER_COPILOT:
                     self.relay = Relay(engine, copilot_proof=True, owner_turn=True,
-                                       sdk_idle=engine.sdk_idle if engine.native_network else None)
+                                       sdk_idle=engine.sdk_idle if engine.native_network else None,
+                                       memory_admission=engine.memory_admission)
                 elif COPILOT_CONTROL_PROOF:
                     self.relay = Relay(engine, copilot_proof=True)
                 else:

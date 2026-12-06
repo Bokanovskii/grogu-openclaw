@@ -478,6 +478,14 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   let interactiveCalendarRead = false;
   let scheduledMessagesRead = false;
   let sawIsolatedTurn = false;
+  const scriptOutput = "42\n";
+  const scriptSteps = [
+    { name: "temporary_file_write", arguments: { path: "calc.py", text: "print(6 * 7)" } },
+    { name: "script_execute", arguments: { language: "python", path: "calc.py" } },
+    { name: "script_status", arguments: {} },
+    { name: "script_output", arguments: {} },
+  ];
+  const scriptCompletions = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
   const connectionTools = new Set([
     "calendar_list_events",
@@ -512,6 +520,35 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             return { ...base, accepted: true };
           case "workspace.open":
             return { ...base, opened: true };
+          case "workspace.write":
+            return { ...base, nextOffset: request.totalBytes, complete: true };
+          case "workspace.execute":
+            return { ...base, accepted: true };
+          case "workspace.status":
+            return {
+              ...base,
+              state: "exited",
+              settled: true,
+              executionSettled: true,
+              workspaceClosed: false,
+              exitCode: 0,
+              textBytes: Buffer.byteLength(scriptOutput),
+              textTruncated: false,
+            };
+          case "workspace.output":
+            return {
+              ...base,
+              data: Buffer.from(scriptOutput).toString("base64"),
+              eof: true,
+              totalBytes: Buffer.byteLength(scriptOutput),
+            };
+          case "network.exchange":
+            return {
+              ...base,
+              channelId: request.channelId,
+              networkVersion: request.networkVersion,
+              messages: [],
+            };
           case "workspace.close":
             if (scheduledWorkspace && request.workspaceId === scheduledWorkspace) {
               scheduledWorkspaceClosed = true;
@@ -588,6 +625,19 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   },
                 };
               }
+              if (frame.prompt.includes("Synthetic script question.")) {
+                const step = scriptSteps[0]!;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "native-script-0",
+                    ...step,
+                  },
+                };
+              }
               const memberTurn = frame.prompt.includes("Synthetic member question.");
               const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
               assert.deepEqual(
@@ -652,6 +702,31 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                 },
               };
             }
+            if (frame?.type === "toolResult" && frame.callId.startsWith("native-script-")) {
+              const index = Number(frame.callId.slice("native-script-".length));
+              const next = scriptSteps[index + 1];
+              if (!next) {
+                scriptCompletions.set(request.jobId, frame.turnId);
+              }
+              return {
+                ...base,
+                admitted: true,
+                frame: next
+                  ? {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: `native-script-${index + 1}`,
+                      ...next,
+                    }
+                  : {
+                      type: "activity",
+                      turnId: frame.turnId,
+                      callId: frame.callId,
+                      name: "script_output",
+                      status: "done",
+                    },
+              };
+            }
             if (frame?.type === "toolResult" && frame.callId === "scheduled-private-request") {
               assertMessagesResult(frame.text);
               scheduledMessagesRead = true;
@@ -700,6 +775,15 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               };
             }
             assert.ok(!frame || frame.type !== "toolResult", "Unexpected tool result.");
+            const scriptTurnId = scriptCompletions.get(request.jobId);
+            if (scriptTurnId && frame === null) {
+              scriptCompletions.delete(request.jobId);
+              return {
+                ...base,
+                admitted: true,
+                frame: { type: "complete", turnId: scriptTurnId, text: "The script printed 42." },
+              };
+            }
             const turn = pending.get(request.jobId);
             if (turn && frame === null) {
               const step = turn.step++;
@@ -936,6 +1020,39 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.deepEqual(previousNormal.chat.messages.at(-1).answeringModel, {
     provider: model.provider,
     id: model.id,
+  });
+  const { chat: scriptChat } = await ok(
+    await call("admin", "/chats", { method: "POST", body: {} }),
+  );
+  const scriptRun = await call(
+    "admin",
+    `/chats/${scriptChat.id}/turns`,
+    {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "Synthetic script question.",
+        requestId: randomUUID(),
+      },
+    },
+    "activity-details-v1,member-scripts-v1",
+  );
+  assert.equal(scriptRun.status, 200);
+  const scriptEvents = (await scriptRun.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ifError(failure);
+  assert.equal(scriptEvents.at(-1)?.type, "done", JSON.stringify(scriptEvents));
+  const scriptActivity = scriptEvents.find(
+    (event) => event.type === "activity" && event.status === "done" && event.tool === "Script",
+  );
+  assert.deepEqual(scriptActivity?.script, {
+    kind: "output",
+    text: scriptOutput,
+    offset: 0,
+    totalBytes: Buffer.byteLength(scriptOutput),
   });
   const { share } = await ok(await call("admin", `/chats/${chat.id}/share`, { method: "POST" }));
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));

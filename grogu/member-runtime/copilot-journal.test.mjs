@@ -9,24 +9,31 @@ import { test } from "node:test";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
 test(
-  "restores settled tool history, forks at an exclusive boundary, and resumes after compaction",
+  "restores SDK history across fork, compaction, and truncation",
   { timeout: 30_000 },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "alcove-sdk-restart-"));
     const isolated = join(root, "generation-1");
     const restored = join(root, "generation-2");
     const compacted = join(root, "compacted-side");
+    const truncated = join(root, "truncated-side");
     const other = join(root, "other-member");
     const token = "synthetic-secret-that-must-not-persist";
     const initial = "Synthetic original question.";
     const otherMarker = "Synthetic separate member marker.";
     const followup = "Synthetic follow-up after fork boundary.";
+    const sidePrompt = "Synthetic side chat question.";
     const failedPrompt = "Synthetic rejected request.";
     const abortedPrompt = "Synthetic cancelled request.";
     const enteredCancellation = Promise.withResolvers();
     const toolResult = "Synthetic tool result.";
     const summary = `Synthetic compacted context marker: ${toolResult}`;
     const afterCompaction = "Synthetic post-compaction request.";
+    const replacement = "Synthetic replacement after truncate.";
+    const removedAnswers = new Map([
+      [sidePrompt, "Synthetic selected-turn answer."],
+      [afterCompaction, "Synthetic later-turn answer."],
+    ]);
     let compacting = false;
     let compactedSessionId;
     const requests = [];
@@ -55,6 +62,10 @@ test(
       }
       const hasResult = body.messages.some((message) => message.role === "tool");
       const summarizeResult = compacting && JSON.stringify(body.messages).includes(toolResult);
+      const fixtureAnswer = [...removedAnswers].find(([prompt]) =>
+        body.messages.at(-1)?.content?.includes(prompt),
+      )?.[1];
+      const answer = summarizeResult ? summary : (fixtureAnswer ?? "Synthetic answer.");
       const deltas =
         isInitial && !hasResult
           ? [
@@ -74,10 +85,7 @@ test(
               [{}, "tool_calls"],
             ]
           : [
-              [
-                { role: "assistant", content: summarizeResult ? summary : "Synthetic answer." },
-                null,
-              ],
+              [{ role: "assistant", content: answer }, null],
               [{}, "stop"],
             ];
       if (body.stream !== true) {
@@ -268,7 +276,7 @@ test(
             ({ type, data }) => type === "user.message" && data.content === followup,
           ),
         );
-        await send(side, "Synthetic side chat question.");
+        await send(side, sidePrompt);
         compactedSessionId = side.sessionId;
         compacting = true;
         const compaction = await side.rpc.history.compact({ trigger: "manual" }).finally(() => {
@@ -343,6 +351,81 @@ test(
       assert.ok(compactedRequest.includes(summary));
       assert.doesNotMatch(compactedRequest, /Synthetic separate member marker/);
       assert.equal(toolExecutions, 1, "Restoring compaction must not replay a settled tool.");
+      await withSdk(async (client) => {
+        const side = await client.resumeSession(compactedSessionId, {
+          ...config,
+          configDirectory: compacted,
+          continuePendingWork: false,
+          allowTranscriptRecovery: false,
+        });
+        const history = await side.getEvents();
+        const target = history.find(
+          ({ type, data }) =>
+            type === "user.message" &&
+            data.content === sidePrompt &&
+            data.clientTurnId === "fixture-4",
+        );
+        assert.ok(target);
+        const replies = new Set(
+          history
+            .filter(({ type }) => type === "assistant.message")
+            .map(({ data }) => data.content),
+        );
+        for (const reply of removedAnswers.values()) {
+          assert.ok(
+            replies.has(reply),
+            `Expected a distinct fixture reply before truncation: ${reply}`,
+          );
+        }
+        const result = await side.rpc.history.truncate({ eventId: target.id });
+        assert.ok(result.eventsRemoved > 0);
+        await side.disconnect();
+      }, compacted);
+      await copyJournal(compacted, truncated, compactedSessionId);
+      await rm(compacted, { recursive: true, force: true });
+      const removedText = [
+        sidePrompt,
+        failedPrompt,
+        abortedPrompt,
+        afterCompaction,
+        summary,
+        ...removedAnswers.values(),
+      ];
+      for (const entry of await readdir(truncated, { recursive: true, withFileTypes: true })) {
+        if (entry.isFile()) {
+          const bytes = await readFile(join(entry.parentPath, entry.name));
+          assert.ok(removedText.every((text) => !bytes.includes(text)));
+        }
+      }
+      await withSdk(async (client) => {
+        const side = await client.resumeSession(compactedSessionId, {
+          ...config,
+          configDirectory: truncated,
+          continuePendingWork: false,
+          allowTranscriptRecovery: false,
+        });
+        const history = await side.getEvents();
+        const visibleText = new Set(
+          history
+            .filter(
+              ({ type, checkpoint }) =>
+                (type === "user.message" || type === "assistant.message") && checkpoint !== true,
+            )
+            .map(({ data }) => data.content),
+        );
+        assert.ok(visibleText.has(initial));
+        assert.ok(removedText.every((text) => !visibleText.has(text)));
+        await send(side, replacement);
+        await side.disconnect();
+      }, truncated);
+      const replacementRequest = requests.at(-1);
+      assert.ok(replacementRequest.at(-1)?.content?.includes(replacement));
+      const replacementWire = JSON.stringify(replacementRequest);
+      assert.ok(replacementWire.includes(toolResult));
+      for (const text of [...removedText, otherMarker]) {
+        assert.ok(!replacementWire.includes(text));
+      }
+      assert.equal(toolExecutions, 1, "Truncating and resending must not replay a settled tool.");
       const files = (await readdir(restored, { recursive: true, withFileTypes: true })).filter(
         (entry) => entry.isFile(),
       );

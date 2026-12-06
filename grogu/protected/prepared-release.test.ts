@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmod,
@@ -34,6 +35,69 @@ async function fixture(t: TestContext) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
+
+void test("activation reports only valid, role-bound check body timing pairs", async (t) => {
+  for (const mode of ["success", "duplicate", "refused"]) {
+    const home = await fixture(t);
+    const service = path.join(home, "service");
+    const candidate = path.join(home, "releases/candidate");
+    const bin = path.join(home, "runtime/node/bin");
+    await Promise.all([service, candidate, bin].map((dir) => mkdir(dir, { recursive: true })));
+    await writeFile(path.join(service, "identity"), "installed");
+    await writeFile(path.join(candidate, "identity"), "candidate");
+    await writeFile(
+      path.join(bin, "node"),
+      [
+        "#!/bin/sh",
+        'case "$PWD" in',
+        "  */service) start=10; end=12;;",
+        `  */candidate) start=20; end=23; ${mode === "refused" ? "exit 9" : ":"};;`,
+        "esac",
+        `if [ "$start" = 20 ] && [ "${mode}" = duplicate ]; then`,
+        '  printf "protected.release-timing release-check-body start 19\\n" >&2',
+        "fi",
+        'printf "protected.release-timing release-check-body start %s\\n" "$start" >&2',
+        'printf "unrelated diagnostic content\\n" >&2',
+        'printf "protected.release-timing release-check-body end %s\\n" "$end" >&2',
+        "",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    const result = spawnSync(
+      process.execPath,
+      ["--import", "./scripts/tsx.mjs", "grogu/protected/prepared-release-main.ts", "activate"],
+      { env: { ...process.env, HOME: home }, encoding: "utf8" },
+    );
+    assert.ifError(result.error);
+    assert.equal(result.status, mode === "refused" ? 1 : 0, result.stderr);
+    const timing = result.stderr
+      .split("\n")
+      .filter((line) =>
+        /^protected\.release-timing activate-(installed|candidate)-body /u.test(line),
+      );
+    const installed = [
+      "protected.release-timing activate-installed-body start 10",
+      "protected.release-timing activate-installed-body end 12",
+    ];
+    assert.deepEqual(
+      timing,
+      mode === "refused"
+        ? []
+        : mode === "duplicate"
+          ? installed
+          : [
+              ...installed,
+              "protected.release-timing activate-candidate-body start 20",
+              "protected.release-timing activate-candidate-body end 23",
+            ],
+    );
+    assert.doesNotMatch(result.stderr, /unrelated diagnostic content/u);
+    assert.equal(
+      await readFile(path.join(service, "identity"), "utf8"),
+      mode === "refused" ? "installed" : "candidate",
+    );
+  }
+});
 
 void test("prepared release controls the entry while runtime operations remain isolated", async (t) => {
   const controls: Awaited<ReturnType<typeof createProtectedDeploymentControl>>[] = [];

@@ -458,6 +458,11 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                         for item in body["messages"]),
                     "The SDK did not include the returned host value.")
         elif scenario == "browser":
+            if any(tool.get("type") == "function"
+                   and tool["function"]["name"] == "open_alcove_browser"
+                   for tool in body.get("tools", ())):
+                answer_tool(request_id, body, "open_alcove_browser", "browser-start-call", {})
+                request_id, body = request_body()
             value = str(uuid.uuid4())
             answer_tool(request_id, body, "browser_navigate", "browser-proof-call",
                         {"url": "data:text/html," + quote(f"<title>{value}</title><h1>{value}</h1>")})

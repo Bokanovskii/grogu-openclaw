@@ -1144,6 +1144,13 @@ class GuestBoot:
                                             "stalled": memory_stalled(),
                                             "admissionPressure": policy is not None
                                             and policy.growth_requested()}
+                        if "memoryBudgetBytes" in request:
+                            try:
+                                ready = self.relay.prepare_memory_budget(request["memoryBudgetBytes"], total)
+                            except (OSError, ValueError):
+                                print("Guest aggregate memory budget was not verified.", file=sys.stderr)
+                                ready = False
+                            result["memory"]["budgetReady"] = ready
                     except (OSError, ValueError):
                         pass  # The host observes a missing sample without losing boot or disk custody.
             return result

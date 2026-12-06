@@ -194,29 +194,44 @@ if ProcessInfo.processInfo.physicalMemory >= WorkerMemoryEnvelope.ceiling + Work
 do {
   let ceiling = WorkerMemoryEnvelope.ceiling
   let step: UInt64 = 512 * 1024 * 1024
-  func sample(_ total: UInt64, available: UInt64, demand: Bool = false) throws -> GuestMemory {
-    try GuestMemory(["totalBytes": Int(total), "availableBytes": Int(available), "stalled": false,
-      "admissionPressure": demand])
+  func sample(_ total: UInt64, available: UInt64, demand: Bool = false, ready: Bool? = nil)
+    throws -> GuestMemory
+  {
+    var fields: [String: Any] = ["totalBytes": Int(total), "availableBytes": Int(available),
+      "stalled": false, "admissionPressure": demand]
+    if let ready { fields["budgetReady"] = ready }
+    return try GuestMemory(fields, budgetRequested: ready != nil)
   }
   let initial = try sample(ceiling, available: ceiling / 2)
+  let refused = try sample(ceiling, available: ceiling / 2, ready: false)
+  let acknowledged = try sample(ceiling, available: ceiling / 2, ready: true)
   let smaller = try sample(ceiling - step, available: ceiling / 2, demand: true)
   var policy = WorkerBalloon()
   let beforeShrink = [0, 5, 10].map {
     policy.update(initial, hostPressured: false, now: UInt64($0) * 1_000_000_000)
   }
-  precondition(beforeShrink == [false, false, true] && policy.target == ceiling - step)
-  precondition(!policy.update(initial, hostPressured: false, now: 15_000_000_000))
+  precondition(beforeShrink == [false, false, false] && policy.target == ceiling)
+  precondition(policy.memoryBudget == ceiling - step - 128 * 1024 * 1024)
+  precondition(!policy.update(refused, hostPressured: false, now: 15_000_000_000))
+  precondition(policy.target == ceiling && !policy.awaiting)
+  precondition(policy.update(acknowledged, hostPressured: false, now: 20_000_000_000))
   precondition(policy.awaiting)
-  precondition(!policy.update(smaller, hostPressured: true, now: 20_000_000_000))
+  let partial = try sample(ceiling - step / 2, available: ceiling / 2, demand: true)
+  let shrinkBudget = policy.memoryBudget
+  precondition(!policy.update(partial, hostPressured: false, now: 50_000_000_000))
+  precondition(policy.awaitingShrink && policy.memoryBudget == shrinkBudget)
+  precondition(!policy.update(smaller, hostPressured: true, now: 55_000_000_000))
   precondition(!policy.awaiting)
-  precondition(policy.update(smaller, hostPressured: false, now: 25_000_000_000))
-  precondition(policy.target == ceiling && policy.awaiting)
-  precondition(!policy.update(initial, hostPressured: false, now: 30_000_000_000))
-  precondition(!policy.awaiting)
-  _ = policy.update(initial, hostPressured: false, now: 35_000_000_000)
-  precondition(policy.update(initial, hostPressured: false, now: 40_000_000_000))
-  precondition(policy.update(nil, hostPressured: false, now: 70_000_000_000))
-  precondition(policy.target == ceiling)
+  let confirmedBudget = policy.memoryBudget
+  precondition(policy.update(smaller, hostPressured: false, now: 60_000_000_000))
+  precondition(policy.target == ceiling && policy.awaiting && policy.memoryBudget == confirmedBudget)
+  precondition(!policy.update(initial, hostPressured: false, now: 65_000_000_000))
+  precondition(!policy.awaiting && policy.memoryBudget == ceiling)
+  precondition(!policy.update(initial, hostPressured: false, now: 70_000_000_000))
+  precondition(!policy.update(initial, hostPressured: false, now: 75_000_000_000))
+  precondition(policy.memoryBudget != ceiling)
+  precondition(!policy.update(acknowledged, hostPressured: false, now: 105_000_000_000))
+  precondition(policy.target == ceiling && policy.memoryBudget == ceiling)
 }
 expectRefusal {
   _ = try makeConfiguration(

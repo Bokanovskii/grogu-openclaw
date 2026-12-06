@@ -91,6 +91,10 @@ The native worker reclaims toward 2 GiB when the guest has spare memory.
 It restores memory when guest pressure or qualified admission needs it and
 the host has room. A balloon target is a request, not a measurement: the
 worker waits for authenticated Linux memory counters before taking another step.
+Before shrinking, the host asks the guest to lower its aggregate hard limit,
+leaving room for the guest itself. An active workspace, an unverified limit,
+or a missing acknowledgement can defer the shrink. After growing, the guest
+only adds capacity confirmed by its memory counters.
 When Linux includes balloon pages in `MemTotal`, the guest subtracts the pages
 the balloon driver has taken and not yet returned.
 The host needs at least 16 GiB of physical memory for this ceiling and reserve.

@@ -934,6 +934,22 @@ class MemoryAdmission:
             self.reclaiming = False
         return total, available
 
+    def prepare_budget(self, budget, total, *, idle):
+        desired = (min(budget, total) - self.reserve_bytes) // 4096 * 4096
+        if desired < int(AGGREGATE_LIMITS["memory.max"]):
+            return False
+        controller = CGROUP / "memory.max"
+        current = int(controller.read_text())
+        # A lower memory.max can cause a kernel OOM while admitted jobs still allocate.
+        if desired < current and (not idle or cgroup_memory(CGROUP) > desired):
+            return False
+        if desired != current:
+            controller.write_text(str(desired))
+            if controller.read_text().strip() != str(desired):
+                raise ValueError("Guest aggregate memory budget did not take effect.")
+        self.limit = desired
+        return True
+
     def refresh_high(self, now):
         total, available = self.sample()
         if self.high_write is not None and self.high_write.is_alive():
@@ -1005,9 +1021,7 @@ class MemoryAdmission:
                 continue
             pending += max(0, self.measured_bytes - current)
         required = pending + self.measured_bytes
-        if self.limit - used < required:
-            return False
-        if available < self.reserve_bytes + required:
+        if self.limit - used < required or available < self.reserve_bytes + required:
             self.growth_deadline = time.monotonic() + 30
             return False
         return True

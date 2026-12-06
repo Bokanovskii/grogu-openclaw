@@ -5947,7 +5947,11 @@ export function createProtectedHttp(options: {
       last.check,
     );
   };
-  const retryProtectedAutomationInbox = async (member: AutomationMember, automationId: string) => {
+  const retryProtectedAutomationInbox = async (
+    member: AutomationMember,
+    automationId: string,
+    startupReads?: ReturnType<NonNullable<typeof researchStorage>["startupPublicationReads"]>,
+  ) => {
     const memberAuthority = automationAuthority(member);
     const history = await listProtectedAutomationLifecycleRuns(options.stateDir, automationId, {
       ...memberAuthority.authority,
@@ -5956,13 +5960,16 @@ export function createProtectedHttp(options: {
     const lifecycle = createAutomationPublicationAuthority(memberAuthority).lifecycle;
     let unsettledAssociation = false;
     if (researchStorage) {
+      const recoveryPublications = (lane: ProtectedTopicOutcomeLane, runId?: string) => {
+        const selection = { automationId, runId, recoveryOnly: true };
+        return startupReads
+          ? startupReads.publications(lane, selection)
+          : researchStorage.publications(lifecycle, lane, selection);
+      };
       const discardedRuns = new Set<string>();
       for (const lane of ["member", "isolated"] as const) {
         const reconciled = new Set<string>();
-        for await (const publication of researchStorage.publications(lifecycle, lane, {
-          automationId,
-          recoveryOnly: true,
-        })) {
+        for await (const publication of recoveryPublications(lane)) {
           const key = JSON.stringify([publication.runId, publication.resultId]);
           if (reconciled.has(key)) {
             continue;
@@ -5974,6 +5981,9 @@ export function createProtectedHttp(options: {
             continue;
           }
           if (publication.resultId !== null) {
+            if (startupReads) {
+              await startupReads.close();
+            }
             await reconcileResearchResult(
               memberAuthority,
               lane,
@@ -5981,22 +5991,24 @@ export function createProtectedHttp(options: {
               false,
             );
           } else if (run?.status === "succeeded" && run.resultId) {
+            if (startupReads) {
+              await startupReads.close();
+            }
             await reconcileResearchResult(memberAuthority, lane, {
               automationId,
               runId: run.id,
               resultId: run.resultId,
             });
-            for await (const staged of researchStorage.publications(lifecycle, lane, {
-              automationId,
-              runId: run.id,
-              recoveryOnly: true,
-            })) {
+            for await (const staged of recoveryPublications(lane, run.id)) {
               if (staged.resultId === null) {
                 unsettledAssociation = true;
               }
             }
           } else if (run?.status === "failed" || run?.status === "skipped") {
             if (!discardedRuns.has(run.id)) {
+              if (startupReads) {
+                await startupReads.close();
+              }
               await researchStorage.discardUncommittedResult(lifecycle, {
                 automationId,
                 runId: run.id,
@@ -6014,6 +6026,9 @@ export function createProtectedHttp(options: {
         continue;
       }
       try {
+        if (startupReads) {
+          await startupReads.close();
+        }
         const delivered = await writeProtectedAutomationLifecycle(
           options.stateDir,
           {
@@ -14458,12 +14473,19 @@ export function createProtectedHttp(options: {
           const automations = await measureMember("listAutomationsMs", () =>
             listOwnedProtectedAutomationStorageRecords(options.stateDir, authority.authority),
           );
+          await using startupReads = researchStorage?.startupPublicationReads({
+            ...authority.authority,
+            revalidate: authority.revalidate,
+          });
           for (const automation of automations) {
             try {
               await measureMember("automationInboxMs", () =>
-                retryProtectedAutomationInbox(member, automation.id),
+                retryProtectedAutomationInbox(member, automation.id, startupReads),
               );
               if (automation.enabled) {
+                if (startupReads) {
+                  await startupReads.close();
+                }
                 const publication = createAutomationPublicationAuthority(authority).lifecycle;
                 const provisioned = await measureMember("provisionMs", () =>
                   writeProtectedAutomationLifecycle(

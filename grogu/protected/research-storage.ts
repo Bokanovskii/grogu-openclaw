@@ -46,6 +46,8 @@ import {
 } from "./topic-outcomes-store.js";
 
 type Authority = { profileId: string; assertCurrent(): void; revalidate(): Promise<void> };
+type PublicationInput = LedgerOperations["memberPublications"]["input"];
+type PublicationSelection = Pick<PublicationInput, "automationId" | "runId" | "recoveryOnly">;
 const privateScheduledDrains = new WeakMap<
   () => void,
   { stateDir: string; profileId: string; automationId: string; runId: string }
@@ -498,6 +500,43 @@ export function createProtectedResearchStorage(input: {
     }
     return selected;
   };
+  async function* readPublications(
+    authority: Authority,
+    lane: ProtectedTopicOutcomeLane,
+    selection: PublicationSelection,
+    reader?: ReturnType<ResearchLedger["publicationReader"]>,
+    readRevision?: () => number,
+  ): AsyncGenerator<ResearchPublication> {
+    authority.assertCurrent();
+    const ledger = slot(authority.profileId, lane).ledger;
+    let after: PublicationInput["after"];
+    for (;;) {
+      await authority.revalidate();
+      authority.assertCurrent();
+      const revision = readRevision?.();
+      const query = { ...selection, limit: 50, after, includeConfirmed: true };
+      const page = reader
+        ? await reader.read(query)
+        : await ledger.run(
+            (scope) => scope.execute({ type: "memberPublications", input: query }),
+            authority.assertCurrent,
+            false,
+          );
+      await authority.revalidate();
+      authority.assertCurrent();
+      for (const publication of page.operations) {
+        after = { createdAtMs: publication.createdAtMs, operationId: publication.operationId };
+        yield publication;
+        // A recovery write may have removed rows from this or the other lane.
+        if (revision !== readRevision?.()) {
+          break;
+        }
+      }
+      if (page.operations.length === 0 || (revision === readRevision?.() && !page.hasMore)) {
+        return;
+      }
+    }
+  }
   const owner = {
     ledger(authority: Authority, lane: ProtectedTopicOutcomeLane) {
       authority.assertCurrent();
@@ -672,37 +711,35 @@ export function createProtectedResearchStorage(input: {
       }
       return eligible;
     },
-    async *publications(
+    publications(
       authority: Authority,
       lane: ProtectedTopicOutcomeLane,
-      selection: Pick<
-        LedgerOperations["memberPublications"]["input"],
-        "automationId" | "runId" | "recoveryOnly"
-      > = {},
+      selection: PublicationSelection = {},
     ) {
-      const ledger = owner.ledger(authority, lane);
-      let after: { createdAtMs: number; operationId: string } | undefined;
-      do {
-        await authority.revalidate();
-        authority.assertCurrent();
-        const page = await ledger.run(
-          (scope) =>
-            scope.execute({
-              type: "memberPublications",
-              input: { ...selection, limit: 50, after, includeConfirmed: true },
-            }),
-          authority.assertCurrent,
-          false,
-        );
-        await authority.revalidate();
-        authority.assertCurrent();
-        yield* page.operations;
-        const last = page.operations.at(-1);
-        after =
-          page.hasMore && last
-            ? { createdAtMs: last.createdAtMs, operationId: last.operationId }
-            : undefined;
-      } while (after);
+      return readPublications(authority, lane, selection);
+    },
+    startupPublicationReads(authority: Authority) {
+      const readers = new Map<
+        ProtectedTopicOutcomeLane,
+        ReturnType<ResearchLedger["publicationReader"]>
+      >();
+      let revision = 0;
+      const close = async () => {
+        revision++;
+        await Promise.all([...readers.values()].map((reader) => reader.close()));
+      };
+      return {
+        publications(lane: ProtectedTopicOutcomeLane, selection: PublicationSelection) {
+          let reader = readers.get(lane);
+          if (!reader) {
+            reader = owner.ledger(authority, lane).publicationReader(authority.assertCurrent);
+            readers.set(lane, reader);
+          }
+          return readPublications(authority, lane, selection, reader, () => revision);
+        },
+        close,
+        [Symbol.asyncDispose]: close,
+      };
     },
     async discardUncommittedResult(
       authority: Authority,

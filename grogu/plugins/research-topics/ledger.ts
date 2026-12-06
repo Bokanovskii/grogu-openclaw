@@ -215,6 +215,7 @@ export function isResearchMemberBinding(value: unknown): value is ResearchMember
 export class ResearchLedger {
   private opening: Promise<SqliteWorkerStore<LedgerOperations>> | undefined;
   private readonly pending = new Set<Promise<unknown>>();
+  private readonly publicationStores = new Set<SqliteWorkerStore<LedgerOperations>>();
   private retired = false;
   private closing: Promise<void> | undefined;
 
@@ -631,6 +632,7 @@ export class ResearchLedger {
     assertCurrent: () => void,
     operation: (scope: Pick<SqliteWorkerStore<LedgerOperations>, "execute">) => Promise<T>,
     missing: () => T | Promise<T>,
+    reader?: { store?: SqliteWorkerStore<LedgerOperations> },
   ): Promise<T> {
     if (!this.storage) {
       throw new Error("MEMBER reads require encrypted storage.");
@@ -643,15 +645,21 @@ export class ResearchLedger {
     assertActive();
     return this.track(
       (async () => {
-        const store = await openSqliteWorkerStore<LedgerOperations>(
-          { ...this.target(), existingOnly: true },
-          { ...storage.workerContext, assertCurrent: assertActive },
-        );
+        const store =
+          reader?.store ??
+          (await openSqliteWorkerStore<LedgerOperations>(
+            { ...this.target(), existingOnly: true },
+            { ...storage.workerContext, assertCurrent: assertActive },
+          ));
         if (!store) {
           assertActive();
           const value = await missing();
           assertActive();
           return value;
+        }
+        if (reader) {
+          reader.store = store;
+          this.publicationStores.add(store);
         }
         try {
           const value = await runSqliteWorkerStoreOperation(
@@ -663,10 +671,36 @@ export class ResearchLedger {
           assertActive();
           return value;
         } finally {
-          await store.close();
+          if (!reader) {
+            await store.close();
+          }
         }
       })(),
     );
+  }
+
+  publicationReader(assertCurrent: () => void) {
+    const reader: { store?: SqliteWorkerStore<LedgerOperations> } = {};
+    return {
+      read: (input: LedgerOperations["memberPublications"]["input"]) =>
+        this.readExisting(
+          assertCurrent,
+          (scope) => scope.execute({ type: "memberPublications", input }),
+          () => {
+            validatePublicationPage(input);
+            return { operations: [], hasMore: false };
+          },
+          reader,
+        ),
+      close: async () => {
+        const store = reader.store;
+        if (store) {
+          await store.close();
+          this.publicationStores.delete(store);
+          reader.store = undefined;
+        }
+      },
+    };
   }
 
   listTopics(input: LedgerOperations["memberTopics"]["input"], assertCurrent: () => void) {
@@ -731,9 +765,11 @@ export class ResearchLedger {
     this.retired = true;
     this.closing ??= (async () => {
       await Promise.allSettled(this.pending);
-      if (this.opening) {
-        await (await this.opening).close();
-      }
+      await Promise.all([
+        ...Array.from(this.publicationStores, (store) => store.close()),
+        this.opening?.then((store) => store.close()),
+      ]);
+      this.publicationStores.clear();
     })();
     return this.closing;
   }

@@ -718,7 +718,7 @@ void test("protected Research drains both lanes before allowing a private handof
   const lanes = ["member", "isolated"] as const;
   const automationId = "test-automation";
   const mainSession = { sessionKey: "test-main-key", sessionId: "test-main" };
-  const stage = (lane: (typeof lanes)[number], runId: string, sourceId = automationId) =>
+  const stage = (lane: (typeof lanes)[number], runId: string, sourceId = automationId, now = 1) =>
     research.mutate(authority, lane, (assertCurrent, admission) =>
       research.ledger(authority, lane).run(
         (scope) =>
@@ -730,7 +730,7 @@ void test("protected Research drains both lanes before allowing a private handof
               mainSession,
               operationId: `test-${runId}`,
               message: "Synthetic scheduled finding",
-              now: 1,
+              now,
             },
           }),
         assertCurrent,
@@ -751,6 +751,30 @@ void test("protected Research drains both lanes before allowing a private handof
         return rows;
       }),
     );
+  const startupAutomation = "startup-automation";
+  const discardedRun = "startup-discarded";
+  await stage("isolated", "startup-first", startupAutomation, 1);
+  await stage("member", discardedRun, startupAutomation, 2);
+  await stage("isolated", discardedRun, startupAutomation, 2);
+  await stage("isolated", "startup-last", startupAutomation, 3);
+  {
+    await using reads = research.startupPublicationReads(authority);
+    const selection = { automationId: startupAutomation, recoveryOnly: true };
+    const isolated = reads.publications("isolated", selection);
+    const first = await isolated.next();
+    assert.equal(first.value?.runId, "startup-first");
+    for await (const row of reads.publications("member", selection)) {
+      await reads.close();
+      await research.discardUncommittedResult(authority, {
+        automationId: startupAutomation,
+        runId: row.runId,
+      });
+    }
+    const next = await isolated.next();
+    assert.equal(next.value?.runId, "startup-last", "A discarded sibling must not replay.");
+    assert.equal((await isolated.next()).done, true);
+  }
+
   const blockedRun = "blocked-run";
   const isolated = await stage("isolated", blockedRun);
   assert.ok(isRecord(isolated) && typeof isolated.operationId === "string");

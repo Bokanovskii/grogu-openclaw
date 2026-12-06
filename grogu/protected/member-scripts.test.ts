@@ -13,6 +13,7 @@ import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
 import { loadGuestBrowserModule, validateGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
+  MemberWorkerConnectionLost,
   MemberWorkerFailure,
   OWNER_WORKER_EXTENDED_PROMPT,
   type MemberWorkerControl,
@@ -237,6 +238,47 @@ test("a failed native start does not disable later turns after workspace settlem
       await next.close();
     });
   }
+});
+
+test("a new focus hint prepares a lease after the worker recovers without a foreground open", async (t) => {
+  const { scope } = invocation();
+  const binding = "fixture-binding";
+  const model = "fixture";
+  const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  let workerAvailable = false;
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true, warmAdmission: true };
+    }
+    if (request.op === "native.start") {
+      if (!workerAvailable) {
+        throw new MemberWorkerConnectionLost("Worker disconnected during warm start.");
+      }
+      return { accepted: true };
+    }
+    if (request.op === "native.exchange") {
+      return {
+        admitted: true,
+        frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+      };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  broker.requestHot(scope, binding, model, github);
+  assert.deepEqual(await broker.takeReadyHot(scope, binding, model, github), {
+    outcome: "no-lease",
+    reason: "start-failed",
+  });
+
+  workerAvailable = true;
+  broker.requestHot(scope, binding, model, github);
+  const replacement = await broker.takeReadyHot(scope, binding, model, github);
+  assert.equal(replacement.outcome, "ready");
+  await replacement.session.close();
+  const starts = calls.flatMap((call) => (call.op === "native.start" ? [call.workspaceId] : []));
+  assert.equal(starts.length, 2);
+  assert.notEqual(starts[0], starts[1]);
 });
 
 test("Send waits for a matching preparation, and ready sessions need a guest claim", async (t) => {

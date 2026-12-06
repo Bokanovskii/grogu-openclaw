@@ -1325,7 +1325,7 @@ export function createProtectedScriptBroker(options: {
       }
       // The guest admits one speculative workspace. Bound the host work before
       // readiness and don't abandon an in-flight control request for a new hint.
-      if (warming || warmReadinessFailure || foregroundNativeOpens) {
+      if (warming || foregroundNativeOpens) {
         noteMiss("host-busy");
         return;
       }
@@ -1474,6 +1474,7 @@ export function createProtectedScriptBroker(options: {
             }
           }
         }
+        const pendingWarmFailure = warm && warmReadinessFailure;
         const native = await request(
           { version, requestId: randomUUID(), op: "readiness.native" },
           {
@@ -1497,6 +1498,9 @@ export function createProtectedScriptBroker(options: {
         }
         if (warm && !native.warmAdmission) {
           throw new MemberWorkerFailure("not-ready");
+        }
+        if (pendingWarmFailure && warmReadinessFailure === pendingWarmFailure) {
+          warmReadinessFailure = undefined;
         }
         ready = true;
         const scope = openScope(

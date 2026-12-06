@@ -481,6 +481,7 @@ const messagesReaderCases = [
   "HTTP relay status changes before release",
   "HTTP relay revoked before release",
   "HTTP relay wrong retirement receipt",
+  "HTTP relay installed Main-only status",
 ] as const;
 
 test("foreground Calendar admits one exact approved action and recent Messages shares its helper boundary", (t) =>
@@ -663,6 +664,8 @@ async function proveForegroundReads(
     for (const mode of cases) {
       const overHttp = mode.startsWith("HTTP ");
       const relay = mode.startsWith("HTTP relay ");
+      // Production's installed Seaglass reader is Main-only; its status still belongs to Settings.
+      const mainOnly = mode === "HTTP relay installed Main-only status";
       const fixed = relay || mode.startsWith("HTTP fixed ");
       const messages =
         relay || mode.startsWith("HTTP Messages ") || mode === "HTTP host Messages owner allow";
@@ -998,6 +1001,7 @@ async function proveForegroundReads(
                     id: source.id,
                     revoked: source.revoked,
                     reviewedConversation,
+                    ...(mainOnly && { mainOnly: true as const }),
                     generation: "reviewed-generation",
                     tls: mode.endsWith("wrong mTLS peer") ? tls.wrongClient : tls.client,
                     async assertEnabled(binding) {
@@ -1077,7 +1081,9 @@ async function proveForegroundReads(
               assert.equal(me.status, 200);
               const capabilities = await me.text();
               assert.match(capabilities, /"personalConnectionsStatusV2":true/u);
-              if (relay) {
+              if (mainOnly) {
+                assert.doesNotMatch(capabilities, /"foregroundMessagesConversation"/u);
+              } else if (relay) {
                 assert.match(capabilities, /"foregroundMessagesConversation":true/u);
                 assert.doesNotMatch(
                   capabilities,
@@ -1114,6 +1120,9 @@ async function proveForegroundReads(
                     ],
               });
               assert.equal(admissions.length, 0);
+              if (mainOnly) {
+                return;
+              }
               observation = "wrong-generation";
               enabledGeneration = "changed";
               await rejected(

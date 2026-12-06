@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { readFile, unlink } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
-import { createGmailGoogleOAuth, createGmailGoogleOfflineConsent } from "./gmail-google-oauth.js";
+import { createGmailGoogleOAuth } from "./gmail-google-oauth.js";
 import { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 
 const client = {
@@ -86,6 +86,7 @@ async function fixture(
   t: TestContext,
   options: ProviderOptions & {
     persisted?: { store: Store; slot: Parameters<Store["read"]>[0]; sessionHash: string };
+    offline?: true;
   } = {},
 ) {
   const session = new AbortController();
@@ -103,7 +104,14 @@ async function fixture(
   };
   const abort = () => session.abort(new Error("synthetic private session detail"));
   const writes: State[] = [];
-  const google = fakeGoogle(client.clientId, options, abort);
+  const refreshTokens: Array<string | null | undefined> = [];
+  const google = fakeGoogle(
+    client.clientId,
+    options.offline
+      ? { ...options, token: { refresh_token: refreshToken, ...options.token } }
+      : options,
+    abort,
+  );
   const provider = createGmailGoogleOAuth({ ...client, fetchImpl: google.fetchImpl });
   const custody = createGmailCredentialCustody({
     ...provider,
@@ -117,6 +125,7 @@ async function fixture(
       compareAndSet: async (input) => {
         input.assertCurrent();
         writes.push(input.state);
+        refreshTokens.push(input.refreshToken);
         return "synthetic-version";
       },
     },
@@ -125,6 +134,7 @@ async function fixture(
     operator: client,
     exchange: provider.exchange,
     acceptCredential: await custody.prepareSignIn({ ...authority, connection }),
+    ...(options.offline ? { offline: true as const } : {}),
   });
   t.after(admission.close);
   const url = new URL((await admission.start(authority)).authorizationUrl);
@@ -133,6 +143,7 @@ async function fixture(
     url,
     requests: google.requests,
     writes,
+    refreshTokens,
     authority,
     callback,
     admission,
@@ -181,203 +192,38 @@ test("the signed Google subject and exact bearer reach custody without identity 
 });
 
 const refreshToken = "synthetic-offline-refresh";
-const offlineClient = { ...client, clientId: "synthetic.apps.googleusercontent.com" };
 
-async function offlineFixture(t: TestContext) {
-  const db = await openTestGmailCredentialStore(t);
-  const { profileId } = await db.add("synthetic-offline-owner");
-  const slot = { profileId, connectionId: "owner-gmail" };
-  const owner = { profileId, googleAccountId: subject, clientId: offlineClient.clientId };
-  let continuity = true;
-  const assertContinuity = () => {
-    if (!continuity) {
-      throw new Error(refreshToken);
-    }
-    return undefined;
-  };
-  await db.stop();
-  await db.start({ owner, assertContinuity });
-  return {
-    db,
-    slot,
-    loseContinuity() {
-      continuity = false;
-    },
-    make(caseContext: TestContext, options: ProviderOptions = {}) {
-      const session = new AbortController();
-      const authority = {
-        profileId,
-        sessionHash: "synthetic-offline-login",
-        signal: session.signal,
-        assertCurrent: () => undefined,
-        revalidate: async () => {},
-      };
-      const google = fakeGoogle(
-        offlineClient.clientId,
-        { ...options, token: { refresh_token: refreshToken, ...options.token } },
-        () => session.abort(new Error(refreshToken)),
-      );
-      const flow = createGmailGoogleOfflineConsent({
-        ...offlineClient,
-        owner,
-        fetchImpl: google.fetchImpl,
-        store: db.store,
-        assertContinuity,
-      });
-      caseContext.after(flow.close);
-      return {
-        authority,
-        flow,
-        requests: google.requests,
-        async start() {
-          const url = new URL((await flow.start(authority)).authorizationUrl);
-          const callback = google.trackAuthorization(url);
-          return { url, callback, complete: () => flow.complete(authority, callback) };
-        },
-      };
-    },
-  };
-}
-
-test("explicit offline consent accepts only the owner login, bound token and exact Google grant", async (t) => {
-  const f = await offlineFixture(t);
+test("offline sign-in passes only an exact, bound refresh token to custody", async (t) => {
   for (const [name, options] of Object.entries({
-    "no account proof": { token: { id_token: undefined } },
-    "another account": { claims: { sub: "wrong-subject" } },
-    "another client": { claims: { aud: "wrong-client" } },
-    "wrong nonce": { claims: { nonce: "wrong-nonce" } },
-    "another bearer": { token: { access_token: "another-bearer" } },
-    "missing scopes": { token: { scope: gmail } },
-    "broader scopes": { token: { scope: `${gmail} openid email profile` } },
-    "ambiguous aliases": { token: { scope: `${gmail} openid email ${emailAlias}` } },
-    "missing access token": { token: { access_token: undefined } },
     "missing refresh token": { token: { refresh_token: undefined } },
+    "refresh token reuses the bearer": { token: { refresh_token: accessToken } },
+    "malformed refresh token": { token: { refresh_token: "not a token" } },
     "extra token": { token: { extra_token: "other-token" } },
     "time-limited refresh token": { token: { refresh_token_expires_in: 60 } },
+    "ambiguous aliases": { token: { scope: `${gmail} openid email ${emailAlias}` } },
     invalid_grant: {
       status: 400,
       token: { error: "invalid_grant", error_description: refreshToken },
     },
-    consent_required: { token: { error: "consent_required", error_description: refreshToken } },
   })) {
     await t.test(name, async (caseContext) => {
-      const attempt = f.make(caseContext, options);
-      const { complete } = await attempt.start();
-      await assert.rejects(complete(), {
+      const f = await fixture(caseContext, { offline: true, ...options });
+      await assert.rejects(f.complete(), {
         message: "Gmail sign-in could not finish. Start again.",
       });
-      const requestCount = attempt.requests.length;
-      assert.ok(requestCount === 1 || requestCount === 2);
-      await assert.rejects(complete(), /Gmail sign-in is no longer available/);
-      assert.equal(attempt.requests.length, requestCount);
-      assert.equal(await f.db.store.read(f.slot), undefined);
+      assert.deepEqual(f.writes, []);
     });
   }
-
-  const attempt = f.make(t);
-  await assert.rejects(
-    attempt.flow.start({ ...attempt.authority, profileId: "another-member" }),
-    /Gmail offline consent is no longer available/,
-  );
-  const { url, callback, complete } = await attempt.start();
-  assert.equal(`${url.origin}${url.pathname}`, "https://accounts.google.com/o/oauth2/v2/auth");
-  assert.equal(url.searchParams.get("client_id"), offlineClient.clientId);
-  assert.equal(url.searchParams.get("redirect_uri"), offlineClient.redirectUri);
-  assert.equal(url.searchParams.get("access_type"), "offline");
-  assert.equal(url.searchParams.get("prompt"), "consent");
-  assert.equal(url.searchParams.get("include_granted_scopes"), "false");
-  assert.equal(url.searchParams.get("scope"), `openid email ${gmail}`);
-  assert.equal(url.searchParams.get("code_challenge_method"), "S256");
-  assert.ok(url.searchParams.get("nonce"));
-  assert.ok(!url.href.includes(refreshToken));
-  assert.ok(!url.href.includes(offlineClient.clientSecret));
-  await assert.rejects(
-    attempt.flow.complete({ ...attempt.authority, sessionHash: "wrong-login" }, callback),
-    /Gmail sign-in is no longer available/,
-  );
-  assert.equal(attempt.requests.length, 0);
-  assert.equal(await complete(), undefined);
-  assert.deepEqual(
-    attempt.requests.map((request) => [request.url, request.init?.redirect]),
-    [
-      ["https://oauth2.googleapis.com/token", "error"],
-      ["https://www.googleapis.com/oauth2/v3/certs", "error"],
-    ],
-  );
-  const body = attempt.requests[0]?.init?.body;
-  assert.ok(body instanceof URLSearchParams);
-  const verifier = body.get("code_verifier");
-  assert.ok(verifier);
-  assert.equal(
-    url.searchParams.get("code_challenge"),
-    createHash("sha256").update(verifier).digest("base64url"),
-  );
-  assert.deepEqual(Object.fromEntries(body), {
-    client_id: offlineClient.clientId,
-    client_secret: offlineClient.clientSecret,
-    redirect_uri: offlineClient.redirectUri,
-    code,
-    code_verifier: verifier,
-    grant_type: "authorization_code",
-  });
-  await assert.rejects(f.db.store.read(f.slot), /Protected Gmail credential record is invalid/);
-  for (const filename of [f.db.database, `${f.db.database}-wal`, f.db.authorityPath]) {
-    const bytes = await readFile(filename);
-    assert.ok(!bytes.includes(Buffer.from(refreshToken)));
-    assert.ok(!bytes.includes(Buffer.from(accessToken)));
-  }
-  await assert.rejects(
-    attempt.flow.start(attempt.authority),
-    /Gmail offline consent is no longer available/,
-  );
+  const f = await fixture(t, { offline: true });
+  assert.equal(f.url.searchParams.get("access_type"), "offline");
+  assert.equal(f.url.searchParams.get("prompt"), "consent");
+  assert.equal(f.url.searchParams.get("include_granted_scopes"), "false");
+  assert.ok(!f.url.href.includes(refreshToken));
+  await f.complete();
+  assert.deepEqual(f.refreshTokens, [refreshToken]);
+  assert.equal(JSON.stringify(f.writes).includes(refreshToken), false);
 });
 
-test("offline consent cannot complete after login, continuity, witness or slot retirement", async (t) => {
-  await t.test("login abort and concurrent disconnect", async (cases) => {
-    const f = await offlineFixture(cases);
-    const aborted = f.make(cases, { beforeKeysResponse: (abort) => abort() });
-    await assert.rejects(
-      (await aborted.start()).complete(),
-      /Gmail sign-in is no longer available/,
-    );
-    assert.ok(aborted.requests.at(-1)?.init?.signal?.aborted);
-    assert.equal(await f.db.store.read(f.slot), undefined);
-
-    const online = await fixture(cases, {
-      persisted: { store: f.db.store, slot: f.slot, sessionHash: "synthetic-offline-login" },
-    });
-    const attempt = f.make(cases, {
-      beforeKeysResponse: async () => {
-        assert.deepEqual(await online.disconnect(), {
-          kind: "disconnected",
-          providerRevocation: "not-attempted",
-        });
-      },
-    });
-    const { complete } = await attempt.start();
-    await assert.rejects(complete(), /Gmail sign-in could not finish/);
-    assert.equal((await f.db.store.read(f.slot))?.credential, null);
-    await assert.rejects(complete(), /Gmail sign-in is no longer available/);
-    await assert.rejects(attempt.start(), /Gmail offline consent is no longer available/);
-    assert.equal(attempt.requests.length, 2);
-  });
-
-  for (const lose of ["witness", "continuity"] as const) {
-    await t.test(`lost ${lose}`, async (cases) => {
-      const f = await offlineFixture(cases);
-      const attempt = f.make(cases, {
-        beforeKeysResponse: () =>
-          lose === "witness" ? unlink(f.db.authorityPath) : f.loseContinuity(),
-      });
-      const { complete } = await attempt.start();
-      await assert.rejects(complete(), {
-        message: "Gmail sign-in could not finish. Start again.",
-      });
-      await assert.rejects(attempt.start(), /Gmail offline consent is no longer available/);
-      assert.equal(attempt.requests.length, 2);
-    });
-  }
-});
 test("Google sign-in refuses grants that lack signed, exact account and token binding", async (t) => {
   for (const [name, options] of Object.entries({
     "bad signature": { signatureInvalid: true },

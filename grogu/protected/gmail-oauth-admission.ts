@@ -73,25 +73,34 @@ export function createGmailOAuthAdmission(params: {
   // The transport must check live authority immediately before sending the code.
   exchange: (
     request: ExchangeRequest,
-  ) => Promise<Credential & Readonly<{ scope: string; idToken: string }>>;
+  ) => Promise<Credential & Readonly<{ scope: string; idToken: string; refreshToken?: string }>>;
+  // Request a refresh token so the grant survives restarts; the grant must then include one.
+  offline?: true;
   // The custody owner must check live authority at the actual write, after any awaited work.
   acceptCredential: (
     request: LiveOperation &
-      Readonly<{ owner: Owner; credential: Credential; signInProof: SignInProof }>,
+      Readonly<{
+        owner: Owner;
+        credential: Credential;
+        signInProof: SignInProof;
+        refreshToken?: string;
+      }>,
   ) => Promise<void>;
 }) {
-  const { exchange, acceptCredential } = params;
+  const { exchange, acceptCredential, offline } = params;
   return createGmailOAuthFlow({
     operator: params.operator,
+    ...(offline ? { offlineConsent: true as const } : {}),
     async finish({ owner, nonce, revalidate: revalidateOwner, ...request }) {
-      const { accessToken, expiresAt, scope, idToken } = await exchange(request);
+      const { accessToken, expiresAt, scope, idToken, refreshToken } = await exchange(request);
       request.assertCurrent();
       await revalidateOwner();
       request.assertCurrent();
       if (
         typeof scope !== "string" ||
         !hasExactGmailScopes(scope) ||
-        !isUsableGmailCodeGrant({ accessToken, expiresAt, idToken })
+        !isUsableGmailCodeGrant({ accessToken, expiresAt, idToken }) ||
+        (offline ? !refreshToken : refreshToken !== undefined)
       ) {
         throw new Error("Invalid Gmail grant.");
       }
@@ -99,6 +108,7 @@ export function createGmailOAuthAdmission(params: {
         owner,
         credential: { accessToken, expiresAt },
         signInProof: { idToken, nonce },
+        ...(refreshToken ? { refreshToken } : {}),
         signal: request.signal,
         assertCurrent: request.assertCurrent,
       });

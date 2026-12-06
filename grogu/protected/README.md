@@ -592,7 +592,9 @@ The tunnel, Access policy, hostname, and personal Grogu Gateway stay unchanged.
 `ProtectedServiceStatusSchema`, `ProtectedServiceStatus`, and
 `isProtectedServiceStatus` from its existing `protected` entry.
 
-`ready` requires successful protected scheduler startup and runtime health.
+`ready` means global recovery has finished and the runtime can accept chat.
+Each member's automations and Main inbox remain unavailable until that
+member's startup recovery finishes. Member startup does not block chat.
 `maintenance` means that the deployment owner closed admission.
 `unavailable` means that runtime readiness failed outside maintenance.
 The response contains no member identities, work identifiers, or counts.

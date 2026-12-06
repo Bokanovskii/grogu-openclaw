@@ -177,3 +177,10 @@ export function readProtectedTelemetryPage(stateDir: string, input: AdminTelemet
     input,
   });
 }
+
+export function readProtectedModelHealth(stateDir: string, until: number) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedFeedback.modelHealth",
+    input: { since: until - 15 * 60_000, until },
+  });
+}

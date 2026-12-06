@@ -42,6 +42,7 @@ import {
   setProtectedResponseRating,
   submitProtectedFeedbackReport,
 } from "./protected-feedback-reports.js";
+import { readProtectedModelHealth } from "./protected-feedback-request-usage.js";
 import {
   listProtectedAdminTelemetry,
   listProtectedAdminTelemetryPage,
@@ -490,6 +491,8 @@ export const userProfileOperations = {
     input: Parameters<typeof listProtectedAdminTelemetryPage>[1],
     { open },
   ) => listProtectedAdminTelemetryPage(open(), input),
+  "protectedFeedback.modelHealth": (input: { since: number; until: number }, { open }) =>
+    readProtectedModelHealth(open().db, input),
   "protectedAccess.list": (_input: undefined, { open }) => listProtectedAccessRequests(open()),
   "protectedAccess.setStatus": (
     input: {

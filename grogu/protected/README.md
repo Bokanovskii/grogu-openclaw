@@ -22,6 +22,14 @@ record and contains no message or file content.
 
 ## Server model accounts and automation fallback
 
+`GET /api/protected/v1/model-health` returns `{models: [{provider, id}]}` for
+signed-in members. It lists only server models offered in chat that had at
+least three recorded turns in the last 15 minutes, with a majority affected by
+provider availability or rate limits. A failed model still counts when another
+model answers. Results are cached on the host for 30 seconds; the endpoint
+does not probe providers or disclose usage counts or member IDs. Owner-private
+chats do not contribute to this member-visible signal.
+
 GitHub Copilot accounts can use encrypted server storage with explicit member consent.
 The permission belongs to one member and provider, not to an automation.
 Host administrators can access server-held credentials.

@@ -257,6 +257,7 @@ export type ProtectedTurn = {
   ownerEmbeddedRule?: OwnerRouteRule;
   nativeHistory?: readonly ProtectedMessage[];
   nativeOwner?: true;
+  nativeHotBinding?: string;
   traceNativeSdk?: true;
   assertNativePrimaryAccount?: () => void;
   prepareNativeFallback?: (signal: AbortSignal) => Promise<TurnInput["fallback"]>;
@@ -2122,12 +2123,35 @@ export function createCanonicalProtectedTurns(options: {
   // The runner still owns session ordering and cancellation. An open remote
   // stream must not spend any other chat's local execution capacity.
   setCommandLaneConcurrency(protectedTurnExecutionLane, Number.MAX_SAFE_INTEGER);
+  const warmBroker = options.nativeDispatcher && options.scripts;
+  const sparkyBaseUrl = options.config.models?.providers?.sparky?.baseUrl;
   return {
     ...(options.config.tools?.web?.search?.enabled === true
       ? { webSearchAvailable: true as const }
       : {}),
     ...(options.scripts ? { scriptAvailability: options.scripts.availability } : {}),
     ...(options.scripts ? { stopScripts: options.scripts.closeTurn } : {}),
+    ...(warmBroker
+      ? {
+          requestNativeChatWarm(
+            invocation: Parameters<typeof warmBroker.requestHot>[0],
+            binding: string,
+            model: string,
+            github: Parameters<typeof warmBroker.requestHot>[3],
+            traceSdk?: true,
+          ) {
+            if (github) {
+              warmBroker.requestHot(invocation, binding, model, github, traceSdk);
+            } else if (sparkyBaseUrl) {
+              warmBroker.requestHot(invocation, binding, `sparky/${model}`, null, traceSdk, {
+                model,
+                baseUrl: sparkyBaseUrl,
+                resolveCredential: options.resolveSparkyKey,
+              });
+            }
+          },
+        }
+      : {}),
     models: options.models.map<ProtectedModel>((model) => ({
       ...model,
       attachments: protectedModelAttachments(

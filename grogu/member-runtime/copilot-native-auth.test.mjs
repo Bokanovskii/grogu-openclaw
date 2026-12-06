@@ -52,6 +52,42 @@ test("native SDK timing releases only fixed phases and removes its raw export", 
   assert.deepEqual(await readdir(scratch), []);
 });
 
+test("a promoted SDK report separates buffered warm-up from Send without exporting raw fields", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "native-sdk-timing-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const origin = Date.now();
+  t.mock.method(Date, "now", () => origin);
+  const timing = await createNativeSdkTiming(scratch);
+  const timestamp = (offset) => {
+    const ms = origin + offset;
+    return [Math.floor(ms / 1000), (ms % 1000) * 1e6];
+  };
+  const phase = "session.timing.github_mcp_authentication";
+  await writeFile(
+    timing.telemetry.filePath,
+    [5, 30]
+      .map((start) =>
+        JSON.stringify({
+          type: "span",
+          name: phase,
+          startTime: timestamp(start),
+          endTime: timestamp(start + 10),
+          attributes: { token: "fixture-secret" },
+        }),
+      )
+      .join("\n"),
+  );
+  assert.deepEqual(await timing.report(30, true), {
+    status: "recorded",
+    sendMs: 30,
+    spans: [
+      { phase, startMs: 5, durationMs: 10, stage: "warm" },
+      { phase, startMs: 30, durationMs: 10, stage: "send" },
+    ],
+  });
+  await timing.dispose();
+});
+
 test("native Claude bootstraps through GitHub sign-in without a custom provider", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-copilot-auth-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -448,6 +484,22 @@ test("only a prepared native open waits for its bound model catalog", async (t) 
       }
     });
   }
+});
+
+test("prepared Sparky verifies its registered model without calling the provider", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-sparky-prepare-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const session = await createNativeCopilotSession({
+    directory,
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: "sparky/fixture",
+    github: null,
+    sparky: { model: "fixture", baseUrl: "http://127.0.0.1:9/v1", key: "fixture" },
+    signal: t.signal,
+    prepareSdk: true,
+  });
+  await session.close();
 });
 
 test("native provider exceptions reach the bound turn without exposing credentials or permitting replay", async (t) => {

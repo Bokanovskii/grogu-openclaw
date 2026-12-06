@@ -142,7 +142,7 @@ class Relay:
                 raise Refused("not-found")
             warm = self.warm.get(identity)
             if warm is not None and op not in ("workspace.close", "workspace.cancel", "workspace.status"):
-                if (op != "native.start" or {"sdkCache", "traceSdk"} & request.keys()
+                if (op != "native.start" or request.get("sdkCache") not in (None, "seed")
                         or time.monotonic() >= warm.deadline):
                     raise Refused("not-ready")
             parent = self.paired.get(identity)
@@ -229,6 +229,7 @@ class Relay:
                 if sdk_cache is not None and self.sdk_idle is None:
                     raise Refused("not-ready")
                 job = Job(self.engine, workspace, request, networkless=op != "workspace.execute")
+                job.warm_sdk_timing = warm is not None and request.get("traceSdk") is True
                 if sdk_cache is not None and sdk_cache != "seed":
                     path = self.sdk_idle.take(workspace.member_key, sdk_cache, time.monotonic())
                     if path is None:

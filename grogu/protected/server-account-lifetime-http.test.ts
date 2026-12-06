@@ -21,7 +21,10 @@ const modelId = "gpt-6-luna";
 
 // Server accounts are prepared with the turn's authority; their liveness checks must outlive
 // the HTTP request that admitted the turn.
-async function serverAccountFixture(t: TestContext, turns: Pick<ProtectedTurns, "run">) {
+async function serverAccountFixture(
+  t: TestContext,
+  turns: Pick<ProtectedTurns, "run" | "requestNativeChatWarm">,
+) {
   t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
   const account = { revoked: false };
   t.mock.module(new URL("./model-accounts.ts", import.meta.url).href, {
@@ -53,8 +56,9 @@ async function serverAccountFixture(t: TestContext, turns: Pick<ProtectedTurns, 
               requestProfileId: authority.profileId,
               authProfileId: "synthetic-server-account",
               grant: undefined,
-              credential: { accessToken: "synthetic-server-token" },
+              credential: { accessToken: "gho_synthetic" },
               assertCurrent,
+              revalidateOwnSelection: revalidate,
               revalidate,
               async invalidate() {},
             };
@@ -134,14 +138,15 @@ async function serverAccountFixture(t: TestContext, turns: Pick<ProtectedTurns, 
     const headers = new Headers(init?.headers);
     headers.set("origin", origin);
     headers.set("content-type", "application/json");
-    headers.set("x-alcove-capabilities", "first-turn-v1, model-accounts-server-v1");
+    headers.set("x-alcove-capabilities", "first-turn-v1, model-accounts-server-v1, chat-warm-v1");
     return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));
   };
   const me = await call("/me");
   assert.equal(me.status, 200);
-  const { user } = await me.json();
-  const firstTurn = (text: string, signal?: AbortSignal) => {
-    const requestId = randomUUID();
+  const { user, capabilities } = await me.json();
+  const memberRequest = (route: string, init?: RequestInit) =>
+    call(route, { ...init, headers: { "x-grogu-profile": user.id } });
+  const firstTurn = (text: string, signal?: AbortSignal, requestId = randomUUID()) => {
     return {
       id: chatStorage.firstTurnChatId(authorizedUserFilesDirectory(user.id), requestId),
       response: call("/first-turns", {
@@ -166,7 +171,7 @@ async function serverAccountFixture(t: TestContext, turns: Pick<ProtectedTurns, 
       messages: { role: string; text: string }[];
     };
   };
-  return { account, firstTurn, readChat };
+  return { account, capabilities, memberRequest, firstTurn, readChat };
 }
 
 void test("server-account turns outlive the request that admitted them", async (t) => {
@@ -176,8 +181,15 @@ void test("server-account turns outlive the request that admitted them", async (
     outcome: Deferred<string>;
   };
   const gates = new Map<string, Gate>();
+  type Warm = Parameters<NonNullable<ProtectedTurns["requestNativeChatWarm"]>>;
+  const warmups: Warm[] = [];
   const fixture = await serverAccountFixture(t, {
+    requestNativeChatWarm: (...args) => warmups.push(args),
     async run(turn) {
+      if (turn.input.text === "while away") {
+        assert.equal(turn.target.nativeSessionId, warmups[0]?.[0].sessionId);
+        assert.equal(turn.nativeHotBinding, warmups[0]?.[1]);
+      }
       await turn.saveUserMessage();
       const gate = gates.get(turn.input.text);
       const answer = () =>
@@ -203,7 +215,11 @@ void test("server-account turns outlive the request that admitted them", async (
   });
 
   // The client goes away after the provider request starts; the admitted run still settles.
-  const disconnect = async (text: string, beforeRelease = () => {}) => {
+  const disconnect = async (
+    text: string,
+    beforeRelease = () => {},
+    requestId?: ReturnType<typeof randomUUID>,
+  ) => {
     const gate: Gate = {
       started: createDeferred<void>(),
       release: createDeferred<void>(),
@@ -212,7 +228,7 @@ void test("server-account turns outlive the request that admitted them", async (
     gates.set(text, gate);
     t.after(() => gate.release.resolve());
     const client = new AbortController();
-    const turn = fixture.firstTurn(text, client.signal);
+    const turn = fixture.firstTurn(text, client.signal, requestId);
     const response = await turn.response;
     assert.equal(response.status, 200, response.ok ? "" : await response.text());
     await withinTest(gate.started.promise, t.signal);
@@ -223,19 +239,40 @@ void test("server-account turns outlive the request that admitted them", async (
     return { id: turn.id, outcome: await withinTest(gate.outcome.promise, t.signal) };
   };
 
-  await t.test("the reply saves after its client disconnects", async () => {
-    const away = await disconnect("while away");
-    assert.equal(away.outcome, "saved");
-    const saved = await fixture.readChat(away.id);
-    assert.equal(saved.title, "while away");
-    assert.ok(saved.messages.some((message) => message.text === "Answer to while away"));
-  });
+  await t.test(
+    "a composer warm-up is not a chat, and the real Send outlives its client",
+    async () => {
+      assert.equal(fixture.capabilities.chatWarm, true);
+      const draftRequestId = randomUUID();
+      const warm = await fixture.memberRequest("/chat-warm", {
+        method: "POST",
+        body: JSON.stringify({ draftRequestId, provider: "github-copilot", model: modelId }),
+      });
+      assert.equal(warm.status, 204);
+      assert.equal(warmups.length, 1);
+      assert.equal(warmups[0]?.[2], modelId);
+      assert.equal((await fixture.memberRequest(`/first-turns/${draftRequestId}`)).status, 404);
+      const away = await disconnect("while away", undefined, draftRequestId);
+      assert.equal(away.outcome, "saved");
+      const saved = await fixture.readChat(away.id);
+      assert.equal(saved.title, "while away");
+      assert.ok(saved.messages.some((message) => message.text === "Answer to while away"));
+      assert.equal(warmups.length, 1, "Reading a chat never requests warm-up");
+      const defaultWarm = await fixture.memberRequest("/chat-warm", {
+        method: "POST",
+        body: JSON.stringify({ draftRequestId: randomUUID(), provider: "sparky" }),
+      });
+      assert.equal(defaultWarm.status, 204);
+      assert.deepEqual(warmups[1]?.slice(2, 4), ["synthetic", null]);
+    },
+  );
 
   await t.test("account revocation still stops a detached reply", async () => {
     const revoked = await disconnect("after revocation", () => {
       fixture.account.revoked = true;
     });
     assert.equal(revoked.outcome, "model_account_reconnect_required");
+    await assert.rejects(warmups[0]![0].revalidate(), /permission changed/u);
     const stopped = await fixture.readChat(revoked.id);
     assert.equal(
       stopped.messages.some((message) => message.text === "Answer to after revocation"),

@@ -1,8 +1,22 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import { ProtectedAutomationIdSchema } from "./protected-automation.js";
 import { id, node, ProtectedProviderSchema } from "./protected-fields.js";
 
 export const PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY = "model-accounts-server-v1";
+export const PROTECTED_CHAT_WARM_CAPABILITY = "chat-warm-v1";
+const chatWarmModel = {
+  provider: ProtectedProviderSchema,
+  model: Type.Optional(id),
+  accountGrantId: Type.Optional(id),
+};
+export const ProtectedChatWarmRequestSchema = Type.Union([
+  node({ chatId: ProtectedAutomationIdSchema, ...chatWarmModel }),
+  node({ draftRequestId: ProtectedAutomationIdSchema, ...chatWarmModel }),
+]);
+export type ProtectedChatWarmRequest = Static<typeof ProtectedChatWarmRequestSchema>;
+export const isProtectedChatWarmRequest = (value: unknown): value is ProtectedChatWarmRequest =>
+  Value.Check(ProtectedChatWarmRequestSchema, value);
 export const PROTECTED_AUTOMATION_MODELS_CAPABILITY = "automations-models-v1";
 export const PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY = "chat-fallback-model-v1";
 export const PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY = "model-account-delegation-v1";

@@ -2,6 +2,10 @@ import { ProtectedScriptExecutionStatusSchema } from "@openclaw/gateway-protocol
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
 import {
+  DEFAULT_GITHUB_COPILOT_DOMAIN,
+  parseGithubCopilotBoundToken,
+} from "../../src/plugin-sdk/github-copilot-domain.js";
+import {
   maxSdkTimingMs,
   maxSdkTimingSpans,
   sdkTimingPhases,
@@ -66,6 +70,20 @@ export type NativeSessionCredential =
   | { kind: "member-oauth"; token: string }
   | { kind: "delegated-copilot"; token: string };
 
+export function nativeSessionCredential(
+  accessToken: string | undefined,
+): NativeSessionCredential | null {
+  const bound = accessToken && parseGithubCopilotBoundToken(accessToken);
+  const token = (bound && bound.token) || accessToken;
+  if (!token || (bound && bound.githubDomain !== DEFAULT_GITHUB_COPILOT_DOMAIN)) {
+    return null;
+  }
+  if (/^gh[ou]_[A-Za-z0-9]+$/u.test(token)) {
+    return { kind: "member-oauth", token };
+  }
+  return /^github_pat_[A-Za-z0-9_]+$/u.test(token) ? { kind: "delegated-copilot", token } : null;
+}
+
 export type NativeSessionFrame =
   | {
       type: "open";
@@ -83,6 +101,7 @@ export type NativeSessionFrame =
       reasoningEffort?: string;
       reasoningSummary?: "concise";
       streamReasoning?: true;
+      traceWarmSdk?: true;
       contextSize?: number;
       imageCount?: number;
       tools: readonly { name: string; description: string; parameters: object }[];
@@ -120,6 +139,7 @@ const nativeSdkTiming = Type.Union([
             phase: Type.Union(sdkTimingPhases.map((phase) => Type.Literal(phase))),
             startMs: nativeSdkTimingMs,
             durationMs: nativeSdkTimingMs,
+            stage: Type.Optional(Type.Union([Type.Literal("warm"), Type.Literal("send")])),
           },
           { additionalProperties: false },
         ),
@@ -394,6 +414,7 @@ export type MemberWorkerControl = {
     assertCurrent: () => void,
     signal?: AbortSignal,
     onDispatch?: () => void,
+    background?: true,
   ) => Promise<unknown>;
 };
 

@@ -163,15 +163,16 @@ class FramingTest(unittest.TestCase):
             self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=WORKSPACE_ID,
                                                    memberKey=REQUEST_ID, priority="warm"))["opened"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
-        self.assertEqual(relay.dispatch({**start, "sdkCache": "seed"})["error"], "not-ready")
+        self.assertEqual(relay.dispatch({**start, "sdkCache": TRANSFER_ID})["error"], "not-ready")
         with patch.object(threading.Thread, "start"):
-            self.assertTrue(relay.dispatch(start)["accepted"])
+            self.assertTrue(relay.dispatch({**start, "traceSdk": True})["accepted"])
         job = workspace.job
+        self.assertTrue(job.warm_sdk_timing)
         job.state = "running"
         job.native_channel = SimpleNamespace(admitted=True, exchange=MagicMock())
         channel = job.native_channel.exchange
         turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "gpt-6-luna",
-                "prompt": "synthetic", "tools": []}
+                "prompt": "synthetic", "tools": [], "traceWarmSdk": True}
         self.assertEqual(exchange(turn)["error"], "not-ready")
         channel.assert_not_called()
         channel.side_effect = [None, {"type": "ready", "prepareSdk": True}, None]
@@ -238,6 +239,21 @@ class FramingTest(unittest.TestCase):
             self.assertTrue(relay.dispatch(start)["accepted"])
             thread.start.assert_called_once()
 
+    def test_warm_workspace_can_seed_but_not_resume_retained_state(self):
+        relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
+                                   sdk_idle=MagicMock(),
+                                   memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
+        workspace = SimpleNamespace(identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None,
+                                    closing=False, file_busy=False, used_jobs=set())
+        start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID)
+        with (patch.object(relay_module, "Workspace", return_value=workspace),
+              patch.object(threading.Thread, "start")):
+            self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=WORKSPACE_ID,
+                                                   memberKey=REQUEST_ID, priority="warm"))["opened"])
+            self.assertEqual(relay.dispatch({**start, "sdkCache": TRANSFER_ID})["error"], "not-ready")
+            self.assertTrue(relay.dispatch({**start, "sdkCache": "seed"})["accepted"])
+        relay.sdk_idle.take.assert_not_called()
+
     def test_native_sdk_timing_is_opt_in_at_launch_only(self):
         start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
                         traceSdk=True)
@@ -257,6 +273,17 @@ class FramingTest(unittest.TestCase):
                       {**opening, "prepareSdk": None}, {"type": "close", "prepareSdk": True}):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**preflight, "frame": frame})
+
+    def test_promoted_native_timing_flag_is_only_valid_on_a_turn(self):
+        turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
+                "prompt": "Answer.", "tools": [], "traceWarmSdk": True}
+        send = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                       frame=turn)
+        self.assertEqual(protocol.validate_request(send), send)
+        for frame in ({**turn, "traceWarmSdk": False}, {**turn, "traceWarmSdk": 1},
+                      {"type": "close", "traceWarmSdk": True}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**send, "frame": frame})
 
     def test_owner_automation_tools_reject_unknown_duplicate_and_capability_fields(self):
         definition = {"name": "notification_decision", "description": "Record intent.",

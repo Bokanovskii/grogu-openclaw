@@ -238,7 +238,134 @@ test("a failed native start does not disable later turns after workspace settlem
   }
 });
 
-test("native chat returns a cache receipt only after the completed turn disconnects and exits", async (t) => {
+test("preparing a native chat never waits on Send, and ready sessions need a guest claim", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { scope } = invocation();
+  const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  const warmStarted = Promise.withResolvers<void>();
+  const finishWarmOpen = Promise.withResolvers<void>();
+  let holdWarmOpen = true;
+  let claimResult: "claimed" | "unready" | "disconnected" = "claimed";
+  let closeUnavailable = false;
+  const { broker, calls, errors } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, warmAdmission: true };
+      case "workspace.open":
+        if (request.priority === "warm" && holdWarmOpen) {
+          warmStarted.resolve();
+          await finishWarmOpen.promise;
+        }
+        return { opened: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.claim":
+        if (claimResult === "disconnected") {
+          throw new Error("Claim transport lost.");
+        }
+        return { claimed: claimResult === "claimed" };
+      case "workspace.close":
+        if (closeUnavailable) {
+          throw new Error("Warm close reply unavailable.");
+        }
+        return { closing: true, settled: true };
+      case "native.exchange":
+        if (request.frame?.type === "open") {
+          return {
+            admitted: true,
+            frame: { type: "ready", ...(request.frame.prepareSdk && { prepareSdk: true }) },
+          };
+        }
+        if (request.frame?.type === "turn") {
+          return {
+            admitted: true,
+            frame: { type: "complete", turnId: request.frame.turnId, text: "Ready." },
+          };
+        }
+        return { admitted: true, frame: null };
+      default:
+        return undefined;
+    }
+  });
+  t.after(async () => {
+    finishWarmOpen.resolve();
+    await broker.shutdown();
+  });
+  const opening = {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github,
+    sparky: null,
+  } as const;
+  const send = {
+    authority: scope,
+    turn: { model: "fixture", prompt: "Answer briefly.", tools: [] },
+    onEvent() {},
+    onTool: async () => assert.fail("No tool was requested."),
+  };
+  broker.requestHot(scope, "binding", opening.model, github);
+  await warmStarted.promise;
+  for (let index = 0; index < 5; index++) {
+    broker.requestHot({ ...scope, sessionId: randomUUID() }, "binding", opening.model, github);
+  }
+  await setImmediate();
+  assert.equal(calls.filter(({ op }) => op === "readiness.native").length, 1);
+  assert.equal(broker.takeReadyHot(scope, "binding", opening.model, github), undefined);
+  const cold = await broker.openNativeCopilot(scope, opening);
+  assert.deepEqual(await cold.send(send), { type: "complete", text: "Ready." });
+  await cold.close();
+  holdWarmOpen = false;
+  finishWarmOpen.resolve();
+  await setImmediate();
+
+  broker.requestHot(scope, "binding", opening.model, github);
+  await setImmediate();
+  const hot = broker.takeReadyHot(scope, "binding", opening.model, github);
+  assert.ok(hot);
+  assert.equal(broker.takeReadyHot(scope, "binding", opening.model, github), undefined);
+  await assert.rejects(hot.send(send), /conflict/u);
+  assert.equal(await hot.claim(scope), true);
+  assert.deepEqual(await hot.send(send), { type: "complete", text: "Ready." });
+  await hot.close();
+  const claim = calls.find((request) => request.op === "native.claim");
+  assert.ok(claim);
+  const frames = calls.filter(
+    (request): request is Extract<MemberWorkerRequest, { op: "native.exchange" }> =>
+      request.op === "native.exchange" && request.workspaceId === claim.workspaceId,
+  );
+  assert.deepEqual(
+    frames.map((request) => request.frame?.type),
+    [undefined, "open", "turn"],
+  );
+
+  for (const result of ["unready", "disconnected"] as const) {
+    claimResult = result;
+    broker.requestHot(scope, "binding", opening.model, github);
+    await setImmediate();
+    const lease = broker.takeReadyHot(scope, "binding", opening.model, github);
+    assert.ok(lease);
+    closeUnavailable = result === "unready";
+    const settlement = lease.claim(scope);
+    if (result === "unready") {
+      assert.equal(await settlement, false);
+    } else {
+      await assert.rejects(settlement, /transport lost/u);
+    }
+    await assert.rejects(lease.send(send), /abort|conflict/iu);
+    await setImmediate();
+    if (closeUnavailable) {
+      assert.match(String(errors.at(-1)), /Warm close reply unavailable/u);
+      const closeCount = calls.filter(({ op }) => op === "workspace.close").length;
+      closeUnavailable = false;
+      t.mock.timers.tick(1_000);
+      await setImmediate();
+      assert.equal(calls.filter(({ op }) => op === "workspace.close").length, closeCount + 1);
+    }
+  }
+});
+
+test("a promoted native chat preserves cache retention after the completed turn exits", async (t) => {
   const { scope } = invocation();
   const receipt = randomUUID();
   let completedTurn: string | undefined;
@@ -246,15 +373,20 @@ test("native chat returns a cache receipt only after the completed turn disconne
   const { broker, calls } = fixture(async (request) => {
     switch (request.op) {
       case "readiness.native":
-        return { ready: true, sdkCache: true };
+        return { ready: true, sdkCache: true, warmAdmission: true };
       case "native.start":
         assert.equal(request.sdkCache, "seed");
         return { accepted: true };
+      case "native.claim":
+        return { claimed: true };
       case "native.exchange": {
         const { frame } = request;
         switch (frame?.type) {
           case "open":
-            return { admitted: true, frame: { type: "ready", retainedState: true } };
+            return {
+              admitted: true,
+              frame: { type: "ready", retainedState: true, prepareSdk: true },
+            };
           case "turn":
             completedTurn = frame.turnId;
             return {
@@ -290,14 +422,16 @@ test("native chat returns a cache receipt only after the completed turn disconne
     }
   });
   t.after(() => broker.shutdown());
-  const session = await broker.openNativeCopilot(scope, {
-    type: "open",
-    sessionId: randomUUID(),
-    model: "fixture",
-    github: { kind: "member-oauth", token: "gho_synthetic" },
-    sparky: null,
-    sdkCache: "seed",
-  });
+  const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  broker.requestHot(scope, "binding", "fixture", github);
+  await setImmediate();
+  assert.equal(broker.takeReadyHot(scope, "binding", "fixture", github), undefined);
+  await setImmediate();
+  broker.requestHot(scope, "binding", "fixture", github);
+  await setImmediate();
+  const session = broker.takeReadyHot(scope, "binding", "fixture", github, undefined, true);
+  assert.ok(session);
+  assert.equal(await session.claim(scope), true);
   assert.ok(session.park);
   await assert.rejects(session.park(), /invalid-request/u);
   assert.deepEqual(
@@ -344,6 +478,7 @@ test("native chat waits for confirmed workspace and start capacity without repla
         return undefined;
     }
   });
+
   t.after(() => broker.shutdown());
   const opening = broker.openNativeCopilot(
     invocation().scope,
@@ -392,6 +527,49 @@ test("native chat waits for confirmed workspace and start capacity without repla
     ],
   );
   await session.close();
+});
+
+test("guest memory admission replaces only the advertised native workspace limit", async (t) => {
+  let memoryAdmission = true;
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, ...(memoryAdmission && { memoryAdmission: true }) };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        return { admitted: true, frame: request.frame ? { type: "ready" } : null };
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  await broker.start();
+  const open = (scope = invocation().scope) =>
+    broker.openNativeCopilot(scope, {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "fixture",
+      github: { kind: "member-oauth", token: "gho_synthetic" },
+      sparky: null,
+    });
+  const sessions = [await open(), await open(), await open()];
+  const script = broker.openSession(invocation().scope);
+  await assert.rejects(script.bindings.write({ path: "script.js", text: "1" }), /resident/u);
+
+  memoryAdmission = false;
+  const cancel = new AbortController();
+  const legacy = open({
+    ...invocation().scope,
+    signal: AbortSignal.any([t.signal, cancel.signal]),
+  });
+  const refused = assert.rejects(legacy, { name: "AbortError" });
+  await setImmediate();
+  assert.equal(calls.filter((request) => request.op === "readiness.native").length, 4);
+  cancel.abort();
+  await refused;
+  assert.equal(calls.filter((request) => request.op === "workspace.open").length, 3);
+  await Promise.all([...sessions.map((session) => session.close()), script.close()]);
 });
 
 test("native timing is bound to a selected worker and its foreground turn", async (t) => {

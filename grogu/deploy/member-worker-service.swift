@@ -347,6 +347,10 @@ struct ControlRequest {
         }
         if type == "turn" {
           keys.formUnion(["reasoningEffort", "contextSize", "imageCount"].filter { frame[$0] != nil })
+          if let traceWarm = frame["traceWarmSdk"] {
+            keys.insert("traceWarmSdk")
+            try require(try boolean(traceWarm), "Invalid promoted native SDK timing flag.")
+          }
           if let summary = frame["reasoningSummary"] {
             keys.insert("reasoningSummary")
             try require(summary as? String == "concise", "Invalid native reasoning summary.")

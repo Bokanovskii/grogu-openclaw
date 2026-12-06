@@ -357,9 +357,6 @@ export async function createNativeCopilotSession({
   ) {
     throw new Error("Native Copilot requires an admitted Sparky provider and model.");
   }
-  if (prepareSdk && (!github || initialModel.startsWith("sparky/"))) {
-    throw new Error("SDK preparation requires an admitted GitHub Copilot model.");
-  }
   const client = runtime?.client ?? nativeClient(directory);
   let stopping;
   const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
@@ -430,7 +427,7 @@ export async function createNativeCopilotSession({
         const { list } = await session.rpc.model.list();
         sessionSignal.throwIfAborted();
         if (!list.some((model) => model?.id === initialModel)) {
-          throw new Error("The admitted GitHub Copilot model is not in the session catalog.");
+          throw new Error("The admitted model is not in the session catalog.");
         }
       } finally {
         cancelPreparation[Symbol.dispose]();

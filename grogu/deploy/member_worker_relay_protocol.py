@@ -235,7 +235,8 @@ def validate_request(value):
                 "park": {"turnId"},
                 "close": set(),
             }.get(frame["type"])
-            optional = {"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
+            optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize",
+                         "imageCount", "traceWarmSdk"} if frame["type"] == "turn" else set())
             if frame["type"] == "open":
                 optional = {"prepareSdk"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
@@ -267,6 +268,8 @@ def validate_request(value):
             if "reasoningSummary" in frame and frame["reasoningSummary"] != "concise":
                 raise Refused("invalid-request")
             if "streamReasoning" in frame and frame["streamReasoning"] is not True:
+                raise Refused("invalid-request")
+            if "traceWarmSdk" in frame and frame["traceWarmSdk"] is not True:
                 raise Refused("invalid-request")
             if frame["type"] == "imageChunk" and (
                     frame["mimeType"] not in ("image/png", "image/jpeg", "image/webp", "image/gif")

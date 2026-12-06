@@ -20,14 +20,20 @@ The owner Copilot image uses the runtime source from
 `55ad68b6422020343d1875fae00786c562073243`. The guest exposes Playwright tools
 on the first model request. It reports time to first SDK text and the time
 spent on a WebSocket fallback when the SDK reports it.
-The prior installation uses the worker and media pinned at `d41cf2d5bbac`.
+The owner service relay uses `af08b039e12c3312ff043e9efbd4b7ff11d82596`.
+It allows isolated native inference jobs for the same member to overlap
+within the existing worker capacity. The prior installation uses the worker
+and media pinned at `62cda240d6cf04776d107e2446a00890ab2b7de3`.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
 `MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. For this
-transition, use the disposable same-disk proof. It boots the prior media and
-the replacement on one synthetic disk and exercises the native SDK route.
+transition, both sets of media booted on the same disposable disk, but the
+native job failed before SDK readiness under both sets. That run does not
+qualify inference. Activation needs separate authorization and must verify
+one native turn followed by two overlapping turns for the same member. If
+that fails, restore the prior media before retrying.
 It does not qualify the installed worker or a live provider. The transition
 replaces only the worker, seed, and control. The kernel, initrd, root image,
 and installed writable disk stay unchanged.
@@ -686,7 +692,15 @@ daemon definition, and socket ownership stay unchanged.
 
 `replace-guest-media` is a separate, stopped replacement. It is disabled until
 the reviewed installer pins both the exact previous installation and its
-replacement. Stage only the changed `seed.iso`, `control.iso`, and optional
+replacement. Before the forward swap, the release owner must verify access to
+the predecessor `worker`, `seed.iso`, and `control.iso` in the sealed
+predecessor release inputs. Check them against `MEDIA_REPLACEMENT_FROM_PINS`.
+Fetch the predecessor installer from the exact Git revision below and check
+it against `MEDIA_ROLLBACK_INSTALLER_SHA256`. Do not proceed if any reverse
+input is missing or differs. The installer discards the displaced payload
+after a successful swap; there is no backup disk to fall back to.
+
+Stage only the changed `seed.iso`, `control.iso`, and optional
 `worker` in the same root-owned input directory. The kernel and root image
 pins must stay unchanged. The installer permits an initrd change only for the
 exact directional root-check transition. The production media owner must first prove
@@ -801,10 +815,27 @@ An incomplete bootstrap does not produce a completion receipt.
 Do not delete identities or reset the disk to force a retry.
 The administrator must reconcile partial writes under a new fixed, reviewed recovery operation.
 
-For a completed installation, rollback first uses the fixed `stop` owner.
-Do not remove the disk, control directory, identities, or helper while stop is unconfirmed.
-Removal and account deletion require a separate native approval and verified resource ownership.
-This version deliberately provides no destructive rollback command or backup.
+For the exact relay transition above, `rollback-guest-media` restores the prior
+media and installer on the same disk. Use the fixed `stop` owner to quiesce the
+worker. Stage only the prior pinned `worker`, `seed.iso`, `control.iso`, and
+`member-worker-install.py` from `62cda240d6cf04776d107e2446a00890ab2b7de3` in
+`/private/var/db/ai.grogu.member-worker-payload`. The files must be owned by
+root with mode `0600`. The installer checks the prior source hash before any
+service or payload change.
+
+Run the adopted candidate installer to reverse the swap, then use the restored
+installer to start and verify the worker:
+
+```sh
+sudo /usr/bin/python3 -B -I -S /private/var/db/ai.grogu.member-worker-install.py rollback-guest-media
+sudo /usr/bin/python3 -B -I -S /Library/PrivilegedHelperTools/ai.grogu.member-worker-install.py start
+sudo /usr/bin/python3 -B -I -S /Library/PrivilegedHelperTools/ai.grogu.member-worker-install.py verify
+```
+
+Stop if any command refuses. Check native readiness and one authorized turn
+after a successful restart. The reverse swap does not restore guest writes
+or remove the disk, control directory, or identities. It does not require a
+backup disk.
 
 Run the synthetic source tests without sudo:
 

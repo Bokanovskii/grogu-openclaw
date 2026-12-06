@@ -35,6 +35,14 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "worker": "a68cb87a6d355417382ceda3c060aaf4d959c9e67dded2964e754e8bcb353c84",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
+    "seed.iso": "07ff5a6e90ff2408dcd94ea507e90ee99765ade1ed3cf11de252829444848d3f",
+    "control.iso": "90201130c91414232afc18233ffce0a37a1a38607d308a7f8b99f4d9f853f5c5",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
+MEDIA_REPLACEMENT_FROM_PINS = {
     "worker": "141b0c2cc86d114463fc97749c70dfd5aa6beec3a37ba4cc619c1fb5be370219",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
@@ -42,14 +50,8 @@ PRODUCTION_PINS = {
     "control.iso": "3bedba2be2eabcccd287057cd522eac78ebc8b8af81da07212cb79306f1d31e0",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "26eda23f1b891f3935d66a36b3fe549f8505bf5aac44d50b47b84f47d4f33759",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
-    "seed.iso": "7fac9df707ad9b6bf5411d29afcb4429da878affcbdd332a4e171ad5f9e700c0",
-    "control.iso": "e1af3d0f8bf7b4387627d9b6df956e44fba943d6129e7d9f029d4be50a649b96",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-}
+MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"
+MEDIA_ROLLBACK_INSTALLER_SHA256 = "f2c1711252a8130ed05358a8085ea8b94dcd75db641306a9f5fddffab71ad307"
 MEDIA_STAGE = ".payload-media-next"
 MEDIA_START = ".guest-media-start"
 MEDIA_METADATA_HEADROOM = 1024**2
@@ -90,7 +92,7 @@ def production_pins():
     return PRODUCTION_PINS
 
 
-def media_replacement_contract():
+def media_replacement_contract(reverse=False):
     pins = production_pins()
     previous = MEDIA_REPLACEMENT_FROM_PINS
     require(isinstance(previous, dict) and set(previous) == set(pins)
@@ -105,6 +107,10 @@ def media_replacement_contract():
             and changed <= allowed,
             "Guest-media replacement can change only the seed, control, native worker, "
             "and the exact admitted root-check initrd transition.")
+    if reverse:
+        require(changed <= {"worker", "seed.iso", "control.iso"},
+                "Guest-media rollback cannot change the initrd.")
+        return pins, previous, changed
     return previous, pins, changed
 
 
@@ -679,15 +685,21 @@ def discard_media_stage(base, pins, *, keep_marker=False):
         os.fsync(base)
 
 
-def replace_guest_media():
-    previous, pins, changed = media_replacement_contract()
-    code = installer_source()
+def replace_guest_media(reverse=False):
+    previous, pins, changed = media_replacement_contract(reverse)
     receipt = admission(previous)
     with directory(INPUT) as source, directory(BASE) as base, \
             directory(BASE + "/payload") as installed, \
             directory("/Library/PrivilegedHelperTools") as helpers:
         inspect(source, ROOT, 0o700, True)
-        require(set(os.listdir(source)) == changed, "Unexpected guest-media input contents.")
+        expected = changed | {MEDIA_ROLLBACK_INSTALLER} if reverse else changed
+        require(set(os.listdir(source)) == expected, "Unexpected guest-media input contents.")
+        if reverse:
+            code = read_small(source, MEDIA_ROLLBACK_INSTALLER, 0o600)
+            require(hashlib.sha256(code).hexdigest() == MEDIA_ROLLBACK_INSTALLER_SHA256,
+                    "Guest-media rollback installer failed its source pin.")
+        else:
+            code = installer_source()
         if "worker" in changed:
             verify_native_worker(source, 0o600)
         installer_name = LABEL + "-install.py"
@@ -697,9 +709,16 @@ def replace_guest_media():
         receipt["installerSHA256"] = hashlib.sha256(code).hexdigest()
         new_receipt = plistlib.dumps(receipt, sort_keys=True)
 
-        require(not {MEDIA_STAGE, MEDIA_START}.intersection(os.listdir(base)),
+        entries = set(os.listdir(base))
+        pending_start = MEDIA_START in entries
+        require(MEDIA_STAGE not in entries and (reverse or not pending_start),
                 "Previous media replacement needs recovery or start.")
-        require(not worker_disabled(), "Worker is already disabled by another operation.")
+        if pending_start:
+            require(read_small(base, MEDIA_START, 0o600) == b"start\n",
+                    "Pending guest-media start marker is invalid.")
+        was_disabled = worker_disabled()
+        require(not was_disabled or pending_start,
+                "Worker is already disabled by another operation.")
         os.mkdir(MEDIA_STAGE, 0o700, dir_fd=base)
         retain = False
         try:
@@ -727,8 +746,9 @@ def replace_guest_media():
                 os.fsync(base)
                 write_replacement(helpers, installer_name, code, 0o644)
                 write_replacement(base, "receipt.plist", new_receipt, 0o600)
-                admission()
-                write_new(base, MEDIA_START, b"start\n")
+                admission(pins)
+                if not pending_start:
+                    write_new(base, MEDIA_START, b"start\n")
             except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 try:
                     if swapped:
@@ -736,10 +756,11 @@ def replace_guest_media():
                         os.fsync(base)
                         write_replacement(helpers, installer_name, old_installer, 0o644)
                         write_replacement(base, "receipt.plist", old_receipt, 0o600)
-                    discard(base, MEDIA_START)
+                    if not pending_start:
+                        discard(base, MEDIA_START)
                     discard_media_stage(base, pins, keep_marker=True)
                     admission(previous)
-                    set_worker_disabled(False)
+                    set_worker_disabled(was_disabled)
                     if was_loaded:
                         start_worker()
                 except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as rollback:
@@ -863,14 +884,15 @@ def lifecycle(action):
 
 def main(arguments):
     require(len(arguments) == 1 and arguments[0] in (
-        "bootstrap", "verify", "start", "stop", "status", "replace-worker", "replace-guest-media"),
+        "bootstrap", "verify", "start", "stop", "status", "replace-worker",
+        "replace-guest-media", "rollback-guest-media"),
             "Usage: member-worker-install.py "
-            "bootstrap|verify|start|stop|status|replace-worker|replace-guest-media")
+            "bootstrap|verify|start|stop|status|replace-worker|replace-guest-media|rollback-guest-media")
     # Refuse absent production before any lock, account, directory, disk, or launchd mutation.
     if arguments[0] in ("bootstrap", "verify", "start", "replace-worker"):
         production_pins()
-    elif arguments[0] == "replace-guest-media":
-        media_replacement_contract()
+    elif arguments[0] in ("replace-guest-media", "rollback-guest-media"):
+        media_replacement_contract(arguments[0] == "rollback-guest-media")
     require(sys.platform == "darwin" and os.uname().machine == "arm64" and os.geteuid() == 0,
             "This fixed owner requires a native administrator grant on arm64 macOS.")
     os.umask(0o077)
@@ -885,8 +907,8 @@ def main(arguments):
             bootstrap()
         elif arguments[0] == "replace-worker":
             replace_worker()
-        elif arguments[0] == "replace-guest-media":
-            replace_guest_media()
+        elif arguments[0] in ("replace-guest-media", "rollback-guest-media"):
+            replace_guest_media(arguments[0] == "rollback-guest-media")
         else:
             lifecycle(arguments[0])
 

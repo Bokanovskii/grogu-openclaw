@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
+import {
+  MEMBER_WORKER_CHUNK_BYTES,
+  memberWorkerJournalNameSchema,
+} from "./member-worker-contract.js";
 
 const uuid = Type.String({ pattern: "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" });
 export type SdkJournalGeneration = {
@@ -39,7 +42,7 @@ export function assertSdkJournalPublication(
 }
 const journalFile = Type.Object(
   {
-    name: Type.Union([Type.Literal("events.jsonl"), Type.Literal("workspace.yaml")]),
+    name: memberWorkerJournalNameSchema,
     bytes: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     sha256: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   },

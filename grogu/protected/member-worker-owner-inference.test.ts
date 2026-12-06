@@ -316,12 +316,14 @@ test("owner extended context rejects an oversized provider request before creden
   });
 });
 
-test("owner inference binds model and destination and refuses to replay provider backpressure", async (t) => {
+test("owner inference binds model and destination and honors a long Retry-After without replay", async (t) => {
   let dispatches = 0;
+  const failures: unknown[] = [];
   const infer = createOwnerWorkerInference({
     authority: { signal: t.signal, assertCurrent() {}, async revalidate() {} },
     baseUrl: "https://provider.invalid/v1",
     model: "owner-model",
+    onProviderFailure: (event) => failures.push(event),
     resolveCredential: async () => "fixture-token",
     fetch: async (target, init) => {
       dispatches++;
@@ -335,7 +337,10 @@ test("owner inference binds model and destination and refuses to replay provider
         stream_options: { include_usage: true },
         enable_thinking: false,
       });
-      return new Response("private provider details", { status: 429 });
+      return new Response("private provider details", {
+        status: 429,
+        headers: { "retry-after": "120" },
+      });
     },
   });
   await assert.rejects(infer(request("other-model"), t.signal).next(), { code: "invalid_request" });
@@ -346,6 +351,77 @@ test("owner inference binds model and destination and refuses to replay provider
   });
   await assert.rejects(infer(request("owner-model"), t.signal).next(), { code: "conflict" });
   assert.equal(dispatches, 1);
+  assert.deepEqual(failures, [{ status: 429, retryAfterSeconds: 120, attempt: 1 }]);
+});
+
+test("owner inference retries one busy response and logs both upstream refusals", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const failures: unknown[] = [];
+  const announced = Promise.withResolvers<void>();
+  let calls = 0;
+  let revalidations = 0;
+  const infer = createOwnerWorkerInference({
+    authority: {
+      signal: t.signal,
+      assertCurrent() {},
+      async revalidate() {
+        revalidations++;
+      },
+    },
+    baseUrl: "https://provider.invalid/v1",
+    model: "owner-model",
+    resolveCredential: async () => "fixture-token",
+    onProviderFailure(event) {
+      failures.push(event);
+      announced.resolve();
+    },
+    fetch: async () =>
+      ++calls === 1
+        ? new Response(null, { status: 429, headers: { "retry-after": "1" } })
+        : new Response(null, { status: 503 }),
+  });
+  const rejected = assert.rejects(infer(request("owner-model"), t.signal).next(), {
+    code: "provider_busy",
+  });
+  await announced.promise;
+  await setImmediate();
+  t.mock.timers.tick(999);
+  assert.equal(calls, 1);
+  t.mock.timers.tick(1);
+  await rejected;
+  assert.equal(calls, 2);
+  assert.equal(revalidations, 2);
+  assert.deepEqual(failures, [
+    { status: 429, retryAfterSeconds: 1, attempt: 1 },
+    { status: 503, retryAfterSeconds: null, attempt: 2 },
+  ]);
+});
+
+test("owner inference does not retry with a credential revoked during backoff", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const announced = Promise.withResolvers<void>();
+  let calls = 0;
+  let credential = "fixture-token";
+  const infer = createOwnerWorkerInference({
+    authority: { signal: t.signal, assertCurrent() {}, async revalidate() {} },
+    baseUrl: "https://provider.invalid/v1",
+    model: "owner-model",
+    resolveCredential: async () => credential,
+    onProviderFailure: () => announced.resolve(),
+    fetch: async () => {
+      calls++;
+      return new Response(null, { status: 503 });
+    },
+  });
+  const rejected = assert.rejects(infer(request("owner-model"), t.signal).next(), {
+    code: "provider_credential_required",
+  });
+  await announced.promise;
+  await setImmediate();
+  credential = "";
+  t.mock.timers.tick(1000);
+  await rejected;
+  assert.equal(calls, 1);
 });
 
 test("owner search continues with the exact host result and opaque provider reasoning", async (t) => {
@@ -620,3 +696,4 @@ test("owner inference cancels the provider body when its consumer leaves", async
   }
   assert.equal(cancelled, true);
 });
+import { setImmediate } from "node:timers/promises";

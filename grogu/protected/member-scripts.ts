@@ -1190,6 +1190,7 @@ export function createProtectedScriptBroker(options: {
           | "reasoningEffort"
           | "onReasoningSummary"
           | "onProviderUsage"
+          | "onProviderFailure"
           | "resolveCredential"
           | "webSearch"
           | "skills"
@@ -1375,6 +1376,7 @@ export function createProtectedScriptBroker(options: {
           reasoningEffort: input.reasoningEffort,
           onReasoningSummary: input.onReasoningSummary,
           onProviderUsage: input.onProviderUsage,
+          onProviderFailure: input.onProviderFailure,
           resolveCredential: input.resolveCredential,
           webSearch,
           skills: admittedSkills,

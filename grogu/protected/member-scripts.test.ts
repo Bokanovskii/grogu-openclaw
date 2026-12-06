@@ -280,7 +280,7 @@ test("owner Copilot keeps provider backpressure authoritative and closes the wor
   const provider = t.mock.method(
     globalThis,
     "fetch",
-    async () => new Response(null, { status: 429 }),
+    async () => new Response(null, { status: 429, headers: { "retry-after": "120" } }),
   );
   const { broker, calls } = fixture(
     async (call) => {

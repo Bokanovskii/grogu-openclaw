@@ -402,6 +402,7 @@ try:
                 "bbed3ff1e38662a7f6200b544f8c85ef3b494df179acce5cffcbef7d061cdc1c",
                 "101e8c8dc3bb1b5cba16d38cc597637859ef6f8f247952168e0f5225b693e902",
                 "88a9b6562a37799a5a158d7dc66a5a6439c3f8e29945def3f01e3c617864560d",
+                "dddec3a0c4e39f7fc359bc7ef6f639eccc35fa9c0a63c37a3ffd77d96597016e",  # Pre-timing publisher.
             }
         ):
             raise ValueError("Installed entry helpers differ from reviewed predecessors.")

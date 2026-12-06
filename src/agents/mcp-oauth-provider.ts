@@ -210,10 +210,10 @@ export async function createMcpOAuthClientProvider(params: {
         assertAuthorizationRedirectAllowed();
       }
       const clientInformation = store.clientInformation;
-      // Re-register an unused client when the callback changes. Saved tokens remain
-      // bound to their original client; metadata-document clients have no redirect list.
+      // A rejected grant cannot refresh while explicit reauthorization is required.
+      // Keep working grants on their original client across redirect changes.
       if (
-        !store.tokens &&
+        (!store.tokens || params.suppressStoredTokens) &&
         clientInformation &&
         "redirect_uris" in clientInformation &&
         Array.isArray(clientInformation.redirect_uris) &&

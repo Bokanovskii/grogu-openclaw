@@ -34,13 +34,12 @@ The authorization does not permit sharing those exports outside the group.
 
 1. In Alcove Settings, open **Personal Connections** and select **Connect
    Seats.aero**. Keep the same Alcove session open until you finish.
-2. Open the sign-in link and approve with the owner's Seats.aero Pro account.
+2. Approve the sign-in with the owner's Seats.aero Pro account.
    Alcove requests only currently advertised reference and award scopes, never
    account or alert management.
-3. Seats.aero sends the browser to `http://127.0.0.1:8989/oauth/callback`. The
-   browser may say the page could not load. Copy the full callback URL from
-   its address bar, or the authorization code if shown, then paste it into
-   the Seats.aero connection form in Alcove. Do not paste it into chat.
+3. Seats.aero sends the browser back to Alcove over HTTPS. Alcove finishes the
+   sign-in and reopens **Personal Connections**. Do not copy or share the
+   callback URL.
 
 Settings shows whether the service is connected or needs a new sign-in.
 If it needs one, select **Reconnect** and repeat these steps. The running

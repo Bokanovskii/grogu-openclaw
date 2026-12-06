@@ -402,6 +402,7 @@ import {
   isProtectedMaintenanceControl,
   isProtectedUserMutation,
   protectedMaintenanceResponse,
+  protectedSeatsAeroCallbackPath,
 } from "./maintenance.js";
 import {
   createManagedResearchOwner,
@@ -6989,10 +6990,13 @@ export function createProtectedHttp(options: {
       }
       const origin = request.headers.get("origin");
       const gmailCallback = path === PROTECTED_OWNER_GMAIL_CALLBACK_PATH && method === "GET";
+      const seatsAeroCallback = path === protectedSeatsAeroCallbackPath && method === "GET";
       if (
         (origin !== null && origin !== options.origin) ||
         (method !== "GET" && origin !== options.origin) ||
-        (!gmailCallback && request.headers.get("sec-fetch-site") === "cross-site")
+        (!gmailCallback &&
+          !seatsAeroCallback &&
+          request.headers.get("sec-fetch-site") === "cross-site")
       ) {
         throw new ProtectedError(
           403,
@@ -8696,17 +8700,18 @@ export function createProtectedHttp(options: {
         }
       };
       const seatsAeroConnection = "/personal-connections/seats-aero";
-      if (pathname === seatsAeroConnection || pathname === `${seatsAeroConnection}/complete`) {
-        const completing = pathname !== seatsAeroConnection;
+      if (pathname === seatsAeroConnection || seatsAeroCallback) {
         if (
           !isOwner ||
           identity.kind !== "human" ||
           identity.ownerTestLane ||
-          (method !== "POST" && (completing || method !== "GET"))
+          (method !== "POST" && method !== "GET")
         ) {
           return notFound();
         }
-        requireProfile("Reload Settings before using the Seats.aero connection.");
+        if (!seatsAeroCallback) {
+          requireProfile("Reload Settings before using the Seats.aero connection.");
+        }
         const assertOAuthCurrent = () => {
           assertCurrent();
           if (retiringProfiles.has(profile.id)) {
@@ -8726,24 +8731,53 @@ export function createProtectedHttp(options: {
           revalidate: () => checkGrant(assertActionCurrent),
         };
         const { createProtectedTravelOAuth } = await import("./travel-oauth.js");
-        travelOAuth ??= createProtectedTravelOAuth(shutdown.signal);
-        if (method === "GET") {
+        travelOAuth ??= createProtectedTravelOAuth(
+          shutdown.signal,
+          new URL(protectedSeatsAeroCallbackPath, options.origin).href,
+        );
+        if (method === "GET" && !seatsAeroCallback) {
           return json(await travelOAuth.status(authority));
         }
         const action = { ...session, controller };
         travelOAuthActions.add(action);
         try {
-          if (!completing) {
+          if (!seatsAeroCallback) {
             if (Object.keys(await body(request, true, 1024)).length !== 0) {
               return invalid();
             }
             return json(await travelOAuth.start(authority));
           }
-          const input = await body(request, false, 10_240);
-          if (Object.keys(input).length !== 1 || typeof input.callback !== "string") {
+          const { search, searchParams } = new URL(request.url);
+          const state = searchParams.get("state");
+          const code = searchParams.get("code");
+          const providerError = searchParams.get("error");
+          if (
+            search.length > 8192 ||
+            !state ||
+            state.length > 256 ||
+            (code === null) === (providerError === null) ||
+            (code !== null && (code.length > 4096 || !code || /[\p{Cc}]/u.test(code))) ||
+            ["state", "code", "error", "iss"].some((key) => searchParams.getAll(key).length > 1)
+          ) {
             return invalid();
           }
-          return json(await travelOAuth.complete(authority, { callback: input.callback }));
+          let outcome = "failed";
+          try {
+            outcome = await travelOAuth.complete(authority, {
+              state,
+              code,
+              issuer: searchParams.get("iss"),
+            });
+          } catch (error) {
+            assertActionCurrent();
+            if (!(error instanceof ProtectedError)) {
+              throw error;
+            }
+          }
+          return new Response(null, {
+            status: 303,
+            headers: { ...commonHeaders, location: `/?seatsAeroSignIn=${outcome}` },
+          });
         } finally {
           travelOAuthActions.delete(action);
         }
@@ -14094,7 +14128,8 @@ export function createProtectedHttp(options: {
         : () => {};
     const response = handle(request, onSettled, withClosedAdmission).finally(release);
     return track(
-      pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH
+      pathname === PROTECTED_OWNER_GMAIL_CALLBACK_PATH ||
+        pathname === protectedSeatsAeroCallbackPath
         ? response.then((value) => {
             value.headers.set("referrer-policy", "no-referrer");
             return value;

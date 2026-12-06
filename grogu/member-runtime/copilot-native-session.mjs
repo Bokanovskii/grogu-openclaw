@@ -398,7 +398,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
       }
       if (frame.type === "park") {
         if (
-          !retainedState ||
+          (!frame.resident && !retainedState) ||
           traceSdk ||
           turn ||
           pendingImages ||

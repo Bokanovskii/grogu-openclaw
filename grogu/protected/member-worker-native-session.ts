@@ -344,7 +344,7 @@ export async function openMemberWorkerNativeSession(options: {
   }
   return {
     sessionId: opening.sessionId,
-    ...(canPark &&
+    ...(!traceSdk &&
       residentAdmission && {
         async holdResident() {
           return Boolean(await parkTurn(true));

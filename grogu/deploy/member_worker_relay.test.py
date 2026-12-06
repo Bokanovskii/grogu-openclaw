@@ -254,7 +254,7 @@ class FramingTest(unittest.TestCase):
             self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=WORKSPACE_ID,
                                                    memberKey=REQUEST_ID))["opened"])
         with patch.object(threading.Thread, "start"):
-            self.assertTrue(relay.dispatch({**start, "sdkCache": "seed"})["accepted"])
+            self.assertTrue(relay.dispatch(start)["accepted"])
         job = workspace.job
         job.state = "running"
         channel = MagicMock()

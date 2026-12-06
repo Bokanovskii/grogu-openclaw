@@ -741,7 +741,10 @@ export async function runNativeProtectedTurn(options: {
         : undefined,
     );
     record(result.type);
-    parkPrimary = result.type === "complete" && !reason && Boolean(primary.session.park);
+    parkPrimary =
+      result.type === "complete" &&
+      !reason &&
+      Boolean(primary.session.holdResident || primary.session.park);
   } catch (error) {
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
@@ -919,16 +922,10 @@ export async function runNativeProtectedTurn(options: {
     turn.usage(metered ? usage.totalTokens : null);
     turn.answeringModel?.(message.protectedAnsweringModel, reason);
     const anchor = exactSave?.ok ? exactSave.anchor : undefined;
-    if (
-      parkPrimary &&
-      anchor &&
-      primary.binding &&
-      primary.session.park &&
-      !retainedActivity.size
-    ) {
+    if (parkPrimary && anchor && primary.binding && !retainedActivity.size) {
       try {
         const resident = await primary.session.holdResident?.();
-        const receipt = !resident ? await primary.session.park() : undefined;
+        const receipt = !resident ? await primary.session.park?.() : undefined;
         await authority.revalidate();
         const entry = {
           sessionId: primary.sessionId,

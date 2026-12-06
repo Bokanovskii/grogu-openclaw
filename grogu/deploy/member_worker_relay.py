@@ -327,12 +327,15 @@ class Relay:
                         raise Refused("not-ready")
                     warm.opening_sdk = True
                 if outbound is not None and outbound["type"] == "park":
-                    if "sdkCache" not in job.request or job.sdk_park_turn is not None:
+                    resident = outbound.get("resident") is True
+                    if (job.sdk_park_turn is not None
+                            or (not resident and "sdkCache" not in job.request)):
                         raise Refused("not-ready")
-                    if outbound.get("resident") and (warm is not None or self.memory_admission is None):
+                    if resident and (warm is not None or self.memory_admission is None
+                                     or self.sdk_idle is None):
                         raise Refused("not-ready")
                     job.sdk_park_turn = outbound["turnId"]
-                    job.sdk_park_resident = outbound.get("resident") is True
+                    job.sdk_park_resident = resident
                 elif outbound is not None and outbound["type"] == "close" and job.sdk_parked:
                     job.sdk_close_requested = True
                 workspace.last_used = time.monotonic()

@@ -481,7 +481,7 @@ test("an idle native chat can send only under the next turn's current authority"
       case "native.exchange": {
         const { frame } = request;
         if (frame?.type === "open") {
-          return { admitted: true, frame: { type: "ready", retainedState: true } };
+          return { admitted: true, frame: { type: "ready" } };
         }
         if (frame?.type === "park") {
           assert.equal(frame.resident, true);
@@ -507,9 +507,9 @@ test("an idle native chat can send only under the next turn's current authority"
     model: "fixture",
     github: { kind: "member-oauth", token: "gho_synthetic" },
     sparky: null,
-    sdkCache: "seed",
   } as const;
   const session = await broker.openNativeCopilot(first, opening);
+  assert.equal(session.park, undefined);
   const send = (authority: typeof first, prompt: string) =>
     session.send({
       authority,

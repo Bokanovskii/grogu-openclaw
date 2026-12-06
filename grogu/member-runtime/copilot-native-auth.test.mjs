@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { registerHooks } from "node:module";
 import { createConnection, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -213,14 +214,21 @@ test("a later native provider refusal cannot switch models without visible outpu
   }
 });
 
-async function nativeSocketFixture(t) {
-  const { runNativeCopilotSocket } = await import("./copilot-native-session.mjs");
+async function nativeSocketFixture(
+  t,
+  { moduleUrl = "./copilot-native-session.mjs", onConnect } = {},
+) {
+  const { runNativeCopilotSocket } = await import(moduleUrl);
   const server = createSocketServer();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
   const connected = once(server, "connection");
-  const worker = runNativeCopilotSocket(createConnection(server.address()));
+  const socket = createConnection(server.address());
+  if (onConnect) {
+    socket.once("connect", onConnect);
+  }
+  const worker = runNativeCopilotSocket(socket);
   const [host] = await connected;
   t.after(() => host.destroy());
   const incoming = host.iterator();
@@ -258,8 +266,27 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   const admit = t.mock.method(CopilotClient.prototype, "createSession", async () => {
     assert.fail("A closed socket must not create a session.");
   });
-  const { worker, disconnect } = await nativeSocketFixture(t);
+  const moduleUrl = new URL("./copilot-native-session.mjs?connect-first", import.meta.url).href;
+  let connected = false;
+  let loaded = false;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "./copilot-turn.mjs" && context.parentURL === moduleUrl) {
+        assert.ok(connected, "The SDK must not load before the native socket connects.");
+        loaded = true;
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { worker, disconnect } = await nativeSocketFixture(t, {
+    moduleUrl,
+    onConnect: () => {
+      connected = true;
+    },
+  });
   await Promise.race([started.promise, worker]);
+  assert.ok(loaded);
   assert.equal(start.mock.callCount(), 1);
   disconnect();
   await worker;

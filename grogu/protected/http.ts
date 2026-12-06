@@ -8750,12 +8750,12 @@ export function createProtectedHttp(options: {
           const { search, searchParams } = new URL(request.url);
           const state = searchParams.get("state");
           const code = searchParams.get("code");
-          const error = searchParams.get("error");
+          const providerError = searchParams.get("error");
           if (
             search.length > 8192 ||
             !state ||
             state.length > 256 ||
-            (code === null) === (error === null) ||
+            (code === null) === (providerError === null) ||
             (code !== null && (code.length > 4096 || !code || /[\p{Cc}]/u.test(code))) ||
             ["state", "code", "error", "iss"].some((key) => searchParams.getAll(key).length > 1)
           ) {

@@ -88,6 +88,19 @@ class WorkerCustodyTest(unittest.TestCase):
                 with self.assertRaisesRegex(worker.Refused, "change only"):
                     worker.main(["replace-guest-media"])
 
+    def test_guest_media_admits_only_directional_root_check_initrd_transition(self):
+        source, target = worker.ROOT_CHECK_INITRD_TRANSITION
+        previous = {**worker.MEDIA_REPLACEMENT_FROM_PINS, "initrd": source}
+        good = {**worker.PRODUCTION_PINS, "initrd": target}
+        with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous), \
+                patch.object(worker, "PRODUCTION_PINS", good):
+            self.assertIn("initrd", worker.media_replacement_contract()[2])
+        for old, new in ((target, source), (source, "f" * 64)):
+            with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", {**previous, "initrd": old}), \
+                    patch.object(worker, "PRODUCTION_PINS", {**good, "initrd": new}), \
+                    self.assertRaisesRegex(worker.Refused, "exact admitted root-check"):
+                worker.media_replacement_contract()
+
     def test_regular_file_admission_refuses_links_permissions_and_special_files(self):
         original = self.file("original")
         os.symlink(original, self.path / "symbolic")

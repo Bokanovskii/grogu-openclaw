@@ -427,7 +427,7 @@ test("native idle cache uses only exact saved chat history and falls back before
   assert.equal(imageSideCreated.status, 201, await imageSideCreated.clone().text());
   const { chat: imageSide } = await imageSideCreated.json();
   await sendImages(imageSide.id, "Synthetic fork image budget.", 1);
-  assert.equal(forkImageCount, 10, prompts.at(-1));
+  assert.equal(forkImageCount, 10, prompts.at(-1) ?? "The fork did not send a prompt.");
   assert.match(prompts.at(-1) ?? "", /"text":"Parent images 0\.","images":\[0\]/u);
   assert.match(prompts.at(-1) ?? "", /"text":"Parent images 4\.","images":\[7,8\]/u);
   assert.match(prompts.at(-1) ?? "", /"text":"Synthetic fork image budget\.","images":\[9\]/u);

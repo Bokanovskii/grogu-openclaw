@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createConnection } from "node:net";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
-import { createNativeCopilotSession, NativeCopilotRequestFailure } from "./copilot-turn.mjs";
+import {
+  createNativeCopilotSession,
+  NativeCopilotRequestFailure,
+  prepareNativeCopilotRuntime,
+} from "./copilot-turn.mjs";
 
 const maxFrameBytes = 96 * 1024;
 const maxToolDefinitions = 64;
@@ -183,6 +187,7 @@ export async function runNativeCopilotSocket(socket) {
   const lifetime = new AbortController();
   const cancel = () => lifetime.abort();
   socket.once("close", cancel);
+  let runtime;
   let session;
   let sparky;
   let turn;
@@ -190,6 +195,8 @@ export async function runNativeCopilotSocket(socket) {
   let pendingImages;
   try {
     await once(socket, "connect");
+    const directory = process.cwd();
+    runtime = prepareNativeCopilotRuntime(directory);
     for await (const frame of readFrames(socket)) {
       if (!frame || typeof frame !== "object") {
         throw new Error("Invalid native session request.");
@@ -211,7 +218,7 @@ export async function runNativeCopilotSocket(socket) {
           });
         }
         session = await createNativeCopilotSession({
-          directory: process.cwd(),
+          directory,
           sessionId: frame.sessionId,
           model: frame.model,
           github: frame.github,
@@ -221,6 +228,7 @@ export async function runNativeCopilotSocket(socket) {
             key: sparky.key,
           },
           signal: lifetime.signal,
+          runtime,
         });
         writeFrame(socket, { type: "ready" });
         continue;
@@ -346,7 +354,11 @@ export async function runNativeCopilotSocket(socket) {
   } finally {
     lifetime.abort();
     try {
-      await session?.close();
+      if (session) {
+        await session.close();
+      } else {
+        await runtime?.stop();
+      }
       await active;
     } finally {
       try {

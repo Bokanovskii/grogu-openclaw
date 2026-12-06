@@ -238,6 +238,35 @@ export async function runCopilotTurn({ directory, model, baseUrl, tools = [], ..
   );
 }
 
+function nativeClient(directory) {
+  return new CopilotClient({
+    mode: "coding-agent",
+    runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
+    github: { useLoggedInUser: false },
+  });
+}
+
+export function prepareNativeCopilotRuntime(directory) {
+  const client = nativeClient(directory);
+  const readiness = client.start().then(
+    () => ({ ready: true }),
+    (error) => ({ ready: false, error }),
+  );
+  let stopping;
+  return {
+    client,
+    async wait() {
+      const result = await readiness;
+      if (!result.ready) {
+        throw result.error;
+      }
+    },
+    stop() {
+      return (stopping ??= client.stop());
+    },
+  };
+}
+
 export async function createNativeCopilotSession({
   directory,
   sessionId,
@@ -245,6 +274,7 @@ export async function createNativeCopilotSession({
   github,
   sparky,
   signal: sessionSignal,
+  runtime,
 }) {
   sessionSignal.throwIfAborted();
   const pattern =
@@ -272,13 +302,14 @@ export async function createNativeCopilotSession({
   ) {
     throw new Error("Native Copilot requires an admitted Sparky provider and model.");
   }
-  const client = new CopilotClient({
-    mode: "coding-agent",
-    runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
-    github: { useLoggedInUser: false },
-  });
+  const client = runtime?.client ?? nativeClient(directory);
+  const stop = () => (runtime ? runtime.stop() : client.stop());
   let session;
   try {
+    if (runtime) {
+      await runtime.wait();
+      sessionSignal.throwIfAborted();
+    }
     session = await client.createSession({
       sessionId,
       workingDirectory: directory,
@@ -320,7 +351,7 @@ export async function createNativeCopilotSession({
     });
     sessionSignal.throwIfAborted();
   } catch (error) {
-    await client.stop();
+    await stop();
     throw error;
   }
   const lifetime = new AbortController();
@@ -331,7 +362,7 @@ export async function createNativeCopilotSession({
     closing ??= (async () => {
       cancellation[Symbol.dispose]();
       lifetime.abort();
-      await client.stop();
+      await stop();
     })();
     return closing;
   };

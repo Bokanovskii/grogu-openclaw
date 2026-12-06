@@ -59,7 +59,12 @@ type Selection = Pick<
 function visibleTool(name: string, callId: string, status: ProtectedActivity["status"]) {
   const activity = projectActivity(name, callId, status);
   if (activity) {
-    activity.tool = activityToolName(name) ?? name;
+    if (name.startsWith("browser_")) {
+      activity.label = name;
+      activity.tool = name.slice(0, 64);
+    } else {
+      activity.tool = activityToolName(name) ?? name;
+    }
   }
   return activity;
 }

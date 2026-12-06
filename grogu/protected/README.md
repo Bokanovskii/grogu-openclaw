@@ -935,6 +935,7 @@ The backend command extracts and checks the exact archive, installs frozen
 dependencies, and runs synthetic candidate tests while the installed runtime runs.
 It then starts maintenance and the bounded user drain.
 After native stop, both installed and candidate code must pass `release-check`.
+The check inspects child recovery without loading the chat runtime.
 Each check uses its release's compiled runtime source when available. Without
 a matching archive, the check runs from source.
 Only code moves between `service/` and `releases/previous/`.

@@ -69,10 +69,7 @@ import { readDurableTranscriptPrefix } from "../../src/config/sessions/session-t
 import { readTranscriptStatsAsync } from "../../src/config/sessions/session-transcript-stats.js";
 import { readSessionTranscriptWatermarkAsync } from "../../src/config/sessions/session-transcript-watermark.js";
 import { readSessionTransientLifetime } from "../../src/config/sessions/session-transient-lifetime.js";
-import {
-  inspectTransientSessionEntries,
-  recoverTransientSessionEntries,
-} from "../../src/config/sessions/session-transient-recovery.js";
+import { recoverTransientSessionEntries } from "../../src/config/sessions/session-transient-recovery.js";
 import {
   appendExactAssistantMessageToSessionTranscript,
   type SessionTranscriptAssistantMessage,
@@ -99,7 +96,6 @@ import {
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import type { ProtectedAutomationLifecycleWrite } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedChatSharePin } from "../../src/state/protected-chat-share-view.js";
-import { PROTECTED_STORAGE_KEY_FILE_ENV } from "../../src/storage/sqlite-encryption.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
 import {
   protectedSavedAttachments,
@@ -113,6 +109,10 @@ import type {
   ProtectedChatWriteAdmission,
 } from "./chat-disclosures.js";
 import { removeChatFilesDirectory } from "./chat-files.js";
+import {
+  protectedChatSessionStore,
+  validProtectedChatId as validId,
+} from "./chat-session-store.js";
 import { ProtectedError, publicError, unavailable } from "./errors.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
@@ -185,10 +185,6 @@ export function requirePrivateScheduledNativeHandoff(
 
 function missing(): never {
   throw new ProtectedError(404, "not_found", "Chat not found.");
-}
-
-function validId(id: string) {
-  return /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(id);
 }
 
 // Native transcript IDs share a database across profiles. A client nonce is never a native ID.
@@ -532,19 +528,11 @@ export function createProtectedChats(options: {
   if (!path.isAbsolute(options.stateDir) || options.maxChatsPerUser < 1) {
     throw new TypeError("Protected chats require an isolated absolute state directory and budget.");
   }
-  const agentId = "protected";
-  const env = Object.freeze({
-    OPENCLAW_STATE_DIR: options.stateDir,
-    [PROTECTED_STORAGE_KEY_FILE_ENV]: process.env[PROTECTED_STORAGE_KEY_FILE_ENV],
-  });
-  const storePath = path.join(
-    options.stateDir,
-    "agents",
-    agentId,
-    "agent",
-    "openclaw-agent.sqlite",
-  );
-  const prefix = (profileId: string) => `agent:${agentId}:family:${profileId}:`;
+  const {
+    store: { agentId, env, storePath },
+    prefix,
+    ownsTransient,
+  } = protectedChatSessionStore(options.stateDir);
   const isOwnerPrivate = (
     authority: ProtectedChatAuthority,
     chatId: string,
@@ -569,26 +557,6 @@ export function createProtectedChats(options: {
           admittedTurn,
         )
       : write();
-  const ownsTransient: Parameters<typeof recoverTransientSessionEntries>[0]["owns"] = ({
-    sessionKey,
-    entry,
-    lifetime,
-    parent,
-  }) => {
-    // Spawn stamps the admitted parent's profile onto the child in the creation commit.
-    return (
-      /^[a-zA-Z0-9_-]{1,128}$/u.test(lifetime.profileId) &&
-      validId(lifetime.parentSessionId) &&
-      validId(entry.sessionId) &&
-      lifetime.parentSessionKey === `${prefix(lifetime.profileId)}${lifetime.parentSessionId}` &&
-      sessionKey.startsWith(`agent:${agentId}:subagent:`) &&
-      (!parent ||
-        (parent.createdVia === "plugin" &&
-          sessionCreatorProfileId(parent.createdActor) === lifetime.profileId)) &&
-      ((parent !== undefined && entry.createdActor === undefined) ||
-        sessionCreatorProfileId(entry.createdActor) === lifetime.profileId)
-    );
-  };
   const scope = (authority: ProtectedChatAuthority, id: string) => ({
     agentId,
     env,
@@ -2270,19 +2238,6 @@ export function createProtectedChats(options: {
       if (turn.rejectedReason || !turn.messages[0]) {
         throw new ProtectedError(500, "save_failed", "The message could not be saved.");
       }
-    },
-    inspectTransient(
-      assertCurrent: () => void,
-      inspectRegistry: Parameters<typeof inspectTransientSessionEntries>[0]["inspectRegistry"],
-    ) {
-      return inspectTransientSessionEntries({
-        agentId,
-        env,
-        storePath,
-        assertCurrent,
-        owns: ownsTransient,
-        inspectRegistry,
-      });
     },
     recoverTransient(assertCurrent: () => void) {
       return recoverTransientSessionEntries({

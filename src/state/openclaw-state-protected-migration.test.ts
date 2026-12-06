@@ -23,6 +23,7 @@ import {
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
@@ -386,6 +387,7 @@ const predecessors = [
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
+  PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
 ] as const;
 it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
@@ -463,7 +465,8 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         )
         .all();
       migrated.exec(`
-        DROP TABLE protected_chat_share_pins;
+        DROP TABLE protected_seats_aero_usage;
+        ${previousVersion < PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ? "DROP TABLE protected_chat_share_pins;" : ""}
         ${
           previousVersion < PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION
             ? `ALTER TABLE protected_automation_run_lifecycle DROP COLUMN private_target_json;
@@ -592,6 +595,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       expect(reader.prepare("PRAGMA user_version").get()).toEqual({
         user_version: PROTECTED_SHARED_STATE_SCHEMA_VERSION,
       });
+      expect(reader.prepare("SELECT * FROM protected_seats_aero_usage").all()).toEqual([]);
       const predecessor = inspectStateDatabaseSchema(reader, {
         pathname,
         supportedVersion: previousVersion,

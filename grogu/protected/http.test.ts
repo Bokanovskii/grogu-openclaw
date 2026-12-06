@@ -8375,10 +8375,28 @@ async function exerciseCanonicalTurns(
               ],
               [{}, "tool_calls"],
             ]
-          : [
-              [{ role: "assistant", content: "Finished the tool check." }, null],
-              [{}, "stop"],
-            ]
+          : !setupDraftTurn && !hasToolResponse
+            ? [
+                [
+                  {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_travel_discovery",
+                        type: "function",
+                        function: { name: "travel_awards", arguments: '{"action":"discover"}' },
+                      },
+                    ],
+                  },
+                  null,
+                ],
+                [{}, "tool_calls"],
+              ]
+            : [
+                [{ role: "assistant", content: "Finished the tool check." }, null],
+                [{}, "stop"],
+              ]
         : undefined;
       const frames =
         groguTurn && routeArguments && !hasToolResponse
@@ -8781,6 +8799,11 @@ async function exerciseCanonicalTurns(
         ),
       ],
       resolveSparkyKey: async () => "synthetic-request-only-key",
+      ...(scenario === "automation-setup-tools"
+        ? {
+            bindTravel: (await import("./travel-tools.js")).createProtectedTravelTools(stateDir),
+          }
+        : {}),
     }),
   };
   const generatedFileName = `artifact-${randomUUID()}-overview.html`;
@@ -8885,6 +8908,11 @@ async function exerciseCanonicalTurns(
     const ordinaryTurn = await send(chat.id, "Answer in my ordinary chat.");
     assert.ok(ordinaryTurn.tools.includes("research_topics"));
     assert.ok(ordinaryTurn.tools.includes("automations_start"));
+    assert.ok(ordinaryTurn.tools.includes("travel_awards"));
+    assert.match(
+      JSON.stringify(ordinaryTurn.requests.at(-1)?.body.messages),
+      /The Seats\.aero Pro connection is unavailable/u,
+    );
     assert.ok(!ordinaryTurn.tools.includes("automation_draft_read"));
     assert.ok(!ordinaryTurn.tools.includes("automation_complete"));
 
@@ -8904,6 +8932,7 @@ async function exerciseCanonicalTurns(
     assert.ok(result.tools.includes("automations_propose_patch"));
     assert.ok(!result.tools.includes("automations_start"));
     assert.ok(!result.tools.includes("automation_complete"));
+    assert.ok(!result.tools.includes("travel_awards"));
     const toolResults = (result.requests.at(-1)?.body.messages ?? []).flatMap((message) => {
       if (!isRecord(message) || message.role !== "tool" || typeof message.content !== "string") {
         return [];

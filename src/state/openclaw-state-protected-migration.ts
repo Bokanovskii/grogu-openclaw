@@ -23,6 +23,7 @@ import {
 import {
   createProtectedSharedStateKeyCheck,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+  PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
@@ -39,6 +40,7 @@ import {
   PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA,
   PROTECTED_MAIN_MESSAGES_CONSENT_TABLE_SCHEMA,
   PROTECTED_OWNER_PRIVATE_CHAT_TABLE_SCHEMA,
+  PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA,
   PROTECTED_SHARED_STATE_SCHEMA_SQL,
   widenProtectedAutomationRunFailuresInDatabase,
   widenProtectedCronScratchInDatabase,
@@ -116,7 +118,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_INBOX_READ_SCHEMA_VERSION
     | typeof PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION
     | typeof PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
-    | typeof PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
+    | typeof PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION
+    | typeof PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -166,14 +169,25 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
   if (previousVersion < PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION) {
     installProtectedScheduledDisclosureInTransaction(db);
   }
-  if (tableExists(db, "protected_chat_share_pins")) {
-    throw new Error("Protected chat share pins already exist before schema publication.");
+  if (previousVersion < PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION) {
+    if (tableExists(db, "protected_chat_share_pins")) {
+      throw new Error("Protected chat share pins already exist before schema publication.");
+    }
+    db.exec(PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA);
   }
-  db.exec(PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA);
   assertSqliteSchemaContains(
     db,
     "Protected chat share pins",
     PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA,
+  );
+  if (tableExists(db, "protected_seats_aero_usage")) {
+    throw new Error("Protected Seats.aero usage already exists before schema publication.");
+  }
+  db.exec(PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA);
+  assertSqliteSchemaContains(
+    db,
+    "Protected Seats.aero usage",
+    PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA,
   );
   ensureFirstUseStateColumns(db, [
     "protected_automation_owner_inbox",

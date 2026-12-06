@@ -215,6 +215,7 @@ import {
   ProtectedMarkedMainSourceError,
 } from "./automation-conversations.js";
 import {
+  bindFreshScheduledOccurrence,
   writeProtectedScheduledCustody,
   canReadProtectedIsolatedAutomationRunChat,
   listProtectedAutomationLifecycleRuns,
@@ -2428,6 +2429,7 @@ export function createProtectedHttp(options: {
     };
     mainGmail?: { model: string; sessionHash: string; expiresAt: number };
     closeScheduledPersonalRead?: () => void;
+    revalidateNativeScheduledRead?: () => Promise<void>;
     sessionHash?: string;
     authority: { profileId: string; assertCurrent: () => void };
     assertCurrent: () => void;
@@ -4423,6 +4425,7 @@ export function createProtectedHttp(options: {
                       !sessionEntry.protectedSideForkedAt && {
                         nativeHistory: context.automationRunId ? [] : before.messages,
                         assertNativePrimaryAccount: serverAccount?.assertCurrent,
+                        revalidateNativeScheduledRead: context.revalidateNativeScheduledRead,
                       }),
                     automationContextAccess: context.automationContextAccess,
                     researchPass: context.researchLane,
@@ -5261,6 +5264,7 @@ export function createProtectedHttp(options: {
     releaseChatCreation: (() => void) | undefined,
     researchLane?: ProtectedTopicOutcomeLane,
     closeScheduledPersonalRead?: () => void,
+    revalidateNativeScheduledRead?: () => Promise<void>,
   ) => {
     const definition = automation.definition;
     const managed = isManagedResearchAutomation(member.profileId, automation.id);
@@ -5375,6 +5379,7 @@ export function createProtectedHttp(options: {
       automationRunId: runId,
       automationName: definition.name,
       closeScheduledPersonalRead,
+      revalidateNativeScheduledRead,
       automationContextAccess: admission.contextAccess,
       fallbackModel: definition.fallbackModel,
       ...(researchLane ? { researchLane } : {}),
@@ -6482,6 +6487,47 @@ export function createProtectedHttp(options: {
               throw new Error("The scheduled Calendar owner changed.");
             }
           }
+          const freshStart = readFreshScheduledStart(start);
+          const assertPrivateOccurrence = () => {
+            runAuthority.assertCurrent();
+            const active = activeAutomations.get(automation.id);
+            if (
+              !freshStart ||
+              active?.runId !== freshStart.occurrence.runId ||
+              active.profileId !== member.profileId ||
+              active.version !== freshStart.occurrence.definitionRevision
+            ) {
+              throw new Error("Private scheduled handoff lost its active occurrence.");
+            }
+          };
+          const nativeOccurrence =
+            trigger === "scheduled" &&
+            admission.contextAccess === "member" &&
+            typeof runScheduledRead !== "function" &&
+            freshStart &&
+            researchStorage &&
+            admitStorage &&
+            isDeepStrictEqual(automationOperator, member)
+              ? freshStart
+              : undefined;
+          let boundOccurrence: ReturnType<typeof bindFreshScheduledOccurrence> | undefined;
+          const revalidateNativeScheduledRead = nativeOccurrence
+            ? async () => {
+                await runAuthority.checkGrant(assertPrivateOccurrence);
+                boundOccurrence ??= bindFreshScheduledOccurrence(
+                  options.stateDir,
+                  nativeOccurrence,
+                  {
+                    member,
+                    signal: shutdown.signal,
+                    assertCurrent: assertPrivateOccurrence,
+                  },
+                );
+                if (!(await boundOccurrence.isCurrent())) {
+                  throw new Error("Private scheduled handoff lost its active occurrence.");
+                }
+              }
+            : undefined;
           const turn = await executeProtectedAutomationTurn(
             member,
             automation,
@@ -6492,11 +6538,11 @@ export function createProtectedHttp(options: {
             chatCreation?.release,
             researchLane,
             typeof runScheduledRead === "function" ? closeScheduledPersonalRead : undefined,
+            revalidateNativeScheduledRead,
           );
           if (turn.hostToolIntent) {
             attemptedPrivateHandoff = true;
             const intent = turn.hostToolIntent;
-            const freshStart = readFreshScheduledStart(start);
             if (
               trigger !== "scheduled" ||
               !freshStart ||
@@ -6513,17 +6559,7 @@ export function createProtectedHttp(options: {
             ) {
               throw new Error("Private scheduled handoff was not admitted.");
             }
-            const assertCurrent = () => {
-              runAuthority.assertCurrent();
-              const active = activeAutomations.get(automation.id);
-              if (
-                active?.runId !== freshStart.occurrence.runId ||
-                active.profileId !== member.profileId ||
-                active.version !== freshStart.occurrence.definitionRevision
-              ) {
-                throw new Error("Private scheduled handoff lost its active occurrence.");
-              }
-            };
+            const assertCurrent = assertPrivateOccurrence;
             const authority = {
               profileId: member.profileId,
               assertCurrent,
@@ -6549,7 +6585,7 @@ export function createProtectedHttp(options: {
                     );
                     const admittedStorage = storage;
                     const writeCustody = async (
-                      kind: "reserve-private" | "claim-private",
+                      kind: Parameters<typeof writeProtectedScheduledCustody>[1],
                       target: { chatId: string; sessionKey: string; lifecycleRevision: string },
                       assertNativeCurrent: () => void,
                     ) => {
@@ -6592,10 +6628,16 @@ export function createProtectedHttp(options: {
                         freshStart.occurrence,
                         shutdown.signal,
                         (target) => writeCustody("reserve-private", target, assertResearchCurrent),
-                        ({ chatId, sessionKey }) =>
-                          admittedStorage.recordCreatedChat(chatId, sessionKey),
+                        ({ chatId: privateChatId, sessionKey }) =>
+                          admittedStorage.recordCreatedChat(privateChatId, sessionKey),
                         (target, assertNativeCurrent) =>
-                          writeCustody("claim-private", target, assertNativeCurrent),
+                          writeCustody(
+                            intent.nativeWorkerRetired
+                              ? "confirm-private-running"
+                              : "claim-private",
+                            target,
+                            assertNativeCurrent,
+                          ),
                       ),
                     );
                   } finally {

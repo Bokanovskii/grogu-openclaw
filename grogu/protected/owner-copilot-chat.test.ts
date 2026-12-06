@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, watch, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
 import {
@@ -14,6 +15,7 @@ import {
   authorizedUserFilesDirectory,
   createAuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
+import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { captureEnv } from "../../src/test-utils/env.js";
@@ -36,7 +38,7 @@ import { createProtectedTravelTools } from "./travel-tools.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
 import { listProtectedUsage } from "./usage-store.js";
 
-test("a native chat sends fresh history and retains named guest search activity", async (t) => {
+test("native turns preserve chat history and retire before a scheduled private handoff", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-native-chat-test-${randomUUID()}`);
   await mkdir(path.dirname(stateDir), { recursive: true });
   const cleanup = await useTestStorageKey(t, stateDir);
@@ -72,6 +74,9 @@ test("a native chat sends fresh history and retains named guest search activity"
 
   const prompts: string[] = [];
   const pending = new Map<string, { turnId: string; finished: boolean }>();
+  let scheduledWorkspace: string | undefined;
+  let scheduledWorkspaceClosed = false;
+  let schedulePrivateRead = false;
   const scripts = createProtectedScriptBroker({
     enabled: true,
     onCleanupError: (error) => assert.fail(String(error)),
@@ -95,6 +100,9 @@ test("a native chat sends fresh history and retains named guest search activity"
           case "workspace.open":
             return { ...base, opened: true };
           case "workspace.close":
+            if (scheduledWorkspace && request.workspaceId === scheduledWorkspace) {
+              scheduledWorkspaceClosed = true;
+            }
             return { ...base, closing: true, settled: true };
           case "native.exchange": {
             const frame = request.frame;
@@ -102,7 +110,23 @@ test("a native chat sends fresh history and retains named guest search activity"
               return { ...base, admitted: true, frame: { type: "ready" } };
             }
             if (frame?.type === "turn") {
+              if (schedulePrivateRead) {
+                assert.ok(frame.tools.some(({ name }) => name === "recent_messages"));
+                scheduledWorkspace = request.workspaceId;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "scheduled-private-request",
+                    name: "recent_messages",
+                    arguments: {},
+                  },
+                };
+              }
               prompts.push(frame.prompt);
+              assert.ok(!frame.tools.some(({ name }) => name === "recent_messages"));
               assert.ok(!frame.tools.some(({ name }) => name === "web_search" || name === "exec"));
               assert.equal(frame.tools.filter(({ name }) => name === "travel_awards").length, 1);
               pending.set(request.jobId, { turnId: frame.turnId, finished: false });
@@ -118,6 +142,10 @@ test("a native chat sends fresh history and retains named guest search activity"
                 },
               };
             }
+            assert.ok(
+              !frame || frame.type !== "toolResult",
+              "A retired call must not get a reply.",
+            );
             const turn = pending.get(request.jobId);
             if (turn && frame === null) {
               if (!turn.finished) {
@@ -242,6 +270,75 @@ test("a native chat sends fresh history and retains named guest search activity"
       [["Web search", "done"]],
     );
   }
+
+  const capabilities =
+    "automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
+  const { automation } = await ok(
+    await call(
+      "admin",
+      "/automations",
+      {
+        method: "POST",
+        body: {
+          name: "Scheduled native custody",
+          instructions: "Request the synthetic Messages read.",
+          whenToNotify: "Never",
+          agentId: "grogu",
+          model: { provider: model.provider, id: model.id },
+          contextAccess: "member",
+          schedule: { kind: "every", everyMs: 3_600_000 },
+        },
+      },
+      capabilities,
+    ),
+    201,
+  );
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  const originalSchedule = GatewayScheduler.prototype.schedule;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (input.id !== `protected-automation:${automation.id}`) {
+        return originalSchedule.call(this, input);
+      }
+      scheduled = input;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await fixture.app.startAutomations(() => {});
+  await ok(
+    await call(
+      "admin",
+      `/automations/${automation.id}`,
+      { method: "PATCH", headers: { "if-match": automation.version }, body: { enabled: true } },
+      capabilities,
+    ),
+  );
+  schedulePrivateRead = true;
+  failure = undefined;
+  assert.ok(scheduled && "atMs" in scheduled);
+  await scheduled.run();
+  assert.ifError(failure);
+  assert.ok(
+    scheduledWorkspaceClosed,
+    "The worker must settle before the scheduler claims custody.",
+  );
+  using database = new DatabaseSync(fixture.databasePath, { readOnly: true });
+  const row = database
+    .prepare(
+      `SELECT disclosure_class, result_id, private_target_json
+       FROM protected_automation_run_lifecycle WHERE automation_id = ?`,
+    )
+    .get(automation.id);
+  assert.ok(row && typeof row.private_target_json === "string");
+  assert.equal(row.disclosure_class, "owner-private");
+  assert.equal(row.result_id, null);
+  const target = JSON.parse(row.private_target_json);
+  assert.equal(target.phase, "confirmed");
+  const authority = { profileId: fixture.id("admin"), assertCurrent() {} };
+  assert.equal(await fixture.chats.isOwnerPrivate(authority, target.chatId), true);
+  assert.deepEqual((await fixture.chats.read(authority, target.chatId)).messages, []);
 });
 
 test("the configured owner chat uses the worker for Sparky and its own Copilot account", async (t) => {

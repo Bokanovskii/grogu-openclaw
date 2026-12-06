@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
+import { sealSecretStoreValue } from "../secrets/store/secret-store-encryption.js";
 import { createStorageValueEncryption } from "../storage/encryption.js";
 import {
   disposeSqliteStorageValueEncryption,
@@ -236,6 +237,7 @@ it("keeps committed plaintext until readback succeeds and publishes the protecte
         PRAGMA user_version = 20;
         INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
           VALUES ('primary', 'global', 20, 1, 1);
+        CREATE TABLE user_profiles (id TEXT PRIMARY KEY) STRICT;
         INSERT INTO secret_store_entries
           (scope_kind, scope_id, name, value, kind, created_at_ms, updated_at_ms)
           VALUES ('identity', 'member', 'model-account:example', 'private credential', 'secret', 1, 1);
@@ -432,8 +434,8 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       INSERT INTO secret_store_entries
         (scope_kind, scope_id, name, value, kind, created_at_ms, updated_at_ms)
         VALUES ('identity', 'member', 'model-account:example', 'synthetic secret', 'secret', 1, 1);
-      CREATE TABLE user_profiles (id TEXT PRIMARY KEY) STRICT;
-      INSERT INTO user_profiles VALUES ('member');
+      CREATE TABLE user_profiles (id TEXT PRIMARY KEY, merged_into TEXT) STRICT;
+      INSERT INTO user_profiles (id) VALUES ('member');
       INSERT INTO protected_automations
         (id, creator_profile_id, central_owner_profile_id, provider, definition_json,
          definition_revision, visibility, created_at, updated_at)
@@ -502,7 +504,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
             ? `ALTER TABLE protected_automation_run_lifecycle DROP COLUMN private_target_json;
                ALTER TABLE protected_automation_run_lifecycle DROP COLUMN disclosure_class;
                ALTER TABLE protected_automation_runs DROP COLUMN disclosure_class;`
-            : `INSERT INTO user_profiles VALUES ('recipient');
+            : `INSERT INTO user_profiles (id) VALUES ('recipient');
                INSERT INTO protected_chat_shares VALUES (
                  'member', '00000000-0000-4000-8000-000000000005', '${"a".repeat(43)}', 100
                );
@@ -579,6 +581,58 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       }
       oldDefinition = migrated.prepare("SELECT * FROM protected_automations").get();
       oldChat = migrated.prepare("SELECT * FROM protected_automation_run_chats").get();
+      if (previousVersion === PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION) {
+        const owner = "00000000-0000-4000-8000-000000000010";
+        const account = `personal:${owner}:00000000-0000-4000-8000-000000000011`;
+        migrated.prepare("INSERT INTO user_profiles (id) VALUES (?)").run(owner);
+        const admit = migrated.prepare(`
+          INSERT INTO protected_admissions
+            (id, issuer, profile_id, status, revision, created_at, updated_at)
+          VALUES (?, 'synthetic', ?, 'approved', 1, 1, 1)
+        `);
+        for (const profile of [owner, "recipient"]) {
+          admit.run(profile, profile);
+        }
+        registerSqliteStorageValueEncryption(
+          migrated,
+          createStorageValueEncryption(Buffer.alloc(32, 7)),
+        );
+        expect(assertSupportedStateSchemaVersion(migrated, pathname)).toBe(previousVersion);
+        const store = migrated.prepare(`
+          INSERT INTO secret_store_entries
+            (scope_kind, scope_id, name, value, kind, created_at_ms, updated_at_ms)
+          VALUES ('identity', ?, ?, ?, 'secret', 1, 1)
+        `);
+        for (const [name, record] of [
+          [
+            "model-accounts",
+            { version: 1, links: { "github-copilot": { authProfileId: account, updatedAt: 1 } } },
+          ],
+          [
+            `model-account:${account}`,
+            {
+              version: 1,
+              credential: { type: "token", provider: "github-copilot", token: "synthetic" },
+            },
+          ],
+        ] as const) {
+          const value = sealSecretStoreValue(
+            migrated,
+            { scope_kind: "identity", scope_id: owner, name },
+            JSON.stringify(record),
+            "secret",
+          );
+          expect(value).toMatch(/^OCSEAL1:/);
+          store.run(owner, name, value);
+        }
+        migrated
+          .prepare(`
+          INSERT INTO user_model_account_grants
+          VALUES ('retained', ?, 'recipient', 'github-copilot', 'luna', ?, 1, 10, 20, 30)
+        `)
+          .run(owner, account);
+        disposeSqliteStorageValueEncryption(migrated);
+      }
       if (previousVersion === PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION) {
         migrated.exec(`
           INSERT INTO protected_automation_runs
@@ -627,6 +681,18 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
       });
       expect(reader.prepare("SELECT * FROM protected_seats_aero_usage").all()).toEqual([]);
       expect(reader.prepare("SELECT * FROM protected_copilot_token_alerts").all()).toEqual([]);
+      if (previousVersion === PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION) {
+        expect(
+          reader
+            .prepare(`
+          SELECT id, revoked_at, uncached_input_limit, output_limit
+          FROM user_model_account_grants
+        `)
+            .all(),
+        ).toEqual([
+          { id: "retained", revoked_at: null, uncached_input_limit: 20, output_limit: 30 },
+        ]);
+      }
       const predecessor = inspectStateDatabaseSchema(reader, {
         pathname,
         supportedVersion: previousVersion,

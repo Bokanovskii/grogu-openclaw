@@ -13,6 +13,7 @@ import { migrateSecretStoreToProtectedStorageInDatabase } from "../secrets/store
 import {
   hasSqliteStorageValueEncryption,
   isSqliteStorageValueEncryptionStrict,
+  setSqliteStorageValueEncryptionStrict,
 } from "../storage/sqlite-encryption.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { ensureFirstUseStateColumns, tableExists } from "./openclaw-state-db-schema-helpers.js";
@@ -210,22 +211,29 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "Protected Copilot token alerts",
     PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA,
   );
-  detachProtectedModelGrantCredentialsInTransaction(
-    db,
-    now,
-    (grantorId, recipientId, accountId) => {
-      if (!isActiveMember(db, grantorId) || !isActiveMember(db, recipientId)) {
-        return false;
-      }
-      const selected = readSelectedUserModelAccountInDatabase(db, grantorId, "github-copilot");
-      return (
-        selected?.id === accountId &&
-        selected.credential.type === "token" &&
-        Boolean(selected.credential.token) &&
-        (selected.credential.expires === undefined || selected.credential.expires > now)
-      );
-    },
-  );
+  // The schema owner authenticates the key marker before ordinary reads enable strict mode.
+  const wasStrict = isSqliteStorageValueEncryptionStrict(db);
+  setSqliteStorageValueEncryptionStrict(db, true);
+  try {
+    detachProtectedModelGrantCredentialsInTransaction(
+      db,
+      now,
+      (grantorId, recipientId, accountId) => {
+        if (!isActiveMember(db, grantorId) || !isActiveMember(db, recipientId)) {
+          return false;
+        }
+        const selected = readSelectedUserModelAccountInDatabase(db, grantorId, "github-copilot");
+        return (
+          selected?.id === accountId &&
+          selected.credential.type === "token" &&
+          Boolean(selected.credential.token) &&
+          (selected.credential.expires === undefined || selected.credential.expires > now)
+        );
+      },
+    );
+  } finally {
+    setSqliteStorageValueEncryptionStrict(db, wasStrict);
+  }
   ensureFirstUseStateColumns(db, [
     "protected_automation_owner_inbox",
     "protected_feedback_reports",

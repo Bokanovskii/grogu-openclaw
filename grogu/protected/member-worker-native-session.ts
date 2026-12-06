@@ -101,6 +101,7 @@ export async function openMemberWorkerNativeSession(options: {
     >,
   ) => void;
   settleWorkspace(): Promise<void>;
+  onCleanupError(error: unknown): void;
 }): Promise<NativeSession> {
   const { control, workspaceId, opening, authority, settleWorkspace } = options;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
@@ -112,6 +113,8 @@ export async function openMemberWorkerNativeSession(options: {
     AbortSignal.timeout(30_000),
   ]);
   let closing: Promise<void> | undefined;
+  let completedClose: Promise<void> | undefined;
+  let replyComplete = false;
   let active = false;
   let reasoningSummaries = false;
   let streamReasoningAvailable = false;
@@ -209,7 +212,15 @@ export async function openMemberWorkerNativeSession(options: {
     return retireAfterError(error);
   }
   return {
-    close,
+    close() {
+      const settlement = close();
+      if (!replyComplete) {
+        return settlement;
+      }
+      // The broker retains an unconfirmed workspace; its deletion cannot invalidate this reply.
+      completedClose ??= settlement.catch(options.onCleanupError);
+      return completedClose;
+    },
     async send(input, fallback) {
       const { authority: current, images = [], onEvent, onTool } = input;
       const signal = AbortSignal.any([
@@ -223,6 +234,7 @@ export async function openMemberWorkerNativeSession(options: {
         throw new MemberWorkerFailure("conflict");
       }
       active = true;
+      replyComplete = false;
       const turnId = randomUUID();
       const tools = new Set(input.turn.tools.map(({ name }) => name));
       const handled = new Set<string>();
@@ -360,6 +372,7 @@ export async function openMemberWorkerNativeSession(options: {
               if (sparkyInput || sparkyOutput) {
                 throw unexpected();
               }
+              replyComplete = true;
               return { type: "complete", text: event.text } as const;
             case "requestFailed":
               throw new NativeWorkerRequestFailure(

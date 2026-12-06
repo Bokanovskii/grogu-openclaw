@@ -2,13 +2,32 @@
 
 This matrix records which migration checks passed and which still need proof.
 
-| Capability                                                                                                                                       | Verified on `f04ec623`                                              | Remaining gap                                       |
-| ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- | --------------------------------------------------- |
-| Playwright ([#790](https://github.com/Bokanovskii/grogu-openclaw/pull/790))                                                                      | A live journey clicked a real browser control.                      | The browser activity row still has a generic label. |
-| Sparky fallback ([#791](https://github.com/Bokanovskii/grogu-openclaw/pull/791), [#794](https://github.com/Bokanovskii/grogu-openclaw/pull/794)) | A live `rate_limit` triggered fallback to Luna.                     | The saved reply omits the fallback reason.          |
-| Model-down warning                                                                                                                               | A live journey showed the warning and switched models with one tap. | This check does not cover scheduled runs.           |
+| Capability                                                                                                                                       | Verified on `f04ec623`                                              | Remaining gap                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Playwright ([#790](https://github.com/Bokanovskii/grogu-openclaw/pull/790))                                                                      | A live journey clicked a real browser control.                      | Browser target text shipped later. Check it live and after reload. |
+| Sparky fallback ([#791](https://github.com/Bokanovskii/grogu-openclaw/pull/791), [#794](https://github.com/Bokanovskii/grogu-openclaw/pull/794)) | A live `rate_limit` triggered fallback to Luna.                     | A saved-reply fix shipped later. Check attribution after reload.   |
+| Model-down warning                                                                                                                               | A live journey showed the warning and switched models with one tap. | This check does not cover scheduled runs.                          |
 
 The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokanovskii/grogu-openclaw/pull/801) went live at 21:08 PT on December 5 (`1d9163dc`). The automatic disk check reported `REPAIRED` on its first boot.
+
+## Native chat release
+
+Main now uses the shared native chat route ([#806](https://github.com/Bokanovskii/grogu-openclaw/pull/806)). Owner chats have Messages and Gmail tools ([#809](https://github.com/Bokanovskii/grogu-openclaw/pull/809)). Gmail needs a new sign-in after a restart, and Calendar is still pending.
+
+The first native turn reuses the startup runtime ([#810](https://github.com/Bokanovskii/grogu-openclaw/pull/810)). The live worker media `d8819ea5` has clean guest shutdown and browser target text. The frontend shows a Sparky busy note ([Bokanovskii/Alcove#438](https://github.com/Bokanovskii/Alcove/pull/438)).
+
+### Native first-turn latency
+
+The comparison uses the first 10 samples per route on each backend, from `7ab2cbbe` to `7dcbc134`. Both used the same F35 frontend and worker, Chromium at 1280 × 844, and Luna at medium reasoning. Prompts were synthetic. Replies used no tools or fallback.
+
+| Measure                                  | Before p50 / p95 (ms) | After p50 / p95 (ms) |
+| ---------------------------------------- | --------------------: | -------------------: |
+| Ordinary chat history open               |               83 / 99 |             98 / 113 |
+| Ordinary chat send to first visible text |        5,299 / 15,067 |        5,249 / 5,417 |
+| Main history open                        |             295 / 348 |            284 / 388 |
+| Main send to first visible text          |         4,898 / 6,598 |        5,067 / 6,005 |
+
+Ordinary send p95 fell from 15.1 to 5.4 seconds. Main send p95 fell, but its median rose. These measurements do not cover connector reads or browser actions.
 
 ## Latency before and after the release
 

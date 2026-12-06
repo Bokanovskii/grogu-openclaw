@@ -11961,12 +11961,13 @@ export function createProtectedHttp(options: {
             );
           }
           const token = data.token.trim();
-          const { expiresAt } = await verifyCopilotPersonalAccessToken(token, {
+          const { expiresAt, login } = await verifyCopilotPersonalAccessToken(token, {
             signal: request.signal,
           });
           const account = await modelAccounts.connect(accountAuthority, {
             accessToken: bindGithubCopilotToken(token, DEFAULT_GITHUB_COPILOT_DOMAIN),
             ...(expiresAt === undefined ? {} : { expiresAt }),
+            ...(login ? { login } : {}),
           });
           return profileJson({ account });
         }

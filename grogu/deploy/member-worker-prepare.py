@@ -352,7 +352,10 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
       After=cloud-final.service
       [Service]
       Type=simple
+      StateDirectory=grogu-worker-death
+      StateDirectoryMode=0700
       ExecStart=/usr/bin/python3 -B -I -S /usr/local/lib/member-worker-guest.py
+      ExecStopPost=/usr/bin/python3 -B -I -S /usr/local/lib/member-worker-guest.py --record-service-exit
       KillMode=control-group
       TimeoutStopSec=15
       Restart=no

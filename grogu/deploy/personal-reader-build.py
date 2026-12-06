@@ -310,10 +310,7 @@ def sign(path, identifier, identity, timestamp, requirement, *, designated=False
         ["--entitlements", CALENDAR / "CalendarReader.entitlements"]
         if identifier == CALENDAR_ID else []
     )
-    # An ad-hoc signature's implicit designated requirement is its cdhash, and macOS
-    # binds the launcher's Full Disk Access grant to it, so every local rebuild would
-    # silently lose Messages access. The fixed root-owned path carries the identity.
-    stable = [f"-r=designated => {requirement}"] if designated and identity == "-" else []
+    stable = [f"-r=designated => {requirement}"] if designated else []
     subprocess.run(
         ["/usr/bin/codesign", "--force", "--sign", identity, "--identifier", identifier,
          "--options", "runtime", timestamp, *entitlements, *stable, path], check=True,
@@ -334,10 +331,14 @@ def package(stage, pins, identity=None, team=None, *, signing="developer-id", se
     if dry and (signing != "local" or not seaglass):
         raise ValueError("Dry launch requires --signing local and the separately reviewed signed EOF witness inventory.")
     if signing == "local":
-        if identity is not None or team is not None:
-            raise ValueError("Local signing does not accept a Developer ID identity or team.")
-        identity, timestamp = "-", "--timestamp=none"
+        if team is not None or (dry and identity is not None):
+            raise ValueError("Local signing does not accept a team ID or a signing identity for a dry witness.")
+        if not dry and not re.fullmatch("[a-fA-F0-9]{40}", identity or ""):
+            raise ValueError("A persistent local code-signing certificate fingerprint is required.")
+        identity, timestamp = identity or "-", "--timestamp=none"
         requirement = f'identifier "{CALENDAR_ID}"'
+        if not dry:
+            requirement += f' and certificate leaf = H"{identity.lower()}"'
     elif signing == "developer-id":
         if not re.fullmatch("[a-fA-F0-9]{40}", identity or ""):
             raise ValueError("A Developer ID Application certificate fingerprint is required.")
@@ -358,7 +359,8 @@ def package(stage, pins, identity=None, team=None, *, signing="developer-id", se
         output = work / ARTIFACT
         app = output / APP
         compile_calendar(app)
-        sign(app, CALENDAR_ID, identity, timestamp, requirement)
+        stable_local = signing == "local" and not dry
+        sign(app, CALENDAR_ID, identity, timestamp, requirement, designated=stable_local)
         calendar_digests = (
             {name: sha256(app / name) for name in CALENDAR_FILES} if signing == "local" else {}
         )
@@ -373,7 +375,7 @@ def package(stage, pins, identity=None, team=None, *, signing="developer-id", se
         compile_launcher(output, work / "ReaderPins.swift", pins, requirement, calendar_digests,
                          seaglass=seaglass, dry=sha256(transport) if dry else None)
         sign(output / LABEL, LABEL, identity, timestamp, requirement.replace(CALENDAR_ID, LABEL),
-             designated=True)
+             designated=stable_local)
         (output / "launch.plist").write_bytes(plistlib.dumps({
             "Label": LABEL, "ProgramArguments": [f"/Library/PrivilegedHelperTools/{LABEL}"],
         }))
@@ -411,7 +413,7 @@ def main():
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--pins", type=Path, required=True)
     parser.add_argument("--signing", choices=("developer-id", "local"), default="developer-id")
-    parser.add_argument("--identity", help="Developer ID Application SHA-1 fingerprint")
+    parser.add_argument("--identity", help="Persistent code-signing certificate SHA-1 fingerprint")
     parser.add_argument("--team", help="Developer ID team ID")
     parser.add_argument("--seaglass-payload", type=Path)
     parser.add_argument("--seaglass-manifest", type=Path)

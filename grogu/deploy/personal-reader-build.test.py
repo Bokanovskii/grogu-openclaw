@@ -67,7 +67,8 @@ class PackageTest(unittest.TestCase):
                   static func authorizationProbeByte() -> UInt8 { 2 }
                   static func authorization() -> CalendarState { fatalError("entered read mode") }
                   func calendar(id: String) -> CalendarEntry? { fatalError("read calendar") }
-                  func enumerateEvents(calendarId: String, window: DateInterval,
+                  func allCalendars() -> [CalendarEntry] { fatalError("listed calendars") }
+                  func enumerateEvents(calendarId: String?, window: DateInterval,
                     includeScheduledFields: Bool, visit: (CalendarEvent) -> Bool
                   ) throws { fatalError("read events") }
                 }
@@ -349,6 +350,7 @@ class PackageTest(unittest.TestCase):
             for options, message in (
                 (["--signing", "unsigned"], b"invalid choice"),
                 (["--calendar-only", "--signing", "local", "--team", "TESTTEAM01"], b"does not accept"),
+                (["--calendar-only", "--signing", "local", "--identity", "-"], b"persistent local"),
                 (["--calendar-only"], b"certificate fingerprint is required"),
                 ([], b"refuses every Messages launch"),
                 (["--signing", "local", "--seaglass-payload", stage], b"refuses every Messages launch"),
@@ -395,7 +397,7 @@ class PackageTest(unittest.TestCase):
             for directory in (payload, *(p for p in payload.rglob("*") if p.is_dir())):
                 directory.chmod(0o755)
             with patch.object(build, "compile_launcher", side_effect=capture_pins):
-                output = build.package(stage, PINS, signing="local", seaglass=seal)
+                output = build.package(stage, PINS, signing="local", seaglass=seal, dry=True)
             app = output / "Grogu Calendar Reader.app"
             direct = subprocess.run(
                 [app / "Contents/MacOS/ai.grogu.calendar-reader", "--authorization-status"],
@@ -435,23 +437,24 @@ class PackageTest(unittest.TestCase):
             self.assertIn(b"Info.plist: FAILED", receipt.stdout)
 
     @unittest.skipUnless(os.uname().sysname == "Darwin" and os.uname().machine == "arm64", "arm64 Mac")
-    def test_local_launcher_keeps_full_disk_access_identity_across_rebuilds(self):
+    def test_local_production_rejects_an_ad_hoc_signature_for_a_pinned_certificate(self):
+        run = subprocess.run
         with tempfile.TemporaryDirectory() as temporary:
-            launcher = Path(temporary) / LABEL
-            requirement = f'identifier "{LABEL}"'
-            requirements = []
-            # Two different executables stand in for two local builds with different cdhashes.
-            for executable in ("/usr/bin/true", "/usr/bin/false"):
-                shutil.copyfile(executable, launcher)
-                build.sign(launcher, LABEL, "-", "--timestamp=none", requirement, designated=True)
-                shown = subprocess.run(["/usr/bin/codesign", "-d", "-r-", launcher],
-                                       capture_output=True, text=True, check=True)
-                requirements.append(shown.stdout.strip().splitlines()[-1])
-            self.assertEqual(requirements, [f"designated => {requirement}"] * 2)
-            build.sign(launcher, LABEL, "-", "--timestamp=none", requirement)
-            shown = subprocess.run(["/usr/bin/codesign", "-d", "-r-", launcher],
-                                   capture_output=True, text=True, check=True)
-            self.assertIn("designated => cdhash", shown.stdout)
+            stage = Path(temporary).resolve()
+
+            def replace_signer(argv, **kwargs):
+                if argv[0] == "/usr/bin/codesign" and "--sign" in argv:
+                    argv = list(argv)
+                    argv[argv.index("--sign") + 1] = "-"
+                if argv[0] == "/usr/bin/codesign" and "--verify" in argv:
+                    return run(argv, capture_output=True, **kwargs)
+                return run(argv, **kwargs)
+
+            with patch.object(build.subprocess, "run", side_effect=replace_signer):
+                with self.assertRaises(subprocess.CalledProcessError) as rejected:
+                    build.package(stage, PINS, "a" * 40, signing="local")
+            self.assertIn(b"failed to satisfy", rejected.exception.stderr)
+            self.assertFalse((stage / "personal-reader").exists())
 
     @unittest.skipUnless(os.uname().sysname == "Darwin" and os.uname().machine == "arm64", "arm64 Mac")
     def test_compiles_and_stages_only_after_signing_checks(self):

@@ -307,7 +307,7 @@ class PackageTest(unittest.TestCase):
                 "requirements": {"bin/ai.grogu.seaglass-reader": 'identifier "ai.grogu.seaglass-reader"'},
             }
 
-            def synthetic_sign(path, identifier, identity, timestamp, requirement):
+            def synthetic_sign(path, identifier, identity, timestamp, requirement, *, designated=False):
                 self.assertEqual((identity, timestamp, requirement), (
                     "-", "--timestamp=none", f'identifier "{identifier}"',
                 ))
@@ -433,6 +433,25 @@ class PackageTest(unittest.TestCase):
             )
             self.assertNotEqual(receipt.returncode, 0)
             self.assertIn(b"Info.plist: FAILED", receipt.stdout)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin" and os.uname().machine == "arm64", "arm64 Mac")
+    def test_local_launcher_keeps_full_disk_access_identity_across_rebuilds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            launcher = Path(temporary) / LABEL
+            requirement = f'identifier "{LABEL}"'
+            requirements = []
+            # Two different executables stand in for two local builds with different cdhashes.
+            for executable in ("/usr/bin/true", "/usr/bin/false"):
+                shutil.copyfile(executable, launcher)
+                build.sign(launcher, LABEL, "-", "--timestamp=none", requirement, designated=True)
+                shown = subprocess.run(["/usr/bin/codesign", "-d", "-r-", launcher],
+                                       capture_output=True, text=True, check=True)
+                requirements.append(shown.stdout.strip().splitlines()[-1])
+            self.assertEqual(requirements, [f"designated => {requirement}"] * 2)
+            build.sign(launcher, LABEL, "-", "--timestamp=none", requirement)
+            shown = subprocess.run(["/usr/bin/codesign", "-d", "-r-", launcher],
+                                   capture_output=True, text=True, check=True)
+            self.assertIn("designated => cdhash", shown.stdout)
 
     @unittest.skipUnless(os.uname().sysname == "Darwin" and os.uname().machine == "arm64", "arm64 Mac")
     def test_compiles_and_stages_only_after_signing_checks(self):

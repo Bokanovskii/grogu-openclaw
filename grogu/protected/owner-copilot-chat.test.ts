@@ -213,17 +213,19 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     id: "synthetic_calendar",
     profileId: fixture.id("admin"),
     revoked: messagesRevoked.signal,
-    selectedCalendars: [{ calendarId: syntheticCalendarId, label: "Personal" }],
+    // The default registration reads every granted calendar.
+    selectedCalendars: [],
     client: {
       async callTool(operation) {
         calendarReads++;
-        const args = operation.arguments as { calendarId: string; start: string; end: string };
-        assert.equal(args.calendarId, syntheticCalendarId);
+        const args = operation.arguments as { calendarId?: string; start: string; end: string };
+        assert.equal(args.calendarId, undefined);
         const start = Date.parse(args.start) + 3_600_000;
         const reply = {
           events: [
             {
               calendarId: syntheticCalendarId,
+              calendarName: "Synthetic family",
               title: "Synthetic dentist visit",
               start: new Date(start).toISOString(),
               end: new Date(start + 1_800_000).toISOString(),
@@ -455,6 +457,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               const outcome = JSON.parse(frame.text);
               assert.equal(outcome.status, "ok");
               assert.match(outcome.result, /Synthetic dentist visit/u);
+              assert.match(outcome.result, /Synthetic family/u);
               assert.doesNotMatch(outcome.result, /synthetic-native-calendar/u);
               interactiveCalendarRead = true;
               return {

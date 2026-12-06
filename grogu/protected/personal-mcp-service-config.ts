@@ -4,6 +4,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { isPlainObject } from "../../src/infra/plain-object.js";
 import {
+  appleCalendarAllCalendarsArgument,
   appleCalendarReadModeEnv,
   createAppleCalendarReadPolicy,
   scheduledAppleCalendarProviderMode,
@@ -82,15 +83,16 @@ function providerPolicy(
       provider.mode === scheduledAppleCalendarProviderMode
     ) {
       const manifest = record(provider, ...common, "mode", "selectedCalendarIds");
-      const args = strings(manifest.selectedCalendarIds);
+      const selectedIds = strings(manifest.selectedCalendarIds);
       const mode = provider.mode === scheduledAppleCalendarProviderMode ? provider.mode : undefined;
+      const args = selectedIds.length || mode ? selectedIds : [appleCalendarAllCalendarsArgument];
       if (mode && (!isPlainObject(manifest.env) || Object.keys(manifest.env).length !== 0)) {
         throw new Error("Scheduled Calendar requires an empty provider environment.");
       }
       return {
         manifest,
         args,
-        readTools: createAppleCalendarReadPolicy(args, mode),
+        readTools: createAppleCalendarReadPolicy(selectedIds, mode),
         ...(mode && { fixedEnv: { [appleCalendarReadModeEnv]: mode } }),
       };
     }

@@ -106,13 +106,11 @@ void test("the broker and RPC dispatcher enforce the same Calendar policy as the
 });
 
 void test("Calendar policy rejects invalid selections and keeps the original exact IDs", async () => {
-  for (const ids of [
-    [],
-    [""],
-    ["selected-a", " \t\u0085"],
-    ["selected-a", "selected-a"],
-    ["\ud800"],
-  ]) {
+  assert.throws(
+    () => createAppleCalendarReadPolicy([], "apple-calendar-scheduled-v1"),
+    /unique, valid calendar IDs/u,
+  );
+  for (const ids of [[""], ["selected-a", " \t\u0085"], ["selected-a", "selected-a"], ["\ud800"]]) {
     assert.throws(() => createAppleCalendarReadPolicy(ids), /unique, valid calendar IDs/u);
   }
   const selected = ["caf\u00e9"];
@@ -197,5 +195,68 @@ void test("scheduled Calendar validates only explicitly opted-in metadata withou
   }
   for (const key of ["title", "location", "calendarName"]) {
     assert.throws(() => read(encode({ [key]: "Embedded selected-b value" })), /invalid/i, key);
+  }
+});
+
+void test("an empty foreground selection reads every calendar with runtime calendar names", async () => {
+  const calls: unknown[] = [];
+  const broker = createPersonalMcpBroker([
+    {
+      id: binding.connectionId,
+      profileId: binding.profileId,
+      revoked: new AbortController().signal,
+      readTools: createAppleCalendarReadPolicy([]),
+      client: {
+        async callTool({ arguments: args }) {
+          calls.push(args);
+          return { content: [{ type: "text", text: "synthetic events" }] };
+        },
+      },
+    },
+  ]).bindRun(authority);
+  assert.ok(broker);
+  const window = { start: "2026-03-08T00:00:00Z", end: "2026-03-09T00:00:00Z" };
+  for (const args of [window, { ...window, calendarId: "any-granted" }]) {
+    assert.equal(
+      await broker.read(binding.connectionId, "calendar_list_events", args),
+      "synthetic events",
+    );
+  }
+  assert.deepEqual(calls, [window, { ...window, calendarId: "any-granted" }]);
+  await assert.rejects(
+    broker.read(binding.connectionId, "calendar_list_events", { ...window, calendarId: "" }),
+    /invalid/iu,
+  );
+
+  const operation = { ...window, limit: 5 };
+  const row = { title: "Planning", start: "2026-03-08T01:00:00Z", end: "2026-03-08T02:00:00Z" };
+  const text = (...events: Record<string, unknown>[]) =>
+    JSON.stringify({
+      events: events.map((event) => Object.assign({}, row, { isAllDay: false }, event)),
+      truncated: false,
+    });
+  assert.equal(
+    projectAppleCalendarEvents(
+      text(
+        { calendarId: "home", calendarName: "Home" },
+        { calendarId: "work", calendarName: "Work" },
+      ),
+      operation,
+      [],
+    ),
+    JSON.stringify({
+      events: [
+        { ...row, calendarName: "Home", isAllDay: false },
+        { ...row, calendarName: "Work", isAllDay: false },
+      ],
+      truncated: false,
+    }),
+  );
+  for (const event of [
+    { calendarId: "home" },
+    { calendarId: "", calendarName: "Home" },
+    { calendarId: "home", calendarName: "user@example.invalid" },
+  ]) {
+    assert.throws(() => projectAppleCalendarEvents(text(event), operation, []), /invalid/iu);
   }
 });

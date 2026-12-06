@@ -3969,7 +3969,7 @@ checker result, and the independently reviewed arm64 linkage and designated
 requirements. Keep the receipt and pins out of Git and shared logs.
 
 The same launcher serves Calendar and Messages, so every companion build
-below must seal those verified files and signature requirements. Add these
+for a host with Messages must seal those verified files and signature requirements. Add these
 three arguments; do not change its Calendar signing options. The build refuses
 to omit them unless `--calendar-only` is given, which produces a launcher that
 refuses every Messages launch (the reader then fails with `reader-not-ready`):

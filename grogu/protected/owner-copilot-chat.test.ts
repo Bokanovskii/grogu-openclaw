@@ -139,12 +139,17 @@ test("native idle cache uses only exact saved chat history and falls back before
   let parkedReceipt: string | undefined;
   let refusal: "missing" | "corrupt" | undefined;
   let cacheCapable = true;
+  let nativeReady = true;
   const reply = (request: MemberWorkerRequest) => {
     switch (request.op) {
       case "readiness":
         return { ready: true };
       case "readiness.native":
-        return cacheCapable ? { ready: true, sdkCache: true } : { ready: true };
+        return !nativeReady
+          ? { error: "not-ready" }
+          : cacheCapable
+            ? { ready: true, sdkCache: true }
+            : { ready: true };
       case "workspace.open":
         assert.equal(workspaces.size, 0);
         workspaces.set(request.workspaceId, request.memberKey);
@@ -239,7 +244,7 @@ test("native idle cache uses only exact saved chat history and falls back before
     },
   });
   cleanup.defer(() => scripts.shutdown());
-  const { call, ok, useCanonicalTurns, chats, id } = await createSharingFixture(
+  const { call, ok, useCanonicalTurns, chats, id, databasePath } = await createSharingFixture(
     { after: (callback) => cleanup.defer(callback) },
     undefined,
     undefined,
@@ -323,6 +328,38 @@ test("native idle cache uses only exact saved chat history and falls back before
   assert.equal(
     readback.chat.messages.filter(({ role }: { role: string }) => role === "assistant").length,
     6,
+  );
+
+  nativeReady = false;
+  const refused = await call(
+    "admin",
+    "/first-turns",
+    {
+      method: "POST",
+      body: {
+        provider: "sparky",
+        model: "synthetic",
+        text: "Readiness refusal fixture.",
+        requestId: randomUUID(),
+      },
+    },
+    "first-turn-v1",
+  );
+  assert.equal(refused.status, 200);
+  const events = (await refused.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const runId = events.find(({ type }) => type === "start")?.runId;
+  assert.equal(typeof runId, "string");
+  assert.equal(events.find(({ type }) => type === "error")?.code, "script_worker_failed");
+  using database = new DatabaseSync(databasePath, { readOnly: true });
+  const diagnostic = database
+    .prepare("SELECT error_diagnostic FROM protected_feedback_runs WHERE id = ?")
+    .get(runId);
+  assert.equal(
+    diagnostic?.error_diagnostic,
+    "Native worker refusal: not-ready (readiness.native).",
   );
 });
 

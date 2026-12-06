@@ -413,7 +413,11 @@ import {
 } from "./managed-research.js";
 import { createProtectedMemberArtifacts } from "./member-artifacts.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
-import { nativeSessionCredential } from "./member-worker-contract.js";
+import {
+  MemberWorkerFailure,
+  memberWorkerAdmissionCode,
+  nativeSessionCredential,
+} from "./member-worker-contract.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import {
@@ -4894,6 +4898,10 @@ export function createProtectedHttp(options: {
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
               : publicError(failure);
             errorCode = issue.code;
+            if (issue instanceof MemberWorkerFailure) {
+              const operation = issue.operation ? ` (${issue.operation})` : "";
+              errorDiagnostic = `Native worker refusal: ${memberWorkerAdmissionCode(issue)}${operation}.`;
+            }
             send({
               type: "error",
               code: issue.code,

@@ -143,6 +143,44 @@ func borrowDisk(_ state: Int32) throws -> Int32 {
   }
 }
 
+struct WorkerDiskBoot {
+  private static let marker = "com.grogu.member-worker.vm-owner"
+  let boot: UUID
+
+  static func current() throws -> Self {
+    var bytes = [CChar](repeating: 0, count: 37)
+    var length = bytes.count
+    try require(sysctlbyname("kern.bootsessionuuid", &bytes, &length, nil, 0) == 0
+      && length == bytes.count && bytes.last == 0, "Cannot identify the current host boot.")
+    guard let boot = bytes.withUnsafeBufferPointer({ UUID(uuidString: String(cString: $0.baseAddress!)) })
+    else { throw WorkerError.refused("The current host boot identifier is invalid.") }
+    return Self(boot: boot)
+  }
+
+  // The caller holds the exclusive disk lock. A process crash releases that lock,
+  // but only confirmed VM teardown (or a host reboot) releases this boot record.
+  func claim(_ disk: Int32) throws {
+    var previous = [UInt8](repeating: 0, count: 36)
+    let count = fgetxattr(disk, Self.marker, &previous, previous.count, 0, 0)
+    if count == -1 {
+      try require(errno == ENOATTR, "Cannot read the previous VM stop record.")
+    } else {
+      guard count == previous.count, let owner = UUID(uuidString: String(decoding: previous, as: UTF8.self))
+      else { throw WorkerError.refused("The previous VM stop record is invalid.") }
+      try require(owner != boot, "Previous VM stop is unconfirmed. Retain disk custody for inspection.")
+    }
+    let result = Array(boot.uuidString.utf8).withUnsafeBytes {
+      fsetxattr(disk, Self.marker, $0.baseAddress, $0.count, 0, 0)
+    }
+    try require(result == 0 && fsync(disk) == 0, "Cannot record disk ownership before VM boot.")
+  }
+
+  static func settle(_ disk: Int32) throws {
+    try require(fremovexattr(disk, marker, 0) == 0 && fsync(disk) == 0,
+                "Cannot settle the VM stop record.")
+  }
+}
+
 func activatedListener(identity: PeerIdentity) throws -> Int32 {
   let parent = try openCustodyDirectory("/private/var/db")
   defer { close(parent) }
@@ -908,16 +946,18 @@ final class WorkerService: VMOwner {
   private var networklessAdmitted = false
   private var orchestrationAdmitted = false
   private var ownerAdmitted = false
+  private let recordedDiskBoot: Bool
   override var starting: Bool { super.starting || !startup.admitted }
 
   init(
     configuration: VZVirtualMachineConfiguration, listener: Int32, disk: Int32,
-    peer: PeerIdentity, console: Pipe
+    peer: PeerIdentity, console: Pipe, recordedDiskBoot: Bool = false
   ) {
     self.listener = listener
     self.disk = disk
     self.peer = peer
     self.console = console
+    self.recordedDiskBoot = recordedDiskBoot
     if !configuration.memoryBalloonDevices.isEmpty { balloonPolicy = WorkerBalloon() }
     super.init(configuration: configuration)
   }
@@ -1258,6 +1298,13 @@ final class WorkerService: VMOwner {
     // Process exit closes I/O descriptors only after pending work loses the VM.
     _ = rootCheck.seal()
     console.fileHandleForReading.readabilityHandler = nil
+    if recordedDiskBoot {
+      do { try WorkerDiskBoot.settle(disk) }
+      catch {
+        workerLog.error("Worker disk stop record did not settle: \(error.localizedDescription, privacy: .public)")
+        exit(70)
+      }
+    }
     FileHandle.standardError.write(
       Data(
         "\(message) Worker stopped. Installed disk retained; member readiness is not implied.\n"
@@ -1313,9 +1360,10 @@ final class WorkerService: VMOwner {
           stage: URL(fileURLWithPath: workerBase + "/payload"),
           disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
           production: true, nativeNetwork: true, memory: .elastic)
+        try WorkerDiskBoot.current().claim(disk)
         let service = WorkerService(
           configuration: configuration, listener: listener, disk: disk,
-          peer: peer, console: console)
+          peer: peer, console: console, recordedDiskBoot: true)
         var signals: [DispatchSourceSignal] = []
         for number in [SIGINT, SIGTERM] {
           signal(number, SIG_IGN)

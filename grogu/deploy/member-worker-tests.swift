@@ -268,6 +268,20 @@ precondition(flock(rootFD, LOCK_EX | LOCK_NB) == 0)
 _ = try makeConfiguration(
   stage: stage, disk: URL(fileURLWithPath: "/dev/fd/\(rootFD)"),
   console: console, control: true)
+let hostBoot = try WorkerDiskBoot.current()
+try hostBoot.claim(rootFD)
+expectRefusal { try hostBoot.claim(rootFD) }
+try WorkerDiskBoot.settle(rootFD)
+try hostBoot.claim(rootFD)
+// Simulate exit before settlement: the lock dies with the process, not the stop record.
+precondition(flock(rootFD, LOCK_UN) == 0)
+let replacementFD = open(stage.appendingPathComponent("root.img").path, O_RDWR | O_NOFOLLOW)
+precondition(replacementFD >= 0)
+defer { close(replacementFD) }
+precondition(flock(replacementFD, LOCK_EX | LOCK_NB) == 0)
+expectRefusal { try hostBoot.claim(replacementFD) }
+try WorkerDiskBoot(boot: UUID()).claim(replacementFD)
+try WorkerDiskBoot.settle(replacementFD)
 
 let jobID = "f126f4e5-c18d-4f0e-8e61-7a386b5e39c5"
 let workspaceID = "a126f4e5-c18d-4f0e-8e61-7a386b5e39c5"

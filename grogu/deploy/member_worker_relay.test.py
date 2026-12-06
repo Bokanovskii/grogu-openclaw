@@ -84,6 +84,30 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(handoffs, [(connection, peer)])
         connection.close.assert_not_called()
 
+    def test_guest_capacity_tracks_balloon_when_memtotal_does_not(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        mib = 1024**2
+        features = Path("/sys/bus/virtio/drivers/virtio_balloon/virtio0/features")
+        counters = {
+            Path("/proc/meminfo"): "MemTotal: 4194304 kB\nMemAvailable: 1048576 kB\n",
+            Path("/proc/vmstat"): "balloon_inflate 262144\nballoon_deflate 0\n",
+            features: "001" + "0" * 61 + "\n",
+        }
+        with (patch.object(Path, "glob", return_value=[features.parent]),
+              patch.object(Path, "read_text", autospec=True, side_effect=counters.__getitem__),
+              patch.object(engine.os, "sysconf", return_value=4096)):
+            self.addCleanup(engine.balloon_page_size.cache_clear)
+            engine.balloon_page_size.cache_clear()
+            self.assertEqual(engine.guest_memory(), (3072 * mib, 1024 * mib))
+            counters[Path("/proc/vmstat")] = "balloon_inflate 262144\nballoon_deflate 131072\n"
+            self.assertEqual(engine.guest_memory(), (3584 * mib, 1024 * mib))
+            counters[Path("/proc/vmstat")] = "balloon_inflate 262144\n"
+            with self.assertRaises(ValueError):
+                engine.guest_memory()
+            engine.balloon_page_size.cache_clear()
+            counters[features] = "0" * 64 + "\n"
+            self.assertEqual(engine.guest_memory(), (4096 * mib, 1024 * mib))
+
     def test_dynamic_admission_reserves_growth_and_recovers_only_above_high_water(self):
         resources = sys.modules["member_worker_relay_engine"]
         mib = 1024**2
@@ -121,6 +145,8 @@ class FramingTest(unittest.TestCase):
               patch.object(resources, "cgroup_memory", side_effect=read_cgroup_memory),
               patch.object(resources.shutil, "disk_usage", return_value=SimpleNamespace(free=total)),
               patch.object(relay_module, "Workspace", side_effect=workspace)):
+            high = Path(temp) / "memory.high"
+            high.write_text("max")
             policy = resources.MemoryAdmission(512 * mib, 256 * mib)
             relay = relay_module.Relay(engine, memory_admission=policy)
             # At this budget, five foreground workspaces leave room for another Send, not a warm open.
@@ -135,16 +161,39 @@ class FramingTest(unittest.TestCase):
             completed.retiring_group = True
             self.assertTrue(open_workspace(7)["opened"])
             relay.workspaces.clear()
+            available = 700 * mib
+            self.assertEqual(open_workspace(8)["error"], "capacity")
+            self.assertTrue(policy.growth_requested())
+            relay.expire(10)
+            self.assertEqual(high.read_text(), "max")
             stalled = True
             self.assertEqual(open_workspace(8)["error"], "capacity")
+            relay.expire(11)
+            policy.high_write.join(timeout=1)
+            throttle = high.read_text()
+            self.assertTrue(0 < int(throttle) < policy.limit)
             stalled = False
             available = total * 12 // 100
             self.assertEqual(open_workspace(8)["error"], "capacity")
+            relay.expire(12)
+            self.assertEqual(high.read_text(), throttle)
             available = 3900 * mib
             io_failed = True
             self.assertEqual(open_workspace(8)["error"], "not-ready")
+            relay.expire(13)
+            self.assertEqual(high.read_text(), throttle)
             self.assertTrue(engine.available)
             io_failed = False
+            stalled = True
+            relay.expire(14)
+            self.assertEqual(high.read_text(), throttle)
+            relay.expire(17)
+            policy.high_write.join(timeout=1)
+            self.assertEqual(high.read_text(), "max")
+            relay.expire(18)
+            self.assertEqual(high.read_text(), "max")
+            self.assertEqual((Path(temp) / "memory.max").read_text(), str(policy.limit))
+            stalled = False
             self.assertTrue(open_workspace(8)["opened"])
     def test_warm_job_requires_observed_sdk_readiness_and_exact_single_claim(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
@@ -163,15 +212,16 @@ class FramingTest(unittest.TestCase):
             self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=WORKSPACE_ID,
                                                    memberKey=REQUEST_ID, priority="warm"))["opened"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
-        self.assertEqual(relay.dispatch({**start, "sdkCache": "seed"})["error"], "not-ready")
+        self.assertEqual(relay.dispatch({**start, "sdkCache": TRANSFER_ID})["error"], "not-ready")
         with patch.object(threading.Thread, "start"):
-            self.assertTrue(relay.dispatch(start)["accepted"])
+            self.assertTrue(relay.dispatch({**start, "traceSdk": True})["accepted"])
         job = workspace.job
+        self.assertTrue(job.warm_sdk_timing)
         job.state = "running"
         job.native_channel = SimpleNamespace(admitted=True, exchange=MagicMock())
         channel = job.native_channel.exchange
         turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "gpt-6-luna",
-                "prompt": "synthetic", "tools": []}
+                "prompt": "synthetic", "tools": [], "traceWarmSdk": True}
         self.assertEqual(exchange(turn)["error"], "not-ready")
         channel.assert_not_called()
         channel.side_effect = [None, {"type": "ready", "prepareSdk": True}, None]
@@ -238,6 +288,21 @@ class FramingTest(unittest.TestCase):
             self.assertTrue(relay.dispatch(start)["accepted"])
             thread.start.assert_called_once()
 
+    def test_warm_workspace_can_seed_but_not_resume_retained_state(self):
+        relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
+                                   sdk_idle=MagicMock(),
+                                   memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
+        workspace = SimpleNamespace(identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None,
+                                    closing=False, file_busy=False, used_jobs=set())
+        start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID)
+        with (patch.object(relay_module, "Workspace", return_value=workspace),
+              patch.object(threading.Thread, "start")):
+            self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=WORKSPACE_ID,
+                                                   memberKey=REQUEST_ID, priority="warm"))["opened"])
+            self.assertEqual(relay.dispatch({**start, "sdkCache": TRANSFER_ID})["error"], "not-ready")
+            self.assertTrue(relay.dispatch({**start, "sdkCache": "seed"})["accepted"])
+        relay.sdk_idle.take.assert_not_called()
+
     def test_native_sdk_timing_is_opt_in_at_launch_only(self):
         start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
                         traceSdk=True)
@@ -257,6 +322,17 @@ class FramingTest(unittest.TestCase):
                       {**opening, "prepareSdk": None}, {"type": "close", "prepareSdk": True}):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**preflight, "frame": frame})
+
+    def test_promoted_native_timing_flag_is_only_valid_on_a_turn(self):
+        turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
+                "prompt": "Answer.", "tools": [], "traceWarmSdk": True}
+        send = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                       frame=turn)
+        self.assertEqual(protocol.validate_request(send), send)
+        for frame in ({**turn, "traceWarmSdk": False}, {**turn, "traceWarmSdk": 1},
+                      {"type": "close", "traceWarmSdk": True}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**send, "frame": frame})
 
     def test_owner_automation_tools_reject_unknown_duplicate_and_capability_fields(self):
         definition = {"name": "notification_decision", "description": "Record intent.",
@@ -430,6 +506,27 @@ class FramingTest(unittest.TestCase):
         with self.assertRaises(protocol.Refused):
             protocol.validate_boot_response({**request, "control": True},
                                             {**response, "control": True})
+
+    def test_memory_sampling_requires_an_explicit_private_readiness_request(self):
+        request = {"version": protocol.BOOT_VERSION, "op": "ready", "bootId": REQUEST_ID,
+                   "guestBootId": WORKSPACE_ID, "control": False, "sampleMemory": True}
+        self.assertEqual(protocol.validate_boot_request(request), request)
+        for bad in ({"control": True}, {"sampleMemory": 1}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_boot_request({**request, **bad})
+        response = {**request, "ready": True, "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2}
+        sample = {"totalBytes": 2 * 1024**3, "availableBytes": 1024**3, "stalled": False,
+                  "admissionPressure": False}
+        self.assertEqual(protocol.validate_boot_response(request, response), response)
+        with_sample = {**response, "memory": sample}
+        self.assertEqual(protocol.validate_boot_response(request, with_sample), with_sample)
+        for bad in ({"availableBytes": sample["totalBytes"] + 1}, {"stalled": 0}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_boot_response(request, {**response, "memory": {**sample, **bad}})
+        legacy = {key: value for key, value in request.items() if key != "sampleMemory"}
+        with self.assertRaises(protocol.Refused):
+            protocol.validate_boot_response(legacy, {**legacy, "ready": True,
+                "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2, "memory": sample})
 
     def test_pending_response_data_cannot_cross_the_continuation_boundary(self):
         adapter = sys.modules["member_worker_owner_inference"]

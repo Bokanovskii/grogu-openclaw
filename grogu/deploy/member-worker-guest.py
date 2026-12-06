@@ -1070,6 +1070,17 @@ class GuestBoot:
             if result["ready"] and not request["control"]:
                 result["maintenance"] = {"sequence": self.cleanup_sequence, "result": self.cleanup_result,
                                          "freeBytes": shutil.disk_usage("/").free}
+                if request.get("sampleMemory") is True:
+                    from member_worker_relay_engine import guest_memory, memory_stalled
+                    try:
+                        total, available = guest_memory()
+                        policy = self.relay.memory_admission
+                        result["memory"] = {"totalBytes": total, "availableBytes": available,
+                                            "stalled": memory_stalled(),
+                                            "admissionPressure": policy is not None
+                                            and policy.growth_requested()}
+                    except (OSError, ValueError):
+                        pass  # The host observes a missing sample without losing boot or disk custody.
             return result
 
     def reply_sent(self, request):

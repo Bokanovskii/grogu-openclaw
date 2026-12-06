@@ -54,7 +54,7 @@ enum RetainedWorkerProof {
         "Unexpected retained disk mode.")
       let elastic = args.count == 10
       try require(!elastic || args[9] == "--elastic-memory-proof", "Unexpected elastic proof mode.")
-      let memory: WorkerMemoryEnvelope = elastic ? .elasticProof : .fixed
+      let memory: WorkerMemoryEnvelope = elastic ? .elastic : .fixed
       guard let listener = Int32(args[4]), listener > STDERR_FILENO else {
         throw WorkerError.refused("The private diagnostic listener is missing.")
       }
@@ -106,7 +106,6 @@ enum RetainedWorkerProof {
       try validateIsolation(configuration, control: true, nativeNetwork: nativeNetwork, memory: memory)
       let service = WorkerService(configuration: configuration, listener: listener, disk: disk,
         peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
-      service.elasticMemoryProof = elastic
       let capture = try ProofConsole(path: stage.appendingPathComponent("\(phase)-console.log").path)
       service.proofConsole = { capture.append($0) }
       signal(SIGTERM, SIG_IGN)

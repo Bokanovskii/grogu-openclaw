@@ -264,6 +264,7 @@ function observeTools(turnId, nativeBrowserServer, publish) {
 }
 
 export async function runNativeCopilotSocket(socket, traceSdk = false, retainedState = undefined) {
+  const bufferedWarm = traceSdk === "buffer";
   const lifetime = new AbortController();
   const cancel = () => lifetime.abort();
   socket.once("close", cancel);
@@ -457,6 +458,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
         frame.type !== "turn" ||
         turn ||
         tracingSettled ||
+        frame.traceWarmSdk !== (bufferedWarm ? true : undefined) ||
         !isId(frame.turnId) ||
         !isModel(frame.model) ||
         (frame.reasoningEffort !== undefined && !isId(frame.reasoningEffort)) ||
@@ -484,7 +486,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
         try {
           // The SDK flushes the local exporter when the owned runtime stops.
           await session.close();
-          report = await sdkTiming?.report(sendMs);
+          report = await sdkTiming?.report(sendMs, bufferedWarm);
         } catch {
           report = undefined;
         }
@@ -593,9 +595,10 @@ if (import.meta.main) {
     if (cacheMode !== undefined && cacheMode !== "seed" && cacheMode !== "resume") {
       throw new Error("Invalid native SDK cache mode.");
     }
+    const timingMode = process.env.GROGU_NATIVE_SDK_TIMING;
     await runNativeCopilotSocket(
       createConnection("/run/grogu-copilot-session.sock"),
-      process.env.GROGU_NATIVE_SDK_TIMING === "1",
+      timingMode === "buffer" ? "buffer" : timingMode === "1",
       cacheMode === undefined
         ? undefined
         : { directory: "/run/grogu-copilot-state", resume: cacheMode === "resume" },

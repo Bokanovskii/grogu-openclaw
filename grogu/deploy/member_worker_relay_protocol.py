@@ -235,7 +235,8 @@ def validate_request(value):
                 "park": {"turnId"},
                 "close": set(),
             }.get(frame["type"])
-            optional = {"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
+            optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize",
+                         "imageCount", "traceWarmSdk"} if frame["type"] == "turn" else set())
             if frame["type"] == "open":
                 optional = {"prepareSdk"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
@@ -268,6 +269,8 @@ def validate_request(value):
                 raise Refused("invalid-request")
             if "streamReasoning" in frame and frame["streamReasoning"] is not True:
                 raise Refused("invalid-request")
+            if "traceWarmSdk" in frame and frame["traceWarmSdk"] is not True:
+                raise Refused("invalid-request")
             if frame["type"] == "imageChunk" and (
                     frame["mimeType"] not in ("image/png", "image/jpeg", "image/webp", "image/gif")
                     or type(frame["last"]) is not bool or not decode_chunk(frame["data"])):
@@ -298,7 +301,10 @@ def validate_boot_request(value):
     op = value.get("op")
     if not isinstance(op, str) or op not in BOOT_FIELDS:
         raise Refused("unknown_operation")
-    if set(value) != {"version", "op", "bootId"} | BOOT_FIELDS[op]:
+    fields = {"version", "op", "bootId"} | BOOT_FIELDS[op]
+    if op == "ready" and value.get("control") is False and value.get("sampleMemory") is True:
+        fields = fields | {"sampleMemory"}
+    if set(value) != fields:
         raise Refused("invalid_fields")
     if value["version"] != BOOT_VERSION:
         raise Refused("invalid_version")
@@ -341,6 +347,15 @@ def validate_boot_response(request, value):
         if (maintenance["sequence"] == 0) != (maintenance["result"] == "pending"):
             raise Refused("invalid_fields")
         fields = fields | {"maintenance"}
+    if request.get("sampleMemory") is True and isinstance(value, dict) and "memory" in value:
+        memory = value["memory"]
+        if (value.get("ready") is not True or not isinstance(memory, dict)
+                or set(memory) != {"totalBytes", "availableBytes", "stalled", "admissionPressure"}
+                or type(memory["stalled"]) is not bool or type(memory["admissionPressure"]) is not bool):
+            raise Refused("invalid_fields")
+        integer(memory["totalBytes"], 1, 10 * 1024**3)
+        integer(memory["availableBytes"], 0, memory["totalBytes"])
+        fields = fields | {"memory"}
     if (not isinstance(value, dict)
             or set(value) != set(request) | fields
             or any(type(value[name]) is not type(expected) or value[name] != expected

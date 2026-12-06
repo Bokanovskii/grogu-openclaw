@@ -120,7 +120,7 @@ export async function createNativeSdkTiming(scratch) {
     startSend() {
       return Date.now() - origin;
     },
-    async report(sendMs) {
+    async report(sendMs, bufferedWarm = false) {
       try {
         if (!(sendMs >= 0 && sendMs <= maxSdkTimingMs)) {
           return unavailable;
@@ -150,10 +150,18 @@ export async function createNativeSdkTiming(scratch) {
         if (!spans.length) {
           return unavailable;
         }
+        const bounded = spans.slice(0, maxSdkTimingSpans);
         return {
           status: spans.length > maxSdkTimingSpans ? "truncated" : "recorded",
           sendMs,
-          spans: spans.slice(0, maxSdkTimingSpans),
+          spans: bufferedWarm
+            ? bounded.map(({ phase, startMs, durationMs }) => ({
+                phase,
+                startMs,
+                durationMs,
+                stage: startMs < sendMs ? "warm" : "send",
+              }))
+            : bounded,
         };
       } catch {
         // The export can contain metadata even with content capture disabled.

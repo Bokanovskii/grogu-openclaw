@@ -14,10 +14,6 @@ import type { SessionTranscriptAssistantMessage } from "../../src/config/session
 import { appendExactAssistantMessageToSessionTranscript } from "../../src/config/sessions/transcript.js";
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
-import {
-  DEFAULT_GITHUB_COPILOT_DOMAIN,
-  parseGithubCopilotBoundToken,
-} from "../../src/plugin-sdk/github-copilot-domain.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
@@ -26,6 +22,7 @@ import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
+  nativeSessionCredential,
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
 } from "./member-worker-contract.js";
 import {
@@ -414,17 +411,7 @@ export async function runNativeProtectedTurn(options: {
       : authority;
     await attemptAuthority.revalidate();
     const sparky = selected.provider === "sparky";
-    const bound =
-      selected.credential && parseGithubCopilotBoundToken(selected.credential.accessToken);
-    const token = bound?.token ?? selected.credential?.accessToken;
-    const github =
-      !sparky && (!bound || bound.githubDomain === DEFAULT_GITHUB_COPILOT_DOMAIN) && token
-        ? /^gh[ou]_[A-Za-z0-9]+$/u.test(token)
-          ? { kind: "member-oauth" as const, token }
-          : /^github_pat_[A-Za-z0-9_]+$/u.test(token)
-            ? { kind: "delegated-copilot" as const, token }
-            : null
-        : null;
+    const github = sparky ? null : nativeSessionCredential(selected.credential?.accessToken);
     const model = sparky ? `sparky/${selected.model}` : selected.model;
     if ((!sparky && !github) || (sparky && !options.sparkyBaseUrl)) {
       throw new ProtectedError(401, "provider_credential_required", "Connect this provider first.");
@@ -517,10 +504,15 @@ export async function runNativeProtectedTurn(options: {
       turn.checkDelegatedModel?.(selected.accountGrantId, Math.ceil(input.turn.prompt.length / 4));
     }
     turn.markStep("nativePromptReady");
-    const traceSdk = turn.traceNativeSdk && github && selected === selection ? true : undefined;
+    const traceSdk = turn.traceNativeSdk && selected === selection ? true : undefined;
     if (traceSdk) {
       turn.noteNativeSdkTiming?.({ status: "unavailable" });
     }
+    const invocation = {
+      ...attemptAuthority,
+      memberId: turn.profileId,
+      sessionId: turn.target.nativeSessionId,
+    };
     const cacheable =
       allowCache &&
       !traceSdk &&
@@ -548,9 +540,29 @@ export async function runNativeProtectedTurn(options: {
           definitions,
         ])
       : undefined;
+    const sparkyRoute =
+      sparky && options.sparkyBaseUrl
+        ? {
+            model: selected.model,
+            baseUrl: options.sparkyBaseUrl,
+            resolveCredential: cacheKeyForSparky
+              ? async () => {
+                  const current = await options.resolveSparkyKey();
+                  if (current !== cacheKeyForSparky) {
+                    throw new ProtectedError(
+                      409,
+                      "provider_credential_changed",
+                      "The model credentials changed. Retry this turn.",
+                    );
+                  }
+                  return current;
+                }
+              : options.resolveSparkyKey,
+          }
+        : undefined;
     const openSession = (sessionId: string, sdkCache?: string) =>
       scriptBroker.openNativeCopilot(
-        { ...attemptAuthority, memberId: turn.profileId, sessionId: turn.target.nativeSessionId },
+        invocation,
         {
           type: "open",
           sessionId,
@@ -560,25 +572,7 @@ export async function runNativeProtectedTurn(options: {
           traceSdk,
           sdkCache,
         },
-        sparky && options.sparkyBaseUrl
-          ? {
-              model: selected.model,
-              baseUrl: options.sparkyBaseUrl,
-              resolveCredential: cacheKeyForSparky
-                ? async () => {
-                    const current = await options.resolveSparkyKey();
-                    if (current !== cacheKeyForSparky) {
-                      throw new ProtectedError(
-                        409,
-                        "provider_credential_changed",
-                        "The model credentials changed. Retry this turn.",
-                      );
-                    }
-                    return current;
-                  }
-                : options.resolveSparkyKey,
-            }
-          : undefined,
+        sparkyRoute,
         turn.markStep,
       );
     if (
@@ -619,6 +613,21 @@ export async function runNativeProtectedTurn(options: {
           }
         }
       }
+    }
+    const hot =
+      selected === selection && turn.nativeHotBinding
+        ? scriptBroker.takeReadyHot(
+            invocation,
+            turn.nativeHotBinding,
+            model,
+            github,
+            traceSdk,
+            Boolean(binding),
+          )
+        : undefined;
+    if (hot && (await hot.claim(attemptAuthority, sparkyRoute?.resolveCredential))) {
+      turn.markStep("nativeHotClaimed");
+      return { session: hot, input, binding, sessionId: hot.sessionId };
     }
     const sessionId = randomUUID();
     const session = await openSession(sessionId, binding ? "seed" : undefined);

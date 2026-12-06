@@ -10,6 +10,7 @@ import {
 } from "../infra/sqlite-schema-contract.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encryption.js";
+import { CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS } from "./openclaw-state-db-additive-columns.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
 import {
@@ -214,7 +215,11 @@ export function widenProtectedAutomationRunFailuresInDatabase(
       db,
       "Protected run history",
       `${predecessorLifecycle}\n${indexes}`,
-      {},
+      {
+        allowedMissingColumns: CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS.filter(
+          ({ tableName }) => tableName === lifecycleTable,
+        ).map(({ columnName }) => `${lifecycleTable}.${columnName}`),
+      },
       readTable,
     );
     if (
@@ -232,7 +237,10 @@ export function widenProtectedAutomationRunFailuresInDatabase(
     ${protectedLifecycle}
     ${
       existing
-        ? `INSERT INTO ${lifecycleTable}
+        ? `INSERT INTO ${lifecycleTable} (
+                    sequence, id, automation_id, profile_id, definition_revision, trigger,
+                    scheduled_at_ms, queued_at_ms, status, started_at_ms, finished_at_ms,
+                    error_code, result_id, delivered_at_ms, charged_bytes)
              SELECT sequence, id, automation_id, profile_id, definition_revision, trigger,
                     scheduled_at_ms, queued_at_ms, status, started_at_ms, finished_at_ms,
                     error_code, result_id, delivered_at_ms, charged_bytes FROM ${previous};

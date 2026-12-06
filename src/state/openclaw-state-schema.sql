@@ -3034,6 +3034,8 @@ CREATE TABLE IF NOT EXISTS protected_automation_run_lifecycle (
   result_id TEXT,
   delivered_at_ms INTEGER,
   charged_bytes INTEGER NOT NULL CHECK (charged_bytes >= 0),
+  provider_failure_reason TEXT,
+  provider_http_status INTEGER,
   CHECK (started_at_ms IS NULL OR started_at_ms >= queued_at_ms),
   CHECK (finished_at_ms IS NULL OR finished_at_ms >= COALESCE(started_at_ms, queued_at_ms)),
   CHECK (

@@ -1245,6 +1245,7 @@ export function createProtectedScriptBroker(options: {
         workspaceId: scope.workspaceId,
         authority: { ...invocation, signal: scope.lifetime.signal },
         settleWorkspace: () => close(scope),
+        onCleanupError: options.onCleanupError,
         control: {
           exchange(operation, assertOperationCurrent, operationSignal) {
             const assertOwned = () => {

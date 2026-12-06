@@ -3,7 +3,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createLocalConnectionRpcClient } from "./local-connection-rpc.js";
-import type { ForegroundPersonalReadOperator } from "./personal-mcp-foreground-admission.js";
+import {
+  connectorReadFailure,
+  type ConnectorReadStage,
+  type ForegroundPersonalReadOperator,
+} from "./personal-mcp-foreground-admission.js";
 import {
   matchesLocalPersonalMcpBinding,
   type LocalPersonalMcpBinding,
@@ -19,7 +23,8 @@ type ScheduledRegistration = ScheduledCalendarRead["registration"];
 type ScheduledLaunch = Parameters<ScheduledHost["admit"]>[0];
 type RuntimeTls = Omit<Parameters<typeof createLocalConnectionRpcClient>[0], "port">;
 const limit = 4096;
-const unavailable = () => new Error("Personal reader control is unavailable.");
+const unavailable = (stage: ConnectorReadStage) =>
+  connectorReadFailure(stage, "Personal reader control is unavailable.");
 
 function control(
   action: "status" | "admit" | "retire",
@@ -27,7 +32,7 @@ function control(
 ): Promise<unknown> {
   const body = JSON.stringify({ action, binding });
   if (Buffer.byteLength(body) > limit) {
-    throw unavailable();
+    throw unavailable("control-failed");
   }
   return new Promise((resolve, reject) => {
     const child = childProcess.execFile(
@@ -43,17 +48,17 @@ function control(
       },
       (error, stdout) => {
         if (error) {
-          reject(unavailable());
+          reject(unavailable("control-failed"));
           return;
         }
         try {
           resolve(JSON.parse(stdout));
         } catch {
-          reject(unavailable());
+          reject(unavailable("control-failed"));
         }
       },
     );
-    child.stdin?.once("error", () => reject(unavailable()));
+    child.stdin?.once("error", () => reject(unavailable("control-failed")));
     child.stdin?.end(body);
   });
 }
@@ -64,7 +69,11 @@ function requireReceipt(
   binding: Grant | ScheduledLaunch,
 ) {
   if (!isDeepStrictEqual(value, { status, binding })) {
-    throw unavailable();
+    throw unavailable(
+      isRecord(value) && value.status === "unavailable"
+        ? "control-refused"
+        : "admit-binding-mismatch",
+    );
   }
 }
 
@@ -80,6 +89,20 @@ async function waitForReader(
 ) {
   const deadline = Date.now() + 5_000;
   const waiting = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  try {
+    await probeReader(call, binding, deadline, waiting, verify);
+  } catch (error) {
+    throw waiting.aborted && !signal.aborted ? unavailable("reader-not-ready") : error;
+  }
+}
+
+async function probeReader(
+  call: ReturnType<typeof createLocalConnectionRpcClient>,
+  binding: LocalPersonalMcpBinding,
+  deadline: number,
+  waiting: AbortSignal,
+  verify?: () => Promise<void>,
+) {
   while (Date.now() < deadline) {
     await verify?.();
     waiting.throwIfAborted();
@@ -96,11 +119,11 @@ async function waitForReader(
       continue;
     }
     if (!isRecord(response) || !matchesLocalPersonalMcpBinding(response, binding)) {
-      throw unavailable();
+      throw unavailable("reader-binding-mismatch");
     }
     return;
   }
-  throw unavailable();
+  throw unavailable("reader-not-ready");
 }
 
 /** Source bridge; the caller must supply the live owner of the durable registration. */

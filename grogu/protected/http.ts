@@ -122,11 +122,13 @@ import {
   PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
   isProtectedServerModelAccountConnectRequest,
+  isProtectedServerModelAccountTokenRequest,
   isProtectedServerModelCatalogRequest,
   isProtectedModelAccountGrantRequest,
   isProtectedDelegatedModelLimits,
   type ProtectedModelAccountGrantWithUsage,
   PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+  PROTECTED_MODEL_ACCOUNT_TOKEN_CAPABILITY,
   PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { ALCOVE_CONTENT_STYLES } from "../../packages/widget-host/src/styles.js";
@@ -137,6 +139,7 @@ import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-
 import { CONVERSATION_TITLE_MAX_CHARS } from "../../src/auto-reply/reply/conversation-title.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { matchesHttpIfNoneMatch } from "../../src/gateway/http-conditional.js";
+import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import {
   authorizedUserFilesDirectory,
   createAuthorizedUserFiles,
@@ -144,6 +147,10 @@ import {
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
+import {
+  bindGithubCopilotToken,
+  DEFAULT_GITHUB_COPILOT_DOMAIN,
+} from "../../src/plugin-sdk/github-copilot-domain.js";
 import { createLazyRuntimeModule } from "../../src/shared/lazy-runtime.js";
 import type { ProtectedAutomationCheckDecision } from "../../src/state/protected-automation-pacing.js";
 import type { ProtectedAutomationResultAdmission } from "../../src/state/protected-automation-results.types.js";
@@ -324,6 +331,7 @@ import {
 } from "./chats.js";
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
+import { verifyCopilotPersonalAccessToken } from "./copilot-token.js";
 import {
   createDelegatedModelLimits,
   DelegatedModelLimitError,
@@ -417,6 +425,10 @@ import {
 import type { createOwnerGmail } from "./owner-gmail.js";
 import { createOwnerRouteCounts } from "./owner-route-counts.js";
 import {
+  connectorReadFailure,
+  connectorReadFailureStage,
+} from "./personal-mcp-foreground-admission.js";
+import {
   createScheduledCalendarRead,
   type ScheduledCalendarRead,
 } from "./personal-mcp-scheduled-calendar.js";
@@ -509,6 +521,7 @@ const automationsAuthoringCapability = "automations-authoring-v1";
 const automationAuthoringModelsCapability = "automation-authoring-models-v1";
 const automationResultsCapability = "automation-results-v1";
 const automationRunsCapability = "automation-runs-v1";
+const automationStartTimeoutMs = 60_000;
 const automationContextCapability = "automations-context-v1";
 const automationPacingCapability = "automations-pacing-v1";
 const automationQuietHoursCapability = "automations-quiet-hours-v1";
@@ -1354,7 +1367,7 @@ export function createProtectedHttp(options: {
           signal: AbortSignal.any([authority.signal, signal]),
         });
         if (!read) {
-          throw new Error("Owner Gmail is unavailable.");
+          throw connectorReadFailure("connection-unavailable", "Owner Gmail is unavailable.");
         }
         return await read.read(signal);
       });
@@ -1373,7 +1386,17 @@ export function createProtectedHttp(options: {
             return { status: "unavailable" };
           }
           return { status: "ok", text: await reader(signal) };
-        } catch {
+        } catch (error) {
+          // Stage and error class only: messages can echo connector or host content.
+          process.stderr.write(
+            `${JSON.stringify({
+              event: "native-connector-read-failed",
+              tool: name,
+              stage: connectorReadFailureStage(error),
+              error: error instanceof Error ? error.name : typeof error,
+              at: Date.now(),
+            })}\n`,
+          );
           signal.throwIfAborted();
           authority.assertCurrent();
           return { status: "unavailable" };
@@ -6274,6 +6297,12 @@ export function createProtectedHttp(options: {
         const closeScheduledPersonalRead = scheduledReadLifetime
           ? () => scheduledReadLifetime.abort()
           : undefined;
+        const startDeadline = new AbortController();
+        const startTimer = setTimeout(
+          () => startDeadline.abort(),
+          Math.max(0, queuedAtMs + automationStartTimeoutMs - Date.now()),
+        );
+        const startSignal = AbortSignal.any([shutdown.signal, startDeadline.signal]);
         try {
           const runAuthority = automationAuthority(member, {
             automationId: automation.id,
@@ -6282,10 +6311,16 @@ export function createProtectedHttp(options: {
             trigger,
             isolated: admission.contextAccess === "isolated",
           });
-          const binding = await readProtectedAutomationRunChat(options.stateDir, automation.id, {
-            ...memberAuthority.authority,
-            revalidate: memberAuthority.revalidate,
-          });
+          const binding = await racePromiseWithAbortSignal(
+            () =>
+              readProtectedAutomationRunChat(
+                options.stateDir,
+                automation.id,
+                { ...memberAuthority.authority, revalidate: memberAuthority.revalidate },
+                startSignal,
+              ),
+            startSignal,
+          );
           if (!binding) {
             throw new ProtectedError(404, "not_found", "Automation not found.");
           }
@@ -6303,6 +6338,7 @@ export function createProtectedHttp(options: {
             lifecycle,
             scheduledPersonalRead && scheduledReadLifetime
               ? {
+                  startSignal,
                   scheduledRead: {
                     owner: scheduledPersonalRead,
                     member,
@@ -6328,8 +6364,9 @@ export function createProtectedHttp(options: {
                     },
                   },
                 }
-              : undefined,
+              : { startSignal },
           );
+          clearTimeout(startTimer);
           if (start.status !== "committed") {
             if (start.status === "disabled" || start.status === "definition-changed") {
               throw new ProtectedError(
@@ -6649,6 +6686,12 @@ export function createProtectedHttp(options: {
           precheck?.succeeded();
           return completed.check;
         } catch (error) {
+          clearTimeout(startTimer);
+          if (startDeadline.signal.aborted) {
+            process.stderr.write(
+              `${JSON.stringify({ event: "automation-start-timeout", runId, trigger })}\n`,
+            );
+          }
           if (attemptedPrivateHandoff) {
             throw error;
           }
@@ -9665,6 +9708,12 @@ export function createProtectedHttp(options: {
                     )
                       ? { delegation: modelAccounts.available() && identity.kind !== "development" }
                       : {}),
+                    ...(hasClientCapability(
+                      request.headers,
+                      PROTECTED_MODEL_ACCOUNT_TOKEN_CAPABILITY,
+                    )
+                      ? { tokens: modelAccounts.available() }
+                      : {}),
                     providers: ["github-copilot"],
                     administratorAccess: true,
                   },
@@ -11884,6 +11933,7 @@ export function createProtectedHttp(options: {
       if (
         pathname === "/model-accounts" ||
         pathname === "/model-accounts/github-copilot" ||
+        pathname === "/model-accounts/github-copilot/token" ||
         accountConnection
       ) {
         requireProfile();
@@ -11897,6 +11947,28 @@ export function createProtectedHttp(options: {
         if (pathname === "/model-accounts/github-copilot" && method === "DELETE") {
           await modelAccounts.revoke(accountAuthority);
           return noContent();
+        }
+        if (pathname === "/model-accounts/github-copilot/token" && method === "PUT") {
+          const data = await body(request);
+          if (!isProtectedServerModelAccountTokenRequest(data)) {
+            return invalid();
+          }
+          if (!modelAccounts.available()) {
+            throw new ProtectedError(
+              503,
+              "model_account_storage_unavailable",
+              "Server model accounts require protected encrypted storage.",
+            );
+          }
+          const token = data.token.trim();
+          const { expiresAt } = await verifyCopilotPersonalAccessToken(token, {
+            signal: request.signal,
+          });
+          const account = await modelAccounts.connect(accountAuthority, {
+            accessToken: bindGithubCopilotToken(token, DEFAULT_GITHUB_COPILOT_DOMAIN),
+            ...(expiresAt === undefined ? {} : { expiresAt }),
+          });
+          return profileJson({ account });
         }
         if (!relay || !modelAccounts.available()) {
           throw new ProtectedError(

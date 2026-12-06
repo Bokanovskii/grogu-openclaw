@@ -327,6 +327,14 @@ struct ControlRequest {
         var keys = Set(fields + ["type"])
         if type == "turn" {
           keys.formUnion(["reasoningEffort", "contextSize", "imageCount"].filter { frame[$0] != nil })
+          if let summary = frame["reasoningSummary"] {
+            keys.insert("reasoningSummary")
+            try require(summary as? String == "concise", "Invalid native reasoning summary.")
+          }
+          if let stream = frame["streamReasoning"] {
+            keys.insert("streamReasoning")
+            try require(try boolean(stream), "Invalid native reasoning stream flag.")
+          }
         }
         if type == "sparkyResponse" {
           try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["requestId"]),
@@ -518,7 +526,8 @@ struct ControlRequest {
         if !(result["frame"] is NSNull) {
           guard admitted, let frame = result["frame"] as? [String: Any],
             let type = frame["type"] as? String,
-            ["ready", "delta", "usage", "activity", "tool", "complete", "requestFailed", "sparkyRequest"].contains(type)
+            ["ready", "delta", "reasoning", "usage", "activity", "tool", "complete",
+              "requestFailed", "sparkyRequest"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
         }
       case "orchestration.exchange":

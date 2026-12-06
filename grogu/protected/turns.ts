@@ -1816,6 +1816,24 @@ async function runOwnerCopilotChat(
       ...(documentTool && { documentTool }),
       ...(publicWebTools.length > 0 && { publicWebTools }),
       ...(meteredByHost && { onProviderUsage: recordUsage }),
+      onProviderFailure(failure) {
+        console.info(
+          "[protected-provider-failure]",
+          JSON.stringify({
+            runId: turn.runId,
+            route: "owner-sdk",
+            provider,
+            model,
+            credentialPath:
+              route.provider === "sparky"
+                ? "server-sparky"
+                : turn.input.accountGrantId
+                  ? "granted-copilot-account"
+                  : "own-copilot-account",
+            ...failure,
+          }),
+        );
+      },
       ...(skillCatalog.length && {
         skills: {
           catalog: skillCatalog,

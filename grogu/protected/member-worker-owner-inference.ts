@@ -9,6 +9,8 @@ import { sanitizeCopilotReplayResponsePayload } from "../../extensions/github-co
 import { buildCopilotRuntimeHeaders } from "../../extensions/github-copilot/runtime-identity.js";
 import { collectTextContentBlocks } from "../../src/agents/content-blocks.js";
 import { normalizeUsage, type NormalizedUsage } from "../../src/agents/usage.js";
+import { sleepWithAbort } from "../../src/infra/backoff.js";
+import { parseRetryAfterHeaderSeconds } from "../../src/infra/retry-after.js";
 import { formatProtectedSkillDirectory, type ProtectedAgentDefinition } from "./agents.js";
 import { ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
 import {
@@ -396,6 +398,11 @@ export function createOwnerWorkerInference(options: {
   reasoningEffort?: string;
   onReasoningSummary?: (text: string) => Promise<void>;
   onProviderUsage?: (usage: NormalizedUsage) => void;
+  onProviderFailure?: (failure: {
+    status: number;
+    retryAfterSeconds: number | null;
+    attempt: 1 | 2;
+  }) => void;
   baseUrl: string;
   model: string;
   resolveCredential: (signal: AbortSignal) => Promise<string>;
@@ -697,48 +704,77 @@ export function createOwnerWorkerInference(options: {
         "This turn exceeds its Copilot context budget.",
       );
     }
-    const credential = await resolveCredential(signal);
-    await authority.revalidate();
-    check();
-    signal.throwIfAborted();
     if (dispatchAttempted && !continuation) {
       throw new ProtectedError(409, "conflict", "Worker inference already started.");
     }
-    if (!credential) {
-      throw new ProtectedError(401, "provider_credential_required", "Connect this provider first.");
-    }
-    dispatchAttempted = true;
-    const response = await fetchProvider(destination, {
-      method: "POST",
-      headers: {
-        ...(copilot
-          ? buildCopilotRuntimeHeaders({
-              headers: {
-                "x-initiator": continuation ? "agent" : "user",
-                ...(hasImages && { "Copilot-Vision-Request": "true" }),
-              },
-            })
-          : {}),
-        authorization: `Bearer ${credential}`,
-        "content-type": "application/json",
-        accept: "text/event-stream",
-      },
-      redirect: "error",
-      signal,
-      body,
-    });
-    if (
-      !response.ok ||
-      !response.body ||
-      response.headers.get("content-type")?.split(";", 1)[0]?.trim() !== "text/event-stream"
-    ) {
+    const send = async (retrying = false) => {
+      const credential = await resolveCredential(signal);
+      await authority.revalidate();
+      check();
+      signal.throwIfAborted();
+      if (dispatchAttempted && !continuation && !retrying) {
+        throw new ProtectedError(409, "conflict", "Worker inference already started.");
+      }
+      if (!credential) {
+        throw new ProtectedError(
+          401,
+          "provider_credential_required",
+          "Connect this provider first.",
+        );
+      }
+      dispatchAttempted = true;
+      return fetchProvider(destination, {
+        method: "POST",
+        headers: {
+          ...(copilot
+            ? buildCopilotRuntimeHeaders({
+                headers: {
+                  "x-initiator": continuation ? "agent" : "user",
+                  ...(hasImages && { "Copilot-Vision-Request": "true" }),
+                },
+              })
+            : {}),
+          authorization: `Bearer ${credential}`,
+          "content-type": "application/json",
+          accept: "text/event-stream",
+        },
+        redirect: "error",
+        signal,
+        body,
+      });
+    };
+    let response = await send();
+    for (const attempt of [1, 2] as const) {
+      if (
+        response.ok &&
+        response.body &&
+        response.headers.get("content-type")?.split(";", 1)[0]?.trim() === "text/event-stream"
+      ) {
+        break;
+      }
+      const retryAfterSeconds = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
+      options.onProviderFailure?.({
+        status: response.status,
+        retryAfterSeconds: retryAfterSeconds ?? null,
+        attempt,
+      });
       await response.body?.cancel();
       if (response.status === 429 || response.status === 503) {
+        // Retry only a rejected initial request, never a streamed result or tool continuation.
+        if (attempt === 1 && !continuation && (retryAfterSeconds ?? 0) <= 5) {
+          await sleepWithAbort(Math.max(250, (retryAfterSeconds ?? 0) * 1000), signal);
+          signal.throwIfAborted();
+          response = await send(true);
+          continue;
+        }
         throw new ProtectedError(503, "provider_busy", "The model provider is busy.");
       }
       if (copilot && (response.status === 401 || response.status === 403)) {
         throw new ProtectedError(401, "provider_auth_failed", "Reconnect this provider first.");
       }
+      throw responseFailure();
+    }
+    if (!response.body) {
       throw responseFailure();
     }
     const responseBody = response.body;

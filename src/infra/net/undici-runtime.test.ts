@@ -1,6 +1,9 @@
 import { EventEmitter } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { fetch as undiciFetch } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execNodeEvalSync } from "../../test-utils/node-process.js";
 import {
@@ -262,6 +265,32 @@ function invokeClientConnect(options: Record<string, unknown>, servername: strin
   }
   connect({ host: "127.0.0.1:8443", servername }, vi.fn());
 }
+
+describe("createHttp1Agent", () => {
+  it("accepts HTTP/1 response headers larger than Node's 16 KiB default", async () => {
+    const server = createServer((_req, res) => {
+      for (let index = 0; index < 4; index += 1) {
+        res.setHeader(`x-large-${index}`, "a".repeat(10_000));
+      }
+      res.end("ok");
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const agent = createHttp1Agent();
+    try {
+      const { port } = server.address() as AddressInfo;
+      const response = await undiciFetch(`http://127.0.0.1:${port}/`, { dispatcher: agent });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("ok");
+    } finally {
+      await agent.close();
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+    }
+  });
+});
 
 describe("createHttp1ProxyAgent", () => {
   it.each(["own", "inherited", "non-enumerable"])(

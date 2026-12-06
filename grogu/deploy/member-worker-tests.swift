@@ -648,6 +648,49 @@ let other = try FramedSocket(pair[1], seconds: 5)
 try other.writeFrame(run.bytes)
 let received = try framed.readFrame()
 precondition(received == run.bytes)
+
+var generationProbeObject = nativeProbeObject
+generationProbeObject["includeBootGeneration"] = true
+let generationProbe = try ControlRequest(json(generationProbeObject))
+precondition(generationProbe.bytes == nativeProbe.bytes)
+expectRefusal {
+  try generationProbe.forwardResponse(json(nativeProbeReply), to: other)
+}
+var forgedGeneration = nativeProbeReply
+forgedGeneration["bootGeneration"] = workspaceID
+expectRefusal {
+  try generationProbe.forwardResponse(json(forgedGeneration), to: other, bootGeneration: jobID)
+}
+try generationProbe.forwardResponse(json(nativeProbeReply), to: other, bootGeneration: jobID)
+let generationReply = try privateJSONObject(framed.readFrame())
+precondition(generationReply["bootGeneration"] as? String == jobID)
+let notReady = try generationProbe.notReady()
+try generationProbe.forwardResponse(notReady, to: other, bootGeneration: jobID)
+let generationRefusal = try framed.readFrame()
+precondition(generationRefusal == notReady)
+let nativeProbeBytes = try json(nativeProbeReply)
+try nativeProbe.forwardResponse(nativeProbeBytes, to: other, bootGeneration: jobID)
+let legacyReply = try framed.readFrame()
+precondition(legacyReply == nativeProbeBytes)
+
+var boundCloseObject = closeObject
+boundCloseObject["expectedBootGeneration"] = jobID
+let boundClose = try ControlRequest(json(boundCloseObject))
+precondition(boundClose.expectedBootGeneration == jobID && boundClose.bytes == closing.bytes)
+boundCloseObject["expectedBootGeneration"] = true
+expectRefusal { _ = try ControlRequest(json(boundCloseObject)) }
+
+var boundWriteObject = writeObject
+boundWriteObject["expectedBootGeneration"] = jobID
+let maximumBinaryChunk = Data(repeating: 255, count: chunkLimit).base64EncodedString()
+boundWriteObject["data"] = maximumBinaryChunk
+let boundWrite = try ControlRequest(
+  JSONSerialization.data(withJSONObject: boundWriteObject, options: [.withoutEscapingSlashes]))
+precondition(boundWrite.bytes.count <= frameLimit)
+let forwardedWrite = try privateJSONObject(boundWrite.bytes)
+precondition(forwardedWrite["data"] as? String == maximumBinaryChunk)
+precondition(forwardedWrite["expectedBootGeneration"] == nil)
+
 var excessive: [UInt8] = [0, 1, 128, 1]
 precondition(write(pair[1], &excessive, excessive.count) == excessive.count)
 expectRefusal { _ = try framed.readFrame() }

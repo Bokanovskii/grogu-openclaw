@@ -64,6 +64,13 @@ Its binary must be a signed arm64 Mach-O with only the public virtualization ent
 The producer owns native admission and the private transport contract.
 The guest relay owns workspace custody, constrained execution, resource enforcement, and guest readiness.
 The later protected broker owns member, session, turn, input, output, and network authority.
+The host can request `includeBootGeneration: true` on `readiness.native`.
+Only a successful, authenticated guest readiness response returns `bootGeneration`,
+using the native worker's boot UUID. This value identifies the worker VM, not
+an account or workspace. A workspace request with a different
+`expectedBootGeneration` receives `not-ready` without reaching the guest.
+These optional fields stay on the host control socket; older host requests
+and guest media keep their existing wire shape.
 Installed boot acceptance remains a separate gate.
 The installer checks the source pin, native file format, signature validity, and entitlement.
 Signature validity alone does not prove a distribution identity or member readiness.

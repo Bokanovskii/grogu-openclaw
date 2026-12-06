@@ -3167,6 +3167,13 @@ profile; unsubscribe removes only the caller's own binding. Without the
 capability the routes return 404; development identities get 403
 `push_unavailable`. The owner's `/admin/push/*` routes share the same handler.
 The browser's `pushManager.getSubscription()` reports this device's state.
+A client that also sends `push-status-v1` sees `capabilities.pushStatus: true`
+and may call `POST /push/status` (or `/admin/push/status` for the owner) with
+`{ endpoint }` → `{ registered }`. It is read-only and reports `true` only
+when the server still holds that exact endpoint bound to the caller. Delivery
+prunes endpoints that the push service reports as gone (404/410), so a local
+subscription with `registered: false` needs re-enabling on that device.
+Without `push-status-v1` the status routes return 404.
 Removing a member clears their device subscriptions before profile access is
 revoked; a failed clear is logged and does not block removal.
 
@@ -3998,10 +4005,10 @@ host layout rules:
   Full Disk Access. Grant Full Disk Access to
   `/Library/PrivilegedHelperTools/ai.grogu.personal-reader`. Otherwise
   Seaglass is denied access to the Messages database and the read fails.
-  A local build signs the launcher with the designated requirement
-  `identifier "ai.grogu.personal-reader"` instead of its cdhash, so the grant
-  survives later rebuilds. A launcher built before that change is bound to its
-  cdhash: after replacing it, remove and grant Full Disk Access once more.
+  Keep the install path and signing requirement fixed across builds. After
+  migrating an ad-hoc install, check the existing grant before asking for a
+  new one. If macOS rejects it under the new identity, grant access once to
+  the new build and verify it across the next rebuild.
 
 #### Personal reader release companion
 
@@ -4122,12 +4129,19 @@ python3 -I -S -B grogu/protected/seaglass-reader/reader.test.py "$SEAGLASS_GIT"
 ```
 
 Build from the reviewed backend revision as an unprivileged arm64 macOS build
-user. For a build that stays on Grogubot, use `--signing local` and an existing
-canonical absolute, private `0700` staging directory:
+user. For a production build that stays on Grogubot, use `--signing local`
+with the same dedicated, valid code-signing identity on every release. The
+release owner provisions the identity in a host Keychain accessible to the
+build user; the private key stays on that host. Check that
+`/usr/bin/security find-identity -v -p codesigning` lists the approved
+certificate fingerprint before staging. If the identity is missing or cannot
+sign, stop the companion upgrade and leave the installed reader in place.
+Use a canonical absolute, private `0700` staging directory:
 
 ```sh
 /usr/bin/python3 grogu/deploy/personal-reader-build.py \
   --signing local --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON" \
+  --identity "$G_READER_SIGNING_SHA1" \
   --seaglass-payload "$G_SEAGLASS_PAYLOAD" \
   --seaglass-manifest "$G_SEAGLASS_POST_SIGN_MANIFEST" \
   --seaglass-release-pins "$G_REVIEWED_SEAGLASS_RELEASE_PINS"
@@ -4135,20 +4149,23 @@ canonical absolute, private `0700` staging directory:
   cd "$G_PRIVATE_STAGE/personal-reader" &&
   /usr/bin/shasum -a 256 -c SHA256SUMS &&
   /usr/bin/codesign --verify --strict --all-architectures \
-    '-R=identifier "ai.grogu.calendar-reader"' 'Grogu Calendar Reader.app' &&
+    "-R=identifier \"ai.grogu.calendar-reader\" and certificate leaf = H\"$G_READER_SIGNING_SHA1\"" \
+    'Grogu Calendar Reader.app' &&
   /usr/bin/codesign --verify --strict --all-architectures \
-    '-R=identifier "ai.grogu.personal-reader"' ai.grogu.personal-reader
+    "-R=identifier \"ai.grogu.personal-reader\" and certificate leaf = H\"$G_READER_SIGNING_SHA1\"" \
+    ai.grogu.personal-reader
 )
 /usr/bin/shasum -a 256 "$G_READER_PINS_JSON" "$G_PRIVATE_STAGE/personal-reader/SHA256SUMS"
 ```
 
-Record the exact backend revision, reviewed pins and their digest, and the
-`SHA256SUMS` digest in the release record. Keep the local output on that host:
-it uses ad-hoc signatures (`codesign -s -`), not Developer ID or notarization.
-Do not strip quarantine or change Gatekeeper settings. The identifier and
-signature alone do not authenticate an ad-hoc app. The local launcher checks
-the exact bundle layout, all three file digests (executable, `Info.plist`,
-and `CodeResources`), and the strict signature before starting the service.
+Record the exact backend revision, signing requirement, reviewed pins and
+their digest, and the `SHA256SUMS` digest. The designated requirements bind
+each identifier to the same certificate across different builds. Key or
+certificate replacement is a new signing identity, not a normal release.
+Keep local output on Grogubot. Ad-hoc signing is limited to the no-read dry
+witness. Do not strip quarantine or change Gatekeeper settings. The local
+launcher still checks the exact bundle layout, all three file digests
+(executable, `Info.plist`, and `CodeResources`), and the strict signature.
 
 The pins file has exactly `node`, `source`, `nodeSha256`, `loaderSha256`,
 `entrySha256`, and `tls` (`ca`, `cert`, `key`). `node` is the canonical installed
@@ -4186,18 +4203,39 @@ delivered bytes before installation. The normal backend archive and installer
 remain unchanged.
 
 For a separately authorized install, use a root-owned, verified, extracted
-companion under a canonical absolute path `$G_REVIEWED_READER_DIR`; these
-templates assume absent destinations and a precreated controller root:
+companion under a canonical absolute path `$G_REVIEWED_READER_DIR` and a
+precreated controller root. Check the existing destinations for trusted
+ownership, mode and layout before updating. Verify the candidate's reviewed
+signatures and verify installed signatures before comparing. Leave identical
+files and bundles in place. Run this block from a root shell so it can
+compare the plist inside the private controller root. Stop on a comparison
+error:
 
 ```sh
-/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0755 \
-  "$G_REVIEWED_READER_DIR/ai.grogu.personal-reader" \
-  /Library/PrivilegedHelperTools/ai.grogu.personal-reader
-/usr/bin/sudo /usr/bin/ditto --noacl \
-  "$G_REVIEWED_READER_DIR/Grogu Calendar Reader.app" \
-  '/Library/PrivilegedHelperTools/Grogu Calendar Reader.app'
-/usr/bin/sudo /usr/bin/install -o root -g wheel -m 0644 "$G_REVIEWED_READER_DIR/launch.plist" \
-  /private/var/db/ai.grogu.personal-reader/launch.plist
+(
+  set -e
+  install_reader_file() {
+    if [ -e "$2" ]; then
+      /usr/bin/cmp -s "$1" "$2" && return 0
+      [ "$?" -eq 1 ] || return 2
+    fi
+    /usr/bin/install -o root -g wheel -m "$3" "$1" "$2"
+  }
+  install_reader_file "$G_REVIEWED_READER_DIR/ai.grogu.personal-reader" \
+    /Library/PrivilegedHelperTools/ai.grogu.personal-reader 0755
+  reader_app="$G_REVIEWED_READER_DIR/Grogu Calendar Reader.app"
+  installed_app='/Library/PrivilegedHelperTools/Grogu Calendar Reader.app'
+  if [ ! -e "$installed_app" ]; then
+    /usr/bin/ditto --noacl "$reader_app" "$installed_app"
+  elif /usr/bin/diff -qr "$reader_app" "$installed_app"; then
+    printf '%s\n' 'Calendar reader is unchanged.'
+  else
+    [ "$?" -eq 1 ] || exit 2
+    /usr/bin/ditto --noacl "$reader_app" "$installed_app"
+  fi
+  install_reader_file "$G_REVIEWED_READER_DIR/launch.plist" \
+    /private/var/db/ai.grogu.personal-reader/launch.plist 0644
+)
 ```
 
 For local builds, before activation, compare the installed launcher, launch
@@ -4278,9 +4316,11 @@ The status proves that the controller-launched status-only app sees the grant.
 It does not prove which process macOS treats as responsible for the ordinary
 reader, or that no other app has a grant. Record process identity and retirement
 separately for the first owner-approved read in the pilot. When replacing a
-locally built app, keep the same path and identifier, re-grant Calendar access
-for the new build, and qualify it again. Do not grant Full Disk Access to the
-Calendar app or launcher.
+locally built app, keep the path and signing requirement unchanged. Run the
+status command first; request access again only if macOS no longer reports
+`fullAccess`. The continuity check is two different signed builds at the
+same installed paths with no grant change between them. Do not grant Full
+Disk Access to the Calendar app.
 There is no supported Messages permission step until the intended Messages
 reader's responsible identity is qualified.
 

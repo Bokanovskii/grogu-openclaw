@@ -54,6 +54,7 @@ import {
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   PROTECTED_MEMBER_PUSH_CAPABILITY,
+  PROTECTED_PUSH_STATUS_CAPABILITY,
   type ProtectedAgentCatalogDto,
   type ProtectedAgentCatalogV1,
   type ProtectedAgentSelectionResponse,
@@ -7823,8 +7824,14 @@ export function createProtectedHttp(options: {
           )) ?? notFound()
         );
       }
-      const pushRoute = /^\/(admin\/)?push\/(key|subscribe|unsubscribe)$/u.exec(pathname);
+      const pushRoute = /^\/(admin\/)?push\/(key|subscribe|unsubscribe|status)$/u.exec(pathname);
       if (pushRoute && method === (pushRoute[2] === "key" ? "GET" : "POST")) {
+        if (
+          pushRoute[2] === "status" &&
+          !hasClientCapability(request.headers, PROTECTED_PUSH_STATUS_CAPABILITY)
+        ) {
+          return notFound();
+        }
         if (pushRoute[1]) {
           if (!isOwner) {
             throw new ProtectedError(403, "owner_required", "Owner access is required.");
@@ -7850,6 +7857,17 @@ export function createProtectedHttp(options: {
           });
         }
         const data = await body(request);
+        if (pushRoute[2] === "status") {
+          await revalidate();
+          return json({
+            registered: await push.protectedPushStatus({
+              stateDir: options.stateDir,
+              profileId: profile.id,
+              endpoint: text(data.endpoint, 2048),
+              assertCurrent,
+            }),
+          });
+        }
         if (pushRoute[2] === "subscribe") {
           if (!isRecord(data.keys)) {
             return invalid();
@@ -9900,6 +9918,10 @@ export function createProtectedHttp(options: {
             ...(identity.kind === "human" &&
             hasClientCapability(request.headers, PROTECTED_MEMBER_PUSH_CAPABILITY)
               ? { push: true }
+              : {}),
+            ...(identity.kind === "human" &&
+            hasClientCapability(request.headers, PROTECTED_PUSH_STATUS_CAPABILITY)
+              ? { pushStatus: true }
               : {}),
             ...(feedbackCapability ? { feedback: true, telemetry: isOwner } : {}),
             ...(ownerUsage

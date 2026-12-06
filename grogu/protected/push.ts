@@ -10,6 +10,7 @@ import {
   prepareWebPushNotificationSender,
   registerWebPushSubscription,
   resolveVapidKeys,
+  withBoundWebPushSubscriptionByEndpoint,
   withBoundWebPushSubscriptions,
 } from "../../src/infra/push-web.js";
 import { listProtectedAdmissions } from "./admission-store.js";
@@ -74,6 +75,26 @@ export async function unsubscribeProtectedPush(params: {
   });
   params.assertCurrent();
   return removed;
+}
+
+/** Read-only: whether this exact device endpoint is still bound to the caller's profile. */
+export async function protectedPushStatus(params: {
+  stateDir: string;
+  profileId: string;
+  endpoint: string;
+  assertCurrent: () => void;
+}) {
+  params.assertCurrent();
+  const registered = await withBoundWebPushSubscriptionByEndpoint(
+    { stateDir: params.stateDir, endpoint: params.endpoint },
+    (subscription) => ({
+      start: () =>
+        subscription?.userProfileId === params.profileId &&
+        subscription.deviceId === deviceId(params.endpoint),
+    }),
+  );
+  params.assertCurrent();
+  return registered === true;
 }
 
 /** Member removal retires every device subscription bound to the removed profile. */
@@ -209,7 +230,9 @@ async function notifyProtectedOwner(params: {
             return send({
               subscriptions: targets,
               payload: params.payload,
-              deliveryOptions: { TTL: 300, timeout: 10_000 },
+              // High urgency asks Apple and FCM to wake idle devices now instead of deferring;
+              // a day-long TTL keeps alerts for devices that stay offline for hours.
+              deliveryOptions: { TTL: 86_400, urgency: "high", timeout: 10_000 },
             });
           },
         };

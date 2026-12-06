@@ -246,6 +246,8 @@ struct ControlRequest {
   let op: String
   let requestId: String
   let bytes: Data
+  let includeBootGeneration: Bool
+  let expectedBootGeneration: String?
   var isOptionalReadiness: Bool {
     Self.readinessOps.contains(op) && op != "readiness"
   }
@@ -258,7 +260,7 @@ struct ControlRequest {
   }
 
   init(_ bytes: Data) throws {
-    let object = try privateJSONObject(bytes)
+    var object = try privateJSONObject(bytes)
     guard object["version"] as? String == workerVersion,
       let op = object["op"] as? String
     else { throw WorkerError.refused("Invalid private worker request.") }
@@ -269,6 +271,21 @@ struct ControlRequest {
     if !Self.readinessOps.contains(op) {
       keys.insert("workspaceId")
       try require(canonicalUUID(object["workspaceId"]), "A canonical workspace UUID is required.")
+    }
+    if let include = object.removeValue(forKey: "includeBootGeneration") {
+      try require(
+        op == "readiness.native" && boolean(include), "Invalid boot generation probe.")
+      includeBootGeneration = true
+    } else {
+      includeBootGeneration = false
+    }
+    if let expected = object.removeValue(forKey: "expectedBootGeneration") {
+      try require(
+        !Self.readinessOps.contains(op) && canonicalUUID(expected),
+        "Invalid expected boot generation.")
+      expectedBootGeneration = expected as? String
+    } else {
+      expectedBootGeneration = nil
     }
     switch op {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
@@ -477,7 +494,14 @@ struct ControlRequest {
     self.object = object
     self.op = op
     self.requestId = requestId
-    self.bytes = bytes
+    if includeBootGeneration || expectedBootGeneration != nil {
+      let guestBytes = try JSONSerialization.data(
+        withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+      try require(guestBytes.count <= frameLimit, "Private guest request frame exceeds its limit.")
+      self.bytes = guestBytes
+    } else {
+      self.bytes = bytes
+    }
   }
 
   func notReady() throws -> Data {
@@ -489,11 +513,19 @@ struct ControlRequest {
   }
 
   func forwardResponse(
-    _ bytes: Data, to host: FramedSocket, onValidated: (Bool) throws -> Void = { _ in }
+    _ bytes: Data, to host: FramedSocket, bootGeneration: String? = nil,
+    onValidated: (Bool) throws -> Void = { _ in }
   ) throws {
     let accepted = try validateResponse(bytes)
     try onValidated(accepted)
-    try host.writeFrame(bytes)
+    if includeBootGeneration && accepted {
+      try require(canonicalUUID(bootGeneration), "Authenticated boot generation is absent.")
+      var result = try privateJSONObject(bytes)
+      result["bootGeneration"] = bootGeneration
+      try host.writeFrame(JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
+    } else {
+      try host.writeFrame(bytes)
+    }
   }
 
   @discardableResult
@@ -1091,6 +1123,7 @@ final class WorkerService: VMOwner {
     if starting || (request.requiresOrchestrationAdmission && !orchestrationAdmitted)
       || (request.requiresOwnerAdmission && !ownerAdmitted)
       || (request.op == "workspace.executeLocal" && !networklessAdmitted)
+      || (request.expectedBootGeneration.map { $0 != startup.bootId } ?? false)
     {
       DispatchQueue.global().async {
         do {
@@ -1158,7 +1191,7 @@ final class WorkerService: VMOwner {
               response = try request.notReady()
             }
             let host = try FramedSocket(client, seconds: 5)
-            try request.forwardResponse(response, to: host) { accepted in
+            try request.forwardResponse(response, to: host, bootGeneration: boot.bootId) { accepted in
               if request.isOptionalReadiness || request.requiresOrchestrationAdmission
                 || request.requiresOwnerAdmission
               {

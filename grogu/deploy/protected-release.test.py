@@ -102,7 +102,8 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 'printf "control:%s\\n" "$1" >> "$ROOT/events"\n'
                 'case "$1" in\n'
                 ' stop) rm -f "$ROOT/running" ;;\n'
-                ' start) touch "$ROOT/running" ;;\n'
+                ' start) echo "fixture: native start" >&2; '
+                f'[ "{failure}" != start ] || exit 74; touch "$ROOT/running" ;;\n'
                 f' status) [ -f "$ROOT/running" ] || exit {runtime_status or 113} ;;\n'
                 'esac\n'
             )
@@ -231,7 +232,22 @@ class PreparedReleaseCommandTest(unittest.TestCase):
         status, stderr, events, running = self.run_release()
         self.assertEqual(status, 0, stderr)
         self.assertEqual(events, ["prepare", "begin", "control:stop", "activate", "control:start", "ready"])
+        self.assert_runtime_start_timing(stderr)
         self.assertTrue(running)
+
+    def assert_runtime_start_timing(self, stderr):
+        start, call, end = stderr.splitlines()
+        self.assertRegex(start, r"^protected\.release-timing runtime-start start [0-9]+$")
+        self.assertEqual(call, "fixture: native start")
+        self.assertRegex(end, r"^protected\.release-timing runtime-start end [0-9]+$")
+        self.assertLess(int(start.split()[-1]), int(end.split()[-1]))
+
+    def test_stopped_resume_preserves_native_start_failure(self):
+        status, stderr, events, running = self.run_release("resume", failure="start", runtime_status=113)
+        self.assertEqual(status, 74)
+        self.assertEqual(events, ["control:status", "resume-check", "control:start"])
+        self.assert_runtime_start_timing(stderr)
+        self.assertFalse(running)
 
     def test_failed_candidate_recovers_but_command_still_reports_failure(self):
         status, stderr, events, running = self.run_release(failure="readiness")
@@ -284,6 +300,7 @@ class PreparedReleaseCommandTest(unittest.TestCase):
                 status, stderr, events, _ = self.run_release("resume", **options)
                 self.assertEqual(status, expected_status, stderr)
                 self.assertEqual(events, expected_events)
+                self.assertNotIn("protected.release-timing runtime-start", stderr)
 
     def test_adoption_retires_legacy_source_writers_but_keeps_native_maintenance(self):
         source = Path(__file__).with_name("protected-release-bootstrap-macos.sh").read_text()

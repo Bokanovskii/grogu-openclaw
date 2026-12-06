@@ -1189,11 +1189,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       freeFloorBytes: 1,
     },
   };
-  const settings = parseRuntimeSettings(runtimeSettings);
-  assert.equal(settings.nativeDispatcher, true);
-  assert.equal(
-    parseRuntimeSettings({ ...runtimeSettings, nativeDispatcher: false }).nativeDispatcher,
-    false,
+  assert.doesNotThrow(() => parseRuntimeSettings(runtimeSettings));
+  assert.throws(
+    () => parseRuntimeSettings({ ...runtimeSettings, nativeDispatcher: false }),
+    /Remove nativeDispatcher/u,
   );
   assert.throws(() => parseRuntimeSettings({ ...runtimeSettings, nativeDispatcher: "false" }));
   const sharedRuntime = createProtectedSharedTurnRuntime({ config, workspaceDir, agentDir }, [
@@ -1223,7 +1222,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
   const turns = createCanonicalProtectedTurns({
     ...turnOptions,
-    nativeDispatcher: settings.nativeDispatcher ? "public" : undefined,
+    nativeDispatcher: "public",
   });
   let failure: unknown;
   fixture.useCanonicalTurns({

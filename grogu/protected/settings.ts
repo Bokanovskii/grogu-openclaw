@@ -136,6 +136,11 @@ export function parseRuntimeSettings(value: unknown) {
   ) {
     throw new Error("The owner Copilot delegation sentinel must name a GitHub repository.");
   }
+  if (nativeDispatcher !== undefined && nativeDispatcher !== true) {
+    throw new Error(
+      "Remove nativeDispatcher from the protected runtime settings. Native dispatch is no longer optional.",
+    );
+  }
   if (
     typeof stateDir !== "string" ||
     !path.isAbsolute(stateDir) ||
@@ -148,7 +153,6 @@ export function parseRuntimeSettings(value: unknown) {
     testClientId === null ||
     (browser !== undefined && browser !== "fresh") ||
     (memberScripts !== undefined && typeof memberScripts !== "boolean") ||
-    (nativeDispatcher !== undefined && typeof nativeDispatcher !== "boolean") ||
     (copilotTestWebSearch !== undefined && typeof copilotTestWebSearch !== "boolean") ||
     (ownerCopilotAllChats !== undefined && typeof ownerCopilotAllChats !== "boolean") ||
     (ownerCopilotAllChats === true && ownerSubject === undefined) ||
@@ -191,7 +195,6 @@ export function parseRuntimeSettings(value: unknown) {
     ...(testClientId === undefined ? {} : { testClientId }),
     ...(browser === "fresh" ? { browser } : {}),
     ...(memberScripts === undefined ? {} : { memberScripts }),
-    nativeDispatcher: nativeDispatcher !== false,
     ...(ownerCopilotChat === undefined ? {} : { ownerCopilotChat }),
     ...(ownerCopilotAllChats === true ? { ownerCopilotAllChats } : {}),
     ...(ownerCopilotScheduled === true ? { ownerCopilotScheduled } : {}),

@@ -1147,15 +1147,16 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 | `ownerSubject`          | Optional verified Access subject permitted to administer access. Admin is unavailable without it.                                                                                                                                                                                     |
 | `testClientId`          | Optional Access service-token client ID for the hidden test user.                                                                                                                                                                                                                     |
 | `memberScripts`         | Optional boolean. Only `true` enables the native member script broker for this instance at startup.                                                                                                                                                                                   |
-| `nativeDispatcher`      | Optional boolean, on by default. Uses the native worker for eligible chats and automation turns for all members. Set `false` to disable it. Requires matching worker media. Explicit specialist turns and private connector execution are not cut over.                               |
 | `ownerCopilotChat`      | Optional existing chat UUID for the single-chat pilot. Requires `ownerSubject` and qualified worker media.                                                                                                                                                                            |
 | `ownerCopilotAllChats`  | Optional boolean, off by default. `true` replaces the single-chat pilot with SDK routing for eligible foreground turns from the human owner. Requires `ownerSubject` and qualified worker media. Marked private chats, delegated accounts, and scheduled runs do not use this switch. |
 | `ownerCopilotScheduled` | Optional boolean, off by default. `true` routes eligible scheduled owner automations to the SDK without a run-chat allowlist. Requires `ownerSubject` and qualified worker media.                                                                                                     |
 | `sparkySecret`          | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                                                                                                                                                                                                        |
 | `storageLimits`         | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                |
 
-Install matching worker media before starting the runtime with the native
-dispatcher enabled. If the worker is unavailable, native turns report an error
+Install matching worker media before starting the runtime. Native dispatch
+cannot be turned off for eligible turns. Remove `nativeDispatcher: false`
+from older settings before upgrading; an explicit `true` is accepted during
+the transition. If the worker is unavailable, native turns report an error
 instead of replaying on the old runner. For long chats, the native request keeps
 the newest turns that fit without removing anything from the saved transcript.
 

@@ -354,12 +354,20 @@ test("native turns register the whole host catalog and can call its last tool", 
     parameters: { type: "object", additionalProperties: false },
   }));
   let registered;
+  let emit;
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools: async (definitions) => {
       registered = definitions;
     },
-    on: () => () => {},
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
     sendAndWait: async () => {
+      emit({
+        type: "assistant.reasoning_delta",
+        data: { deltaContent: "Checking the host catalog." },
+      });
       const result = await registered.at(-1).handler({}, { toolCallId: "last-call" });
       return { data: { content: result.textResultForLlm } };
     },
@@ -386,25 +394,41 @@ test("native turns register the whole host catalog and can call its last tool", 
     sparky: null,
   });
   assert.equal((await receiveWhileRunning()).type, "ready");
-  const turnId = "catalog-turn";
-  send({ type: "turn", model, turnId, prompt: "Call the final host tool.", tools });
-  assert.deepEqual(await receiveWhileRunning(), {
-    type: "tool",
-    turnId,
-    name: tools.at(-1).name,
-    callId: "last-call",
-    arguments: {},
-  });
-  assert.deepEqual(
-    registered.map(({ name }) => name),
-    tools.map(({ name }) => name),
-  );
-  send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
-  assert.deepEqual(await receiveWhileRunning(), {
-    type: "complete",
-    turnId,
-    text: "Tool replied.",
-  });
+  for (const streamReasoning of [undefined, true]) {
+    const turnId = streamReasoning ? "catalog-thinking" : "catalog-turn";
+    send({
+      type: "turn",
+      model,
+      turnId,
+      streamReasoning,
+      prompt: "Call the final host tool.",
+      tools,
+    });
+    if (streamReasoning) {
+      assert.deepEqual(await receiveWhileRunning(), {
+        type: "reasoning",
+        turnId,
+        text: "Checking the host catalog.",
+      });
+    }
+    assert.deepEqual(await receiveWhileRunning(), {
+      type: "tool",
+      turnId,
+      name: tools.at(-1).name,
+      callId: "last-call",
+      arguments: {},
+    });
+    assert.deepEqual(
+      registered.map(({ name }) => name),
+      tools.map(({ name }) => name),
+    );
+    send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
+    assert.deepEqual(await receiveWhileRunning(), {
+      type: "complete",
+      turnId,
+      text: "Tool replied.",
+    });
+  }
   send({ type: "close" });
   await worker;
 });
@@ -503,7 +527,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   }));
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const { send, receive, worker } = await nativeSocketFixture(t);
-  const model = "gpt-6-luna";
+  const model = "gpt-5.4";
   send({
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -511,7 +535,11 @@ test("native web and Playwright activity crosses the socket without host wrapper
     github: { kind: "member-oauth", token: "gho_syntheticoauth" },
     sparky: null,
   });
-  assert.deepEqual(await receive(), { type: "ready", reasoningSummaries: true });
+  assert.deepEqual(await receive(), {
+    type: "ready",
+    reasoningSummaries: true,
+    streamReasoning: true,
+  });
   assert.deepEqual(createSession.mock.calls[0].arguments[0].github.mcp.additionalToolsets, [
     "web_search",
   ]);
@@ -671,6 +699,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     type: "turn",
     turnId,
     model: `sparky/${model}`,
+    streamReasoning: true,
     prompt: "Click the Fixture link.",
     tools: [
       {
@@ -705,7 +734,7 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     const frame = { type: "sparkyResponse", turnId, requestId };
     send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
     const chunks = [
-      [delta, null],
+      ...(Array.isArray(delta) ? delta : [delta]).map((part) => [part, null]),
       [{}, finishReason],
     ].map(
       ([part, finish_reason]) =>
@@ -815,7 +844,15 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   callTool(failed.requestId, "missing-tool", `${click.function.name}_fixture_missing`, {})();
   const missing = await readRequest();
   assert.match(toolResult(missing, "missing-tool"), /not found|unknown tool|does not exist/u);
-  const end = reply(missing.requestId, { role: "assistant", content: "Sparky replied." }, "stop");
+  const end = reply(
+    missing.requestId,
+    [
+      { role: "assistant", reasoning_content: "Checking the target." },
+      { content: "Sparky replied." },
+    ],
+    "stop",
+  );
+  assert.deepEqual(await receive(), { type: "reasoning", turnId, text: "Checking the target." });
   const { sdkFirstTextMs, ...firstDelta } = await receive();
   assert.ok(Number.isInteger(sdkFirstTextMs) && sdkFirstTextMs >= 0 && sdkFirstTextMs <= 120_000);
   assert.deepEqual(firstDelta, { type: "delta", turnId, text: "Sparky replied." });

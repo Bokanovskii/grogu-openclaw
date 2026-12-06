@@ -387,6 +387,8 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   let upstreamDisconnect = false;
   const statuses: number[] = [];
   let response = "";
+  let finishResponse: (() => void) | undefined;
+  let reasoningTurnId: string | undefined;
   let usageTurnId: string | undefined;
   const provider = t.mock.method(
     globalThis,
@@ -401,7 +403,12 @@ test("native Sparky keeps authorization on the host and refuses a different upst
               controller.error(new TypeError("Synthetic upstream disconnect after headers."));
             },
           })
-        : "data: synthetic\n\n";
+        : new ReadableStream({
+            start(controller) {
+              controller.enqueue(Buffer.from("data: synthetic\n\n"));
+              finishResponse = () => controller.close();
+            },
+          });
       return new Response(body, {
         headers: { "content-type": "text/event-stream" },
       });
@@ -418,7 +425,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
       const frame = request.frame;
       if (frame?.type === "open") {
         assert.deepEqual(frame.sparky, { model: "fixture" });
-        return { admitted: true, frame: { type: "ready" } };
+        return { admitted: true, frame: { type: "ready", streamReasoning: true } };
       }
       if (frame?.type === "turn") {
         return {
@@ -440,6 +447,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
           statuses.push(frame.status);
         } else if (frame.phase === "data") {
           response += Buffer.from(frame.data, "base64").toString();
+          reasoningTurnId = frame.turnId;
         } else if (frame.phase === "end") {
           usageTurnId = frame.turnId;
           return {
@@ -453,6 +461,14 @@ test("native Sparky keeps authorization on the host and refuses a different upst
             },
           };
         }
+      }
+      if (frame === null && reasoningTurnId) {
+        const turnId = reasoningTurnId;
+        reasoningTurnId = undefined;
+        return {
+          admitted: true,
+          frame: { type: "reasoning", turnId, text: "Checking the result." },
+        };
       }
       if (frame === null && usageTurnId) {
         const turnId = usageTurnId;
@@ -486,11 +502,16 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   );
   assert.deepEqual(setupStages, ["nativeWorkspaceReady", "nativeWorkerReady", "nativeSdkReady"]);
   let usageEvents = 0;
+  const reasoning: string[] = [];
   const input: Parameters<typeof session.send>[0] = {
     authority: scope,
-    turn: { model: "sparky/fixture", prompt: "Relay this.", tools: [] },
+    turn: { model: "sparky/fixture", prompt: "Relay this.", streamReasoning: true, tools: [] },
     onEvent(event) {
-      if (event.type === "usage") {
+      if (event.type === "reasoning") {
+        reasoning.push(event.text);
+        assert.ok(finishResponse);
+        finishResponse();
+      } else if (event.type === "usage") {
         usageEvents++;
         assert.equal(event.outputTtftMs, 72);
         assert.equal(event.requestBodyBytes, 109_201);
@@ -499,6 +520,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     onTool: async () => assert.fail("Unexpected tool call."),
   };
   assert.deepEqual(await session.send(input), { type: "complete", text: "Relayed." });
+  assert.deepEqual(reasoning, ["Checking the result."]);
   assert.equal(usageEvents, 1);
   assert.equal(response, "data: synthetic\n\n");
   upstreamDisconnect = true;

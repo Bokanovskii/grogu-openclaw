@@ -3255,12 +3255,15 @@ If any observed request lacks a counter, the query total omits that counter.
 Admin usage totals do not change.
 
 Reasoning is streamed as append-only `reasoning` text events when the provider
-exposes it. Native GPT-6 Luna turns on the Copilot Responses route request a
-concise summary when thinking is on and the worker supports summary streaming.
-The host can use older worker media, but it cannot request summaries from them.
-Install the accepting host before installing worker media that advertises
-summary streaming. Tool activity uses `activity` events with a safe label and a running,
-done, or failed status, even when the provider sends no reasoning. Each call
+exposes it. With thinking on, the native worker forwards root thinking deltas
+that the Copilot SDK emits for its chat timeline. Reasoning models on the
+Copilot Responses route request a concise summary. Sparky and other routes
+use the thinking text the provider already sends, without an extra request.
+The host negotiates these capabilities with the worker. Worker media that
+supports only Luna summaries continues to stream them. Install the accepting
+host before the worker media that advertises general reasoning streaming.
+Tool activity uses `activity` events with a safe label and a running, done, or
+failed status, even when the provider sends no reasoning. Each call
 keeps the same activity ID in the stream and in the saved reply. Saved replies
 include available reasoning, tool activity, and duration. Chat summaries include
 `activeRun` only for the Access session that started the active turn.

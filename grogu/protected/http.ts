@@ -9090,7 +9090,10 @@ export function createProtectedHttp(options: {
             delete task.accountGrantId;
           }
         }
-        const showRequestedModel = hasClientCapability(
+        // A saved fallback reply always carries its reason, the model that answered and the model that started
+        // the turn. Other replies keep answeringModel only for older model-account clients that did not ask for
+        // fallback-only details.
+        const fallbackOnly = hasClientCapability(
           request.headers,
           PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY,
         );
@@ -9098,12 +9101,9 @@ export function createProtectedHttp(options: {
           hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) ||
           hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY);
         for (const message of chat.messages) {
-          if (!showRequestedModel) {
-            delete message.requestedModel;
-          }
-          if (showRequestedModel ? !message.fallbackReason : !showLegacyModel) {
+          if (!message.fallbackReason && (fallbackOnly || !showLegacyModel)) {
             delete message.answeringModel;
-            delete message.fallbackReason;
+            delete message.requestedModel;
           }
         }
         // Side chats count from their fork and drafts place cards by position, so both stay whole.

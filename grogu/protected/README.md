@@ -92,8 +92,9 @@ They do not retry accepted streams. Exhausted Copilot rate limits surface as
 Chat messages and completion events report the actual `answeringModel` and optional `fallbackReason`.
 The runtime's `model.failover` diagnostic records the source model, destination model, and reason.
 Reload derives the same attribution from the canonical transcript.
-Send `chat-fallback-model-v1` in `X-Alcove-Capabilities` to receive model details only on saved fallback replies.
-The optional `requestedModel` field names the model that started the turn. Older transcripts can omit it.
+Saved fallback replies carry `answeringModel`, `fallbackReason` and `requestedModel` for every client.
+`requestedModel` names the model that started the turn. Older transcripts can omit it.
+Send `chat-fallback-model-v1` to drop model details from replies without a fallback; older model-account clients keep `answeringModel` there.
 Private result and lifecycle schemas remain unchanged.
 Older clients receive neither fallback fields nor personal-primary automation records.
 

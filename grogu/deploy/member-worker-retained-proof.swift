@@ -97,7 +97,9 @@ enum RetainedWorkerProof {
       service.proofConsole = { capture.append($0) }
       signal(SIGTERM, SIG_IGN)
       let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-      stop.setEventHandler { service.finish(code: 143, message: "Disposable diagnostic ended.") }
+      stop.setEventHandler {
+        service.finish(code: 143, message: "Disposable diagnostic ended.", graceful: true)
+      }
       stop.resume()
       DispatchQueue.main.async {
         service.run()

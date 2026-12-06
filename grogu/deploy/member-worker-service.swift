@@ -1070,7 +1070,7 @@ final class WorkerService: VMOwner {
           signal(number, SIG_IGN)
           let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
           source.setEventHandler {
-            service.finish(code: 128 + number, message: "Worker interrupted.")
+            service.finish(code: 128 + number, message: "Worker interrupted.", graceful: true)
           }
           source.resume()
           signals.append(source)

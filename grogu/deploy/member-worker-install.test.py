@@ -89,11 +89,12 @@ class WorkerCustodyTest(unittest.TestCase):
                 with self.assertRaisesRegex(worker.Refused, "change only"):
                     worker.main(["replace-guest-media"])
 
-    def test_production_media_transition_replaces_only_the_seed(self):
-        previous, candidate, changed = worker.media_replacement_contract()
-        self.assertEqual(changed, {"seed.iso"})
-        self.assertEqual(worker.media_replacement_contract(reverse=True),
-                         (candidate, previous, changed))
+    def test_production_media_transition_is_forward_only(self):
+        _, _, changed = worker.media_replacement_contract()
+        self.assertEqual(changed, {"worker", "seed.iso", "control.iso"})
+        with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
+            with self.assertRaisesRegex(worker.Refused, "forward-only"):
+                worker.main(["rollback-guest-media"])
 
     def test_guest_media_admits_only_directional_root_check_initrd_transition(self):
         source, target = worker.ROOT_CHECK_INITRD_TRANSITION

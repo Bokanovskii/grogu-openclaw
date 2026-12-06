@@ -104,27 +104,23 @@ export const workerTriggerTemplateSchema = z
     if (
       value.templateId === "messages-metadata-v1" &&
       (value.args.include_text !== false ||
-        (value.args.since_ts !== undefined &&
-          (typeof value.args.since_ts !== "number" ||
-            !Number.isSafeInteger(value.args.since_ts) ||
-            value.args.since_ts < 0)) ||
-        (value.args.before_ts !== undefined &&
-          (typeof value.args.before_ts !== "number" ||
-            !Number.isSafeInteger(value.args.before_ts) ||
-            value.args.before_ts < 0)) ||
+        (value.args.day !== undefined &&
+          (typeof value.args.day !== "string" ||
+            !/^(today|yesterday|[0-9]{4}-[0-9]{2}-[0-9]{2})$/.test(value.args.day) ||
+            value.args.since !== undefined ||
+            value.args.until !== undefined)) ||
+        [value.args.since, value.args.until].some(
+          (instant) =>
+            instant !== undefined &&
+            (typeof instant !== "string" || instant.length < 1 || instant.length > 40),
+        ) ||
         (value.args.limit !== undefined &&
           (typeof value.args.limit !== "number" ||
             !Number.isSafeInteger(value.args.limit) ||
             value.args.limit < 1 ||
             value.args.limit > 100)) ||
-        (value.args.offset !== undefined &&
-          (typeof value.args.offset !== "number" ||
-            !Number.isSafeInteger(value.args.offset) ||
-            value.args.offset < 0)) ||
         (value.args.limit !== undefined && value.maxItems !== value.args.limit) ||
-        keys.some(
-          (key) => !["since_ts", "before_ts", "limit", "offset", "include_text"].includes(key),
-        ))
+        keys.some((key) => !["day", "since", "until", "limit", "include_text"].includes(key)))
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -157,7 +153,9 @@ const rowId = (value, label) => {
   if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
   throw new Error("worker_source_malformed:" + label);
 };
-const epochSeconds = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+// Seaglass echoes its resolved window as ISO date-times and pages by an opaque "<date>:<rowid>" cursor.
+const windowInstant = (value) => typeof value === "string" && value.length > 0 && value.length <= 40 && Number.isFinite(Date.parse(value));
+const messagesCursor = (value) => typeof value === "string" && /^-?[0-9]{1,19}:[0-9]{1,19}$/.test(value);
 const parsedRecord = (value) => {
   if (record(value)) return value;
   if (typeof value !== "string") return null;
@@ -253,8 +251,8 @@ const normalizeGaps = (value, source) => {
     const cursor = gap?.cursor === null ? null : record(gap?.cursor);
     if (!gap || !target || !Array.isArray(target.ids) || !target.ids.every(usable) || !(target.floor === null || Number.isFinite(target.floor))) return [];
     if (!Array.isArray(gap.edge) || !gap.edge.every(usable) || !(gap.floor === null || Number.isFinite(gap.floor))) return [];
-    if (source === "gmail" ? !Number.isFinite(gap.floor) : !cursor || !epochSeconds(cursor.sinceTs) || !epochSeconds(cursor.beforeTs) || !Number.isSafeInteger(cursor.nextOffset) || cursor.nextOffset < 0) return [];
-    return [{ target: { ids: target.ids, floor: target.floor }, floor: gap.floor, cursor: cursor && { sinceTs: cursor.sinceTs, beforeTs: cursor.beforeTs, nextOffset: cursor.nextOffset }, edge: gap.edge }];
+    if (source === "gmail" ? !Number.isFinite(gap.floor) : !cursor || !windowInstant(cursor.since) || !windowInstant(cursor.until) || !messagesCursor(cursor.next)) return [];
+    return [{ target: { ids: target.ids, floor: target.floor }, floor: gap.floor, cursor: cursor && { since: cursor.since, until: cursor.until, next: cursor.next }, edge: gap.edge }];
   }).slice(-maxGaps);
 };
 const normalizeState = (value, nowMs, template) => {
@@ -343,7 +341,7 @@ const decodeGmail = (observation, maxItems) => {
     return failure("schema");
   }
 };
-const decodeMessages = (observation, maxItems, paged = false) => {
+const decodeMessages = (observation, maxItems) => {
   const envelope = record(observation);
   if (!envelope) return failure("schema");
   const value = textContentRecord(envelope);
@@ -352,16 +350,14 @@ const decodeMessages = (observation, maxItems, paged = false) => {
   if (
     typeof value.source !== "string" ||
     !value.source.trim() ||
-    !epochSeconds(value.since_ts) ||
-    !epochSeconds(value.before_ts) ||
+    !windowInstant(value.since) ||
+    !windowInstant(value.until) ||
+    Date.parse(value.since) >= Date.parse(value.until) ||
     !Number.isSafeInteger(value.limit) ||
     value.limit < 1 ||
     value.limit > 100 ||
-    !Number.isSafeInteger(value.offset) ||
-    value.offset < 0 ||
-    typeof value.has_more !== "boolean" ||
-    // Seaglass reports a null next_offset when the window has no further page.
-    (value.has_more ? !Number.isSafeInteger(value.next_offset) || value.next_offset < 0 : value.next_offset !== null && (!Number.isSafeInteger(value.next_offset) || value.next_offset < 0)) ||
+    // Seaglass reports a null next_cursor on the window's last page.
+    !(value.next_cursor === null || messagesCursor(value.next_cursor)) ||
     !Array.isArray(value.messages) ||
     value.messages.length > value.limit ||
     value.messages.length > maxItems
@@ -376,21 +372,20 @@ const decodeMessages = (observation, maxItems, paged = false) => {
         timestamp: timestamp(item.ts, "messages." + index + ".timestamp"),
       };
     });
-    // A truncated page only proves the newest messages when it starts at the head.
-    if (value.has_more && value.offset !== 0 && !paged) return failure("incomplete");
-    const unordered = value.has_more ? headFailure(rows, stamps.messages) : null;
+    const truncated = value.next_cursor !== null;
+    const unordered = truncated ? headFailure(rows, stamps.messages) : null;
     if (unordered) return unordered;
     const items = canonicalize(rows, identities.messages);
     return {
       rows,
       items,
-      floor: value.has_more ? floorOf(rows, stamps.messages) : null,
-      cursor: { sinceTs: value.since_ts, beforeTs: value.before_ts, nextOffset: value.next_offset },
+      floor: truncated ? floorOf(rows, stamps.messages) : null,
+      cursor: { since: value.since, until: value.until, next: value.next_cursor },
       coverage: {
         kind: coverageKinds.messages,
         limit: value.limit,
-        truncated: value.has_more,
-        empty: !value.has_more && items.length === 0,
+        truncated,
+        empty: !truncated && items.length === 0,
       },
     };
   } catch {
@@ -398,16 +393,16 @@ const decodeMessages = (observation, maxItems, paged = false) => {
   }
 };
 const maxOlderPages = 4;
-// Arguments for the page just older than a truncated one: Messages keeps its window and advances
-// the offset; Gmail has no page token, so it narrows the query to before the page's oldest second.
+// Arguments for the page just older than a truncated one: Messages pins the window Seaglass resolved
+// and resumes from its cursor; Gmail has no page token, so it narrows the query to before the page's oldest second.
 const olderPageArgs = (template, page) => {
   if (!page.coverage.truncated) return null;
   if (template.templateId === "gmail-metadata-v1") {
     return Number.isFinite(page.floor) ? { ...template.args, query: template.args.query + " before:" + (Math.floor(page.floor / 1000) + 1) } : null;
   }
-  return Number.isSafeInteger(page.cursor?.nextOffset)
-    ? { ...template.args, since_ts: page.cursor.sinceTs, before_ts: page.cursor.beforeTs, offset: page.cursor.nextOffset }
-    : null;
+  if (!messagesCursor(page.cursor?.next)) return null;
+  const { day, ...args } = template.args;
+  return { ...args, since: page.cursor.since, until: page.cursor.until, cursor: page.cursor.next };
 };
 // A row a scan toward a past head has reached: one that head held, or one older than its floor.
 const belowTarget = (source, target, row) => target.ids.has(identities[source](row)) || (target.floor !== null && Number.isFinite(stamps[source](row)) && stamps[source](row) < target.floor);
@@ -534,7 +529,7 @@ export function renderWorkerTriggerScript(value: unknown): string {
   const decode =
     template.templateId === "gmail-metadata-v1"
       ? "decodeGmail(older, template.maxItems)"
-      : "decodeMessages(older, template.maxItems, true)";
+      : "decodeMessages(older, template.maxItems)";
   return `const template = ${JSON.stringify(template)};
 ${PORTABLE_TRIGGER_RUNTIME}
 const fetchOlderPage = async (page) => {

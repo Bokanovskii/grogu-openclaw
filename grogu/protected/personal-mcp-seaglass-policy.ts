@@ -6,7 +6,7 @@ import {
   type ProtectedForegroundRecentMessagesInput,
   type ProtectedForegroundRecentMessagesResult,
 } from "@openclaw/gateway-protocol/protected";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { PersonalMcpReadTool } from "./personal-mcp.js";
 
@@ -14,35 +14,71 @@ const timestamp = Type.Optional(
   Type.Union([Type.Refine(Type.Number(), Number.isFinite), Type.Null()]),
 );
 const chatId = Type.Integer({ minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER });
-const nativeLimit = Type.Optional(Type.Integer({ minimum: 1, maximum: 100 }));
+const limit = Type.Optional(Type.Integer({ minimum: 1, maximum: 50 }));
 const closed = { additionalProperties: false } as const;
+const instant = Type.Optional(Type.String({ minLength: 1, maxLength: 40 }));
+// Windows resolve in the Mac's local time zone; a date-only until includes that day.
+const selection = {
+  day: Type.Optional(Type.String({ pattern: "^(today|yesterday|[0-9]{4}-[0-9]{2}-[0-9]{2})$" })),
+  since: instant,
+  until: instant,
+  chat_id: Type.Optional(chatId),
+  handle: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+};
+const cursor = Type.Optional(Type.String({ pattern: "^-?[0-9]{1,19}:[0-9]{1,19}$" }));
+const oneWindow = (args: { day?: string; since?: string; until?: string }) =>
+  args.day === undefined || (args.since === undefined && args.until === undefined);
 
 export const seaglassRecentMessagesTool = {
   name: "recent_messages",
   arguments: Type.Refine(
     Type.Object(
-      {
-        since_ts: timestamp,
-        before_ts: timestamp,
-        limit: nativeLimit,
-        offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
-        chat_id: Type.Optional(Type.Union([chatId, Type.Null()])),
-        include_text: Type.Optional(Type.Boolean()),
-      },
+      { ...selection, limit, cursor, include_text: Type.Optional(Type.Boolean()) },
       closed,
     ),
-    ({ since_ts, before_ts }) => since_ts == null || before_ts == null || since_ts <= before_ts,
+    oneWindow,
+  ),
+} satisfies PersonalMcpReadTool;
+
+export const seaglassCountMessagesTool = {
+  name: "count_messages",
+  arguments: Type.Refine(Type.Object(selection, closed), oneWindow),
+} satisfies PersonalMcpReadTool;
+
+export const seaglassSearchMessagesTool = {
+  name: "search_messages",
+  arguments: Type.Refine(
+    Type.Object(
+      { ...selection, query: Type.String({ minLength: 1, maxLength: 256 }), limit, cursor },
+      closed,
+    ),
+    oneWindow,
   ),
 } satisfies PersonalMcpReadTool;
 
 export const seaglassConversationTool = {
   name: "get_conversation",
-  arguments: Type.Object({ chat_id: chatId, around_ts: timestamp, limit: nativeLimit }, closed),
+  arguments: Type.Object({ chat_id: chatId, around_ts: timestamp, limit }, closed),
 } satisfies PersonalMcpReadTool;
 
+/** Every operation the signed reader serves to its owner. */
+export const seaglassOwnerReadTools = [
+  seaglassRecentMessagesTool,
+  seaglassCountMessagesTool,
+  seaglassSearchMessagesTool,
+  seaglassConversationTool,
+];
+
+// The messages-only MCP server has no search index.
 export const seaglassMessagesOnlyPolicy = {
-  readTools: [seaglassRecentMessagesTool, seaglassConversationTool],
-  catalog: ["recent_messages", "get_conversation", "search_messages", "index_status"],
+  readTools: [seaglassRecentMessagesTool, seaglassCountMessagesTool, seaglassConversationTool],
+  catalog: [
+    "recent_messages",
+    "count_messages",
+    "get_conversation",
+    "search_messages",
+    "index_status",
+  ],
   unavailableTools: new Map([
     [
       "search_messages",
@@ -51,68 +87,57 @@ export const seaglassMessagesOnlyPolicy = {
   ]),
 };
 
-// Messages-only recent_messages at b56b92d with include_text=false.
+// Reply shapes of the signed reader (grogu/protected/seaglass-reader/reader.py) and of the
+// messages-only MCP server, which also returns sender and count context.
 const finite = Type.Refine(Type.Number(), Number.isFinite);
-const recentReply = Type.Object(
+const nullableText = Type.Union([Type.String(), Type.Null()]);
+const handle = Type.Union([Type.String({ maxLength: 512 }), Type.Null()]);
+const truncated = Type.Optional(Type.Literal(true));
+const sender = Type.Optional(nullableText);
+const pageMessage = Type.Object(
   {
-    source: Type.Literal("live_chat_db"),
-    observed_at_ts: finite,
-    newest_source_ts: Type.Union([finite, Type.Null()]),
-    since_ts: finite,
-    before_ts: finite,
-    limit: Type.Integer(),
-    offset: Type.Literal(0),
-    has_more: Type.Boolean(),
-    next_offset: Type.Union([Type.Integer(), Type.Null()]),
-    messages: Type.Array(
-      Type.Object(
-        {
-          message_id: chatId,
-          chat_id: chatId,
-          ts: finite,
-          is_from_me: Type.Boolean(),
-          sender: Type.Union([Type.String({ maxLength: 512 }), Type.Null()]),
-          has_attachment: Type.Boolean(),
-        },
-        closed,
-      ),
-      { maxItems: PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS },
-    ),
+    message_id: chatId,
+    chat_id: chatId,
+    ts: finite,
+    is_from_me: Type.Boolean(),
+    handle,
+    sender,
+    has_attachment: Type.Boolean(),
+    text: Type.Optional(nullableText),
+    text_truncated: truncated,
   },
   closed,
 );
-
-export function projectSeaglassRecentMessages(
-  text: string,
-  { sinceTs, beforeTs, limit }: ProtectedForegroundRecentMessagesInput,
-): ProtectedForegroundRecentMessagesResult {
-  const data: unknown = JSON.parse(text);
-  if (
-    !Value.Check(recentReply, data) ||
-    data.since_ts !== sinceTs ||
-    data.before_ts !== beforeTs ||
-    data.limit !== limit ||
-    data.messages.length > limit ||
-    data.next_offset !== (data.has_more ? limit : null) ||
-    (data.has_more && data.messages.length !== limit) ||
-    data.messages.some(
-      ({ ts, is_from_me, sender }, index, rows) =>
-        ts < sinceTs ||
-        ts > beforeTs ||
-        (index > 0 && ts > rows[index - 1]!.ts) ||
-        (is_from_me && sender !== null),
-    )
-  ) {
-    throw new Error("Seaglass returned invalid recent message metadata.");
-  }
-  return {
-    messages: data.messages.map(({ ts, is_from_me }) => ({ ts, isFromMe: is_from_me })),
-    hasMore: data.has_more,
-  };
-}
-
-// Pinned get_conversation reads text and handles even in messages-only mode.
-const nullableText = Type.Union([Type.String(), Type.Null()]);
+const page = {
+  since: Type.String(),
+  until: Type.String(),
+  limit: Type.Integer({ minimum: 1, maximum: 50 }),
+  next_cursor: Type.Union([Type.String(), Type.Null()]),
+  messages: Type.Array(pageMessage, { maxItems: 50 }),
+};
+const recentReply = Type.Object(
+  {
+    source: Type.Literal("live_chat_db"),
+    newest_source_ts: Type.Union([finite, Type.Null()]),
+    ...page,
+  },
+  closed,
+);
+const searchReply = Type.Object({ ...page, query: Type.String() }, closed);
+const count = Type.Integer({ minimum: 0 });
+const countReply = Type.Object(
+  {
+    source: Type.Optional(Type.Literal("live_chat_db")),
+    since: Type.String(),
+    until: Type.String(),
+    total: count,
+    incoming: count,
+    outgoing: count,
+    chat_id: Type.Optional(chatId),
+    contact: Type.Optional(Type.Object({ handle: Type.String(), name: nullableText }, closed)),
+  },
+  closed,
+);
 const conversationReply = Type.Object(
   {
     chat_id: chatId,
@@ -123,18 +148,85 @@ const conversationReply = Type.Object(
           message_id: chatId,
           ts: finite,
           is_from_me: Type.Boolean(),
-          sender: nullableText,
+          handle: Type.Optional(handle),
+          sender,
           text: nullableText,
+          text_truncated: truncated,
           has_attachment: Type.Boolean(),
           attachment_kind: nullableText,
         },
         closed,
       ),
-      { maxItems: PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT },
+      { maxItems: 50 },
     ),
   },
   closed,
 );
+
+type PageReply = Static<typeof recentReply> | Static<typeof searchReply>;
+const pageOrdered = (data: PageReply) =>
+  data.messages.length <= data.limit &&
+  data.messages.every(({ ts }, index, rows) => index === 0 || ts <= rows[index - 1]!.ts);
+
+/** Checks one owner read against the reader's reply shape and returns it unchanged. */
+export function checkSeaglassOwnerReply(name: string, text: string) {
+  const data: unknown = JSON.parse(text);
+  const valid =
+    name === seaglassRecentMessagesTool.name
+      ? Value.Check(recentReply, data) && pageOrdered(data)
+      : name === seaglassSearchMessagesTool.name
+        ? Value.Check(searchReply, data) &&
+          pageOrdered(data) &&
+          data.messages.every((message) => message.text !== undefined)
+        : name === seaglassCountMessagesTool.name
+          ? Value.Check(countReply, data) && data.total === data.incoming + data.outgoing
+          : name === seaglassConversationTool.name &&
+            Value.Check(conversationReply, data) &&
+            data.n_messages === data.messages.length;
+  if (!valid) {
+    throw new Error("Seaglass returned an invalid Messages reply.");
+  }
+  return text;
+}
+
+/** Arguments for the Settings recent-entries preview, which shows metadata only. */
+export function seaglassForegroundRecentArguments({
+  sinceTs,
+  beforeTs,
+  limit,
+}: ProtectedForegroundRecentMessagesInput) {
+  return {
+    since: new Date(sinceTs * 1000).toISOString(),
+    until: new Date(beforeTs * 1000).toISOString(),
+    limit,
+    include_text: false,
+  };
+}
+
+export function projectSeaglassRecentMessages(
+  text: string,
+  { sinceTs, beforeTs, limit }: ProtectedForegroundRecentMessagesInput,
+): ProtectedForegroundRecentMessagesResult {
+  const data: unknown = JSON.parse(text);
+  if (
+    !Value.Check(recentReply, data) ||
+    Date.parse(data.since) !== sinceTs * 1000 ||
+    Date.parse(data.until) !== beforeTs * 1000 ||
+    data.limit !== limit ||
+    data.messages.length > PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS ||
+    !pageOrdered(data) ||
+    (data.next_cursor !== null && data.messages.length !== limit) ||
+    data.messages.some(
+      (message) => message.ts < sinceTs || message.ts >= beforeTs || message.text !== undefined,
+    )
+  ) {
+    throw new Error("Seaglass returned invalid recent message metadata.");
+  }
+  return {
+    messages: data.messages.map(({ ts, is_from_me }) => ({ ts, isFromMe: is_from_me })),
+    hasMore: data.next_cursor !== null,
+  };
+}
 
 export function projectSeaglassConversation(
   text: string,
@@ -145,11 +237,10 @@ export function projectSeaglassConversation(
     !Value.Check(conversationReply, data) ||
     data.chat_id !== expectedChatId ||
     data.n_messages !== data.messages.length ||
+    data.messages.length > PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT ||
     data.messages.some(
-      ({ ts, is_from_me, sender, has_attachment, attachment_kind }, index, rows) =>
-        (index > 0 && ts < rows[index - 1]!.ts) ||
-        (is_from_me && sender !== null) ||
-        has_attachment !== (attachment_kind !== null),
+      ({ ts, has_attachment, attachment_kind }, index, rows) =>
+        (index > 0 && ts < rows[index - 1]!.ts) || has_attachment !== (attachment_kind !== null),
     )
   ) {
     throw new Error("Seaglass returned invalid conversation metadata.");

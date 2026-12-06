@@ -1902,19 +1902,19 @@ void test("standalone foreground recent Messages releases only approved metadata
     chat_id: 54321,
     ts: input.beforeTs - 0.125,
     is_from_me: false,
+    handle: "synthetic@example.invalid",
     sender: "synthetic@example.invalid",
     has_attachment: true,
   };
+  const since = new Date(input.sinceTs * 1000).toISOString();
+  const until = new Date(input.beforeTs * 1000).toISOString();
   const native = {
     source: "live_chat_db",
-    observed_at_ts: input.beforeTs + 60,
     newest_source_ts: input.beforeTs + 10,
-    since_ts: input.sinceTs,
-    before_ts: input.beforeTs,
+    since,
+    until,
     limit: 1,
-    offset: 0,
-    has_more: true,
-    next_offset: 1,
+    next_cursor: "1790086399875:12345",
     messages: [nativeMessage],
   };
   let nextPayload: unknown = native;
@@ -1965,13 +1965,7 @@ void test("standalone foreground recent Messages releases only approved metadata
         ++calls;
         assert.deepEqual(operation, {
           name: "recent_messages",
-          arguments: {
-            since_ts: input.sinceTs,
-            before_ts: input.beforeTs,
-            limit: 1,
-            offset: 0,
-            include_text: false,
-          },
+          arguments: { since, until, limit: 1, include_text: false },
         });
         if (hold) {
           held.resolve(callOptions.signal);
@@ -2147,6 +2141,7 @@ void test("standalone foreground recent Messages releases only approved metadata
   assert.equal(calls, 1);
   for (const badReply of [
     { ...native, offset: 1 },
+    { ...native, until: new Date((input.beforeTs + 1) * 1000).toISOString() },
     { ...native, messages: [nativeMessage, nativeMessage] },
     { ...native, messages: [{ ...nativeMessage, text: "unexpected body" }] },
     { ...native, messages: [{ ...nativeMessage, ts: input.sinceTs - 1 }] },
@@ -2157,7 +2152,7 @@ void test("standalone foreground recent Messages releases only approved metadata
       error: { code: "read_unavailable", message: "The personal read was not released." },
     });
   }
-  assert.equal(calls, 5);
+  assert.equal(calls, 6);
   nextPayload = native;
   hold = true;
   const disconnect = new AbortController();
@@ -2173,7 +2168,7 @@ void test("standalone foreground recent Messages releases only approved metadata
   await assert.rejects(completion, { name: "AbortError" });
   await aborted;
   release.resolve();
-  assert.equal(calls, 6);
+  assert.equal(calls, 7);
 
   await t.test(
     "one reviewed conversation binds consent and releases only projected metadata",

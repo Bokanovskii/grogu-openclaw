@@ -38,6 +38,7 @@ def write_payload(payload):
     for name in (
         *NATIVE_FILES, "lib/python3.13/encodings/__init__.py", "lib/python3.13/sqlite3/__init__.py",
         "deps/seaglass/mcp_server.py", "deps/seaglass/imessage/source.py",
+        "deps/seaglass/imessage/window.py",
         "deps/mcp/server/__init__.py", "deps/pydantic/__init__.py", "deps/typedstream/stream.py",
     ):
         file = payload / name
@@ -103,7 +104,7 @@ class PackageTest(unittest.TestCase):
             manifest = stage / "manifest.json"
             files = write_payload(payload)
             pins = {
-                "sourceRevision": "b56b92dc3036884e294bb6dcb608503a8557d780",
+                "sourceRevision": "ce4d6c4ea972239744508a0c89d4a91f403109c2",
                 "pythonVersion": "3.13", "files": files,
             }
 
@@ -238,7 +239,7 @@ class PackageTest(unittest.TestCase):
                 path.write_text(f"synthetic witness fixture: {name}\n")
                 files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
             manifest.write_text(json.dumps({
-                "sourceRevision": "b56b92dc3036884e294bb6dcb608503a8557d780",
+                "sourceRevision": "ce4d6c4ea972239744508a0c89d4a91f403109c2",
                 "pythonVersion": "3.13", "files": files,
             }))
             digest = hashlib.sha256(manifest.read_bytes()).hexdigest()

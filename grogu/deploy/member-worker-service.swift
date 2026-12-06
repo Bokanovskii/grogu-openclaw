@@ -478,14 +478,15 @@ struct ControlRequest {
       }
       if let tools = object["automationTools"] {
         keys.insert("automationTools")
-        guard let definitions = tools as? [[String: Any]], (1...12).contains(definitions.count),
+        guard let definitions = tools as? [[String: Any]], (1...16).contains(definitions.count),
           Set(definitions.compactMap({ $0["name"] as? String })).count == definitions.count,
           definitions.allSatisfy({
             Set($0.keys) == ["name", "description", "parameters"]
               && ["notification_decision", "next_check", "automation_complete", "sessions_send",
                   "research_topics", "member_context", "attachment_read", "web_fetch",
                   "browser_open", "browser_snapshot", "browser_follow_link", "browser_back",
-                  "gmail_search_threads", "recent_messages"].contains($0["name"] as? String ?? "")
+                  "gmail_search_threads", "recent_messages", "count_messages",
+                  "search_messages"].contains($0["name"] as? String ?? "")
               && $0["description"] is String && $0["parameters"] is [String: Any]
           })
         else { throw WorkerError.refused("Invalid owner automation tools.") }

@@ -4059,7 +4059,7 @@ The release lead can check a prepared Seaglass payload without running it:
 Use an unchanged, private `0700` payload directory and a manifest outside it.
 Take the manifest digest from the release review, not from the candidate files.
 The manifest has `sourceRevision`, `pythonVersion` (major.minor), and `files`.
-`sourceRevision` must be `b56b92dc3036884e294bb6dcb608503a8557d780`.
+`sourceRevision` must be `ce4d6c4ea972239744508a0c89d4a91f403109c2`.
 `files` maps every slash-separated payload path to its lowercase SHA-256 digest.
 Place the native entry at `bin/ai.grogu.seaglass-reader` and CPython at
 `lib/libpython<version>.dylib`. Place the standard library and extensions under
@@ -4118,18 +4118,23 @@ requires root-owned `0755` directories and native entry, `0644` for every
 other file, no extended ACLs, and an exact byte inventory with no links.
 
 The [staged Seaglass dispatcher](seaglass-reader/reader.py) calls the pinned
-`imessage.source.read_recent_messages` and `imessage.conversation.fetch_conversation`
-without importing Seaglass's MCP server or CLI. Only `recent_messages` and
-`get_conversation` are accepted. The trusted host supplies the connection, not
-the request. Recent reads accept omitted or `false` `include_text`, never `true`.
-The dispatcher preserves the broker's reply shapes without returning message
-bodies or handles. The pinned conversation function still reads bodies and
-handles internally; it needs the attributed-body decoder for some rows.
+`imessage.window`, `imessage.source`, and `imessage.conversation` functions
+without importing Seaglass's MCP server or CLI. It accepts only `recent_messages`,
+`count_messages`, `search_messages`, and `get_conversation`. The trusted host
+supplies the connection, not the request. Recent, count, and search reads take
+one window: `day` (`today`, `yesterday`, or `YYYY-MM-DD`) or `since`/`until`,
+resolved in the Mac's local time zone. A date-only `until` includes that day.
+They can filter by `chat_id` or `handle`. Recent and search reads page with
+`limit` (1 to 50) and the opaque `next_cursor` from the previous page. Paging is
+not snapshot-stable. Owner reads return message text (capped at 2,000
+characters) and the sender handle by default; recent reads accept
+`include_text: false` for metadata only. Count returns totals by direction.
+Replies are capped at 10 KiB.
 
-The [native host at Seaglass #6](https://github.com/Bokanovskii/seaglass/tree/672d4227e1cfc6835140a6c8a1601a82d940f121/tools/reader)
+The [native host at Seaglass #8](https://github.com/Bokanovskii/seaglass/tree/ce4d6c4ea972239744508a0c89d4a91f403109c2/tools/reader)
 takes no arguments. It reads one UTF-8 JSON object (`name` and `arguments`,
 at most 16,384 bytes) from stdin through EOF. Its only operations are
-`recent_messages` and `get_conversation`. Success is one JSON value followed
+`recent_messages`, `count_messages`, `search_messages`, and `get_conversation`. Success is one JSON value followed
 by a newline on stdout and exit 0. A failed request returns a generic stderr
 diagnostic and exit 1; an unexpected argument returns exit 2. This is not an
 MCP stdio session. The adapter starts the fixed executable with no arguments
@@ -4508,7 +4513,8 @@ Denial returns `204`. Approval expires after 60 seconds and works once.
 `DELETE .../recent-messages/:id` cancels a read. Logout, revocation, shutdown,
 and disconnecting the answer request can prevent dispatch or release.
 
-The broker dispatches `recent_messages` with `offset: 0` and `include_text: false`.
+The broker dispatches `recent_messages` with the window as ISO `since` and
+`until`, the limit, and `include_text: false`.
 The no-store `200 text/plain` response contains JSON with only
 `{ messages: [{ ts, isFromMe }], hasMore }`. It omits text, identifiers,
 addresses, attachment data, and native paging state. Malformed or out-of-scope
@@ -4532,7 +4538,7 @@ and release a read. Without this callback, the existing independent injection
 behavior is unchanged.
 
 The loopback fixture uses an admitted fake shaped from the
-[pinned Messages-only source](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/mcp_server.py#L343-L401).
+[pinned Messages-only source](https://github.com/Bokanovskii/seaglass/blob/ce4d6c4ea972239744508a0c89d4a91f403109c2/seaglass/mcp_server.py#L355-L408).
 It does not start Seaglass, open Messages, or enable provider access.
 
 ```sh
@@ -4567,9 +4573,9 @@ Send `{ id, decision }` to `POST .../messages-conversation/approval` from the
 same login. Consent applies once and expires no later than the choice.
 `DELETE .../messages-conversation/:id` cancels a pending or active read.
 
-[Pinned Seaglass](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/mcp_server.py#L700-L718)
+[Pinned Seaglass](https://github.com/Bokanovskii/seaglass/blob/ce4d6c4ea972239744508a0c89d4a91f403109c2/seaglass/mcp_server.py#L756-L775)
 has no metadata-only option for `get_conversation`.
-Its [native query](https://github.com/Bokanovskii/seaglass/blob/b56b92dc3036884e294bb6dcb608503a8557d780/seaglass/imessage/conversation.py#L126-L163)
+Its [native query](https://github.com/Bokanovskii/seaglass/blob/ce4d6c4ea972239744508a0c89d4a91f403109c2/seaglass/imessage/conversation.py#L126-L163)
 reads bodies and sender handles. The sealed dispatcher removes them before
 writing its reply. The protected broker checks the exact chat ID and releases
 only timestamps and direction in the no-store response. It does not release bodies, handles,
@@ -4962,19 +4968,19 @@ The operator file is a UTF-8 JSON object with exactly these fields:
   invalid calls before provider dispatch.
 - **Legacy Seaglass MCP:** `{mode: "seaglass-messages-only", command, stateDir, env, chatDbSource}`.
   Point `command` at the reviewed Seaglass Messages-only artifact from
-  [the pinned source](https://github.com/Bokanovskii/seaglass/tree/b56b92dc3036884e294bb6dcb608503a8557d780).
+  [the pinned source](https://github.com/Bokanovskii/seaglass/tree/ce4d6c4ea972239744508a0c89d4a91f403109c2).
   Set `chatDbSource` to one operator-reviewed absolute path. The helper supplies no
   arguments and sets `SEAGLASS_MCP_MODE=messages-only` and `SEAGLASS_CHAT_DB_SOURCE`
   from the manifest. Do not set either variable in `env` or send a path in a request.
-  Startup requires exactly `recent_messages`, `get_conversation`, `search_messages`,
-  and `index_status`. Only the first two can reach the provider. The helper reports
-  search as unavailable and denies index status, sync, resources, and prompts.
-  Both reads take an optional integer `limit` from 1 to 100. `recent_messages`
-  accepts optional `since_ts`, `before_ts`, `offset`, `chat_id`, and `include_text`.
-  `get_conversation` requires `chat_id` and accepts optional `around_ts`. Timestamps
-  are finite Unix seconds or `null`. IDs are safe integers, with `null` also
-  accepted for the optional recent filter. An offset is a nonnegative safe
-  integer. `include_text` is boolean. Extra arguments are rejected.
+  Startup requires exactly `recent_messages`, `count_messages`, `get_conversation`,
+  `search_messages`, and `index_status`. Only the first three can reach the provider.
+  The helper reports search as unavailable and denies index status, sync, resources,
+  and prompts. `recent_messages` and `count_messages` take one optional window
+  (`day`, or `since` and `until`) and optional `chat_id` and `handle` filters.
+  `recent_messages` also takes `limit` from 1 to 50, `cursor`, and `include_text`.
+  `get_conversation` requires `chat_id` and accepts optional `around_ts` and `limit`.
+  Timestamps are finite Unix seconds or `null`. IDs are safe integers.
+  `include_text` is boolean. Extra arguments are rejected.
   The pinned provider limits each direct read reply to 24,576 bytes on stdio.
   If a reply exceeds that limit, Seaglass returns a tool error. A later read
   can use the same admission.

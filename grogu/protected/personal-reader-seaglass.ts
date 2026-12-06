@@ -6,15 +6,12 @@ import {
   createOwnedStdioProcess,
   OwnedStdioCleanupError,
 } from "../../src/process/owned-stdio.js";
-import {
-  seaglassConversationTool,
-  seaglassRecentMessagesTool,
-} from "./personal-mcp-seaglass-policy.js";
+import { seaglassOwnerReadTools } from "./personal-mcp-seaglass-policy.js";
 
 export const sealedSeaglassMode = "seaglass-native-one-shot-v1";
 export const sealedSeaglassCommand =
   "/Library/PrivilegedHelperTools/ai.grogu.seaglass-reader/payload/bin/ai.grogu.seaglass-reader";
-export const sealedSeaglassReadTools = [seaglassRecentMessagesTool, seaglassConversationTool];
+export const sealedSeaglassReadTools = seaglassOwnerReadTools;
 
 const requestBytes = 16_384;
 const stdoutBytes = 32 * 1024;
@@ -179,12 +176,7 @@ export function createSeaglassReaderConnector(command: string, revoked: AbortSig
       } catch {
         throw unavailable();
       }
-      if (
-        !tool ||
-        !isPlainObject(args) ||
-        (Object.hasOwn(args, "include_text") && args.include_text !== false) ||
-        !Value.Check(tool.arguments, args)
-      ) {
+      if (!tool || !isPlainObject(args) || !Value.Check(tool.arguments, args)) {
         throw unavailable();
       }
       const request = Buffer.from(JSON.stringify({ name, arguments: args }));

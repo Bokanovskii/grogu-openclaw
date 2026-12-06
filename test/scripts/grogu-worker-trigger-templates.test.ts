@@ -32,7 +32,7 @@ function messagesTemplate(limit = 50): WorkerTriggerTemplate {
     templateId: "messages-metadata-v1",
     schemaSha256,
     toolsAllow: approvedTools,
-    args: { since_ts: 100, limit, offset: 0, include_text: false },
+    args: { limit, include_text: false },
     maxItems: limit,
     continuation,
   });
@@ -66,32 +66,29 @@ function compile(template: WorkerTriggerTemplate): TriggerRun {
 
 type MessagesOptions = {
   hasMore?: boolean;
-  nextOffset?: number;
-  offset?: number;
+  // Defaults to a synthetic cursor when hasMore is set, otherwise null.
+  nextCursor?: unknown;
   limit?: number;
-  sinceTs?: number;
-  beforeTs?: number;
+  since?: unknown;
+  until?: unknown;
 };
 
 function messagesResult(
   messages: unknown[],
   options: MessagesOptions = {},
 ): { content: [{ type: "text"; text: string }]; isError: false } {
-  const offset = options.offset ?? 0;
   return {
     content: [
       {
         type: "text",
         text: JSON.stringify({
-          source: "messages",
-          observed_at_ts: 300,
+          source: "live_chat_db",
           newest_source_ts: messages.length > 0 ? 200 : null,
-          since_ts: options.sinceTs ?? 100,
-          before_ts: options.beforeTs ?? 200,
+          since: options.since ?? "2024-10-27T05:33:20-07:00",
+          until: options.until ?? "2024-10-28T05:33:20-07:00",
           limit: options.limit ?? 50,
-          offset,
-          has_more: options.hasMore ?? false,
-          next_offset: options.nextOffset ?? offset + messages.length,
+          next_cursor:
+            "nextCursor" in options ? options.nextCursor : options.hasMore ? "1:1" : null,
           messages,
         }),
       },
@@ -183,7 +180,11 @@ type HeadFixture = {
 };
 
 // Synthetic pages with the live shapes: float Messages timestamps and 16-hex Gmail ids.
-const liveWindow = { sinceTs: 1_730_000_000.123456, beforeTs: 1_730_086_400.654321, limit: 100 };
+const liveWindow = {
+  since: "2024-10-26T20:33:20-07:00",
+  until: "2024-10-27T20:33:20-07:00",
+  limit: 100,
+};
 const messagesEpoch = 1_730_000_000.25;
 const gmailEpoch = Date.UTC(2026, 10, 4);
 const gmailId = (n: number) => (0x18f000000000 + n).toString(16).padStart(16, "0");
@@ -297,6 +298,28 @@ describe("private worker trigger templates", () => {
         args: { ...messagesTemplate().args, include_text: true },
       }),
     ).toThrow(/metadata-only/);
+    for (const window of [{ day: "today" }, { since: "2026-01-01", until: "2026-01-02" }]) {
+      expect(() =>
+        workerTriggerTemplateSchema.parse({
+          ...messagesTemplate(),
+          args: { ...messagesTemplate().args, ...window },
+        }),
+      ).not.toThrow();
+    }
+    for (const window of [
+      { day: "tomorrow" },
+      { day: "today", since: "2026-01-01" },
+      { since: 100 },
+      { offset: 0 },
+      { cursor: "1:1" },
+    ]) {
+      expect(() =>
+        workerTriggerTemplateSchema.parse({
+          ...messagesTemplate(),
+          args: { ...messagesTemplate().args, ...window },
+        }),
+      ).toThrow(/metadata-only/);
+    }
     expect(() =>
       workerTriggerTemplateSchema.parse({
         ...gmailTemplate(),
@@ -816,7 +839,7 @@ describe("private worker trigger templates", () => {
     },
   );
 
-  // Serves a newest-first source the way each connector pages it: Messages by offset, Gmail by `before:`.
+  // Serves a newest-first source the way each connector pages it: Messages by cursor, Gmail by `before:`.
   function pagedMcp(
     source: Source,
     entries: readonly Entry[],
@@ -837,18 +860,20 @@ describe("private worker trigger templates", () => {
     if (source === "messages") {
       return {
         seaglass: {
-          recentMessages: async (args: { offset: number; before_ts?: number }) => {
+          recentMessages: async (args: { since?: string; until?: string; cursor?: string }) => {
             calls.push(args);
-            // Like Seaglass, a returned before_ts pins the window so later arrivals never shift offsets.
-            const beforeTs = args.before_ts ?? messagesEpoch + (sorted[0]?.[1] ?? 0);
-            const inWindow = sorted.filter(([, t]) => messagesEpoch + t <= beforeTs);
-            const { rows, hasMore } = pageOf(inWindow, args.offset);
+            // Older pages must carry the window Seaglass resolved for the head with its cursor.
+            if (args.cursor !== undefined) {
+              expect(args).toMatchObject({ since: liveWindow.since, until: liveWindow.until });
+            }
+            // Like Seaglass, the cursor is the last row's (time, id), so later arrivals never shift it.
+            const [t = Infinity, n = 0] = args.cursor?.split(":").map(Number) ?? [];
+            const older = sorted.filter(([rn, rt]) => rt < t || (rt === t && rn < n));
+            const { rows, hasMore } = pageOf(older, 0);
+            const last = older[rows.length - 1];
             return messagesResult(rows, {
               ...liveWindow,
-              beforeTs,
-              offset: args.offset,
-              hasMore,
-              nextOffset: args.offset + rows.length,
+              nextCursor: hasMore && last ? `${last[1]}:${last[0]}` : null,
             });
           },
         },
@@ -935,26 +960,6 @@ describe("private worker trigger templates", () => {
       expect(JSON.stringify(state)).not.toContain("gaps");
     },
   );
-
-  it("accepts the null next_offset Seaglass reports for a final short page", async () => {
-    const run = compile(messagesTemplate(100));
-    const rows = [messagesRow(1, 10), messagesRow(2, 5)];
-    const result = await run(
-      {
-        seaglass: {
-          recentMessages: async () => {
-            const page = messagesResult(rows, { ...liveWindow });
-            const text = JSON.parse(page.content[0].text) as Record<string, unknown>;
-            page.content[0].text = JSON.stringify({ ...text, next_offset: null });
-            return page;
-          },
-        },
-      },
-      { state: undefined },
-    );
-    expect(result).not.toHaveProperty("error");
-    expect(result).toMatchObject({ fire: false });
-  });
 
   it.each(["messages", "gmail"] as const)(
     "%s: ignores older items exposed below the head floor and moves the floor",
@@ -1103,11 +1108,48 @@ describe("private worker trigger templates", () => {
     },
   );
 
+  it("pages a day window by the window Seaglass resolved, not by day", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const template = workerTriggerTemplateSchema.parse({
+      ...messagesTemplate(2),
+      args: { day: "today", limit: 2, include_text: false },
+    });
+    const run = compile(template);
+    const calls: unknown[] = [];
+    const page = (rows: unknown[], next: string | null) =>
+      messagesResult(rows, { ...liveWindow, limit: 2, nextCursor: next });
+    const head = [messagesRow(1, 50), messagesRow(2, 40)];
+    const baseline = await run({ seaglass: { recentMessages: async () => page(head, "0:2") } }, {});
+    await run(
+      {
+        seaglass: {
+          recentMessages: async (args: unknown) => {
+            calls.push(args);
+            return calls.length === 1
+              ? page([messagesRow(3, 70), messagesRow(4, 60)], "0:2")
+              : page(head, null);
+          },
+        },
+      },
+      { state: baseline.state },
+    );
+    expect(calls).toEqual([
+      { day: "today", limit: 2, include_text: false },
+      {
+        limit: 2,
+        include_text: false,
+        since: liveWindow.since,
+        until: liveWindow.until,
+        cursor: "0:2",
+      },
+    ]);
+  });
+
   it("accepts float Messages windows and rejects rows and truncated pages it cannot trust", async () => {
     const run = compile(messagesTemplate(100));
     const live = { ...liveWindow, hasMore: true };
     const rows = [30, 20, 10].map((t, n) => heads.messages.row(n, t));
-    const incomplete = { error: { kind: "incomplete" } };
     const schema = { error: { kind: "schema" } };
 
     await expect(run(messagesMcp(rows, live), {})).resolves.toMatchObject({
@@ -1115,25 +1157,37 @@ describe("private worker trigger templates", () => {
       state: {
         sources: {
           messages: {
-            cursor: { sinceTs: liveWindow.sinceTs, beforeTs: liveWindow.beforeTs, nextOffset: 3 },
+            cursor: { since: liveWindow.since, until: liveWindow.until, next: "1:1" },
           },
         },
       },
     });
-    await expect(
-      run(messagesMcp(rows, { ...live, offset: 3, nextOffset: 6 }), {}),
-    ).resolves.toEqual(incomplete);
 
     const unreadable = [heads.messages.unreadable(0)];
     await expect(run(messagesMcp(unreadable, live), {})).resolves.toEqual(schema);
     await expect(
       run(messagesMcp(unreadable, { ...live, hasMore: false }), {}),
     ).resolves.toMatchObject({ fire: false });
-    await expect(run(messagesMcp(rows, { ...live, sinceTs: -1 }), {})).resolves.toEqual(schema);
-    await expect(run(messagesMcp(rows, { ...live, nextOffset: 3.5 }), {})).resolves.toEqual(schema);
+    for (const window of [
+      { since: 100 },
+      { since: "not a date" },
+      { until: liveWindow.since },
+      { nextCursor: 3 },
+      { nextCursor: "3" },
+      { nextCursor: "" },
+    ]) {
+      await expect(run(messagesMcp(rows, { ...live, ...window }), {})).resolves.toEqual(schema);
+    }
     // Zero is a valid window bound but not a valid row timestamp.
     await expect(
-      run(messagesMcp(rows, { ...live, sinceTs: 0, beforeTs: 0 }), {}),
+      run(
+        messagesMcp(rows, {
+          ...live,
+          since: "1969-12-31T16:00:00-08:00",
+          until: "1970-01-01T00:00:01+00:00",
+        }),
+        {},
+      ),
     ).resolves.toMatchObject({ fire: false });
     for (const ts of [null, 0, -1]) {
       await expect(

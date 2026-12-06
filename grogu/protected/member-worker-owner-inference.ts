@@ -552,7 +552,7 @@ export function createOwnerWorkerInference(options: {
       } else if (script && scriptTool) {
         output = await scriptTool(script.name, call.call_id, args, signal);
       } else if (mainConnectors && connector && Value.Check(connector.parameters, args)) {
-        const result = await mainConnectors.read(connector.name, signal);
+        const result = await mainConnectors.read(connector.name, args, signal);
         if (result.status === "ok") {
           releasedConnector = connector.name;
         }

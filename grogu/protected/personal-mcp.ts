@@ -4,7 +4,6 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES,
   PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_LIMIT,
-  PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS,
   type ProtectedForegroundCalendarChoices,
   type ProtectedForegroundCalendarListApproval,
   type ProtectedForegroundCalendarListInput,
@@ -35,9 +34,12 @@ import {
   type ForegroundPersonalReadOperator,
 } from "./personal-mcp-foreground-admission.js";
 import {
+  checkSeaglassOwnerReply,
   projectSeaglassConversation,
   projectSeaglassRecentMessages,
   seaglassConversationTool,
+  seaglassForegroundRecentArguments,
+  seaglassOwnerReadTools,
   seaglassRecentMessagesTool,
 } from "./personal-mcp-seaglass-policy.js";
 
@@ -99,7 +101,7 @@ export type LocalForegroundRecentMessages = Omit<SyntheticForegroundRecentMessag
 
 function bindForegroundSeaglass(
   source: SyntheticForegroundRecentMessages | LocalForegroundRecentMessages,
-  tool: PersonalMcpReadTool,
+  readTools: readonly PersonalMcpReadTool[],
 ) {
   const { id, profileId, revoked } = source;
   const transport =
@@ -111,7 +113,7 @@ function bindForegroundSeaglass(
       : { client: source.client, syntheticForeground: "seaglass" as const };
   return {
     admission: transport.admission,
-    broker: createPersonalMcpBroker([{ id, profileId, revoked, readTools: [tool], ...transport }]),
+    broker: createPersonalMcpBroker([{ id, profileId, revoked, readTools, ...transport }]),
   };
 }
 
@@ -156,11 +158,14 @@ const syntheticConnectionStatus = (revoked: AbortSignal) => ({
   observe: async () => !revoked.aborted,
 });
 
-function bindMainForegroundRead(
+function bindMainForegroundRead<Request = void>(
   authority: RunAuthority,
   revoked: AbortSignal,
   status: Readonly<{ observe: (signal: AbortSignal) => Promise<unknown> }>,
-  prepare: (authority: RunAuthority) => {
+  prepare: (
+    authority: RunAuthority,
+    request: Request,
+  ) => {
     approval: { id: string };
     complete: PrivatePersonalRead["complete"];
   },
@@ -178,12 +183,12 @@ function bindMainForegroundRead(
   return {
     assertCurrent,
     revalidate: () => revalidate(authority.signal),
-    async read(invocation?: AbortSignal) {
+    async read(request: Request, invocation?: AbortSignal) {
       assertCurrent();
       const signal = invocation
         ? AbortSignal.any([authority.signal, invocation])
         : authority.signal;
-      const { approval, complete } = prepare({ ...authority, signal });
+      const { approval, complete } = prepare({ ...authority, signal }, request);
       // The admitted Main turn authorizes the fixed operation, not a Settings approval.
       return await complete(
         { id: approval.id, decision: "allow_once" },
@@ -203,19 +208,26 @@ function bindMainForegroundRead(
   };
 }
 
+export type OwnerMessagesRead = Readonly<{
+  tool: "recent_messages" | "count_messages" | "search_messages";
+  args: object;
+}>;
+
 export function createForegroundRecentMessages(
   source: SyntheticForegroundRecentMessages | LocalForegroundRecentMessages,
 ) {
   const { id, profileId, revoked } = source;
   const local = "operator" in source;
-  const { admission, broker } = bindForegroundSeaglass(source, seaglassRecentMessagesTool);
+  const { admission, broker } = bindForegroundSeaglass(source, seaglassOwnerReadTools);
   const available = (member: string, sessionId: string) =>
     member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
   const status = local ? createForegroundConnectionStatus("seaglass", source) : undefined;
   const prepare = (
     authority: RunAuthority,
     sessionId: string,
-    input: ProtectedForegroundRecentMessagesInput,
+    tool: string,
+    args: object,
+    projectText: (text: string) => string,
   ) => {
     if (!available(authority.profileId, sessionId)) {
       throw unavailable("connection-unavailable");
@@ -227,20 +239,9 @@ export function createForegroundRecentMessages(
     if (!read) {
       throw unavailable("broker-refused");
     }
-    const { sinceTs, beforeTs, limit } = input;
     const { approval, signal } = read.prepare(
-      {
-        connectionId: id,
-        tool: seaglassRecentMessagesTool.name,
-        arguments: {
-          since_ts: sinceTs,
-          before_ts: beforeTs,
-          limit,
-          offset: 0,
-          include_text: false,
-        },
-      },
-      (text) => JSON.stringify(projectSeaglassRecentMessages(text, { sinceTs, beforeTs, limit })),
+      { connectionId: id, tool, arguments: { ...args } },
+      projectText,
     );
     return { approval, signal, complete: read.complete };
   };
@@ -253,18 +254,13 @@ export function createForegroundRecentMessages(
       if (!available(authority.profileId, sessionId)) {
         return undefined;
       }
-      return bindMainForegroundRead(
+      // The owner's assistant reads message text and handles, with model-chosen arguments.
+      return bindMainForegroundRead<OwnerMessagesRead>(
         authority,
         revoked,
         status ?? syntheticConnectionStatus(revoked),
-        (current) => {
-          const beforeTs = Math.floor(Date.now() / 1000);
-          return prepare(current, sessionId, {
-            sinceTs: beforeTs - 86_400,
-            beforeTs,
-            limit: PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS,
-          });
-        },
+        (current, { tool, args }) =>
+          prepare(current, sessionId, tool, args, (text) => checkSeaglassOwnerReply(tool, text)),
       );
     },
     prepare(
@@ -272,7 +268,13 @@ export function createForegroundRecentMessages(
       sessionId: string,
       input: ProtectedForegroundRecentMessagesInput,
     ) {
-      const { approval, signal, complete } = prepare(authority, sessionId, input);
+      const { approval, signal, complete } = prepare(
+        authority,
+        sessionId,
+        seaglassRecentMessagesTool.name,
+        seaglassForegroundRecentArguments(input),
+        (text) => JSON.stringify(projectSeaglassRecentMessages(text, input)),
+      );
       const { sinceTs, beforeTs, limit } = input;
       const disclosure: ProtectedForegroundRecentMessagesApproval = {
         id: approval.id,
@@ -280,31 +282,6 @@ export function createForegroundRecentMessages(
         operation: { kind: "recent_messages", sinceTs, beforeTs, limit },
       };
       return { disclosure, signal, complete };
-    },
-    async prepareMainRead(authority: RunAuthority, sessionId: string) {
-      if (
-        !local ||
-        !source.main ||
-        !status ||
-        !admission?.canPrepare() ||
-        !available(authority.profileId, sessionId)
-      ) {
-        return undefined;
-      }
-      if ("mainOnly" in source && source.mainOnly) {
-        if (!(await status.observe(authority.signal))) {
-          return undefined;
-        }
-        await authority.revalidate();
-      }
-      return bindMainForegroundRead(authority, revoked, status, (current) => {
-        const beforeTs = Math.floor(Date.now() / 1000);
-        return prepare(current, sessionId, {
-          sinceTs: beforeTs - 86_400,
-          beforeTs,
-          limit: PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS,
-        });
-      });
     },
   };
 }
@@ -401,7 +378,7 @@ export function createForegroundMessagesConversation(
     throw new Error("Invalid reviewed Messages conversation.");
   }
   const reviewed = createReviewedChoices(profileId, [{ chatId, label }]);
-  const { admission, broker } = bindForegroundSeaglass(source, seaglassConversationTool);
+  const { admission, broker } = bindForegroundSeaglass(source, [seaglassConversationTool]);
   const available = (member: string, login: string) =>
     member === profileId && login === sessionId && !revoked.aborted;
   return {
@@ -791,8 +768,7 @@ export function createPersonalMcpBroker(
               (connection.admission.sessionId !== sessionId ||
                 !(connection.provider === "calendar"
                   ? operation.tool === appleCalendarEventListTool
-                  : operation.tool === seaglassRecentMessagesTool.name ||
-                    operation.tool === seaglassConversationTool.name) ||
+                  : seaglassOwnerReadTools.some(({ name }) => name === operation.tool)) ||
                 !projectText))
           ) {
             throw unavailable("broker-refused");

@@ -66,6 +66,8 @@ void test("personal memory import copies only safe owner notes into Alcove memor
     await rm(home, { recursive: true, force: true });
   });
   const ownerSubject = randomUUID();
+  const delegationFile = path.join(home, "secrets", "copilot-requests-pat");
+  await writeFile(delegationFile, "github_pat_syntheticDelegation", { mode: 0o600 });
   const settings = parseRuntimeSettings({
     origin: "https://chat.bokanovski.com",
     accessIssuer: "https://synthetic.cloudflareaccess.com",
@@ -75,6 +77,7 @@ void test("personal memory import copies only safe owner notes into Alcove memor
     allowedSubjects: [],
     ownerSubject,
     sparkySecret: sparkyRef,
+    ownerCopilotDelegationCredentialFile: delegationFile,
     storageLimits: {
       globalBytes: 32 * 1024 * 1024,
       userBytes: 16 * 1024 * 1024,

@@ -1,3 +1,5 @@
+import { Type, type TObject } from "typebox";
+
 export const MAIN_CONNECTOR_PLUGIN_ID = "alcove-main-connectors";
 export const MAIN_CONNECTOR_READ_NOT_RELEASED = "The private connection read was not released.";
 export const MAIN_CONNECTOR_RESULT_GUIDANCE =
@@ -11,21 +13,97 @@ export const MAIN_CONNECTOR_TOOL_NAMES = [
   "calendar_list_events",
   "gmail_search_threads",
   "recent_messages",
+  "count_messages",
+  "search_messages",
 ] as const;
 export type MainConnectorToolName = (typeof MAIN_CONNECTOR_TOOL_NAMES)[number];
+export const MAIN_CONNECTOR_MESSAGES_TOOL_NAMES = [
+  "recent_messages",
+  "count_messages",
+  "search_messages",
+] as const satisfies readonly MainConnectorToolName[];
+
+const window =
+  "Times use the owner's local time zone. Use day for one whole calendar day, or since and until for any other range; with neither, the window is the past 24 hours.";
 export const MAIN_CONNECTOR_DESCRIPTIONS = {
   calendar_list_events:
     "Read up to 10 events from the first reviewed calendar over the next 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned events here.",
   gmail_search_threads:
     "Read up to 10 Gmail inbox thread previews from the past 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned subjects and message counts here.",
-  recent_messages:
-    "Read metadata for up to 10 recent entries from Apple Messages over the past 24 hours: timestamps, incoming or outgoing direction, and whether more rows exist. Call only if useful for the user's request. This takes no arguments and cannot read message text or identify senders.",
+  recent_messages: `Read the owner's Apple Messages in a time window, newest first: text, time, direction, sender handle and chat. ${window} Filter by chat_id or handle. If next_cursor is not null, pass it as cursor with the same filters for the next page.`,
+  count_messages: `Count the owner's Apple Messages in a time window: total, incoming and outgoing. ${window} Filter by chat_id or handle. Use this for questions such as how many texts arrived today.`,
+  search_messages: `Find the owner's Apple Messages whose text contains query (case-insensitive), newest first. ${window} Filter by chat_id or handle. If next_cursor is not null, pass it as cursor with the same arguments for the next page.`,
 } satisfies Record<MainConnectorToolName, string>;
+
+const selection = {
+  day: Type.Optional(
+    Type.String({
+      pattern: "^(today|yesterday|[0-9]{4}-[0-9]{2}-[0-9]{2})$",
+      description: "today, yesterday, or a local calendar date YYYY-MM-DD.",
+    }),
+  ),
+  since: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: 40,
+      description: "Inclusive ISO 8601 start: a date or a date-time. Not with day.",
+    }),
+  ),
+  until: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: 40,
+      description:
+        "Exclusive ISO 8601 end. A date-only value includes that whole day. Not with day.",
+    }),
+  ),
+  chat_id: Type.Optional(
+    Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "One chat." }),
+  ),
+  handle: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: 256,
+      description: "One contact's phone number or email, as returned in handle.",
+    }),
+  ),
+};
+const page = {
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Rows per page." })),
+  cursor: Type.Optional(
+    Type.String({
+      pattern: "^-?[0-9]{1,19}:[0-9]{1,19}$",
+      description: "next_cursor from the previous page.",
+    }),
+  ),
+};
+const closed = { additionalProperties: false } as const;
+const none = Type.Object({}, closed);
+export const MAIN_CONNECTOR_PARAMETERS = {
+  calendar_list_events: none,
+  gmail_search_threads: none,
+  recent_messages: Type.Object({ ...selection, ...page }, closed),
+  count_messages: Type.Object(selection, closed),
+  search_messages: Type.Object(
+    {
+      query: Type.String({ minLength: 1, maxLength: 256, description: "Text to find." }),
+      ...selection,
+      ...page,
+    },
+    closed,
+  ),
+} satisfies Record<MainConnectorToolName, TObject>;
+export type MainConnectorArguments = object;
+
 export type MainConnectorReadOutcome =
   | Readonly<{ status: "ok"; text: string }>
   | Readonly<{ status: "unavailable" }>;
 export type MainConnectorBindings = Readonly<{
   names: readonly MainConnectorToolName[];
-  read: (name: MainConnectorToolName, signal?: AbortSignal) => Promise<MainConnectorReadOutcome>;
+  read: (
+    name: MainConnectorToolName,
+    args: MainConnectorArguments,
+    signal?: AbortSignal,
+  ) => Promise<MainConnectorReadOutcome>;
   assertReleaseCurrent: (name: MainConnectorToolName) => void;
 }>;

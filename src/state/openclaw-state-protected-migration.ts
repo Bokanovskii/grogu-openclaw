@@ -24,6 +24,7 @@ import {
   createProtectedSharedStateKeyCheck,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
+  PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
@@ -37,6 +38,7 @@ import {
   readProtectedSharedStateMarker,
 } from "./openclaw-state-protected-marker.js";
 import {
+  detachProtectedModelGrantCredentialsInTransaction,
   installProtectedScheduledDisclosureInTransaction,
   PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA,
   PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA,
@@ -50,6 +52,8 @@ import {
 import { readStateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 import { migrateProtectedAutomationsToEncryptedStorageInDatabase } from "./protected-automation-storage-codec.js";
 import { initializeProtectedAutomationUsage } from "./protected-automation-usage.js";
+import { isActiveMember } from "./protected-sharing.js";
+import { readSelectedUserModelAccountInDatabase } from "./user-model-accounts.js";
 
 /**
  * Migrate admitted plaintext v20 inside the schema owner's write transaction.
@@ -122,7 +126,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION
     | typeof PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION
     | typeof PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION
-    | typeof PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
+    | typeof PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION
+    | typeof PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -194,14 +199,32 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "Protected Seats.aero usage",
     PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA,
   );
-  if (tableExists(db, "protected_copilot_token_alerts")) {
-    throw new Error("Protected Copilot token alerts already exist before schema publication.");
+  if (previousVersion < PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION) {
+    if (tableExists(db, "protected_copilot_token_alerts")) {
+      throw new Error("Protected Copilot token alerts already exist before schema publication.");
+    }
+    db.exec(PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA);
   }
-  db.exec(PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA);
   assertSqliteSchemaContains(
     db,
     "Protected Copilot token alerts",
     PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA,
+  );
+  detachProtectedModelGrantCredentialsInTransaction(
+    db,
+    now,
+    (grantorId, recipientId, accountId) => {
+      if (!isActiveMember(db, grantorId) || !isActiveMember(db, recipientId)) {
+        return false;
+      }
+      const selected = readSelectedUserModelAccountInDatabase(db, grantorId, "github-copilot");
+      return (
+        selected?.id === accountId &&
+        selected.credential.type === "token" &&
+        Boolean(selected.credential.token) &&
+        (selected.credential.expires === undefined || selected.credential.expires > now)
+      );
+    },
   );
   ensureFirstUseStateColumns(db, [
     "protected_automation_owner_inbox",

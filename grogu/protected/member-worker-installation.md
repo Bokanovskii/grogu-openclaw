@@ -260,6 +260,14 @@ import floor for the Haiku 5.5 worker archive. The import gate always uses
 the actual target archive size. The host does not collect raw guest
 journal, console, or member content. Use `log show --predicate 'subsystem ==
 "ai.grogu.member-worker" AND category == "guest-disk"'` on the host to inspect it.
+
+The host storage cleanup job also sends one Alcove push per tier to enabled
+owner devices. The native worker shares only the current pressure tier over
+its private control socket. An unavailable sample does not clear a warning.
+The next sample at or above 1 GiB lets the job send warnings again.
+Install the protected runtime with `worker-storage-sample` before you update
+the root host storage helper. An older worker does not supply a sample.
+
 If the exact image is absent, import requires room for the verified OCI archive
 plus 256 MiB. The local importer can stage layers before it deduplicates them.
 If the exact image is already registered, boot reuses it after inspection.
@@ -373,6 +381,9 @@ Client connection/custody and request writing keep their separate five-second bo
 This phase sum is not an exact end-to-end wall-clock guarantee; scheduling latency is not bounded here.
 These deadlines bound individual exchanges, not a Copilot turn.
 The worker does not replay requests or keep a competing workspace or job ledger.
+An invalid guest reply or revoked boot custody still stops the worker.
+If a validated reply cannot reach its host client, the worker closes only
+that exchange. The same guest can accept the next independent request.
 
 Every request contains `version`, a canonical lowercase nonzero UUID `requestId`, and `op`.
 Workspace operations also require a canonical `workspaceId`.

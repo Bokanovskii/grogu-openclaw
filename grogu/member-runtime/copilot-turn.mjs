@@ -217,6 +217,7 @@ async function sendTurn(
   let firstModelTurnId;
   let sawText = false;
   let idleTimer;
+  const activeTools = new Set();
   const stalled = native || timeoutMs === undefined ? Promise.withResolvers() : undefined;
   const startedAt = performance.now();
   const stop = () => {
@@ -230,6 +231,9 @@ async function sendTurn(
       return;
     }
     clearTimeout(idleTimer);
+    if (activeTools.size > 0) {
+      return;
+    }
     idleTimer = setTimeout(() => {
       stalled.resolve({
         ok: false,
@@ -246,6 +250,13 @@ async function sendTurn(
   const unsubscribe = session.on((event) => {
     if (signal.aborted || deliveryError) {
       return;
+    }
+    if (stalled && !event.checkpoint) {
+      if (event.type === "tool.execution_start") {
+        activeTools.add(event.data.toolCallId);
+      } else if (event.type === "tool.execution_complete") {
+        activeTools.delete(event.data.toolCallId);
+      }
     }
     refreshIdle();
     try {

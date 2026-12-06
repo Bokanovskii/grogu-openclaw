@@ -44,7 +44,7 @@ function readTurn(path) {
       ("automationTools" in turn &&
         (!Array.isArray(turn.automationTools) ||
           turn.automationTools.length < 1 ||
-          turn.automationTools.length > 12 ||
+          turn.automationTools.length > 16 ||
           !turn.automationTools.every(
             (tool) =>
               [
@@ -62,6 +62,8 @@ function readTurn(path) {
                 "browser_back",
                 "gmail_search_threads",
                 "recent_messages",
+                "count_messages",
+                "search_messages",
               ].includes(tool?.name) &&
               typeof tool.description === "string" &&
               tool.parameters &&

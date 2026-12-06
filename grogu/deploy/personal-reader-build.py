@@ -21,15 +21,15 @@ LABEL = "ai.grogu.personal-reader"
 CALENDAR_ID = "ai.grogu.calendar-reader"
 APP = "Grogu Calendar Reader.app"
 ARTIFACT = "personal-reader"
-SEAGLASS_REVISION = "b56b92dc3036884e294bb6dcb608503a8557d780"
+SEAGLASS_REVISION = "ce4d6c4ea972239744508a0c89d4a91f403109c2"
 SEAGLASS_ENTRY = "bin/ai.grogu.seaglass-reader"
 SEAGLASS_NATIVE = {
     SEAGLASS_ENTRY, "lib/libpython3.13.dylib", "lib/python3.13/lib-dynload/_sqlite3.so",
 }
 SEAGLASS_HOST = {"deps/grogu_seaglass_reader.py", "deps/reader_host.py"}
 SEAGLASS_DRY_TEAM = "32NXR5CK7C"
-# Seaglass #7's tools/reader/host.py, copied byte for byte into the inventory.
-SEAGLASS_DRY_HOST_SHA256 = "4a5c6f4a8355f63f8c224d51e3310ec075c12c1042a941d904223d0158cebfb1"
+# Seaglass #8's tools/reader/host.py, copied byte for byte into the inventory.
+SEAGLASS_DRY_HOST_SHA256 = "ea86c129d20687d68d325a38e3f765d0b22b0879add3f876e4059bdbbaac5dc9"
 MACHO_MAGIC = {
     bytes.fromhex(value) for value in (
         "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
@@ -129,6 +129,7 @@ def check_seaglass_payload(payload, manifest, expected, *, signed=False):
         SEAGLASS_ENTRY, f"lib/libpython{version}.dylib", f"{stdlib}/encodings/__init__.py",
         f"{stdlib}/sqlite3/__init__.py",
         f"{deps}/seaglass/mcp_server.py", f"{deps}/seaglass/imessage/source.py",
+        f"{deps}/seaglass/imessage/window.py",
         f"{deps}/mcp/server/__init__.py", f"{deps}/pydantic/__init__.py", f"{deps}/typedstream/stream.py",
     }
     sqlite_extensions = {

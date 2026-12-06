@@ -81,10 +81,10 @@ describe("cron script output boundary", () => {
       toolName: "recent_messages",
       execute: async (_id, input) => {
         calls += 1;
-        if (!isRecord(input) || (input.offset !== 0 && input.offset !== 100)) {
-          throw new Error("Unexpected synthetic Messages page offset");
+        if (!isRecord(input) || (input.cursor !== undefined && input.cursor !== "0:100")) {
+          throw new Error("Unexpected synthetic Messages page cursor");
         }
-        const offset = input.offset;
+        const offset = input.cursor === undefined ? 0 : 100;
         const rows = Array.from({ length: burst ? 200 : 1 }, (_, n) => ({
           message_id: 5_000_000 + n,
           chat_id: 100,
@@ -95,13 +95,11 @@ describe("cron script output boundary", () => {
             {
               type: "text",
               text: JSON.stringify({
-                source: "messages",
-                since_ts: 100,
-                before_ts: 2000,
+                source: "live_chat_db",
+                since: "2026-01-01T00:00:00-08:00",
+                until: "2026-01-02T00:00:00-08:00",
                 limit: 100,
-                offset,
-                has_more: burst && offset === 0,
-                next_offset: burst && offset === 0 ? 100 : null,
+                next_cursor: burst && offset === 0 ? "0:100" : null,
                 messages: rows.slice(offset, offset + 100),
               }),
             },
@@ -123,7 +121,7 @@ describe("cron script output boundary", () => {
         templateId: "messages-metadata-v1",
         schemaSha256: "16f483176747c72d4e27fe9c8cd4c645c48d4f6aa6aadaded3bdbe2ca89495b1",
         toolsAllow: ["seaglass__recent_messages"],
-        args: { limit: 100, offset: 0, include_text: false },
+        args: { limit: 100, include_text: false },
         maxItems: 100,
         continuation: {
           delayMs: 60_000,

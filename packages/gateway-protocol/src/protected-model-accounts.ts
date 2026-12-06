@@ -50,6 +50,7 @@ export const ProtectedModelAccountGrantRequestSchema = node({
   recipientPersonId: id,
   provider: Type.Literal("github-copilot"),
   modelId: id,
+  regrantId: Type.Optional(id),
 });
 export const ProtectedModelAccountGrantResponseSchema = node({
   grant: ProtectedModelAccountGrantSchema,

@@ -7,6 +7,12 @@
     "properties": {}
   },
   "contracts": {
-    "tools": ["calendar_list_events", "gmail_search_threads", "recent_messages"]
+    "tools": [
+      "calendar_list_events",
+      "gmail_search_threads",
+      "recent_messages",
+      "count_messages",
+      "search_messages"
+    ]
   }
 }

@@ -80,7 +80,6 @@ import {
   listOutgoingUserModelAccountGrants,
   setUserModelAccountGrantLimits,
   readSelectedUserModelAccountGrant,
-  readSelectedUserModelAccountGrantInDatabase,
   readUserModelAccountGrantStorage,
   revokeUserModelAccountGrant,
 } from "./user-model-account-grants.js";
@@ -327,7 +326,6 @@ export const userProfileOperations = {
         profileId: string;
         authProfileId: string;
         credential: Parameters<typeof connectUserModelAccount>[0]["credential"];
-        grantSelection?: { grantId: string; recipientProfileId: string; modelId: string };
       },
       options,
       assertCurrent,
@@ -335,24 +333,6 @@ export const userProfileOperations = {
       updateUserModelAuthProfile(
         input.authProfileId,
         (profile) => {
-          if (input.grantSelection) {
-            const database = options.database;
-            if (!database) {
-              throw new Error("Delegated account expiry requires its current worker database.");
-            }
-            const selected = readSelectedUserModelAccountGrantInDatabase(database.db, {
-              profileId: input.grantSelection.recipientProfileId,
-              grantId: input.grantSelection.grantId,
-              modelId: input.grantSelection.modelId,
-            });
-            if (
-              !selected ||
-              selected.grant.grantor.personId !== input.profileId ||
-              selected.account.id !== input.authProfileId
-            ) {
-              return false;
-            }
-          }
           if (profile.credential.type !== "token") {
             return false;
           }

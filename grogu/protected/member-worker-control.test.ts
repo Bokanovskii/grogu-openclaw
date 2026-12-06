@@ -129,7 +129,8 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
       },
     },
   });
-  const { createMemberWorkerControl } = await import("./member-worker-control.js");
+  const { createMemberWorkerControl, readMemberWorkerDiskPressure } =
+    await import("./member-worker-control.js");
   const control = createMemberWorkerControl();
   const warmRequest: MemberWorkerRequest = {
     version: MEMBER_WORKER_VERSION,
@@ -172,6 +173,21 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   assert.equal(await probe(assertCurrent, probeSignal), false);
   reply = (request) => ({ ...request, requestId: warmRequest.requestId, ready: true });
   await assert.rejects(probe(assertCurrent, probeSignal), /did not match the request/u);
+
+  reply = (request) => {
+    assert.equal(request.op, "readiness.disk");
+    return { ...request, pressure: "critical" };
+  };
+  assert.equal(await readMemberWorkerDiskPressure(probeSignal, control), "critical");
+  reply = (request) => ({ ...request, error: "not-ready" });
+  assert.equal(await readMemberWorkerDiskPressure(probeSignal, control), "unavailable");
+  reply = () => ({ version: MEMBER_WORKER_VERSION, error: "invalid-request" });
+  assert.equal(await readMemberWorkerDiskPressure(probeSignal, control), "unavailable");
+  reply = (request) => ({ ...request, requestId: warmRequest.requestId, pressure: "normal" });
+  await assert.rejects(
+    readMemberWorkerDiskPressure(probeSignal, control),
+    /did not match the request/u,
+  );
   reply = (request) => ({ ...request, ready: true });
   assert.equal(await probe(assertCurrent, probeSignal), true);
   reply = undefined;

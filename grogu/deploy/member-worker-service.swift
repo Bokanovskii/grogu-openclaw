@@ -278,7 +278,7 @@ struct ControlRequest {
     "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
     "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
     "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-    "readiness.ownerFetch", "readiness.native",
+    "readiness.ownerFetch", "readiness.native", "readiness.disk",
   ]
   let object: [String: Any]
   let op: String
@@ -329,7 +329,7 @@ struct ControlRequest {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
       "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
       "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-      "readiness.ownerFetch", "readiness.native", "workspace.close": break
+      "readiness.ownerFetch", "readiness.native", "readiness.disk", "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
@@ -483,14 +483,15 @@ struct ControlRequest {
       }
       if let tools = object["automationTools"] {
         keys.insert("automationTools")
-        guard let definitions = tools as? [[String: Any]], (1...12).contains(definitions.count),
+        guard let definitions = tools as? [[String: Any]], (1...16).contains(definitions.count),
           Set(definitions.compactMap({ $0["name"] as? String })).count == definitions.count,
           definitions.allSatisfy({
             Set($0.keys) == ["name", "description", "parameters"]
               && ["notification_decision", "next_check", "automation_complete", "sessions_send",
                   "research_topics", "member_context", "attachment_read", "web_fetch",
                   "browser_open", "browser_snapshot", "browser_follow_link", "browser_back",
-                  "gmail_search_threads", "recent_messages"].contains($0["name"] as? String ?? "")
+                  "gmail_search_threads", "recent_messages", "count_messages",
+                  "search_messages"].contains($0["name"] as? String ?? "")
               && $0["description"] is String && $0["parameters"] is [String: Any]
           })
         else { throw WorkerError.refused("Invalid owner automation tools.") }
@@ -555,19 +556,35 @@ struct ControlRequest {
     return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
   }
 
+  func diskPressure(_ pressure: GuestDiskWarnings.Pressure?) throws -> Data {
+    guard let pressure else { return try notReady() }
+    return try JSONSerialization.data(withJSONObject: [
+      "version": workerVersion, "requestId": requestId, "op": op, "pressure": pressure.rawValue,
+    ])
+  }
+
   func forwardResponse(
-    _ bytes: Data, to host: FramedSocket, bootGeneration: String? = nil,
+    _ bytes: Data, toClient client: Int32, seconds: UInt64 = 5, bootGeneration: String? = nil,
     onValidated: (Bool) throws -> Void = { _ in }
-  ) throws {
+  ) throws -> Bool {
     let accepted = try validateResponse(bytes)
-    try onValidated(accepted)
+    let reply: Data
     if includeBootGeneration && accepted {
       try require(canonicalUUID(bootGeneration), "Authenticated boot generation is absent.")
       var result = try privateJSONObject(bytes)
       result["bootGeneration"] = bootGeneration
-      try host.writeFrame(JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
+      reply = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     } else {
-      try host.writeFrame(bytes)
+      reply = bytes
+    }
+    try require(
+      !reply.isEmpty && reply.count <= frameLimit, "Private reply exceeds its frame limit.")
+    try onValidated(accepted)
+    do {
+      try FramedSocket(client, seconds: seconds).writeFrame(reply)
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -947,6 +964,7 @@ final class WorkerService: VMOwner {
   private var maintenanceConnection: VZVirtioSocketConnection?
   private var maintenanceSequence = 0
   private var guestDiskWarnings = GuestDiskWarnings()
+  private var diskPressureSample: (pressure: GuestDiskWarnings.Pressure, expires: DispatchTime)?
   private var maintenanceProbeFailed = false
   private var networklessAdmitted = false
   private var orchestrationAdmitted = false
@@ -1013,6 +1031,10 @@ final class WorkerService: VMOwner {
   }
 
   func recordMaintenance(_ status: GuestMaintenance) {
+    let interval = balloonPolicy == nil ? 300 : 5
+    diskPressureSample = (
+      GuestDiskWarnings.Pressure(freeBytes: status.freeBytes), .now() + .seconds(interval + 10)
+    )
     if status.sequence > maintenanceSequence {
       maintenanceSequence = status.sequence
       if status.result == .failed {
@@ -1081,9 +1103,12 @@ final class WorkerService: VMOwner {
       if let status = proof?.maintenance {
         maintenanceProbeFailed = false
         recordMaintenance(status)
-      } else if !maintenanceProbeFailed {
-        maintenanceProbeFailed = true
-        maintenanceLog.error("Authenticated guest disk status is unavailable.")
+      } else {
+        diskPressureSample = nil
+        if !maintenanceProbeFailed {
+          maintenanceProbeFailed = true
+          maintenanceLog.error("Authenticated guest disk status is unavailable.")
+        }
       }
       let fresh = proof.map { DispatchTime.now().uptimeNanoseconds < $0.expiresAt } ?? false
       recordMemory(fresh ? proof?.memory : nil)
@@ -1171,6 +1196,20 @@ final class WorkerService: VMOwner {
       complete(client)
       return
     }
+    if request.op == "readiness.disk" {
+      let pressure = diskPressureSample.flatMap {
+        !starting && DispatchTime.now() < $0.expires ? $0.pressure : nil
+      }
+      DispatchQueue.global().async {
+        do {
+          try FramedSocket(client, seconds: 5).writeFrame(request.diskPressure(pressure))
+        } catch {
+          FileHandle.standardError.write(Data("Worker disk pressure could not be delivered.\n".utf8))
+        }
+        DispatchQueue.main.async { self.complete(client) }
+      }
+      return
+    }
     if starting || (request.requiresOrchestrationAdmission && !orchestrationAdmitted)
       || (request.requiresOwnerAdmission && !ownerAdmitted)
       || (request.op == "workspace.executeLocal" && !networklessAdmitted)
@@ -1241,20 +1280,29 @@ final class WorkerService: VMOwner {
               // probe can translate clean EOF to a request-bound refusal.
               response = try request.notReady()
             }
-            let host = try FramedSocket(client, seconds: 5)
-            try request.forwardResponse(response, to: host, bootGeneration: boot.bootId) { accepted in
-              if request.isOptionalReadiness || request.requiresOrchestrationAdmission
-                || request.requiresOwnerAdmission
-              {
-                try DispatchQueue.main.sync {
+            let delivered = try request.forwardResponse(
+              response, toClient: client, bootGeneration: boot.bootId
+            ) { accepted in
+              try DispatchQueue.main.sync {
+                try require(
+                  !self.finishing && !self.starting && self.startup.admitted
+                    && self.startup.bootId == boot.bootId,
+                  "Worker boot custody was revoked before reply.")
+                if request.isOptionalReadiness || request.requiresOrchestrationAdmission
+                  || request.requiresOwnerAdmission
+                {
                   try require(bootCurrent(), "Worker boot custody was revoked before reply.")
-                  try require(!request.requiresOwnerAdmission || self.ownerAdmitted,
-                              "Owner worker admission was revoked before reply.")
-                  if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
-                  if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
-                  if request.op == "readiness.owner" { self.ownerAdmitted = accepted }
                 }
+                try require(
+                  !request.requiresOwnerAdmission || self.ownerAdmitted,
+                  "Owner worker admission was revoked before reply.")
+                if request.op == "readiness.networkless" { self.networklessAdmitted = accepted }
+                if request.op == "readiness.orchestration" { self.orchestrationAdmitted = accepted }
+                if request.op == "readiness.owner" { self.ownerAdmitted = accepted }
               }
+            }
+            if !delivered {
+              workerLog.notice("Settled guest reply could not be delivered to its host client.")
             }
             DispatchQueue.main.async { self.complete(client) }
           } catch {

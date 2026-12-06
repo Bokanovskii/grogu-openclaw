@@ -472,7 +472,7 @@ async function nativeSocketFixture(
   return { send, receive, worker, disconnect: () => host.end() };
 }
 
-test("native Copilot streams past the old timeout and retires only after progress stalls", async (t) => {
+test("native Copilot keeps progressing turns and quiet tools alive, then retires a stalled turn", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const started = [Promise.withResolvers(), Promise.withResolvers()];
@@ -512,6 +512,22 @@ test("native Copilot streams past the old timeout and retires only after progres
     assert.equal(frame.type, "delta");
     assert.equal(frame.text, text);
   }
+  const toolActivity = async (toolCallId, running) => {
+    // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
+    session._dispatchEvent({
+      type: running ? "tool.execution_start" : "tool.execution_complete",
+      data: running ? { toolCallId, toolName: "web_fetch" } : { toolCallId, success: true },
+    });
+    const activity = await receive();
+    assert.equal(activity.type, "activity");
+    assert.equal(activity.callId, toolCallId);
+    assert.equal(activity.status, running ? "running" : "done");
+  };
+  await toolActivity("long-fetch", true);
+  await toolActivity("short-fetch", true);
+  await toolActivity("short-fetch", false);
+  t.mock.timers.tick(360_000);
+  await toolActivity("long-fetch", false);
   finish[0].resolve({
     response: { type: "assistant.message", data: { content: "First second third" } },
   });
@@ -522,6 +538,8 @@ test("native Copilot streams past the old timeout and retires only after progres
   });
   send({ type: "turn", turnId: "stalled", model, prompt: "Continue.", tools: [] });
   await started[1].promise;
+  await toolActivity("finished-fetch", true);
+  await toolActivity("finished-fetch", false);
   t.mock.timers.tick(300_000);
   const stalled = await receive();
   assert.equal(stalled.type, "requestFailed");

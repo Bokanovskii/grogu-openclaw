@@ -1,16 +1,14 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { jsonResult, textResult } from "openclaw/plugin-sdk/tool-results";
-import { Type } from "typebox";
 import { Value } from "typebox/value";
 import {
   MAIN_CONNECTOR_DESCRIPTIONS,
+  MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_PLUGIN_ID,
   MAIN_CONNECTOR_READ_NOT_RELEASED,
   MAIN_CONNECTOR_TOOL_NAMES,
 } from "./contract.ts";
-
-const parameters = Type.Object({}, { additionalProperties: false });
 
 export default definePluginEntry({
   id: MAIN_CONNECTOR_PLUGIN_ID,
@@ -39,14 +37,14 @@ export default definePluginEntry({
             name,
             label: name,
             description: MAIN_CONNECTOR_DESCRIPTIONS[name],
-            parameters,
+            parameters: MAIN_CONNECTOR_PARAMETERS[name],
             async execute(_id, args, signal) {
               context.assertInvocationCurrent();
-              if (!Value.Check(parameters, args)) {
-                throw new Error("This read does not accept model-supplied arguments.");
+              if (!Value.Check(MAIN_CONNECTOR_PARAMETERS[name], args)) {
+                throw new Error(`Invalid ${name} arguments.`);
               }
               try {
-                const outcome: unknown = await read(name, signal);
+                const outcome: unknown = await read(name, args, signal);
                 signal?.throwIfAborted();
                 if (!outcome || typeof outcome !== "object" || !("status" in outcome)) {
                   throw new Error(MAIN_CONNECTOR_READ_NOT_RELEASED);

@@ -11,11 +11,12 @@ import {
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { isSqliteStorageValueEncryptionStrict } from "../storage/sqlite-encryption.js";
 import { CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS } from "./openclaw-state-db-additive-columns.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { ensureFirstUseStateColumns, tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
 import {
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
   PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
+  PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
@@ -141,7 +142,87 @@ CREATE TABLE IF NOT EXISTS protected_copilot_token_alerts (
   sent_at INTEGER NOT NULL
 ) STRICT;
 `;
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${seatsAeroUsageSchema}\n${PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA}`;
+const copilotTokenAlertsSchema = `${seatsAeroUsageSchema}\n${PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA}`;
+const modelGrantsTable = "user_model_account_grants";
+const tokenBoundModelGrants = extractSqliteTableSchema(copilotTokenAlertsSchema, modelGrantsTable);
+const modelOnlyGrants = tokenBoundModelGrants
+  .replace(
+    "  auth_profile_id TEXT NOT NULL,\n",
+    "  revoked_at INTEGER CHECK (revoked_at IS NULL OR revoked_at >= 0),\n",
+  )
+  .replace(
+    ",\n  UNIQUE (grantor_profile_id, recipient_profile_id, provider, model_id, auth_profile_id)",
+    "",
+  );
+if (modelOnlyGrants.includes("auth_profile_id")) {
+  throw new Error("Protected model grant schema cannot detach the credential.");
+}
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = copilotTokenAlertsSchema.replace(
+  tokenBoundModelGrants,
+  modelOnlyGrants,
+);
+
+export function detachProtectedModelGrantCredentialsInTransaction(
+  db: DatabaseSync,
+  now: number,
+  isAvailable: (grantorId: string, recipientId: string, accountId: string) => boolean,
+): void {
+  if (!db.isTransaction) {
+    throw new Error("Protected model grant migration requires a transaction.");
+  }
+  if (!tableExists(db, modelGrantsTable)) {
+    return;
+  }
+  const indexes = getCanonicalSqliteNamedIndexContracts(copilotTokenAlertsSchema)
+    .filter(({ tableName }) => tableName === modelGrantsTable)
+    .map(({ name, definition }) => `CREATE INDEX ${name} ${definition};`)
+    .join("\n");
+  assertSqliteSchemaContains(db, "Protected model grants", `${tokenBoundModelGrants}\n${indexes}`, {
+    allowedMissingColumns: [
+      `${modelGrantsTable}.uncached_input_limit`,
+      `${modelGrantsTable}.output_limit`,
+    ],
+  });
+  ensureFirstUseStateColumns(db, [modelGrantsTable]);
+  const columns =
+    "id, grantor_profile_id, recipient_profile_id, provider, model_id, created_at, storage_bytes, uncached_input_limit, output_limit";
+  db.exec(`
+    ALTER TABLE ${modelGrantsTable} RENAME TO ${modelGrantsTable}_pre_v32;
+    ${modelOnlyGrants}
+  `);
+  db.prepare(`INSERT INTO ${modelGrantsTable} (${columns}, revoked_at)
+    SELECT ${columns}, ? FROM ${modelGrantsTable}_pre_v32`).run(now);
+  const activate = db.prepare(`UPDATE ${modelGrantsTable} SET revoked_at = NULL WHERE id = ?`);
+  for (const row of db
+    .prepare(`
+    SELECT id, grantor_profile_id, recipient_profile_id, auth_profile_id
+    FROM ${modelGrantsTable}_pre_v32
+  `)
+    .iterate()) {
+    const {
+      id,
+      grantor_profile_id: grantor,
+      recipient_profile_id: recipient,
+      auth_profile_id: account,
+    } = row;
+    if (
+      typeof id !== "string" ||
+      typeof grantor !== "string" ||
+      typeof recipient !== "string" ||
+      typeof account !== "string"
+    ) {
+      throw new Error("Protected model grant migration found an invalid predecessor row.");
+    }
+    if (isAvailable(grantor, recipient, account)) {
+      activate.run(id);
+    }
+  }
+  db.exec(`
+    DROP TABLE ${modelGrantsTable}_pre_v32;
+    ${indexes}
+  `);
+  assertSqliteSchemaContains(db, "Protected model grants", `${modelOnlyGrants}\n${indexes}`);
+}
 
 export function installProtectedScheduledDisclosureInTransaction(db: DatabaseSync): void {
   if (!db.isTransaction) {
@@ -164,6 +245,9 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   const version = getAdmittedStateSchemaVersion(db);
   if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
+  }
+  if (version === PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION) {
+    return copilotTokenAlertsSchema;
   }
   if (version === PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION) {
     return seatsAeroUsageSchema;
@@ -189,6 +273,7 @@ export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
     version === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION ||
     version === PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ||
     version === PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION ||
+    version === PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION ||
     version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
   );
 }

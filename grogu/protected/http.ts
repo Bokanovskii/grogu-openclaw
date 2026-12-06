@@ -106,6 +106,7 @@ import {
 import { detectMime } from "@openclaw/media-core/mime";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 import {
   isProtectedScheduledPersonalReadFailure,
   PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY,
@@ -401,7 +402,10 @@ import {
   type LocalMainConnectorHost,
 } from "./main-connector-grant.js";
 import {
+  MAIN_CONNECTOR_MESSAGES_TOOL_NAMES,
+  MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_TOOL_NAMES,
+  type MainConnectorArguments,
   type MainConnectorBindings,
   type MainConnectorToolName,
 } from "./main-connector-tools/contract.js";
@@ -847,6 +851,10 @@ export function createProtectedHttp(options: {
   stateDir: string;
   accessIssuer: string;
   ownerSubject?: string;
+  ownerCopilotDelegation?: Extract<
+    NonNullable<ReturnType<typeof nativeSessionCredential>>,
+    { kind: "delegated-copilot" }
+  >;
   ownerCopilotChat?: string;
   ownerCopilotAllChats?: boolean;
   ownerCopilotScheduled?: boolean;
@@ -1062,37 +1070,68 @@ export function createProtectedHttp(options: {
         }
       : catalog;
   };
-  const modelAccounts = createProtectedModelAccounts(options.stateDir, (profileId) => {
-    shutdown.signal.throwIfAborted();
-    if (deniedProfiles.has(profileId) || retiringProfiles.has(profileId)) {
-      throw new ProtectedError(
-        403,
-        "model_account_grant_unavailable",
-        "This model account member no longer has access.",
-      );
-    }
-  });
-  const prepareOwnNativeGithubTools = async (
-    authority: Parameters<typeof modelAccounts.prepare>[0],
-  ) => {
-    if (!modelAccounts.available()) {
+  const modelAccounts = createProtectedModelAccounts(
+    options.stateDir,
+    (profileId) => {
+      shutdown.signal.throwIfAborted();
+      if (deniedProfiles.has(profileId) || retiringProfiles.has(profileId)) {
+        throw new ProtectedError(
+          403,
+          "model_account_grant_unavailable",
+          "This model account member no longer has access.",
+        );
+      }
+    },
+    options.ownerCopilotDelegation && {
+      token: options.ownerCopilotDelegation.token,
+      resolveOwnerProfileId: () => resolveDelegationOwnerProfileId(),
+    },
+  );
+  const resolveDelegationOwnerProfileId = async () => {
+    if (!options.ownerCopilotDelegation) {
       return undefined;
     }
-    const account = await modelAccounts.prepare(authority).catch((error: unknown) => {
+    const owner = await readCopilotTestAdmission(options.ownerSubject);
+    if (!owner) {
+      return undefined;
+    }
+    await revalidateCopilotTestAdmission(owner);
+    return owner.profileId;
+  };
+  const prepareNativeGithubTools = async (
+    authority: Parameters<typeof modelAccounts.prepare>[0],
+  ) => {
+    const own = await modelAccounts.prepare(authority).catch((error: unknown) => {
       if (!(error instanceof ProtectedError) || error.code !== "model_account_reconnect_required") {
         throw error;
       }
       return undefined;
     });
-    if (!account) {
-      return undefined;
+    const ownGithub = nativeSessionCredential(own?.credential.accessToken);
+    if (own && ownGithub) {
+      await own.revalidateOwnSelection();
+      return { github: ownGithub, assertCurrent: own.assertCurrent };
     }
-    const github = nativeSessionCredential(account.credential.accessToken);
-    if (!github) {
-      return undefined;
+    const delegatedGithub = options.ownerCopilotDelegation;
+    if (delegatedGithub && !(await isDevelopmentModelRecipient(authority.profileId))) {
+      const owner = await readCopilotTestAdmission(options.ownerSubject);
+      if (owner && owner.profileId !== authority.profileId) {
+        await revalidateCopilotTestAdmission(owner);
+        await authority.revalidate();
+        return {
+          github: delegatedGithub,
+          assertCurrent() {
+            assertCopilotTestAdmission(owner);
+            authority.assertCurrent();
+          },
+        };
+      }
     }
-    await account.revalidateOwnSelection();
-    return { github, assertCurrent: account.assertCurrent };
+    throw new ProtectedError(
+      401,
+      "provider_credential_required",
+      "Connect GitHub Copilot or ask the owner to restore the default connection.",
+    );
   };
   const delegatedLimits = createDelegatedModelLimits();
   let delegatedUsageReady = false;
@@ -1194,7 +1233,8 @@ export function createProtectedHttp(options: {
             },
           }
         : authority;
-    if (delegated) {
+    const delegationOwnerId = delegated ? await resolveDelegationOwnerProfileId() : undefined;
+    if (delegationOwnerId) {
       let cursor: string | undefined;
       do {
         const page = await modelAccounts.listGrants(authority, cursor);
@@ -1202,6 +1242,7 @@ export function createProtectedHttp(options: {
           ...page.grants.filter(
             (grant) =>
               grant.recipient.personId === authority.profileId &&
+              grant.grantor.personId === delegationOwnerId &&
               (!developmentRecipient ||
                 (testOwner?.profileId === grant.grantor.personId &&
                   grant.modelId === PROTECTED_MODEL_ACCOUNT_TEST_MODEL)),
@@ -1430,18 +1471,23 @@ export function createProtectedHttp(options: {
     assertCurrent: () => void;
     revalidate: () => Promise<void>;
   }): MainConnectorBindings | undefined => {
-    const readers = new Map<MainConnectorToolName, (signal: AbortSignal) => Promise<string>>();
+    const readers = new Map<
+      MainConnectorToolName,
+      (args: MainConnectorArguments, signal: AbortSignal) => Promise<string>
+    >();
     const messages = foregroundMessages?.prepareOwnerRead(authority);
     if (messages) {
-      readers.set("recent_messages", (signal) => messages.read(signal));
+      for (const tool of MAIN_CONNECTOR_MESSAGES_TOOL_NAMES) {
+        readers.set(tool, (args, signal) => messages.read({ tool, args }, signal));
+      }
     }
     const calendar = foregroundCalendar?.prepareOwnerRead(authority);
     if (calendar) {
-      readers.set("calendar_list_events", (signal) => calendar.read(signal));
+      readers.set("calendar_list_events", (_args, signal) => calendar.read(undefined, signal));
     }
     if (ownerGmail?.canSearch(authority.profileId)) {
       const gmail = ownerGmail;
-      readers.set("gmail_search_threads", async (signal) => {
+      readers.set("gmail_search_threads", async (_args, signal) => {
         const read = await gmail.prepareMainInboxRead({
           ...authority,
           signal: AbortSignal.any([authority.signal, signal]),
@@ -1457,7 +1503,7 @@ export function createProtectedHttp(options: {
     }
     return {
       names: MAIN_CONNECTOR_TOOL_NAMES.filter((name) => readers.has(name)),
-      async read(name, toolSignal) {
+      async read(name, args, toolSignal) {
         const signal = toolSignal ?? authority.signal;
         authority.assertCurrent();
         const reader = readers.get(name);
@@ -1465,7 +1511,7 @@ export function createProtectedHttp(options: {
           if (!reader) {
             return { status: "unavailable" };
           }
-          return { status: "ok", text: await reader(signal) };
+          return { status: "ok", text: await reader(args, signal) };
         } catch (error) {
           // Stage and error class only: messages can echo connector or host content.
           process.stderr.write(
@@ -3667,7 +3713,9 @@ export function createProtectedHttp(options: {
       };
     };
     const researchTopics: ProtectedTurn["researchTopics"] =
-      researchOwner && replyResearchAllowed
+      researchOwner &&
+      replyResearchAllowed &&
+      (context.automationContextAccess !== "isolated" || researchPass)
         ? {
             ledger: researchOwner.ledger(researchAuthority, researchLane),
             observationSource:
@@ -4351,10 +4399,8 @@ export function createProtectedHttp(options: {
                         }),
                       }),
                     assertNativePrimaryAccount: serverAccount?.assertCurrent,
-                    ...(context.automationContextAccess !== "isolated" && {
-                      prepareNativeGithubTools: () =>
-                        prepareOwnNativeGithubTools({ ...runAuthority, revalidate: checkRun }),
-                    }),
+                    prepareNativeGithubTools: () =>
+                      prepareNativeGithubTools({ ...runAuthority, revalidate: checkRun }),
                     ...(context.interactiveOwner &&
                       input.provider === "sparky" && {
                         prepareNativeFallback: async (fallbackSignal: AbortSignal) => {
@@ -7011,6 +7057,7 @@ export function createProtectedHttp(options: {
           if (turn.hostToolIntent) {
             attemptedPrivateHandoff = true;
             const intent = turn.hostToolIntent;
+            const connector = MAIN_CONNECTOR_TOOL_NAMES.find((name) => name === intent.toolName);
             if (
               trigger !== "scheduled" ||
               !freshStart ||
@@ -7018,12 +7065,11 @@ export function createProtectedHttp(options: {
               !admitStorage ||
               turn.nativeWriteUncertain ||
               !isDeepStrictEqual(automationOperator, member) ||
-              !MAIN_CONNECTOR_TOOL_NAMES.some((name) => name === intent.toolName) ||
+              !connector ||
               typeof intent.callId !== "string" ||
               !intent.callId.length ||
               intent.callId.length > 128 ||
-              !isRecord(intent.arguments) ||
-              Object.keys(intent.arguments).length !== 0
+              !Value.Check(MAIN_CONNECTOR_PARAMETERS[connector], intent.arguments)
             ) {
               throw new Error("Private scheduled handoff was not admitted.");
             }
@@ -12565,14 +12611,16 @@ export function createProtectedHttp(options: {
           return grant ? profileJson({ grant: withDelegatedUsage(grant) }) : notFound();
         }
         if (modelGrant && method === "DELETE") {
-          const removed = await modelAccounts.revokeGrant(accountAuthority, modelGrant[1]!);
-          if (!removed) {
+          const revoked = await modelAccounts.revokeGrant(accountAuthority, modelGrant[1]!);
+          if (!revoked) {
             return notFound();
           }
-          retireSharing(removed);
           return noContent();
         }
         if (pathname === "/model-accounts/grants" && method === "POST") {
+          if (!isOwner || identity.kind !== "human") {
+            throw new ProtectedError(403, "owner_required", "Owner access is required.");
+          }
           const input = await body(request);
           if (
             !isProtectedModelAccountGrantRequest(input) ||
@@ -12634,14 +12682,14 @@ export function createProtectedHttp(options: {
           };
           await revalidate();
           await revalidateRecipient();
-          const account = await modelAccounts.prepare(accountAuthority);
+          const account = await modelAccounts.prepareDelegationOwner(accountAuthority);
           const models = await fetchServerCopilotModels(request, account);
           assertRecipient();
           if (!models.some(({ model }) => model.id === input.modelId)) {
             throw new ProtectedError(
               422,
               "model_unavailable",
-              "Choose a model available to your own server account.",
+              "Choose a model available to the owner's delegation account.",
             );
           }
           const grantAuthority = {
@@ -12659,19 +12707,21 @@ export function createProtectedHttp(options: {
             profileId: profile.id,
             recipientProfileId: input.recipientPersonId,
             modelId: input.modelId,
-            authProfileId: account.authProfileId,
+            regrantId: input.regrantId,
             grantId: randomUUID(),
             now: Date.now(),
             storageOverheadBytes: storageEntryOverheadBytes,
           };
-          const created = await storeSharingEntry(
-            `model-account-grant:${grantInput.grantId}`,
-            () => modelAccounts.createGrant(grantAuthority, grantInput),
-            {
-              bytes: userModelAccountGrantStorageBytes(grantInput),
-              inventory: modelAccounts.grantStorage,
-            },
-          );
+          const created = input.regrantId
+            ? await modelAccounts.createGrant(grantAuthority, grantInput)
+            : await storeSharingEntry(
+                `model-account-grant:${grantInput.grantId}`,
+                () => modelAccounts.createGrant(grantAuthority, grantInput),
+                {
+                  bytes: userModelAccountGrantStorageBytes(grantInput),
+                  inventory: modelAccounts.grantStorage,
+                },
+              );
           if (!created) {
             throw new ProtectedError(
               409,
@@ -12924,9 +12974,7 @@ export function createProtectedHttp(options: {
               })
             : undefined;
         const githubTools =
-          input.provider === "sparky"
-            ? await prepareOwnNativeGithubTools(warmAuthority)
-            : undefined;
+          input.provider === "sparky" ? await prepareNativeGithubTools(warmAuthority) : undefined;
         if (account?.grant) {
           if (!delegatedUsageReady) {
             await seedDelegatedUsage();

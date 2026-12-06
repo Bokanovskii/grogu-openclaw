@@ -362,6 +362,7 @@ export type MemberWorkerRequest =
         | "readiness.ownerDocuments"
         | "readiness.ownerWeb"
         | "readiness.ownerFetch"
+        | "readiness.disk"
         | "readiness.native";
     }
   | (WorkspaceRequest & {

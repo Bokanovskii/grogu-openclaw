@@ -407,6 +407,18 @@ export function notifyProtectedDiagnosticStorage(params: {
   });
 }
 
+export function notifyProtectedWorkerStorage(params: {
+  stateDir: string;
+  issuer: string;
+  ownerSubject: string;
+  pressure: "warning" | "critical";
+}) {
+  return notifyProtectedOwner({
+    ...params,
+    payload: { tag: `worker-storage-low:${params.pressure}` },
+  });
+}
+
 export function notifyProtectedCopilotTokenExpiry(params: {
   stateDir: string;
   issuer: string;

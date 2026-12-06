@@ -455,11 +455,9 @@ export async function runNativeProtectedTurn(options: {
     selected: Selection,
     assertCredentialCurrent?: () => void,
     allowCache = false,
-    useGithubTools = true,
   ) => {
     const sparky = selected.provider === "sparky";
-    const githubTools =
-      sparky && useGithubTools ? await turn.prepareNativeGithubTools?.() : undefined;
+    const githubTools = sparky ? await turn.prepareNativeGithubTools?.() : undefined;
     const attemptAuthority = {
       ...authority,
       assertCurrent() {
@@ -478,7 +476,7 @@ export async function runNativeProtectedTurn(options: {
       ? (githubTools?.github ?? null)
       : nativeSessionCredential(selected.credential?.accessToken);
     const model = sparky ? `sparky/${selected.model}` : selected.model;
-    if ((!sparky && !github) || (sparky && !options.sparkyBaseUrl)) {
+    if (!github || (sparky && !options.sparkyBaseUrl)) {
       throw new ProtectedError(401, "provider_credential_required", "Connect this provider first.");
     }
     const reasoningEffort = selected.copilotModel
@@ -706,7 +704,7 @@ export async function runNativeProtectedTurn(options: {
     }
     retirePrevious();
     const hot =
-      useGithubTools && selected === selection && turn.nativeHotBinding
+      selected === selection && turn.nativeHotBinding
         ? await scriptBroker.takeReadyHot(
             invocation,
             turn.nativeHotBinding,
@@ -755,12 +753,14 @@ export async function runNativeProtectedTurn(options: {
   turn.markStep("runnerStarting");
   const primary = await open(selection, undefined, true).catch((error: unknown) => {
     retirePrevious();
-    if (selection.provider !== "sparky" || !(error instanceof NativeGithubToolsUnavailable)) {
-      throw error;
+    if (error instanceof NativeGithubToolsUnavailable) {
+      throw new ProtectedError(
+        502,
+        "provider_unavailable",
+        "GitHub tools could not start. Retry deliberately.",
+      );
     }
-    // The failed job is retired and no prompt was sent. Do not cache the reduced tool surface.
-    turn.markStep("nativeGithubToolsUnavailable");
-    return open(selection, undefined, false, false);
+    throw error;
   });
   let result: Awaited<ReturnType<NativeSession["send"]>>;
   let parkPrimary = false;

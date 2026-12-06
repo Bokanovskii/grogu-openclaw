@@ -169,6 +169,40 @@ class HostStorageCleanup(unittest.TestCase):
             dispatch.assert_not_called()
         self.assertEqual(receipt["sent"], [])
 
+    def test_worker_alerts_escalate_once_and_only_rearm_on_recovery(self):
+        receipt = {"swept": "", "sent": [30]}
+        sample = b"warning"
+        pushes = []
+
+        def run(_user, args, *, timeout):
+            if args[2] == "worker-storage-sample":
+                return sample + b"\n"
+            self.assertEqual(args[2], "worker-storage-alert")
+            level = args[3]
+            self.assertIn(level, receipt["workerSent"])
+            pushes.append(level)
+            return b""
+
+        with patch.object(cleanup.pwd, "getpwnam"), patch.object(
+            cleanup, "as_user", side_effect=run
+        ), patch.object(cleanup, "save"):
+            self.assertTrue(cleanup.worker_alerts(receipt))
+            self.assertTrue(cleanup.worker_alerts(receipt))
+            sample = b"critical"
+            self.assertTrue(cleanup.worker_alerts(receipt))
+            sample = b"unavailable"
+            self.assertTrue(cleanup.worker_alerts(receipt))
+            sample = b"critical"
+            self.assertTrue(cleanup.worker_alerts(receipt))
+            self.assertEqual(pushes, ["warning", "critical"])
+            sample = b"normal"
+            self.assertTrue(cleanup.worker_alerts(receipt))
+            self.assertEqual(receipt["workerSent"], [])
+            sample = b"warning"
+            self.assertTrue(cleanup.worker_alerts(receipt))
+        self.assertEqual(pushes, ["warning", "critical", "warning"])
+        self.assertEqual(receipt["sent"], [30])
+
     def test_cache_tool_requires_a_pinned_file_not_a_symlink(self):
         tools = self.home / ".local/share/grogu-runtime/tools"
         tools.mkdir(parents=True)

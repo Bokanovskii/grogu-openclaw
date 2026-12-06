@@ -59,6 +59,10 @@ type Authority = { profileId: string; assertCurrent: () => void; revalidate: () 
 export function createProtectedModelAccounts(
   stateDir: string,
   assertMemberCurrent: (profileId: string) => void,
+  delegation?: {
+    token: string;
+    resolveOwnerProfileId(): Promise<string | undefined>;
+  },
 ) {
   const updatedLimits = new Map<
     string,
@@ -116,6 +120,40 @@ export function createProtectedModelAccounts(
   return {
     available,
     status,
+    async prepareDelegationOwner(authority: Authority) {
+      const unavailable = () =>
+        new ProtectedError(
+          403,
+          "model_account_grant_unavailable",
+          "Owner model delegation is unavailable.",
+        );
+      const assertCurrent = () => {
+        authority.assertCurrent();
+        assertMemberCurrent(authority.profileId);
+      };
+      const revalidate = async () => {
+        await authority.revalidate();
+        if ((await delegation?.resolveOwnerProfileId()) !== authority.profileId) {
+          throw unavailable();
+        }
+        assertCurrent();
+      };
+      if (!delegation) {
+        throw unavailable();
+      }
+      await revalidate();
+      return {
+        requestProfileId: authority.profileId,
+        authProfileId: `owner-copilot-delegation:${authority.profileId}`,
+        grant: undefined,
+        limits: undefined,
+        credential: { accessToken: delegation.token, expiresAt: undefined },
+        assertCurrent,
+        revalidateOwnSelection: revalidate,
+        revalidate,
+        invalidate: revalidate,
+      };
+    },
     /** Expiry of a member's selected token, for owner-side alerts only. */
     async tokenExpiry(profileId: string) {
       const account = await readSelected(profileId);
@@ -251,68 +289,84 @@ export function createProtectedModelAccounts(
     async prepare(authority: Authority, selection?: { accountGrantId?: string; modelId?: string }) {
       const context = options().context;
       const grantId = selection?.accountGrantId;
-      const grantCurrent = grantId
-        ? captureUserModelAccountGrantAuthority(context.admission, grantId)
-        : undefined;
       const grantUnavailable = () =>
         new ProtectedError(
           403,
           "model_account_grant_unavailable",
           "This delegated model access is unavailable. Ask its grantor to restore access or choose another source.",
         );
-      const grantorExpired = (name: string) =>
-        new ProtectedError(
-          403,
-          "model_account_grant_unavailable",
-          `${name}'s GitHub Copilot access expired. Ask them to replace their token in Model accounts, or choose another model.`,
-        );
-      // A grant whose grantor's token expired reads as unavailable; name the cause.
-      const expiredGrant = async (id: string) => {
-        let cursor: string | undefined;
-        do {
-          const page = await listUserModelAccountGrantsAsync(
-            { profileId: authority.profileId, cursor },
+      if (grantId) {
+        const modelId = selection?.modelId;
+        if (!delegation || !modelId) {
+          throw grantUnavailable();
+        }
+        const grantCurrent = captureUserModelAccountGrantAuthority(context.admission, grantId);
+        const read = () =>
+          readSelectedUserModelAccountGrantAsync(
+            { profileId: authority.profileId, grantId, modelId, includeRevoked: true },
             { context },
           );
-          const grant = page?.grants.find((item) => item.id === id);
-          if (grant) {
-            const account = await readSelected(grant.grantor.personId, { context });
-            return account && expired(account.credential)
-              ? grantorExpired(grant.grantor.displayName)
-              : undefined;
+        const grantRevoked = () =>
+          new ProtectedError(
+            403,
+            "model_account_grant_revoked",
+            "Model access was revoked. Ask the owner to restore it.",
+          );
+        await authority.revalidate();
+        const delegated = await read();
+        const ownerProfileId = await delegation.resolveOwnerProfileId();
+        if (!ownerProfileId || delegated?.grant.grantor.personId !== ownerProfileId) {
+          throw grantUnavailable();
+        }
+        if (delegated.grant.status === "unavailable") {
+          throw grantRevoked();
+        }
+        const assertCurrent = () => {
+          authority.assertCurrent();
+          assertMemberCurrent(ownerProfileId);
+          if (!grantCurrent()) {
+            throw grantUnavailable();
           }
-          cursor = page?.nextCursor;
-        } while (cursor);
-        return undefined;
-      };
-      if (grantId && !selection?.modelId) {
-        throw grantUnavailable();
+        };
+        const revalidate = async () => {
+          await authority.revalidate();
+          assertCurrent();
+          const current = await read();
+          if (
+            current?.grant.grantor.personId !== ownerProfileId ||
+            (await delegation.resolveOwnerProfileId()) !== ownerProfileId
+          ) {
+            throw grantUnavailable();
+          }
+          if (current.grant.status === "unavailable") {
+            throw grantRevoked();
+          }
+          assertCurrent();
+        };
+        await revalidate();
+        return {
+          requestProfileId: authority.profileId,
+          authProfileId: `owner-copilot-delegation:${ownerProfileId}`,
+          grant: delegated.grant,
+          get limits() {
+            return updatedLimits.get(grantId) ?? delegated.limits;
+          },
+          credential: { accessToken: delegation.token, expiresAt: undefined },
+          assertCurrent,
+          revalidateOwnSelection: revalidate,
+          revalidate,
+          async invalidate() {
+            await revalidate();
+          },
+        };
       }
-      await authority.revalidate();
-      const delegated =
-        grantId && selection?.modelId
-          ? await readSelectedUserModelAccountGrantAsync(
-              {
-                profileId: authority.profileId,
-                grantId,
-                modelId: selection.modelId,
-              },
-              { context },
-            )
-          : undefined;
-      if (grantId && !delegated) {
-        throw (await expiredGrant(grantId)) ?? grantUnavailable();
-      }
-      const accountProfileId = delegated?.grant.grantor.personId ?? authority.profileId;
+      const accountProfileId = authority.profileId;
       const linksCurrent = captureUserProfileModelAccountLinksAuthority(
         context.admission,
         accountProfileId,
       );
-      const account = delegated?.account ?? (await readSelected(authority.profileId, { context }));
-      if (!grantId) {
-        await authority.revalidate();
-      }
-      if (account && !delegated && expired(account.credential)) {
+      const account = await selected(authority);
+      if (account && expired(account.credential)) {
         throw new ProtectedError(
           401,
           "model_account_reconnect_required",
@@ -336,19 +390,11 @@ export function createProtectedModelAccounts(
         authority.assertCurrent();
         assertMemberCurrent(accountProfileId);
         if (expiresAt !== undefined && expiresAt <= Date.now()) {
-          if (grantCurrent) {
-            throw delegated
-              ? grantorExpired(delegated.grant.grantor.displayName)
-              : grantUnavailable();
-          }
           throw new ProtectedError(
             401,
             "model_account_reconnect_required",
             "Your GitHub Copilot access expired. Sign in again or replace your token in Model accounts.",
           );
-        }
-        if (grantCurrent && (!grantCurrent() || !linksCurrent())) {
-          throw grantUnavailable();
         }
         if (!linksCurrent()) {
           throw new ProtectedError(
@@ -363,7 +409,6 @@ export function createProtectedModelAccounts(
         const current = await selected(authority);
         assertCurrent();
         if (
-          grantId ||
           current?.id !== account.id ||
           current.credential.type !== "token" ||
           current.credential.token !== token ||
@@ -379,43 +424,16 @@ export function createProtectedModelAccounts(
       const revalidate = async () => {
         await authority.revalidate();
         assertCurrent();
-        if (grantId && selection?.modelId) {
-          const current = await readSelectedUserModelAccountGrantAsync(
-            {
-              profileId: authority.profileId,
-              grantId,
-              modelId: selection.modelId,
-            },
-            { context },
-          );
-          await authority.revalidate();
-          assertCurrent();
-          if (
-            !current ||
-            current.account.id !== account.id ||
-            current.grant.grantor.personId !== accountProfileId
-          ) {
-            throw grantUnavailable();
-          }
-        }
       };
-      if (grantId) {
-        await revalidate();
-      } else {
-        assertCurrent();
-      }
+      assertCurrent();
       return {
         requestProfileId: authority.profileId,
         authProfileId: account.id,
-        grant: delegated?.grant,
-        get limits() {
-          return grantId ? (updatedLimits.get(grantId) ?? delegated?.limits) : undefined;
-        },
+        grant: undefined,
+        limits: undefined,
         credential: {
-          accessToken: account.credential.token,
-          ...(account.credential.expires === undefined
-            ? {}
-            : { expiresAt: account.credential.expires }),
+          accessToken: token,
+          expiresAt,
         },
         assertCurrent,
         revalidateOwnSelection,
@@ -428,15 +446,6 @@ export function createProtectedModelAccounts(
               credential: account.credential,
               assertCurrent,
               authorityProfileIds: [...new Set([accountProfileId, authority.profileId])],
-              ...(grantId && selection?.modelId
-                ? {
-                    grantSelection: {
-                      grantId,
-                      recipientProfileId: authority.profileId,
-                      modelId: selection.modelId,
-                    },
-                  }
-                : {}),
             },
             { context },
           );

@@ -31,6 +31,8 @@ import {
   parseRuntimeSettings,
   protectedMaxFileBytes,
   protectedOpenClawConfig,
+  readOwnerCopilotDelegationCredential,
+  verifyOwnerCopilotDelegationRepositoryDenial,
   sparky,
 } from "./settings.js";
 import { describeStartupFailure } from "./startup-failure.js";
@@ -145,7 +147,16 @@ async function startProtectedRuntimeWithEntries({
     );
   }
   releaseStateOwner = () => stateOwner.release();
-  const settings = parseRuntimeSettings(await readSettingsJson(configPath));
+  const rawSettings = await readSettingsJson(configPath);
+  let settings: ReturnType<typeof parseRuntimeSettings>;
+  try {
+    settings = parseRuntimeSettings(rawSettings);
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new ProtectedStartupError(error.message, { cause: error });
+    }
+    throw error;
+  }
   startupTrace.mark("protected.distribution-and-state-owner");
   if (settings.stateDir !== stateDir) {
     throw new ProtectedStartupError(
@@ -153,6 +164,25 @@ async function startProtectedRuntimeWithEntries({
     );
   }
   const { origin, accessIssuer, accessAudience, allowedSubjects, port, sparkySecret } = settings;
+  const { resolveSecretRefString } = await import("../../src/secrets/resolve.js");
+  const ownerCopilotDelegation = await readOwnerCopilotDelegationCredential(
+    settings.ownerCopilotDelegationCredentialFile,
+  )
+    .then(async (credential) => {
+      await verifyOwnerCopilotDelegationRepositoryDenial(
+        credential.token,
+        settings.ownerCopilotDelegationPrivateRepository,
+      );
+      return credential;
+    })
+    .catch((error: unknown) => {
+      throw new ProtectedStartupError(
+        "The protected owner Copilot delegation credential is unavailable or failed the private repository denial check.",
+        {
+          cause: error,
+        },
+      );
+    });
   const { root } = await import("../../src/infra/fs-safe.js");
   const { createProtectedStaticClient } = await import("./static-client.js");
   const bundleDir = fileURLToPath(new URL("../../protected-client/", import.meta.url));
@@ -197,7 +227,6 @@ async function startProtectedRuntimeWithEntries({
   const imports = startPhaseBreakdown();
   const { createProviderRelay } = await import("./provider-relay.js");
   imports.record("providerRelayMs");
-  const { resolveSecretRefString } = await import("../../src/secrets/resolve.js");
   imports.record("secretResolverMs");
   const turnsStart = startupHostSample("start");
   const turnsImport = await traceProtectedStartupImport(serviceRoot, () => import("./turns.js"));
@@ -451,6 +480,7 @@ async function startProtectedRuntimeWithEntries({
     stateDir,
     accessIssuer,
     ownerSubject: settings.ownerSubject,
+    ownerCopilotDelegation,
     ownerCopilotChat: settings.ownerCopilotChat,
     ownerCopilotAllChats: settings.ownerCopilotAllChats,
     ownerCopilotScheduled: settings.ownerCopilotScheduled,

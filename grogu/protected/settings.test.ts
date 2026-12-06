@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -10,9 +10,53 @@ import { resolveModelAsync } from "../../src/agents/embedded-agent-runner/model.
 import { createWebSearchTool } from "../../src/agents/tools/web-search.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
-import { parseRuntimeSettings, protectedOpenClawConfig, sparky, sparkyRef } from "./settings.js";
+import {
+  parseRuntimeSettings,
+  protectedOpenClawConfig,
+  readOwnerCopilotDelegationCredential,
+  sparky,
+  sparkyRef,
+  verifyOwnerCopilotDelegationRepositoryDenial,
+} from "./settings.js";
 
 const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
+
+void test("the delegation scope check accepts only explicit private repository denial", async () => {
+  const request =
+    (status: number): typeof fetch =>
+    async (url, options) => {
+      assert.equal(url, "https://api.github.com/repos/example/private");
+      assert.equal(options?.redirect, "error");
+      return new Response(null, { status });
+    };
+  for (const status of [403, 404]) {
+    await verifyOwnerCopilotDelegationRepositoryDenial(
+      "fixture",
+      "example/private",
+      request(status),
+    );
+  }
+  for (const status of [200, 401, 429, 503]) {
+    await assert.rejects(
+      verifyOwnerCopilotDelegationRepositoryDenial("fixture", "example/private", request(status)),
+      new RegExp(`HTTP ${status}`, "u"),
+    );
+  }
+});
+
+void test("the runtime delegation credential comes from a private scoped PAT file", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "protected-owner-delegation-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, "copilot-requests-pat");
+  await assert.rejects(readOwnerCopilotDelegationCredential(file));
+  await writeFile(file, "gho_syntheticPersonal", { mode: 0o600 });
+  await assert.rejects(readOwnerCopilotDelegationCredential(file), /must be a scoped PAT/u);
+  await writeFile(file, "github_pat_syntheticDelegation\n");
+  assert.deepEqual(await readOwnerCopilotDelegationCredential(file), {
+    kind: "delegated-copilot",
+    token: "github_pat_syntheticDelegation",
+  });
+});
 
 void test("protected web search is absent by default and configured Brave disables shared caching", () => {
   const stateDir = "/private/isolated/state";
@@ -36,8 +80,15 @@ void test("member scripts require an explicit boolean startup setting and native
     stateDir: "/private/isolated/state",
     allowedSubjects: [],
     sparkySecret: sparkyRef,
+    ownerCopilotDelegationCredentialFile: "/private/isolated/secrets/copilot-requests-pat",
     storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },
   };
+  for (const value of [undefined, "secrets/copilot-requests-pat"]) {
+    assert.throws(
+      () => parseRuntimeSettings({ ...configuration, ownerCopilotDelegationCredentialFile: value }),
+      /require the owner Copilot delegation credential file/u,
+    );
+  }
   for (const memberScripts of [undefined, false, true]) {
     const settings = parseRuntimeSettings({
       ...configuration,

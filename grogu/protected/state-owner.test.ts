@@ -63,6 +63,7 @@ void test("the service owner excludes foreign-process state writes until release
     stateDir,
     allowedSubjects: [],
     sparkySecret: sparkyRef,
+    ownerCopilotDelegationCredentialFile: "/private/isolated/secrets/copilot-requests-pat",
     storageLimits: { userBytes: 1024, globalBytes: 4096, freeFloorBytes: 1 },
   };
   await fs.writeFile(runtimePath, JSON.stringify(settings), { mode: 0o600 });

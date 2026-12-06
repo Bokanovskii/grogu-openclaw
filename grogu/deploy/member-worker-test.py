@@ -1195,7 +1195,8 @@ class BootstrapTests(unittest.TestCase):
             image = "sha256:" + "1" * 64
             inputs = "2" * 64
             seal = "3" * 64
-            memory = {"peakBytes": 210 * 1024**2, "memoryEvents": {"oom": 0, "oom_kill": 0}}
+            observed_peak = 512 * 1024**2 + 24 * 1024
+            memory = {"peakBytes": observed_peak, "memoryEvents": {"oom": 0, "oom_kill": 0}}
             sample = {"phase": "turn-complete", "session": memory, "aggregate": memory}
             config = {"rootfs": {"diff_ids": ["sha256:" + "4" * 64]},
                       "config": {"Env": ["HOME=/work/home"], "Labels": {}}}
@@ -1230,15 +1231,21 @@ class BootstrapTests(unittest.TestCase):
                  patch.object(control, "import_oci") as import_image, \
                  patch.object(control, "execute"):
                 peak, payload = control.prepare_qualification(context, inputs)
-                self.assertEqual(evidence["nativeWorkspaceQualification"]["peakBytes"], 210 * 1024**2)
+                self.assertEqual(evidence["nativeWorkspaceQualification"]["peakBytes"], observed_peak)
                 recipe = (context / "Dockerfile").read_text()
                 self.assertIn(f"@{image} AS runtime", recipe)
-                self.assertIn(f'LABEL ai.grogu.native-workspace-peak-bytes="{210 * 1024**2}"', recipe)
+                self.assertIn(f'LABEL ai.grogu.native-workspace-peak-bytes="{observed_peak}"', recipe)
                 self.assertEqual(control.runtime_payload({
                     **config, "history": [{"empty_layer": True}],
                     "config": {**config["config"], "Labels": {control.WORKSPACE_PEAK_LABEL: peak}},
                 }, peak), payload)
                 inspect.assert_called_once_with(control.MEDIA / "inputs.tar", image)
+                import_image.assert_called_once()
+
+                memory["peakBytes"] = 1024**3 + 1
+                write_plan()
+                with self.assertRaisesRegex(ValueError, "outside the reservation bounds"):
+                    control.prepare_qualification(context, inputs)
                 import_image.assert_called_once()
 
                 receipt["nativeMeasurement"]["image"]["digest"] = "sha256:" + "5" * 64

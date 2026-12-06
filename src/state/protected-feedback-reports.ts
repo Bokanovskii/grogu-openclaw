@@ -22,6 +22,7 @@ import {
 } from "./protected-feedback-chat.js";
 import { readProtectedResponseFeedbackStoredData } from "./protected-feedback-telemetry.js";
 import {
+  clearedProtectedRunEvidence,
   ensureProtectedFeedbackSchema,
   protectedFeedbackRetentionMs,
   toRun,
@@ -325,7 +326,9 @@ export function submitProtectedFeedbackReport(
       const run = executeSqliteQuerySync(
         db,
         (input.automation
-          ? telemetry.where("id", "=", input.automation.runId).where("origin", "=", "automation")
+          ? telemetry
+              .where("id", "=", input.automation.runId)
+              .where("origin", "in", ["automation", "research"])
           : telemetry
               .where("chat_id", "=", input.chatId)
               .where("response_id", "=", input.responseId)
@@ -649,7 +652,7 @@ export function removeProtectedChatFeedbackEvidence(
         db,
         queries
           .updateTable("protected_feedback_runs")
-          .set({ chat_id: null, response_id: null, files_json: "[]", error_diagnostic: null })
+          .set(clearedProtectedRunEvidence)
           .where("profile_id", "=", input.profileId)
           .where("chat_id", "=", input.chatId),
       );
@@ -690,13 +693,7 @@ export function removeProtectedMemberFeedbackRows(
     db,
     queries
       .updateTable("protected_feedback_runs")
-      .set({
-        chat_id: null,
-        response_id: null,
-        files_json: "[]",
-        error_diagnostic: null,
-        member_label: "Removed member",
-      })
+      .set({ ...clearedProtectedRunEvidence, member_label: "Removed member" })
       .where("profile_id", "=", profileId),
   );
   const retained = new Map<string, ProtectedStoredDataEntry>();

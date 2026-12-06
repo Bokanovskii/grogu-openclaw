@@ -1728,10 +1728,11 @@ Available telemetry includes timing, model and provider usage, and known tool
 names and status. The reader filters credentials in supported formats from all
 responses.
 
-Use `--chat-id CHAT_ID` for telemetry without a report. Use `--from START_MS
+Use `--run-id RUN_ID` for one chat, automation, or Research turn, or
+`--chat-id CHAT_ID` for a chat's telemetry. Use `--from START_MS
 --to END_MS` for a time window, with inclusive start and exclusive end in Unix
 milliseconds. You can combine both filters. The matching API is
-`GET /api/protected/v1/report-reader/telemetry` with `chatId`, `from`, `to`, and
+`GET /api/protected/v1/report-reader/telemetry` with `runId`, `chatId`, `from`, `to`, and
 `cursor` query parameters. Only the owner gets retained tool arguments and
 results for their own chats. Time-window queries find chats through retained
 turn rows. The reader cannot recover expired or unrecorded evidence. Provider
@@ -1739,6 +1740,15 @@ request bodies are not retained in these rows. Detailed runtime timings,
 worker diagnostics, and aggregate route decisions in process logs do not have
 an exact chat or run link, so the reader does not return them.
 Time-window queries omit member rows whose chat link was removed.
+New failed or degraded turns can include `diagnostics`: the failure phase and
+reason, a plain error summary, elapsed time, and the model attempts in order.
+The turn stream and own automation run history use the same shape. These summaries
+are built from structured events, not tool inputs, tool results, or exception text.
+Chat owners can retrieve the latest 50 retained diagnostics at
+`GET /api/protected/v1/chats/:chatId/turn-diagnostics` without slowing chat opens.
+If storage cannot accept a diagnostic, the host logs the run ID, phase,
+reason, and observed timing or HTTP status after checking chat privacy. It sends
+the owner a rate-limited notification without chat or member details.
 Owner turn telemetry can include a short `errorDiagnostic`. A private worker
 refusal records the fixed reason and, for a bound worker reply, the control
 operation. Native Copilot diagnostics contain the exception name and message,

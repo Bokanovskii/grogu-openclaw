@@ -12,6 +12,7 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import {
+  clearedProtectedRunEvidence,
   ensureProtectedFeedbackSchema,
   protectedFeedbackRetentionMs,
   type FeedbackDatabase,
@@ -161,7 +162,7 @@ export function expireProtectedReportEvidence(database: OpenClawStateDatabase, n
         db,
         queries
           .updateTable("protected_feedback_runs")
-          .set({ chat_id: null, response_id: null, files_json: "[]", error_diagnostic: null })
+          .set(clearedProtectedRunEvidence)
           .where(
             "id",
             "in",
@@ -170,7 +171,7 @@ export function expireProtectedReportEvidence(database: OpenClawStateDatabase, n
               .select("id")
               .where("created_at", "<=", cutoff)
               .where(
-                sql<boolean>`(chat_id is not null or response_id is not null or files_json != '[]' or error_diagnostic is not null)`,
+                sql<boolean>`(chat_id is not null or response_id is not null or files_json != '[]' or error_diagnostic is not null or diagnostics_json is not null)`,
               )
               .where(sql<boolean>`not exists (
                 select 1 from protected_feedback_reports as report

@@ -201,6 +201,69 @@ test("a timed-out native send retires the session before a second turn can insta
   assert.equal(stop.mock.callCount(), 1);
 });
 
+test("native SDK refusals preserve specific failure facts without enabling replay", async (t) => {
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const directory = await mkdtemp(join(tmpdir(), "native-copilot-refusals-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let refusal;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on: () => () => {},
+    sendAndWait: async () => {
+      throw refusal;
+    },
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  for (const [error, expected] of [
+    [
+      new Error("Timeout after 60000ms waiting for session.idle"),
+      { reason: "timeout", status: null, timeoutMs: 60_000 },
+    ],
+    [
+      Object.assign(new Error("Provider context refusal"), {
+        data: { errorType: "query", providerErrorCode: "context_length_exceeded", statusCode: 400 },
+      }),
+      { reason: "context_window", status: 400 },
+    ],
+    [Object.assign(new Error("Refused"), { status: 401 }), { reason: "auth", status: 401 }],
+    [Object.assign(new Error("Refused"), { status: 422 }), { reason: "http_error", status: 422 }],
+    [
+      Object.assign(new Error("Policy refusal"), { data: { dlpBlock: true, statusCode: 403 } }),
+      { reason: "policy_block", status: 403 },
+    ],
+    [
+      Object.assign(new Error("Plan limit"), { data: { errorType: "quota" } }),
+      { reason: "plan_limit", status: null },
+    ],
+    [
+      Object.assign(new Error("Worker write failed"), { code: "ENOSPC" }),
+      { reason: "disk_full", status: null },
+    ],
+    [
+      Object.assign(new Error("Provider response stalled"), { code: "UND_ERR_BODY_TIMEOUT" }),
+      { reason: "stall", status: null },
+    ],
+  ]) {
+    refusal = error;
+    const signal = new AbortController().signal;
+    const session = await createNativeCopilotSession({
+      directory,
+      sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+      model: "claude-haiku-5.5",
+      github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+      signal,
+    });
+    try {
+      await assert.rejects(session.send({ prompt: "Hello.", signal }), {
+        ...expected,
+        replaySafe: false,
+      });
+    } finally {
+      await session.close();
+    }
+  }
+});
+
 test("native Copilot retires the session when tool setup stalls before a send", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(CopilotClient.prototype, "start", async () => {});
@@ -706,7 +769,7 @@ test("native provider exceptions reach the bound turn without exposing credentia
   const model = "claude-haiku-5.5";
   const token = "github_pat_synthetic_fixture_token";
   for (const [code, reason] of [
-    ["unrecognized_provider_error", "unclassified"],
+    ["unrecognized_provider_error", "http_error"],
     ["unsupported_parameter", "model_unavailable"],
   ]) {
     await t.test(code, async (subtest) => {

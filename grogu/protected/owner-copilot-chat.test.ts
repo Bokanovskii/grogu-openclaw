@@ -4,7 +4,11 @@ import { mkdir, readFile, rm, watch, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { ProtectedActivity, ProtectedMessage } from "@openclaw/gateway-protocol/protected";
+import type {
+  ProtectedActivity,
+  ProtectedMessage,
+  ProtectedTurnDiagnostics,
+} from "@openclaw/gateway-protocol/protected";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
 import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
@@ -635,7 +639,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const pending = new Map<string, { turnId: string; step: number }>();
   const githubToolJobs = new Set<string>();
   const delegatedGithubToolJobs = new Set<string>();
-  const copilotPending = new Map<string, { id: string; reasoning: boolean }>();
+  const copilotPending = new Map<
+    string,
+    { id: string; reasoning: boolean; partial?: "send" | "fail" }
+  >();
   let copilotTurns = 0;
   let copilotOpens = 0;
   let onCopilotTurn: (() => Promise<void>) | undefined;
@@ -656,6 +663,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   ];
   const scriptCompletions = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
+  const sdkTimeoutPrompt = "Synthetic worker SDK idle timeout.";
+  const partialFailurePrompt = "Synthetic fallback stops after output.";
   const connectionTools = new Set([
     "calendar_list_events",
     "gmail_search_threads",
@@ -752,11 +761,26 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                 assert.equal(githubToolJobs.has(request.jobId), false);
               }
               copilotTurns++;
+              if (frame.prompt.includes(sdkTimeoutPrompt)) {
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "requestFailed",
+                    turnId: frame.turnId,
+                    reason: "timeout",
+                    status: null,
+                    timeoutMs: 60_000,
+                    replaySafe: false,
+                  },
+                };
+              }
               await onCopilotTurn?.();
               onCopilotTurn = undefined;
               copilotPending.set(request.jobId, {
                 id: frame.turnId,
                 reasoning: frame.reasoningSummary === "concise",
+                ...(frame.prompt.includes(partialFailurePrompt) && { partial: "send" }),
               });
               return {
                 ...base,
@@ -772,6 +796,22 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             }
             const copilotTurn = copilotPending.get(request.jobId);
             if (copilotTurn && frame === null) {
+              if (copilotTurn.partial === "send") {
+                copilotTurn.partial = "fail";
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "delta",
+                    turnId: copilotTurn.id,
+                    text: "Synthetic partial response.",
+                  },
+                };
+              }
+              if (copilotTurn.partial === "fail") {
+                copilotPending.delete(request.jobId);
+                throw new Error("Synthetic private transport detail.");
+              }
               if (copilotTurn.reasoning) {
                 copilotTurn.reasoning = false;
                 return {
@@ -796,6 +836,22 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               };
             }
             if (frame?.type === "turn") {
+              if (
+                frame.prompt.includes(sdkTimeoutPrompt) ||
+                frame.prompt.includes(partialFailurePrompt)
+              ) {
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "requestFailed",
+                    turnId: frame.turnId,
+                    reason: "overloaded",
+                    status: 503,
+                    replaySafe: true,
+                  },
+                };
+              }
               if (frame.prompt.includes(fallbackPrompt)) {
                 return {
                   ...base,
@@ -1374,7 +1430,9 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
-  assert.deepEqual(forecastEvents.at(-1), {
+  const { diagnostics: forecastDiagnostics, ...forecastError } = forecastEvents.at(-1);
+  assert.equal(forecastDiagnostics.issue.reason, "plan_limit");
+  assert.deepEqual(forecastError, {
     type: "error",
     code: "delegated_limit_reached",
     message: "This delegated model reached its usage limit for this turn. Choose another model.",
@@ -1400,6 +1458,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const { error } = await ok(blocked, 429);
   assert.equal(error.code, "delegated_limit_reached");
   assert.equal(error.limit, "output24h");
+  assert.equal(error.diagnostics.issue.reason, "plan_limit");
   assert.ok(error.resetsAt > Date.now());
   assert.equal(copilotTurns, 1);
   assert.equal(copilotOpens, 1);
@@ -1439,6 +1498,23 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const fallbackTrace = await fallbackTurn.text();
   assert.ifError(failure);
   assert.match(fallbackTrace, /"type":"done"/u);
+  const fallbackDetails: ProtectedTurnDiagnostics = fallbackTrace
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .at(-1).diagnostics;
+  assert.equal(fallbackDetails.outcome, "degraded");
+  assert.deepEqual(
+    fallbackDetails.attempts.map((attempt) => [
+      attempt.provider,
+      attempt.model,
+      attempt.issue?.httpStatus,
+    ]),
+    [
+      ["sparky", model.id, 429],
+      ["github-copilot", copilotModel, undefined],
+    ],
+  );
   const reloaded = await ok(
     await call("admin", fallbackPath, {}, PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY),
   );
@@ -1454,6 +1530,49 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     assert.deepEqual(other.answeringModel, fallbackReply.answeringModel, caps);
     assert.deepEqual(other.requestedModel, fallbackReply.requestedModel, caps);
   }
+  const timedOut = await call(
+    "admin",
+    `${fallbackPath}/turns`,
+    {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: sdkTimeoutPrompt,
+        requestId: randomUUID(),
+      },
+    },
+    fallbackCapabilities,
+  );
+  assert.equal(timedOut.status, 200, await timedOut.clone().text());
+  const timeoutEvents = (await timedOut.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const timeoutError = timeoutEvents.find(({ type }) => type === "error");
+  assert.equal(timeoutError.code, "provider_timeout");
+  assert.deepEqual(timeoutError.diagnostics.issue, {
+    phase: "sdk_session",
+    reason: "timeout",
+    timeoutMs: 60_000,
+    summary: "Stopped: worker timed out after 60 s.",
+  });
+  assert.deepEqual(
+    (timeoutError.diagnostics as ProtectedTurnDiagnostics).attempts.map((attempt) => [
+      attempt.provider,
+      attempt.model,
+      attempt.issue?.reason,
+      attempt.issue?.httpStatus,
+    ]),
+    [
+      ["sparky", model.id, "overloaded", 503],
+      ["github-copilot", copilotModel, "timeout", undefined],
+    ],
+  );
+  assert.deepEqual(
+    (await ok(await call("admin", `${fallbackPath}/turn-diagnostics`))).diagnostics,
+    [timeoutError.diagnostics, fallbackDetails],
+  );
   const catalog = await ok(
     await call(
       "recipient",
@@ -1591,6 +1710,54 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   await isolatedRun.run();
   assert.ifError(failure);
   assert.equal(sawIsolatedTurn, true);
+
+  const partialRunId = randomUUID();
+  const { chat: partialChat } = await ok(
+    await call("admin", "/chats", { method: "POST", body: {} }),
+  );
+  const partial = await call(
+    "admin",
+    `/chats/${partialChat.id}/turns`,
+    {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: partialFailurePrompt,
+        requestId: partialRunId,
+      },
+    },
+    fallbackCapabilities,
+  );
+  assert.equal(partial.status, 200);
+  const partialBody = await partial.text();
+  assert.equal(String(failure), "Error: Synthetic private transport detail.");
+  failure = undefined;
+  assert.match(partialBody, /Synthetic partial response\./u);
+  assert.doesNotMatch(partialBody, /private transport detail/u);
+  const partialError = partialBody
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .find(({ type }) => type === "error");
+  assert.equal(partialError.code, "operation_failed");
+  assert.equal(partialError.diagnostics.runId, partialRunId);
+  assert.deepEqual(partialError.diagnostics.issue, {
+    phase: "stream",
+    reason: "stream_error",
+    summary: "The response stopped after the model began answering.",
+  });
+  assert.deepEqual(
+    (partialError.diagnostics as ProtectedTurnDiagnostics).attempts.map((attempt) => [
+      attempt.provider,
+      attempt.issue?.reason,
+    ]),
+    [
+      ["sparky", "overloaded"],
+      ["github-copilot", "stream_error"],
+    ],
+  );
+
   await accounts.revoke({
     profileId: fixture.id("recipient"),
     assertCurrent() {},

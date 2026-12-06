@@ -3,6 +3,7 @@ import type {
   ProtectedAutomationRunError,
   ProtectedProviderFailure,
 } from "../../packages/gateway-protocol/src/protected-automation-results.js";
+import type { ProtectedTurnDiagnostics } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import type { SqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import type { KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
@@ -78,6 +79,7 @@ export type ProtectedAutomationLifecycleRun = {
   finishedAtMs: number | null;
   errorCode: ProtectedAutomationRunError | null;
   providerFailure?: ProtectedProviderFailure;
+  diagnostics?: ProtectedTurnDiagnostics;
   resultId: string | null;
   delivery: "pending" | "delivered" | null;
 };

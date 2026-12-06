@@ -3067,7 +3067,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
       }
       assert.deepEqual(
         await readProtectedAutomationInterruptedRunForOwner(f.stateDir, f.automationId, control),
-        { runId: active, queuedAtMs: 1_005, startedAtMs: 1_006 },
+        { runId: active, queuedAtMs: 1_005, startedAtMs: 1_006, chatId },
       );
       const privateRecovery = {
         kind: "recover-private-interrupted" as const,

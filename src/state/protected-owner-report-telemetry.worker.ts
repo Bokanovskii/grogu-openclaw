@@ -3,6 +3,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-syn
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import {
   ensureProtectedFeedbackSchema,
+  parseProtectedTurnDiagnostics,
   toRun,
   type FeedbackDatabase,
 } from "./protected-feedback.js";
@@ -12,6 +13,7 @@ export type ProtectedReportTelemetryQuery = { ownerProfileId: string } & (
   | { reportProfileId: string; chatId: string; automationRunId?: string }
   | {
       chatId?: string;
+      runId?: string;
       from?: number;
       to?: number;
       cursor?: { at: number; id: string };
@@ -42,17 +44,23 @@ export function readProtectedOwnerReportTelemetry(
         automationRunId
           ? eb.or([
               eb("run.chat_id", "=", chatId),
-              eb.and([eb("run.id", "=", automationRunId), eb("run.origin", "=", "automation")]),
+              eb.and([
+                eb("run.id", "=", automationRunId),
+                eb("run.origin", "in", ["automation", "research"]),
+              ]),
             ])
           : eb("run.chat_id", "=", chatId),
       );
   } else {
-    const { chatId, from, to, cursor } = input;
+    const { chatId, runId, from, to, cursor } = input;
     runs = runs.where((eb) =>
       eb.or([eb("run.profile_id", "=", input.ownerProfileId), eb("run.chat_id", "is not", null)]),
     );
     if (chatId !== undefined) {
       runs = runs.where("run.chat_id", "=", chatId);
+    }
+    if (runId !== undefined) {
+      runs = runs.where("run.id", "=", runId);
     }
     if (from !== undefined && to !== undefined) {
       runs = runs.where("run.created_at", ">=", from).where("run.created_at", "<", to);
@@ -89,13 +97,17 @@ export function readProtectedOwnerReportTelemetry(
     reasoningTokens: row.reasoning_tokens,
   }));
   return {
-    runs: runRows.map((row) => ({
-      ...toRun(row),
-      feature: row.origin ?? "unclassified",
-      ...(row.profile_id === input.ownerProfileId && row.chat_id && row.error_diagnostic
-        ? { errorDiagnostic: row.error_diagnostic }
-        : {}),
-    })),
+    runs: runRows.map((row) => {
+      const diagnostics = parseProtectedTurnDiagnostics(row.diagnostics_json);
+      return {
+        ...toRun(row),
+        feature: row.origin ?? "unclassified",
+        ...(diagnostics && { diagnostics }),
+        ...(row.profile_id === input.ownerProfileId && row.chat_id && row.error_diagnostic
+          ? { errorDiagnostic: row.error_diagnostic }
+          : {}),
+      };
+    }),
     requests,
     nextCursor:
       last && rows.length > runRows.length

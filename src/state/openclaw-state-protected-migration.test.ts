@@ -67,7 +67,12 @@ it.each([
             .prepare(`SELECT * FROM ${table} ORDER BY id`)
             .all()
             .map((row) => {
-              const { error_diagnostic: _diagnostic, ...existing } = row;
+              const {
+                origin: _origin,
+                error_diagnostic: _diagnostic,
+                diagnostics_json: _diagnostics,
+                ...existing
+              } = row;
               return existing;
             }),
       );
@@ -79,6 +84,8 @@ it.each([
         PRAGMA user_version = 20;
         INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
           VALUES ('primary', 'global', 20, 1, 1);
+        CREATE TABLE user_profiles (id TEXT PRIMARY KEY) STRICT;
+        INSERT INTO user_profiles VALUES ('member');
         INSERT INTO protected_feedback_runs
           (id, profile_id, member_label, created_at, feature, status, chat_id,
            response_id, completion_ms, files_json)
@@ -103,6 +110,7 @@ it.each([
         DROP INDEX idx_protected_feedback_runs_evidence;
         ALTER TABLE protected_feedback_runs DROP COLUMN origin;
         ALTER TABLE protected_feedback_runs DROP COLUMN error_diagnostic;
+        ALTER TABLE protected_feedback_runs DROP COLUMN diagnostics_json;
       `);
       if (driftedIndex) {
         const table = driftedIndex.endsWith("evidence")
@@ -155,8 +163,10 @@ it.each([
       expect(isSqliteStorageValueEncryptionStrict(opened.db)).toBe(true);
       expect(readFeedback(opened.db)).toEqual(feedbackRows);
       expect(
-        opened.db.prepare("SELECT error_diagnostic FROM protected_feedback_runs").get(),
-      ).toEqual({ error_diagnostic: null });
+        opened.db
+          .prepare("SELECT origin, error_diagnostic, diagnostics_json FROM protected_feedback_runs")
+          .get(),
+      ).toEqual({ origin: null, error_diagnostic: null, diagnostics_json: null });
       expect(
         opened.db
           .prepare("PRAGMA index_info(idx_protected_feedback_reports_created)")

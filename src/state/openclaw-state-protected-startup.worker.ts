@@ -17,7 +17,6 @@ import {
 } from "./openclaw-state-db-existing-schema.js";
 import { openTrackedStateDatabase } from "./openclaw-state-db-handle.js";
 import {
-  ensureColumn,
   ensureFirstUseStateColumns,
   missingFirstUseStateColumns,
 } from "./openclaw-state-db-schema-helpers.js";
@@ -144,10 +143,9 @@ export function prepareProtectedSharedStateInWorker(params: {
       "protected_automation_run_lifecycle",
     ];
     const needsAutomationColumns = missingFirstUseStateColumns(db, automationTables).length > 0;
-    const needsErrorDiagnostic = missingFirstUseStateColumns(db, ["protected_feedback_runs"]).some(
-      ({ columnName }) => columnName === "error_diagnostic",
-    );
-    if (!needsAutomationColumns && !needsErrorDiagnostic) {
+    const feedbackTables = ["protected_feedback_runs"];
+    const needsFeedbackColumns = missingFirstUseStateColumns(db, feedbackTables).length > 0;
+    if (!needsAutomationColumns && !needsFeedbackColumns) {
       return;
     }
     write(
@@ -156,8 +154,8 @@ export function prepareProtectedSharedStateInWorker(params: {
         if (needsAutomationColumns) {
           ensureFirstUseStateColumns(db, automationTables);
         }
-        if (needsErrorDiagnostic) {
-          ensureColumn(db, "protected_feedback_runs", "error_diagnostic TEXT");
+        if (needsFeedbackColumns) {
+          ensureFirstUseStateColumns(db, feedbackTables);
         }
         admit("commit");
       },

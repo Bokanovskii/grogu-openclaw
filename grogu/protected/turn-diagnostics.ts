@@ -1,0 +1,247 @@
+import type {
+  ProtectedTurnDiagnostics,
+  ProtectedTurnIssue,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
+import { ProtectedError } from "./errors.js";
+import { MemberWorkerConnectionLost, MemberWorkerFailure } from "./member-worker-contract.js";
+import type { NativeWorkerRequestFailure } from "./member-worker-native-session.js";
+
+type Issue = ProtectedTurnIssue;
+
+export class ProtectedTurnAdmissionError extends ProtectedError {
+  constructor(
+    readonly original: ProtectedError,
+    readonly diagnostics: ProtectedTurnDiagnostics,
+  ) {
+    super(original.status, original.code, original.message);
+  }
+}
+
+export function providerTurnIssue({
+  reason,
+  status,
+  timeoutMs,
+}: NativeWorkerRequestFailure["failure"]): Issue {
+  const provider = "provider_request";
+  const http = status === null ? {} : { httpStatus: status };
+  switch (reason) {
+    case "rate_limit":
+      return { phase: provider, reason, summary: "The model was rate limited.", ...http };
+    case "overloaded":
+      return { phase: provider, reason, summary: "The model service is busy.", ...http };
+    case "server_error":
+    case "http_error":
+      return {
+        phase: provider,
+        reason,
+        summary:
+          status === null ? "The model service failed." : `The model returned HTTP ${status}.`,
+        ...http,
+      };
+    case "timeout":
+      return timeoutMs === undefined
+        ? { phase: provider, reason, summary: "The model took too long to answer.", ...http }
+        : {
+            phase: "sdk_session",
+            reason,
+            timeoutMs,
+            summary: `Stopped: worker timed out after ${timeoutMs / 1000} s.`,
+            ...http,
+          };
+    case "stall":
+      return { phase: "stream", reason, summary: "The model stopped sending a response.", ...http };
+    case "model_unavailable":
+      return { phase: provider, reason, summary: "The requested model was unavailable.", ...http };
+    case "context_window":
+      return { phase: provider, reason, summary: "This chat was too long for the model.", ...http };
+    case "auth":
+      return { phase: provider, reason, summary: "The model account rejected access.", ...http };
+    case "policy_block":
+      return {
+        phase: provider,
+        reason,
+        summary: "The model provider blocked the request.",
+        ...http,
+      };
+    case "plan_limit":
+      return { phase: provider, reason, summary: "The model account ran out of usage.", ...http };
+    case "no_response":
+      return { phase: "sdk_session", reason, summary: "The model returned no response.", ...http };
+    case "stream_error":
+      return { phase: "stream", reason, summary: "The response stream failed.", ...http };
+    case "disk_full":
+      return { phase: "worker", reason, summary: "The worker ran out of disk space.", ...http };
+    default:
+      return {
+        phase: "sdk_session",
+        reason: "sdk_error",
+        summary: "The model session failed.",
+        ...http,
+      };
+  }
+}
+
+export function turnErrorIssue(
+  error: ProtectedError,
+  phase: Issue["phase"],
+  cause?: unknown,
+): Issue {
+  if (cause instanceof MemberWorkerConnectionLost) {
+    return { phase: "worker", reason: "worker_died", summary: "The private worker disconnected." };
+  }
+  switch (error.code) {
+    case "storage_full":
+      return { phase: "persistence", reason: "disk_full", summary: "Storage is full." };
+    case "save_failed":
+    case "result_failed":
+      return {
+        phase: "persistence",
+        reason: "save_failed",
+        summary: "The result could not be saved.",
+      };
+    case "interrupted":
+      return { phase, reason: "interrupted", summary: "The turn was interrupted." };
+    case "script_worker_failed":
+      return error instanceof MemberWorkerFailure &&
+        ["capacity", "not-ready"].includes(error.reason)
+        ? { phase: "worker", reason: "worker_unavailable", summary: "No private worker was ready." }
+        : {
+            phase: "worker",
+            reason: "worker_error",
+            summary: "The private worker could not run the request.",
+          };
+    case "script_unavailable":
+    case "script_transport_unavailable":
+    case "script_browser_unavailable":
+      return {
+        phase: "worker",
+        reason: "worker_unavailable",
+        summary: "The private worker was unavailable.",
+      };
+    case "provider_timeout":
+      return providerTurnIssue({ reason: "timeout", status: null });
+    case "provider_busy":
+      return providerTurnIssue({ reason: "overloaded", status: null });
+    case "provider_rate_limited":
+    case "rate_limit":
+      return providerTurnIssue({ reason: "rate_limit", status: null });
+    case "model_unavailable":
+    case "provider_unavailable":
+    case "model_account_grant_unavailable":
+      return providerTurnIssue({ reason: "model_unavailable", status: null });
+    case "model_account_grant_revoked":
+      return {
+        phase: "admission",
+        reason: "model_access_revoked",
+        summary: "Access to this model was revoked.",
+      };
+    case "provider_credential_required":
+    case "provider_rejected":
+      return providerTurnIssue({ reason: "auth", status: null });
+    case "plan_limit":
+    case "delegated_limit_reached":
+      return providerTurnIssue({ reason: "plan_limit", status: null });
+    case "chat_too_long":
+      return providerTurnIssue({ reason: "context_window", status: null });
+    case "operation_failed":
+      if (phase === "stream") {
+        return {
+          phase,
+          reason: "stream_error",
+          summary: "The response stopped after the model began answering.",
+        };
+      }
+      if (phase === "sdk_session") {
+        return { phase, reason: "sdk_error", summary: "The model session failed." };
+      }
+      break;
+    default:
+      break;
+  }
+  if (phase === "persistence") {
+    return { phase, reason: "save_failed", summary: "The result could not be saved." };
+  }
+  return phase === "admission"
+    ? { phase, reason: "admission_rejected", summary: "The turn could not start." }
+    : { phase, reason: "response_failed", summary: "The turn could not finish." };
+}
+
+function requestIssue(record: TerminalModelRequestMetadata): Issue | undefined {
+  const status = record.httpStatus ?? null;
+  if (status === 429 || record.outcome === "rate_limit") {
+    return providerTurnIssue({ reason: "rate_limit", status });
+  }
+  if (record.outcome === "timeout" || status === 408) {
+    return providerTurnIssue({ reason: "timeout", status });
+  }
+  if (status === 401 || status === 403) {
+    return providerTurnIssue({ reason: "auth", status });
+  }
+  if (status !== null && status >= 400) {
+    return providerTurnIssue({
+      reason: status === 503 ? "overloaded" : status >= 500 ? "server_error" : "http_error",
+      status,
+    });
+  }
+  return undefined;
+}
+
+export function turnDiagnostics(
+  runId: string,
+  durationMs: number,
+  requests: readonly TerminalModelRequestMetadata[],
+  attemptIssues: ReadonlyMap<string, Issue>,
+  issue?: Issue,
+  degradedIssue?: Issue,
+): ProtectedTurnDiagnostics | undefined {
+  const attempts = requests.flatMap((request) => {
+    if (!request.provider || !request.model) {
+      return [];
+    }
+    const failure = attemptIssues.get(request.requestId) ?? requestIssue(request);
+    return [
+      {
+        provider: request.provider,
+        model: request.model,
+        durationMs: request.wallDurationMs === null ? null : Math.round(request.wallDurationMs),
+        ...(failure && { issue: failure }),
+      },
+    ];
+  });
+  const primaryIssue =
+    ((issue?.phase === "provider_request" && !issue.httpStatus) || issue?.reason === "sdk_error"
+      ? attempts.at(-1)?.issue
+      : undefined) ??
+    issue ??
+    attempts.find((attempt) => attempt.issue)?.issue ??
+    degradedIssue;
+  return (
+    primaryIssue && {
+      runId,
+      durationMs,
+      outcome: issue ? "failed" : "degraded",
+      issue: primaryIssue,
+      attempts,
+    }
+  );
+}
+
+export function toolTurnIssue(tool: string, status?: number): Issue {
+  const toolName = /^[A-Za-z0-9_.:-]{1,128}$/u.test(tool) ? tool : undefined;
+  const httpStatus =
+    status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599
+      ? status
+      : undefined;
+  return {
+    phase: "tool",
+    reason: "tool_error",
+    summary: toolName
+      ? httpStatus
+        ? `${toolName} returned HTTP ${httpStatus}.`
+        : `${toolName} failed.`
+      : "A tool failed.",
+    ...(toolName && { toolName }),
+    ...(httpStatus !== undefined && { httpStatus }),
+  };
+}

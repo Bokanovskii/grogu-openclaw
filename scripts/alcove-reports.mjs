@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 const service = "ai.grogu.alcove-report-reader";
 const usage =
   "Usage: node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN " +
-  "[--all | REPORT_ID | --resolve REPORT_ID | --chat-id CHAT_ID | --from START_MS --to END_MS] [--cursor CURSOR]";
+  "[--all | REPORT_ID | --resolve REPORT_ID | --chat-id CHAT_ID | --run-id RUN_ID | --from START_MS --to END_MS] [--cursor CURSOR]";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 
 async function main() {
@@ -16,6 +16,7 @@ async function main() {
       all: { type: "boolean" },
       resolve: { type: "string" },
       "chat-id": { type: "string" },
+      "run-id": { type: "string" },
       from: { type: "string" },
       to: { type: "string" },
       cursor: { type: "string" },
@@ -26,7 +27,7 @@ async function main() {
     process.stdout.write(
       `${usage}\n` +
         "Lists open reports across members. Use --all to include reviewed reports.\n" +
-        "Use REPORT_ID for saved evidence. Use --chat-id or --from and --to for telemetry.\n" +
+        "Use REPORT_ID for saved evidence. Use --run-id, --chat-id, or --from and --to for telemetry.\n" +
         "Use --resolve REPORT_ID to mark a report as reviewed.\n" +
         "Times are Unix milliseconds, including --from and excluding --to. Keep the output private.\n",
     );
@@ -36,8 +37,9 @@ async function main() {
   const id = values.resolve ?? positionals[0];
   const origin = new URL(values.origin ?? "");
   const chatId = values["chat-id"];
+  const runId = values["run-id"];
   const windowRequested = values.from !== undefined || values.to !== undefined;
-  const telemetry = chatId !== undefined || windowRequested;
+  const telemetry = chatId !== undefined || runId !== undefined || windowRequested;
   if (
     origin.protocol !== "https:" ||
     origin.href !== `${origin.origin}/` ||
@@ -46,6 +48,7 @@ async function main() {
     (id !== undefined &&
       (!uuid.test(id) || values.all || telemetry || values.cursor !== undefined)) ||
     (chatId !== undefined && !uuid.test(chatId)) ||
+    (runId !== undefined && !uuid.test(runId)) ||
     (telemetry && values.all) ||
     (windowRequested &&
       (!/^\d+$/u.test(values.from ?? "") ||
@@ -76,6 +79,7 @@ async function main() {
   }
   for (const [key, value] of Object.entries({
     chatId,
+    runId,
     from: values.from,
     to: values.to,
     cursor: values.cursor,

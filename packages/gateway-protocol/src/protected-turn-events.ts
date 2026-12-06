@@ -1,6 +1,7 @@
 import { Type, type Static } from "typebox";
 import { id, node } from "./protected-fields.js";
 import { ProtectedDelegatedModelLimitErrorFields } from "./protected-model-accounts.js";
+import { ProtectedTurnDiagnosticsSchema } from "./protected-turn-diagnostics.js";
 
 const errorFields = { code: Type.String(), message: Type.String() };
 const delegatedLimitFields = {
@@ -8,10 +9,17 @@ const delegatedLimitFields = {
   code: Type.Literal("delegated_limit_reached"),
   ...ProtectedDelegatedModelLimitErrorFields,
 };
+const diagnostics = Type.Optional(ProtectedTurnDiagnosticsSchema);
 export const ProtectedErrorSchema = node({
-  error: Type.Union([node(errorFields), node(delegatedLimitFields)]),
+  error: Type.Union([
+    node({ ...errorFields, diagnostics }),
+    node({ ...delegatedLimitFields, diagnostics }),
+  ]),
 });
-const errorEvent = { type: Type.Literal("error") };
+const errorEvent = {
+  type: Type.Literal("error"),
+  diagnostics,
+};
 export const ProtectedTurnErrorEventSchema = Type.Union([
   node({ ...errorEvent, ...errorFields }),
   node({ ...errorEvent, ...delegatedLimitFields }),

@@ -62,11 +62,12 @@ const nativeSystemMessage = {
 };
 
 export class NativeCopilotRequestFailure extends Error {
-  constructor(reason, status, replaySafe, cause) {
+  constructor(reason, status, replaySafe, cause, timeoutMs) {
     super("Native Copilot provider request failed.", { cause });
     this.reason = reason;
     this.status = status;
     this.replaySafe = replaySafe;
+    this.timeoutMs = timeoutMs;
   }
 }
 
@@ -75,41 +76,82 @@ function nativeRequestFailure(error, replaySafe) {
   const statusCode = error?.data?.statusCode ?? error?.statusCode ?? error?.status;
   const status =
     Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599 ? statusCode : null;
-  const failure = (reason, safe = replaySafe) =>
-    new NativeCopilotRequestFailure(reason, status, safe, error);
+  const failure = (reason, safe, deadline) =>
+    new NativeCopilotRequestFailure(reason, status, safe ?? replaySafe, error, deadline);
+  const message = error?.data?.message ?? error?.message ?? "";
+  const sdkTimeout =
+    /^Timeout after (\d+)ms waiting for (?:response completion|session\.idle)$/u.exec(message);
+  if (sdkTimeout) {
+    const duration = Number(sdkTimeout[1]);
+    return failure(
+      "timeout",
+      false,
+      Number.isSafeInteger(duration) && duration > 0 ? duration : undefined,
+    );
+  }
+  if (dlpBlock || errorType === "policy") {
+    return failure("policy_block", false);
+  }
   if (errorType === "rate_limit" && (status === null || status === 429)) {
     return failure("rate_limit");
   }
   if (
-    !dlpBlock &&
-    ([providerErrorCode, errorCode, error?.code].some(
+    [providerErrorCode, errorCode, error?.code].some(
       (code) =>
         typeof code === "string" &&
         /^(model_not_(?:found|available|supported)|unsupported_model|unsupported_parameter)$/iu.test(
           code,
         ),
     ) ||
-      ((status === 400 || status === 404) &&
-        errorType === "query" &&
-        /\b(?:unsupported parameter|model (?:is )?not (?:available|found|supported))\b/iu.test(
-          error?.data?.message ?? error?.message ?? "",
-        )))
+    ((status === 400 || status === 404) &&
+      errorType === "query" &&
+      /\b(?:unsupported parameter|model (?:is )?not (?:available|found|supported))\b/iu.test(
+        message,
+      ))
   ) {
     return failure("model_unavailable", false);
   }
-  if (errorType === "query" && turnId && !dlpBlock && status !== null && status >= 500) {
+  if (errorType === "query" && turnId && status !== null && status >= 500) {
     return failure(status === 503 ? "overloaded" : "server_error");
   }
-  if (
-    (errorType === "query" && turnId && status === 408) ||
-    (!error?.data &&
-      /^Timeout after \d+ms waiting for (?:response completion|session\.idle)$/u.test(
-        error?.message ?? "",
-      ))
-  ) {
+  if (status === 408) {
     return failure("timeout", false);
   }
-  return failure("unclassified", false);
+  if (
+    errorType === "context_limit" ||
+    [providerErrorCode, errorCode].some((code) =>
+      /^(context_length_exceeded|context_window_exceeded|max_context_length)$/iu.test(code ?? ""),
+    ) ||
+    (errorType === "query" &&
+      /\bcontext (?:length|window)\b.*\b(?:exceeded|too (?:large|long))\b/iu.test(message))
+  ) {
+    return failure("context_window", false);
+  }
+  if (status === 429) {
+    return failure("rate_limit", false);
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    errorCode === "no_account" ||
+    errorType === "authentication" ||
+    errorType === "authorization"
+  ) {
+    return failure("auth", false);
+  }
+  if (status === 402 || errorType === "quota" || errorType === "session_limits") {
+    return failure("plan_limit", false);
+  }
+  if (status !== null) {
+    return failure("http_error", false);
+  }
+  if (["ENOSPC", "EDQUOT", "SQLITE_FULL"].includes(error?.code)) {
+    return failure("disk_full", false);
+  }
+  if (error?.code === "ETIMEDOUT" || error?.code === "UND_ERR_BODY_TIMEOUT") {
+    return failure("stall", false);
+  }
+  return failure("sdk_error", false);
 }
 
 async function withDisposableCopilotSession({ directory, model, baseUrl, tools }, useSession) {
@@ -200,6 +242,7 @@ async function sendTurn(
           null,
           false,
           new Error("The Copilot session stopped making progress."),
+          5 * 60_000,
         ),
       });
     }, 5 * 60_000);
@@ -320,7 +363,9 @@ async function sendTurn(
     throw stopped.error;
   }
   if (deliveryError) {
-    throw deliveryError.error;
+    throw native
+      ? new NativeCopilotRequestFailure("stream_error", null, false, deliveryError.error)
+      : deliveryError.error;
   }
   signal.throwIfAborted();
   if (!outcome.ok) {
@@ -329,7 +374,8 @@ async function sendTurn(
       : outcome.error;
   }
   if (!outcome.message) {
-    throw new Error("Copilot did not return an assistant response.");
+    const error = new Error("Copilot did not return an assistant response.");
+    throw native ? new NativeCopilotRequestFailure("no_response", null, false, error) : error;
   }
   return outcome.message.data.content;
 }
@@ -563,6 +609,7 @@ export async function createNativeCopilotSession({
             null,
             false,
             new Error("Native Copilot turn setup stopped responding."),
+            30_000,
           ),
         );
       }, 30_000);

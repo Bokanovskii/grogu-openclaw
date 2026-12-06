@@ -1,4 +1,7 @@
-import { executeOpenClawStateWorker } from "../../src/state/openclaw-state-worker-store.js";
+import {
+  executeOpenClawStateWorker,
+  runOpenClawStateWorkerOperation,
+} from "../../src/state/openclaw-state-worker-store.js";
 import type { AdminTelemetryQuery } from "../../src/state/protected-feedback-telemetry.js";
 import type {
   ProtectedFeedbackCategory,
@@ -11,6 +14,8 @@ import type {
   ProtectedTelemetryRun,
   ProtectedStoredDataEntry,
   ProtectedTurnTelemetryInput,
+  readProtectedStoredTurnDiagnostics as readStoredTurnDiagnostics,
+  replaceProtectedStoredTurnDiagnostics as replaceStoredTurnDiagnostics,
 } from "../../src/state/protected-feedback.js";
 import type { ProtectedReportTelemetryQuery } from "../../src/state/protected-owner-report-telemetry.worker.js";
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
@@ -112,6 +117,53 @@ export function expireProtectedReportEvidence(stateDir: string, now: number) {
     type: "protectedFeedback.expireEvidence",
     input: { now },
   });
+}
+
+export async function recordProtectedTurnTelemetry(
+  stateDir: string,
+  input: ProtectedTurnTelemetryInput,
+  assertCurrent: () => void,
+) {
+  const context = captureProtectedStateWorkerContext(stateDir);
+  const result = await runOpenClawStateWorkerOperation(
+    context,
+    (scope) => scope.execute({ type: "protectedFeedback.recordTurn", input }),
+    { assertCurrent },
+  );
+  assertCurrent();
+  return result;
+}
+
+export function readProtectedChatTurnDiagnostics(
+  stateDir: string,
+  input: { profileId: string; chatId: string },
+) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedFeedback.chatTurnDiagnostics",
+    input,
+  });
+}
+
+export function readProtectedStoredTurnDiagnostics(
+  stateDir: string,
+  input: Parameters<typeof readStoredTurnDiagnostics>[1],
+) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedFeedback.storedTurnDiagnostics",
+    input,
+  });
+}
+
+export function replaceProtectedStoredTurnDiagnostics(
+  stateDir: string,
+  input: Parameters<typeof replaceStoredTurnDiagnostics>[1],
+  assertCurrent: () => void,
+) {
+  return runOpenClawStateWorkerOperation(
+    captureProtectedStateWorkerContext(stateDir),
+    (scope) => scope.execute({ type: "protectedFeedback.replaceStoredTurnDiagnostics", input }),
+    { assertCurrent },
+  );
 }
 
 export function readProtectedFeedbackReport(stateDir: string, id: string, ownerProfileId?: string) {

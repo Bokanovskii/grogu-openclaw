@@ -17,7 +17,7 @@ import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
-import { ProtectedError, providerTimeout } from "./errors.js";
+import { ProtectedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   MemberWorkerFailure,
@@ -45,6 +45,7 @@ import {
   projectFileOutcome,
   projectScriptActivity,
 } from "./tool-events.js";
+import { providerTurnIssue, turnErrorIssue } from "./turn-diagnostics.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
@@ -343,7 +344,7 @@ export async function runNativeProtectedTurn(options: {
       turn.assertNativePrimaryAccount?.();
     },
   };
-  const record = (outcome: string) => {
+  const record = (outcome: string, issue?: ReturnType<typeof providerTurnIssue>) => {
     if (recorded) {
       return;
     }
@@ -370,13 +371,11 @@ export async function runNativeProtectedTurn(options: {
         reasoningTokens: null,
       },
       selection.accountGrantId,
+      issue,
     );
   };
-  const recordFailure = ({
-    reason: failureReason,
-    status,
-    diagnostic,
-  }: NativeWorkerRequestFailure["failure"]) => {
+  const recordFailure = (failure: NativeWorkerRequestFailure["failure"]) => {
+    const { reason: failureReason, status, diagnostic } = failure;
     if (diagnostic) {
       const details = [
         diagnostic.name,
@@ -387,11 +386,14 @@ export async function runNativeProtectedTurn(options: {
       const safe = redactSensitiveText(details.join(": "), { mode: "tools" });
       turn.nativeErrorDiagnostic?.(truncateUtf8Prefix(safe, 1024));
     }
+    const issue = providerTurnIssue(failure);
     record(
       selection.provider === "sparky" && (status === 429 || status === 503 || status === 530)
         ? "provider_unavailable"
         : failureReason,
+      issue,
     );
+    return issue;
   };
   const dispatch: Send["onTool"] = async (event, signal) => {
     const tool = tools.get(event.name);
@@ -488,6 +490,9 @@ export async function runNativeProtectedTurn(options: {
       await turn.reasoning(event.text);
     } else {
       const enriched = event.status !== "running" ? hostActivity.get(event.callId) : undefined;
+      if (event.status === "failed" && tools.has(event.name)) {
+        turn.toolFailure?.(event.name, enriched?.detail?.httpStatus);
+      }
       const previousActivity = retainedActivity.get(event.callId);
       const activity =
         enriched ??
@@ -901,27 +906,32 @@ export async function runNativeProtectedTurn(options: {
   } catch (error) {
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
-        recordFailure(error.failure);
-        turn.nativeProviderFailure?.({
-          reason: error.failure.reason,
-          httpStatus: error.failure.status,
-        });
+        const issue = recordFailure(error.failure);
+        turn.nativeProviderFailure?.(
+          {
+            reason: error.failure.reason,
+            httpStatus: error.failure.status,
+          },
+          issue,
+        );
+        if (error.failure.reason === "timeout") {
+          throw new ProtectedError(504, "provider_timeout", issue.summary);
+        }
+        if (error.failure.reason === "context_window") {
+          throw new ProtectedError(413, "chat_too_long", issue.summary);
+        }
+        if (error.failure.reason === "auth") {
+          throw new ProtectedError(502, "provider_rejected", issue.summary);
+        }
+        if (error.failure.reason === "plan_limit") {
+          throw new ProtectedError(402, "plan_limit", issue.summary);
+        }
         if (error.failure.reason === "model_unavailable") {
           throw new ProtectedError(
             422,
             "model_unavailable",
             "This model could not run this request. Choose another model.",
           );
-        }
-        if (error.failure.reason === "unclassified") {
-          throw new ProtectedError(
-            502,
-            "provider_failed",
-            "The model could not answer. Try again or choose another model.",
-          );
-        }
-        if (error.failure.reason === "timeout") {
-          throw providerTimeout();
         }
         if (
           selection.provider === "sparky" &&
@@ -935,8 +945,19 @@ export async function runNativeProtectedTurn(options: {
             "Sparky is unavailable. Try again or choose another model.",
           );
         }
+        if (error.failure.reason === "rate_limit" || error.failure.reason === "overloaded") {
+          throw new ProtectedError(503, "provider_busy", issue.summary);
+        }
+        throw new ProtectedError(502, "provider_failed", issue.summary);
       } else {
-        record("error");
+        record(
+          "error",
+          turnErrorIssue(
+            publicError(error),
+            emittedAnswer || firstModelOutputMs !== null ? "stream" : "sdk_session",
+            error,
+          ),
+        );
         if (!turn.signal.aborted) {
           try {
             turn.nativeErrorDiagnostic?.(

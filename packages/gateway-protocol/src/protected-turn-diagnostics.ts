@@ -1,0 +1,69 @@
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
+import { id, node } from "./protected-fields.js";
+
+export const ProtectedTurnIssueSchema = node({
+  phase: Type.Union([
+    Type.Literal("admission"),
+    Type.Literal("worker"),
+    Type.Literal("sdk_session"),
+    Type.Literal("provider_request"),
+    Type.Literal("tool"),
+    Type.Literal("stream"),
+    Type.Literal("persistence"),
+  ]),
+  reason: Type.Union([
+    Type.Literal("timeout"),
+    Type.Literal("stall"),
+    Type.Literal("rate_limit"),
+    Type.Literal("overloaded"),
+    Type.Literal("server_error"),
+    Type.Literal("http_error"),
+    Type.Literal("model_unavailable"),
+    Type.Literal("model_access_revoked"),
+    Type.Literal("context_window"),
+    Type.Literal("auth"),
+    Type.Literal("policy_block"),
+    Type.Literal("plan_limit"),
+    Type.Literal("tool_error"),
+    Type.Literal("worker_died"),
+    Type.Literal("worker_error"),
+    Type.Literal("worker_unavailable"),
+    Type.Literal("sdk_error"),
+    Type.Literal("stream_error"),
+    Type.Literal("no_response"),
+    Type.Literal("disk_full"),
+    Type.Literal("save_failed"),
+    Type.Literal("delivery_failed"),
+    Type.Literal("admission_rejected"),
+    Type.Literal("interrupted"),
+    Type.Literal("response_failed"),
+  ]),
+  summary: Type.String({ minLength: 1, maxLength: 200 }),
+  httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
+  timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
+  toolName: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+});
+
+export const ProtectedTurnDiagnosticsSchema = node({
+  runId: id,
+  outcome: Type.Union([Type.Literal("failed"), Type.Literal("degraded")]),
+  durationMs: Type.Integer({ minimum: 0 }),
+  issue: ProtectedTurnIssueSchema,
+  attempts: Type.Array(
+    node({
+      provider: Type.String(),
+      model: Type.String(),
+      durationMs: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+      issue: Type.Optional(ProtectedTurnIssueSchema),
+    }),
+  ),
+});
+
+export type ProtectedTurnIssue = Static<typeof ProtectedTurnIssueSchema>;
+export type ProtectedTurnDiagnostics = Static<typeof ProtectedTurnDiagnosticsSchema>;
+export const ProtectedChatTurnDiagnosticsResponseSchema = node({
+  diagnostics: Type.Array(ProtectedTurnDiagnosticsSchema, { maxItems: 50 }),
+});
+export const isProtectedTurnDiagnostics = (value: unknown): value is ProtectedTurnDiagnostics =>
+  Value.Check(ProtectedTurnDiagnosticsSchema, value);

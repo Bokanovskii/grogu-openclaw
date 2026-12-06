@@ -1,5 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import { ProtectedTurnDiagnosticsSchema } from "./protected-turn-diagnostics.js";
 
 const id = Type.String({ minLength: 1 });
 const timestamp = Type.Integer({ minimum: 0 });
@@ -49,7 +50,17 @@ export const ProtectedProviderFailureReasonSchema = Type.Union([
   Type.Literal("overloaded"),
   Type.Literal("server_error"),
   Type.Literal("timeout"),
+  Type.Literal("stall"),
   Type.Literal("model_unavailable"),
+  Type.Literal("context_window"),
+  Type.Literal("auth"),
+  Type.Literal("policy_block"),
+  Type.Literal("plan_limit"),
+  Type.Literal("http_error"),
+  Type.Literal("sdk_error"),
+  Type.Literal("stream_error"),
+  Type.Literal("no_response"),
+  Type.Literal("disk_full"),
   Type.Literal("unclassified"),
 ]);
 const providerFailureSchema = Type.Object(
@@ -130,6 +141,7 @@ export const ProtectedAutomationLifecycleRunSchema = Type.Object(
     finishedAtMs: Type.Union([timestamp, Type.Null()]),
     errorCode: Type.Union([...lifecycleRunErrorCodes, Type.Null()]),
     providerFailure: Type.Optional(providerFailureSchema),
+    diagnostics: Type.Optional(ProtectedTurnDiagnosticsSchema),
     resultId: Type.Union([id, Type.Null()]),
     delivery: Type.Union([Type.Literal("pending"), Type.Literal("delivered"), Type.Null()]),
   },

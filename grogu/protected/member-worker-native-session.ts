@@ -58,7 +58,7 @@ type Authority = {
 };
 type RequestFailure = Pick<
   Extract<NativeSessionEvent, { type: "requestFailed" }>,
-  "reason" | "status" | "diagnostic"
+  "reason" | "status" | "diagnostic" | "timeoutMs"
 >;
 type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
@@ -615,6 +615,7 @@ export async function openMemberWorkerNativeSession(options: {
                 {
                   reason: event.reason,
                   status: event.status,
+                  ...(event.timeoutMs !== undefined && { timeoutMs: event.timeoutMs }),
                   ...(event.diagnostic && { diagnostic: event.diagnostic }),
                 },
                 replaySafe &&

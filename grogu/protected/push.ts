@@ -13,7 +13,7 @@ import {
   withBoundWebPushSubscriptionByEndpoint,
   withBoundWebPushSubscriptions,
 } from "../../src/infra/push-web.js";
-import { listProtectedAdmissions } from "./admission-store.js";
+import { isProtectedAdmissionCurrent, listProtectedAdmissions } from "./admission-store.js";
 import { listProtectedAutomationOwnerInbox } from "./automation-lifecycle-store.js";
 
 // High urgency asks push services not to defer delivery to idle devices.
@@ -198,6 +198,7 @@ async function notifyProtectedOwner(params: {
   ownerSubject?: string;
   /** Targets one approved member instead of the owner. */
   profileId?: string;
+  assertCurrent?: () => void;
   payload: { title?: string; body?: string; tag: string; url?: string };
   automation?: {
     profileId: string;
@@ -242,6 +243,7 @@ async function notifyProtectedOwner(params: {
       outcome = "owner-unavailable";
       return;
     }
+    const ownerProfileId = owner.profileId;
     if (params.automation && params.automation.profileId !== owner.profileId) {
       outcome = "not-service-owner";
       return;
@@ -279,10 +281,24 @@ async function notifyProtectedOwner(params: {
             return undefined;
           }
           await automation.revalidate();
+        } else if (
+          params.assertCurrent &&
+          (!owner.subject ||
+            !(await isProtectedAdmissionCurrent(params.stateDir, {
+              id: owner.id,
+              profileId: ownerProfileId,
+              issuer: owner.issuer,
+              subject: owner.subject,
+              revision: owner.revision,
+            })))
+        ) {
+          outcome = "owner-unavailable";
+          return undefined;
         }
         return {
           start: () => {
             assertCurrent();
+            params.assertCurrent?.();
             automation?.assertCurrent();
             return send({
               subscriptions: targets,
@@ -372,6 +388,22 @@ export function notifyProtectedHostStorage(params: {
   return notifyProtectedOwner({
     ...params,
     payload: { tag: `host-storage-low:${params.thresholdGiB}` },
+  });
+}
+
+export function notifyProtectedDiagnosticStorage(params: {
+  stateDir: string;
+  issuer: string;
+  ownerSubject: string;
+  assertCurrent: () => void;
+}) {
+  return notifyProtectedOwner({
+    ...params,
+    payload: {
+      title: "Grogu",
+      body: "Grogu could not save a failure report. Check the host logs.",
+      tag: "turn-diagnostic-storage",
+    },
   });
 }
 

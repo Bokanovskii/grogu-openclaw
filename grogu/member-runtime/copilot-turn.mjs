@@ -125,6 +125,7 @@ async function sendTurn(session, { prompt, timeoutMs, signal, onDelta, onUsage, 
   let deliveryError;
   let abort;
   let replaySafe = true;
+  let firstModelTurnId;
   const stop = () => {
     abort ??= session.abort().then(
       () => ({ ok: true }),
@@ -136,7 +137,13 @@ async function sendTurn(session, { prompt, timeoutMs, signal, onDelta, onUsage, 
       return;
     }
     try {
-      if (
+      if (event.type === "assistant.turn_start" && !event.agentId) {
+        firstModelTurnId ??= event.data.turnId;
+        if (event.data.turnId !== firstModelTurnId) {
+          replaySafe = false;
+        }
+      } else if (
+        event.type === "assistant.usage" ||
         event.type === "tool.execution_start" ||
         event.type === "subagent.started" ||
         event.type === "assistant.message_delta" ||

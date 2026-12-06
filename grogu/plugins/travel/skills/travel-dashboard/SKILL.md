@@ -35,8 +35,9 @@ search before live search. Send only the travel filters that the request needs.
 Put [Seats.aero](https://seats.aero/) next to each flight, deal, upgrade, or
 transfer result that comes from Seats.aero. In a table or widget, add the link
 to each result row or card. These results stay in the private chat. Do not use
-them in shared files, public drafts, automation results, or posts to other
-services. Do not take action on a Seats.aero account or ask for its credentials.
+them in shared files, public drafts, public automation results, or posts to
+other services. Apply the same attribution in private automation results.
+Do not take action on a Seats.aero account or ask for its credentials.
 Availability can change. Ask the member to check with the airline or mileage
 program before transferring points or booking.
 

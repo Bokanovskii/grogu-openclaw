@@ -11,6 +11,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
+import { isSeatsAeroOperationName, seatsAeroToolName } from "../plugins/travel/index.js";
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 
@@ -141,6 +142,7 @@ export function projectActivity(
   name: unknown,
   toolCallId: unknown,
   status: ProtectedActivity["status"],
+  args?: unknown,
 ): ProtectedActivity | undefined {
   const id = projectToolCallId(toolCallId);
   if (!id || typeof name !== "string") {
@@ -154,7 +156,22 @@ export function projectActivity(
         : name === "show_widget"
           ? "widget"
           : "tool";
-  return { id, kind, label: toolPresentation[name]?.label ?? "Using a tool", status };
+  const travel =
+    name === seatsAeroToolName && isRecord(args)
+      ? args.action === "discover"
+        ? "Discover tools"
+        : args.action === "call" && isSeatsAeroOperationName(args.operation)
+          ? redactSensitiveText(args.operation)
+          : undefined
+      : undefined;
+  const named = travel ? `Seats.aero · ${travel}` : undefined;
+  return {
+    id,
+    kind,
+    label: named ?? toolPresentation[name]?.label ?? "Using a tool",
+    status,
+    ...(named ? { tool: named.slice(0, 64) } : {}),
+  };
 }
 
 export const activityDetailsCapability = "activity-details-v1";

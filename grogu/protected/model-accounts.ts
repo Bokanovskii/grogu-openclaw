@@ -7,9 +7,11 @@ import {
   readSelectedUserModelAccountAsync,
   createUserModelAccountGrantAsync,
   listUserModelAccountGrantsAsync,
+  listOutgoingUserModelAccountGrantsAsync,
   readSelectedUserModelAccountGrantAsync,
   readUserModelAccountGrantStorageAsync,
   revokeUserModelAccountGrantAsync,
+  setUserModelAccountGrantLimitsAsync,
 } from "../../src/state/user-model-account-operations.js";
 import {
   captureUserProfileModelAccountLinksAuthority,
@@ -23,6 +25,10 @@ export function createProtectedModelAccounts(
   stateDir: string,
   assertMemberCurrent: (profileId: string) => void,
 ) {
+  const updatedLimits = new Map<
+    string,
+    Parameters<typeof setUserModelAccountGrantLimitsAsync>[0]["limits"]
+  >();
   const available = () => Boolean(process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE);
   const options = () => {
     if (!available()) {
@@ -90,6 +96,37 @@ export function createProtectedModelAccounts(
       await authority.revalidate();
       return page ?? { grants: [], nextCursor: undefined };
     },
+    async listOutgoingGrants(authority: Authority) {
+      await authority.revalidate();
+      const grants = await listOutgoingUserModelAccountGrantsAsync(
+        { profileId: authority.profileId },
+        options(),
+      );
+      await authority.revalidate();
+      return grants ?? [];
+    },
+    async setGrantLimits(
+      authority: Authority,
+      grantId: string,
+      limits: Parameters<typeof setUserModelAccountGrantLimitsAsync>[0]["limits"],
+    ) {
+      await authority.revalidate();
+      const grant = await setUserModelAccountGrantLimitsAsync(
+        {
+          profileId: authority.profileId,
+          grantId,
+          limits,
+          authorityProfileIds: [authority.profileId],
+          assertCurrent: authority.assertCurrent,
+        },
+        options(),
+      );
+      if (grant) {
+        updatedLimits.set(grantId, grant.limits);
+      }
+      await authority.revalidate();
+      return grant;
+    },
     async createGrant(
       authority: Authority,
       input: Omit<
@@ -124,6 +161,9 @@ export function createProtectedModelAccounts(
         },
         options(),
       );
+      if (result) {
+        updatedLimits.delete(grantId);
+      }
       await authority.revalidate();
       return result;
     },
@@ -287,6 +327,9 @@ export function createProtectedModelAccounts(
         requestProfileId: authority.profileId,
         authProfileId: account.id,
         grant: delegated?.grant,
+        get limits() {
+          return grantId ? (updatedLimits.get(grantId) ?? delegated?.limits) : undefined;
+        },
         credential: {
           accessToken: account.credential.token,
           ...(account.credential.expires === undefined

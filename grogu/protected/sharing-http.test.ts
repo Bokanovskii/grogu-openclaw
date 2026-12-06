@@ -11162,9 +11162,16 @@ void test("exact private markers hide retained reports and telemetry without rew
     body: { text: "Synthetic private question", provider: "sparky", model: "synthetic" },
   });
   assert.match(await turn.text(), /"type":"done"/u);
-  assert.ok(
-    !timingLines.mock.calls.some((line) => line.arguments[0] === "[protected-turn-timing]"),
-  );
+  const timing = timingLines.mock.calls
+    .filter((line) => line.arguments[0] === "[protected-turn-timing]")
+    .map((line) => line.arguments[1]);
+  assert.equal(timing.length, 1);
+  const [record] = timing;
+  assert.equal(typeof record, "string");
+  assert.equal(typeof JSON.parse(record).admissionMs, "number");
+  for (const privateValue of ["Synthetic private question", chatId, id("owner")]) {
+    assert.ok(!record.includes(privateValue));
+  }
   timingLines.mock.restore();
   assert.deepEqual(await run("owner", now), []);
   assert.deepEqual(await run("owner", now, false), []);

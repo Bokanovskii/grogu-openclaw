@@ -242,10 +242,190 @@ async function nativeSocketFixture(t) {
     received = received.subarray(end);
     return frame;
   };
-  return { send, receive, worker };
+  return { send, receive, worker, disconnect: () => host.end() };
 }
 
+test("the native socket stops SDK startup if the host disconnects before admission", async (t) => {
+  const started = Promise.withResolvers();
+  const startup = Promise.withResolvers();
+  const start = t.mock.method(CopilotClient.prototype, "start", async () => {
+    started.resolve();
+    return startup.promise;
+  });
+  const stop = t.mock.method(CopilotClient.prototype, "stop", async () => {
+    startup.reject(new Error("SDK startup was cancelled."));
+  });
+  const admit = t.mock.method(CopilotClient.prototype, "createSession", async () => {
+    assert.fail("A closed socket must not create a session.");
+  });
+  const { worker, disconnect } = await nativeSocketFixture(t);
+  await Promise.race([started.promise, worker]);
+  assert.equal(start.mock.callCount(), 1);
+  disconnect();
+  await worker;
+  assert.equal(admit.mock.callCount(), 0);
+  assert.equal(stop.mock.callCount(), 1);
+});
+
+test("native turns register the whole host catalog and can call its last tool", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  const tools = Array.from({ length: 48 }, (_, index) => ({
+    name: `catalog_tool_${index}`,
+    description: "Synthetic host tool.",
+    parameters: { type: "object", additionalProperties: false },
+  }));
+  let registered;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async (definitions) => {
+      registered = definitions;
+    },
+    on: () => () => {},
+    sendAndWait: async () => {
+      const result = await registered.at(-1).handler({}, { toolCallId: "last-call" });
+      return { data: { content: result.textResultForLlm } };
+    },
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const stopped = worker.then(
+    () => null,
+    (error) => error,
+  );
+  const receiveWhileRunning = () =>
+    Promise.race([
+      receive(),
+      stopped.then((error) => {
+        throw error ?? new Error("Native worker closed before the turn completed.");
+      }),
+    ]);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    sparky: null,
+  });
+  assert.equal((await receiveWhileRunning()).type, "ready");
+  const turnId = "catalog-turn";
+  send({ type: "turn", model, turnId, prompt: "Call the final host tool.", tools });
+  assert.deepEqual(await receiveWhileRunning(), {
+    type: "tool",
+    turnId,
+    name: tools.at(-1).name,
+    callId: "last-call",
+    arguments: {},
+  });
+  assert.deepEqual(
+    registered.map(({ name }) => name),
+    tools.map(({ name }) => name),
+  );
+  send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
+  assert.deepEqual(await receiveWhileRunning(), {
+    type: "complete",
+    turnId,
+    text: "Tool replied.",
+  });
+  send({ type: "close" });
+  await worker;
+});
+
+test("native web and Playwright activity crosses the socket without host wrappers", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  let emit;
+  const setTools = t.mock.fn(async () => {});
+  const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools,
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
+    sendAndWait: async () => {
+      for (const status of ["in_progress", "searching", "completed", "completed"]) {
+        emit({
+          type: "assistant.server_tool_progress",
+          data: { kind: "web_search", outputIndex: 0, status },
+        });
+      }
+      emit({
+        type: "tool.execution_start",
+        data: { toolCallId: "fetch-call", toolName: "web_fetch" },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: { toolCallId: "fetch-call", success: true },
+      });
+      emit({
+        type: "tool.execution_start",
+        data: {
+          toolCallId: "browser-call",
+          toolName: "alcove_browser-browser_click",
+          mcpToolName: "browser_click",
+        },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: { toolCallId: "browser-call", success: true },
+      });
+      emit({
+        type: "assistant.usage",
+        data: {
+          inputTokens: 51,
+          outputTtftMs: 71.7,
+          requestBodyBytes: 109_201,
+          providerCallId: "private",
+        },
+      });
+      return { data: { content: "Public sources read." } };
+    },
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const model = "gpt-6-luna";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "member-oauth", token: "gho_syntheticoauth" },
+    sparky: null,
+  });
+  assert.deepEqual(await receive(), { type: "ready" });
+  assert.deepEqual(createSession.mock.calls[0].arguments[0].github.mcp.additionalToolsets, [
+    "web_search",
+  ]);
+  const turnId = "web-turn";
+  send({ type: "turn", model, turnId, prompt: "Search and read a public page.", tools: [] });
+  const first = await receive();
+  assert.ok(first.callId);
+  assert.deepEqual(first, {
+    type: "activity",
+    turnId,
+    callId: first.callId,
+    name: "web_search",
+    status: "running",
+  });
+  assert.deepEqual(await receive(), { ...first, status: "done" });
+  const fetch = { type: "activity", turnId, callId: "fetch-call", name: "web_fetch" };
+  assert.deepEqual(await receive(), { ...fetch, status: "running" });
+  assert.deepEqual(await receive(), { ...fetch, status: "done" });
+  const browser = { type: "activity", turnId, callId: "browser-call", name: "browser_click" };
+  assert.deepEqual(await receive(), { ...browser, status: "running" });
+  assert.deepEqual(await receive(), { ...browser, status: "done" });
+  assert.deepEqual(await receive(), {
+    type: "usage",
+    turnId,
+    inputTokens: 51,
+    outputTtftMs: 72,
+    requestBodyBytes: 109_201,
+  });
+  assert.deepEqual(await receive(), { type: "complete", turnId, text: "Public sources read." });
+  assert.deepEqual(setTools.mock.calls[0].arguments, [[]]);
+  send({ type: "close" });
+  await worker;
+});
+
 test("native image chunks reach the SDK as one attachment on only their bound turn", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
   const sendAndWait = t.mock.fn(async () => ({ data: { content: "Seen." } }));
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools: async () => {},
@@ -290,7 +470,19 @@ test("native image chunks reach the SDK as one attachment on only their bound tu
   assert.equal(sendAndWait.mock.calls[1].arguments[0].attachments, undefined);
 });
 
-test("a Sparky-only SDK turn makes its provider request through the native socket without a key", async (t) => {
+test("a Sparky-only SDK turn discovers and calls a deferred browser tool through the native socket", async (t) => {
+  const sdkFinished = Promise.withResolvers();
+  const createSession = CopilotClient.prototype.createSession;
+  t.mock.method(CopilotClient.prototype, "createSession", async function (...args) {
+    const session = await createSession.apply(this, args);
+    const sendAndWait = session.sendAndWait.bind(session);
+    session.sendAndWait = async (...input) => {
+      const result = await sendAndWait(...input);
+      sdkFinished.resolve();
+      return result;
+    };
+    return session;
+  });
   const { send, receive, worker } = await nativeSocketFixture(t);
   const model = "sparky-fixture";
   send({
@@ -302,48 +494,126 @@ test("a Sparky-only SDK turn makes its provider request through the native socke
   });
   assert.equal((await receive()).type, "ready");
   const turnId = "sparky-turn";
-  send({ type: "turn", turnId, model: `sparky/${model}`, prompt: "Reply in one line.", tools: [] });
-  const first = await receive();
-  assert.equal(first.type, "sparkyRequest");
-  assert.equal(first.turnId, turnId);
-  const parts = [Buffer.from(first.data, "base64")];
-  for (let frame = first; !frame.last;) {
-    frame = await receive();
-    assert.equal(frame.type, "sparkyRequest");
-    assert.equal(frame.turnId, turnId);
-    assert.equal(frame.requestId, first.requestId);
-    parts.push(Buffer.from(frame.data, "base64"));
-  }
-  const body = JSON.parse(Buffer.concat(parts));
+  send({
+    type: "turn",
+    turnId,
+    model: `sparky/${model}`,
+    prompt: "Close the browser.",
+    tools: [
+      {
+        name: "host_fixture_tool",
+        description: "Read a synthetic host value.",
+        parameters: { type: "object", additionalProperties: false },
+      },
+    ],
+  });
+  const activities = [];
+  const readRequest = async () => {
+    let first = await receive();
+    while (first.type === "activity" || first.type === "usage") {
+      if (first.type === "activity") {
+        activities.push(first);
+      }
+      first = await receive();
+    }
+    assert.equal(first.type, "sparkyRequest");
+    assert.equal(first.turnId, turnId);
+    const parts = [Buffer.from(first.data, "base64")];
+    for (let frame = first; !frame.last;) {
+      frame = await receive();
+      assert.equal(frame.type, "sparkyRequest");
+      assert.equal(frame.turnId, turnId);
+      assert.equal(frame.requestId, first.requestId);
+      parts.push(Buffer.from(frame.data, "base64"));
+    }
+    return { requestId: first.requestId, body: JSON.parse(Buffer.concat(parts)) };
+  };
+  const reply = (requestId, delta, finishReason) => {
+    const frame = { type: "sparkyResponse", turnId, requestId };
+    send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
+    const chunks = [
+      [delta, null],
+      [{}, finishReason],
+    ].map(
+      ([part, finish_reason]) =>
+        `data: ${JSON.stringify({
+          id: "sparky-proof",
+          object: "chat.completion.chunk",
+          created: 1,
+          model,
+          choices: [{ index: 0, delta: part, finish_reason }],
+        })}\n\n`,
+    );
+    send({
+      ...frame,
+      phase: "data",
+      data: Buffer.from(chunks.join("") + "data: [DONE]\n\n").toString("base64"),
+    });
+    return () => send({ ...frame, phase: "end" });
+  };
+  const callTool = (requestId, id, name, args) =>
+    reply(
+      requestId,
+      {
+        role: "assistant",
+        tool_calls: [
+          { index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } },
+        ],
+      },
+      "tool_calls",
+    );
+  const { body, requestId } = await readRequest();
   assert.equal(body.model, model);
+  const systemBytes = Buffer.byteLength(
+    JSON.stringify(body.messages.filter(({ role }) => role === "system")),
+  );
+  assert.ok(systemBytes < 37_000, `Native system prompt used ${systemBytes} bytes.`);
+  assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
+  const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
+  assert.ok(search, "The first request must expose SDK tool discovery.");
+  assert.ok(!body.tools.some(({ function: tool }) => tool.name.endsWith("browser_close")));
   assert.ok(
     body.messages.some(
-      ({ role, content }) => role === "user" && content.includes("Reply in one line."),
+      ({ role, content }) => role === "user" && content.includes("Close the browser."),
     ),
   );
-  const frame = { type: "sparkyResponse", turnId, requestId: first.requestId };
-  send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
-  const chunks = [];
-  for (const [delta, finish_reason] of [
-    [{ role: "assistant", content: "Sparky replied." }, null],
-    [{}, "stop"],
-  ]) {
-    chunks.push(
-      `data: ${JSON.stringify({
-        id: "sparky-proof",
-        object: "chat.completion.chunk",
-        created: 1,
-        model,
-        choices: [{ index: 0, delta, finish_reason }],
-      })}\n\n`,
-    );
+  callTool(requestId, "host-search", search.function.name, {
+    query: "host_fixture_tool",
+    limit: 1,
+  })();
+  const hostTool = await readRequest();
+  assert.ok(
+    hostTool.body.tools.some(({ function: tool }) => tool.name === "host_fixture_tool"),
+    "SDK tool search must also load the turn-bound Grogu tool.",
+  );
+  callTool(hostTool.requestId, "search-call", search.function.name, {
+    query: "browser_close",
+    limit: 1,
+  })();
+  const discovered = await readRequest();
+  const browser = discovered.body.tools.find(({ function: tool }) =>
+    tool.name.endsWith("browser_close"),
+  );
+  assert.ok(browser, "SDK tool search must load the actual Playwright definition.");
+  callTool(discovered.requestId, "close-call", browser.function.name, {})();
+  const closed = await readRequest();
+  const result = closed.body.messages.find(
+    ({ role, tool_call_id }) => role === "tool" && tool_call_id === "close-call",
+  );
+  assert.ok(result, "Playwright must return a result bound to the discovered call.");
+  const browserStatuses = activities
+    .filter(({ name, callId }) => name === "browser_close" && callId === "close-call")
+    .map(({ status }) => status);
+  if (!process.env.ALCOVE_TEST_CHROMIUM && browserStatuses.at(-1) === "failed") {
+    assert.match(result.content, /Failed to launch chromium because executable doesn't exist/u);
+    assert.deepEqual(browserStatuses, ["running", "failed"]);
+  } else {
+    assert.deepEqual(browserStatuses, ["running", "done"], result.content);
   }
-  send({
-    ...frame,
-    phase: "data",
-    data: Buffer.from(chunks.join("") + "data: [DONE]\n\n").toString("base64"),
-  });
-  send({ ...frame, phase: "end" });
+  const end = reply(closed.requestId, { role: "assistant", content: "Sparky replied." }, "stop");
+  assert.deepEqual(await receive(), { type: "delta", turnId, text: "Sparky replied." });
+  await sdkFinished.promise;
+  end();
   for (;;) {
     const response = await receive();
     assert.equal(response.turnId, turnId);

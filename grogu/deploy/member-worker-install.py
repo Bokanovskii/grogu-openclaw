@@ -35,24 +35,28 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "e57736dc74d906f56b6850d3a4d133b4c8ab3405d57aec7519429ec66c144d06",
+    "worker": "0e515b2497402d56efac48f8653d6b40380877e57bbed2d446c084d8745a4fa3",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
-    "seed.iso": "7687df2074c78a263b56d70e4c426888d6858f541310053b305be7d273ecd359",
-    "control.iso": "c8a764e22478e219353ab33efdc6527400c24e7e52ba0faf261b4e496d42d2f6",
+    "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
+    "seed.iso": "5d79cfc464a1d9c9c3cb42da3c5c3e556591b58dd823a4de561ecd4c1fdd52e5",
+    "control.iso": "8805b39217947a91bc1b249c5dcb348e4f3bd50907b7f2b2df74a45684e3c58f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "24aeb2b2515d3514cb56d698208e85d38c502a74cb92be96179307fd0beeea0b",
+    "worker": "bce709c92f6e5ac128d3cde6b00698d96af9c46619b46f0e8e0a8ec206b7c3d4",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
-    "seed.iso": "ba8e105a76a8b243a74c4269c71ccaee0490b31f698a1cf6f017361960b4bf5b",
-    "control.iso": "88caac035847edbdb92f3edeb7c5d1ad439aac74983d32d299623cfbef7a6855",
+    "seed.iso": "bcae6e6314bcd5fc38c9de5eb92643b241a6c4f751aa79aaa3d328cf6551cf06",
+    "control.iso": "db014062905d3d85262c93863fcd545626897bdeca960895167aca9bc2ae76fc",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_STAGE = ".payload-media-next"
 MEDIA_START = ".guest-media-start"
 MEDIA_METADATA_HEADROOM = 1024**2
+ROOT_CHECK_INITRD_TRANSITION = (
+    "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
+    "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
+)
 LIMITS = {
     "worker": 64 * 1024**2,
     "kernel": 128 * 1024**2,
@@ -94,9 +98,13 @@ def media_replacement_contract():
                     for pin in previous.values()),
             "Guest-media replacement requires a reviewed prior installation.")
     changed = {name for name in pins if previous[name] != pins[name]}
+    allowed = {"worker", "seed.iso", "control.iso"}
+    if (previous["initrd"], pins["initrd"]) == ROOT_CHECK_INITRD_TRANSITION:
+        allowed.add("initrd")
     require(changed & {"seed.iso", "control.iso"}
-            and changed <= {"worker", "seed.iso", "control.iso"},
-            "Guest-media replacement can change only the seed, control, and native worker.")
+            and changed <= allowed,
+            "Guest-media replacement can change only the seed, control, native worker, "
+            "and the exact admitted root-check initrd transition.")
     return previous, pins, changed
 
 

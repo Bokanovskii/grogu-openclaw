@@ -5,6 +5,7 @@ import ast
 import gzip
 import hashlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,13 @@ PINS = {
     "unpacked/ubuntu-24.04-server-cloudimg-arm64-initrd-generic":
         "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
 }
+ROOT_CHECK_PACKAGE = (
+    "https://ports.ubuntu.com/ubuntu-ports/pool/universe/e/e2fsprogs/"
+    "e2fsck-static_1.47.0-2.4~exp1ubuntu4.1_arm64.deb"
+)
+ROOT_CHECK_PACKAGE_SHA256 = "0a3d402fd7c7c07f63b8104d84a47378f57022e7c816190e6cc99950492d8cae"
+PREMOUNT_ORDER = "scripts/local-premount/ORDER"
+ROOT_CHECK_HOOK = "scripts/local-premount/grogu-root-check"
 DISK_BYTES = 8 * 1024**3
 RELAY_FILES = (
     "member_worker_relay.py", "member_worker_relay_protocol.py",
@@ -118,6 +126,74 @@ def download(name, destination):
                 output.write(chunk)
     if digest.hexdigest() != PINS[name]:
         raise ValueError("The official artifact does not match its source pin.")
+
+
+def cpio_entries(data, start=0):
+    offset = start
+    while data[offset:offset + 6] == b"070701":
+        size = int(data[offset + 54:offset + 62], 16)
+        namesize = int(data[offset + 94:offset + 102], 16)
+        offset += 110
+        name = data[offset:offset + namesize - 1]
+        offset = (offset + namesize + 3) & ~3
+        end = (offset + size + 3) & ~3
+        if end > len(data) or not namesize:
+            break
+        yield name, offset, size, end
+        offset = end
+        if name == b"TRAILER!!!":
+            return
+    raise ValueError("The pinned initrd has an unexpected cpio archive.")
+
+
+def cpio_entry(name, data, mode, number):
+    name = name.encode() + b"\0"
+    values = (number, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name), 0)
+    header = b"070701" + "".join(f"{value:08x}" for value in values).encode() + name
+    return header + b"\0" * (-len(header) % 4) + data + b"\0" * (-len(data) % 4)
+
+
+def add_root_check(raw, package, output, limit):
+    base = raw.read_bytes()
+    if hashlib.sha256(base).hexdigest() != PINS["unpacked/ubuntu-24.04-server-cloudimg-arm64-initrd-generic"]:
+        raise ValueError("The root check requires the exact pinned stock initrd.")
+    if hashlib.sha256(package.read_bytes()).hexdigest() != ROOT_CHECK_PACKAGE_SHA256:
+        raise ValueError("The static ext4 checker has an unexpected package digest.")
+    _, _, _, end = list(cpio_entries(base))[-1]
+    compressed = base[end:].lstrip(b"\0")
+    if not compressed.startswith(b"\x28\xb5\x2f\xfd"):
+        raise ValueError("The pinned stock initrd has an unexpected compression format.")
+    main = subprocess.run(["zstd", "-dc"], input=compressed, check=True,
+                          stdout=subprocess.PIPE, timeout=30).stdout
+    order = [main[start:start + size] for name, start, size, _ in cpio_entries(main)
+             if name == PREMOUNT_ORDER.encode()]
+    if len(order) != 1 or not order[0].endswith(b"\n"):
+        raise ValueError("The stock initrd is missing its fixed pre-mount order.")
+    archive = subprocess.run(["/usr/bin/ar", "-p", package, "data.tar.zst"], check=True,
+                             stdout=subprocess.PIPE, timeout=30).stdout
+    archive = subprocess.run(["zstd", "-dc"], input=archive, check=True,
+                             stdout=subprocess.PIPE, timeout=30).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as bundle:
+        member = bundle.getmember("./usr/sbin/e2fsck.static")
+        if not member.isfile() or not 0 < member.size <= 4 * 1024**2:
+            raise ValueError("The fixed ext4 checker package payload is invalid.")
+        checker = bundle.extractfile(member).read()
+    hook = Path(__file__).with_name("member-worker-root-check.sh").read_bytes()
+    overlay = b"".join(cpio_entry(name, data, mode, number) for number, (name, data, mode)
+                       in enumerate((
+                           ("usr/sbin", b"", 0o040755),
+                           ("usr/sbin/grogu-e2fsck", checker, 0o100755),
+                           (ROOT_CHECK_HOOK, hook, 0o100755),
+                           (PREMOUNT_ORDER, order[0] + f'/{ROOT_CHECK_HOOK} "$@"\n'.encode(), 0o100644),
+                           ("TRAILER!!!", b"", 0),
+                       ), 1))
+    padding = b"\0" * (-len(base) % 4)
+    if len(base) + len(padding) + len(overlay) > limit:
+        raise ValueError("The initrd with the ext4 checker exceeds its installer slot.")
+    with output.open("xb") as destination:
+        destination.write(base)
+        destination.write(padding)
+        destination.write(overlay)
 
 
 def extract_root(archive_path, destination, limit=DISK_BYTES):
@@ -358,9 +434,15 @@ def prepare(stage, production=False):
     with gzip.open(stage / "download-1", "rb") as source:
         with (stage / "kernel").open("xb") as output:
             copy_bounded(source, output, limits["kernel"] if production else 128 * 1024**2)
-    if production and (stage / "download-2").stat().st_size > limits["initrd"]:
-        raise ValueError("The production initrd exceeds its installer slot.")
-    (stage / "download-2").rename(stage / "initrd")
+    if production:
+        package = stage / "checker.deb"
+        with urllib.request.urlopen(ROOT_CHECK_PACKAGE, timeout=60) as source, package.open("xb") as output:
+            copy_bounded(source, output, 2 * 1024**2)
+        add_root_check(stage / "download-2", package, stage / "initrd", limits["initrd"])
+        package.unlink()
+        (stage / "download-2").unlink()
+    else:
+        (stage / "download-2").rename(stage / "initrd")
     if not production:
         write_seed(stage)
     for item in stage.iterdir():

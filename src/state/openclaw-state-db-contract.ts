@@ -58,6 +58,7 @@ export const FIRST_USE_STATE_TABLES = [
   "protected_chat_shares",
   "protected_chat_share_grants",
   "user_model_account_grants",
+  "protected_delegated_model_usage",
   "protected_automation_publications",
   "protected_automation_subscriptions",
   "protected_artifacts",

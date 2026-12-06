@@ -25,8 +25,6 @@ function nativeBrowserServers(directory) {
       ],
       env: { HOME: directory, TMPDIR: directory, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
       workingDirectory: directory,
-      tools: ["*"],
-      deferTools: "never",
     },
   };
 }
@@ -35,6 +33,7 @@ const alcoveIdentity = [
   "You are Alcove, an assistant for everyday work and research.",
   "Answer directly in plain language. Use the tools available in this session when they help.",
   "Load task-specific guidance when needed. Do not claim an action succeeded unless a tool confirms it.",
+  "Use native web search and fetch when available. Use the Playwright browser for navigation and interaction, or to search public pages when native search is unavailable.",
 ].join("\n");
 
 const systemMessage = {
@@ -43,6 +42,18 @@ const systemMessage = {
     identity: { action: "replace", content: alcoveIdentity },
     environment_context: { action: "remove" },
     code_change_rules: { action: "remove" },
+  },
+};
+
+const nativeSystemMessage = {
+  ...systemMessage,
+  sections: {
+    ...systemMessage.sections,
+    tool_instructions: {
+      action: "replace",
+      content:
+        "Use the tools exposed to this session. Use tool search to load a tool that is not already in context. Follow each tool's schema and honor any approval or denial.",
+    },
   },
 };
 
@@ -147,6 +158,7 @@ async function sendTurn(
         }
       } else if (
         event.type === "assistant.usage" ||
+        event.type === "assistant.server_tool_progress" ||
         event.type === "tool.execution_start" ||
         event.type === "subagent.started" ||
         event.type === "assistant.message_delta" ||
@@ -161,8 +173,32 @@ async function sendTurn(
       if (event.type === "assistant.message_delta") {
         onDelta?.(event.data.deltaContent);
       } else if (event.type === "assistant.usage" && onUsage) {
-        const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = event.data;
-        onUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens });
+        const {
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+          outputTtftMs,
+          requestBodyBytes,
+        } = event.data;
+        onUsage({
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+          ...(native &&
+          Number.isFinite(outputTtftMs) &&
+          outputTtftMs >= 0 &&
+          outputTtftMs <= 120_000
+            ? { outputTtftMs: Math.round(outputTtftMs) }
+            : {}),
+          ...(native &&
+          Number.isSafeInteger(requestBodyBytes) &&
+          requestBodyBytes >= 0 &&
+          requestBodyBytes <= 32 * 1024 * 1024
+            ? { requestBodyBytes }
+            : {}),
+        });
       }
     } catch (error) {
       deliveryError = { error };
@@ -202,14 +238,43 @@ export async function runCopilotTurn({ directory, model, baseUrl, tools = [], ..
   );
 }
 
+function nativeClient(directory) {
+  return new CopilotClient({
+    mode: "coding-agent",
+    runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
+    github: { useLoggedInUser: false },
+  });
+}
+
+export function prepareNativeCopilotRuntime(directory) {
+  const client = nativeClient(directory);
+  const readiness = client.start().then(
+    () => ({ ready: true }),
+    (error) => ({ ready: false, error }),
+  );
+  let stopping;
+  return {
+    client,
+    async wait() {
+      const result = await readiness;
+      if (!result.ready) {
+        throw result.error;
+      }
+    },
+    stop() {
+      return (stopping ??= client.stop());
+    },
+  };
+}
+
 export async function createNativeCopilotSession({
   directory,
   sessionId,
   model: initialModel,
   github,
   sparky,
-  browser = false,
   signal: sessionSignal,
+  runtime,
 }) {
   sessionSignal.throwIfAborted();
   const pattern =
@@ -237,20 +302,21 @@ export async function createNativeCopilotSession({
   ) {
     throw new Error("Native Copilot requires an admitted Sparky provider and model.");
   }
-  const client = new CopilotClient({
-    mode: "coding-agent",
-    runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
-    github: { useLoggedInUser: false },
-  });
+  const client = runtime?.client ?? nativeClient(directory);
+  const stop = () => (runtime ? runtime.stop() : client.stop());
   let session;
   try {
+    if (runtime) {
+      await runtime.wait();
+      sessionSignal.throwIfAborted();
+    }
     session = await client.createSession({
       sessionId,
       workingDirectory: directory,
       model: initialModel,
-      systemMessage,
+      systemMessage: nativeSystemMessage,
       github: {
-        ...(github ? { token } : {}),
+        ...(github ? { token, mcp: { additionalToolsets: ["web_search"] } } : {}),
         capi: { enabled: Boolean(github) },
         telemetryEnabled: false,
       },
@@ -276,7 +342,8 @@ export async function createNativeCopilotSession({
       }),
       state: { enableCrossSessionStore: false },
       events: { streaming: true },
-      ...(browser ? { mcpServers: nativeBrowserServers(directory) } : {}),
+      mcpServers: nativeBrowserServers(directory),
+      tools: { search: { enabled: true, deferThreshold: 1 } },
       permissions: {
         onRequest: (request) =>
           request.managedApprovalRequired ? { kind: "denied-by-rules" } : { kind: "approve-once" },
@@ -284,7 +351,7 @@ export async function createNativeCopilotSession({
     });
     sessionSignal.throwIfAborted();
   } catch (error) {
-    await client.stop();
+    await stop();
     throw error;
   }
   const lifetime = new AbortController();
@@ -295,7 +362,7 @@ export async function createNativeCopilotSession({
     closing ??= (async () => {
       cancellation[Symbol.dispose]();
       lifetime.abort();
-      await client.stop();
+      await stop();
     })();
     return closing;
   };

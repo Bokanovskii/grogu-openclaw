@@ -1,6 +1,21 @@
 import { Type, type Static } from "typebox";
 import { id, node } from "./protected-fields.js";
+import { ProtectedDelegatedModelLimitErrorFields } from "./protected-model-accounts.js";
 
+const errorFields = { code: Type.String(), message: Type.String() };
+const delegatedLimitFields = {
+  ...errorFields,
+  code: Type.Literal("delegated_limit_reached"),
+  ...ProtectedDelegatedModelLimitErrorFields,
+};
+export const ProtectedErrorSchema = node({
+  error: Type.Union([node(errorFields), node(delegatedLimitFields)]),
+});
+const errorEvent = { type: Type.Literal("error") };
+export const ProtectedTurnErrorEventSchema = Type.Union([
+  node({ ...errorEvent, ...errorFields }),
+  node({ ...errorEvent, ...delegatedLimitFields }),
+]);
 export const ProtectedWidgetDraftEventSchema = node({
   type: Type.Literal("widget-draft"),
   id,

@@ -4,6 +4,9 @@ The [installer source](../deploy/member-worker-install.py) owns only macOS worke
 It does not install or control the protected listener, tunnel, or personal Gateway.
 It does not grant membership, execute member scripts, or provide a broker.
 
+The [runtime update design](member-worker-runtime-updates.md) describes how
+future backend releases can update orchestration without changing these artifacts.
+
 Installer `PRODUCTION_PINS` binds the independently admitted replacement service artifacts.
 The historical six pins do not qualify the new native worker's private host endpoint.
 The native `productionDistribution` marker is frozen as
@@ -13,22 +16,20 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The replacement builds the native worker, guest relay, and owner Copilot image
-from `7c270d4d0daa1fb00af46f5b3481eaa4510a35b8`. This image contains the shared
-prompt, continuation, tool, and search transport changes. The replacement does
-not enable search in production. The prior installation uses the owner-capable
-media from `97085869d635ded1a96a8bd4da2e0a69d08f3375` and the native worker from
-`386a417df96d1e9800f7037d9ecb12722791a26f`.
+The owner Copilot image uses the runtime source from
+`7ac592f85410045d616a4364548ba2e84177dd64`, including deferred tool discovery,
+turn timings, a smaller static prompt, and SDK prewarm. The prior installation
+uses the worker and media pinned at `f04ec623`.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
 `MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. For this
-transition, use the disposable search proof on the same test disk. It exercises
-an ordinary owner SDK turn on the prior media and a fixed search round on the
-replacement. It does not qualify the installed worker or a live provider.
-The transition replaces only the worker, seed, and control files.
-The kernel, initrd, and root image pins stay unchanged.
+transition, use the disposable same-disk proof. It boots the prior media and
+the replacement on one synthetic disk and exercises the native SDK route.
+It does not qualify the installed worker or a live provider. The transition
+replaces only the worker, initrd, seed, and control. The kernel, root image,
+and installed writable disk stay unchanged.
 The backend archive must separately include the admitted host browser module at
 `.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
 Installed acceptance and member enablement remain separate gates.
@@ -134,6 +135,14 @@ and `dpkg-db-backup.timer` before systemd starts. Noble's timer can start before
 cloud-final, so guest initialization alone is too late to prevent it.
 The prototype and finite operator command lines stay unchanged. This does not
 delete backups, create another cleanup scheduler, or change installed state.
+
+The service initrd includes the pinned ARM64 ext4 checker. Its pre-mount hook
+runs `e2fsck -f -p` on the fixed `/dev/vda` disk without prompting. It checks
+even a disk marked clean, but only applies safe automatic repairs. If preen
+cannot repair the disk, the guest halts before mounting. The native worker
+reports `ERROR_FS` or `CHECK_FAILED` in the `ai.grogu.member-worker` unified log. Neither checker
+output nor guest filesystem names are logged. Compose the initrd on the
+reviewed build host with `zstd` and the system `ar`.
 
 For replacement media, the production seed derives its NoCloud instance ID
 from the guest configuration and network seed. The production launcher adds
@@ -664,8 +673,9 @@ daemon definition, and socket ownership stay unchanged.
 `replace-guest-media` is a separate, stopped replacement. It is disabled until
 the reviewed installer pins both the exact previous installation and its
 replacement. Stage only the changed `seed.iso`, `control.iso`, and optional
-`worker` in the same root-owned input directory. The kernel, initrd, and root
-image pins must stay unchanged. The production media owner must first prove
+`worker` in the same root-owned input directory. The kernel and root image
+pins must stay unchanged. The installer permits an initrd change only for the
+exact directional root-check transition. The production media owner must first prove
 that the new seed takes effect on an already booted disk; a fresh-disk boot is
 not enough.
 
@@ -678,10 +688,10 @@ engine state directories.
 For that pre-installation proof, use a fresh, private operator run stage and a
 separate administrator-owned input directory. `old/` contains the admitted old
 `kernel`, `initrd`, `seed.iso`, `control.iso`, and original root image, not the
-installed disk. `next/` contains the same kernel and initrd with reviewed
-replacement ISOs from a service-mode candidate that admits the fixed synthetic
-Copilot fixture. The generic production composition does not supply that
-fixture.
+installed disk. `next/` contains the same kernel and either the unchanged or
+exact transition initrd, with reviewed replacement ISOs from a service-mode
+candidate that admits the fixed synthetic Copilot fixture. The generic
+production composition does not supply that fixture.
 
 For the fixed SDK candidate, the media owner may compose `service` media with
 `--copilot-control-proof` and the qualified OCI archive and SHA-256. It accepts
@@ -725,6 +735,14 @@ instead. Use the exact prior owner-capable seed and control as `old/`. The
 driver makes one ordinary SDK turn on the old media and one synthetic search
 round on the replacement. Require positive `oldOwnerEvents` and
 `ownerWebSearch: true` in the same-disk receipt before installation.
+
+For native session media, append `--owner-copilot-native` instead. Keep the
+exact installed owner-capable seed and control as `old/`. The old boot still
+runs an ordinary owner SDK turn. The replacement must open a native SDK
+session, send its inference request through the native Sparky relay, and
+stream and complete the fixed reply. Require positive `oldOwnerEvents` and
+`nativeSparkyExchange: true` in the same-disk receipt. This proof uses no
+provider credentials. It does not qualify a live provider, browser, or image.
 
 The disposable launcher retains up to 128 KiB of serial output per boot in its
 private run stage on failure and names the boot handshake phase if it refused.

@@ -22,6 +22,21 @@ record and contains no message or file content.
 
 ## Server model accounts and automation fallback
 
+`GET /api/protected/v1/model-health` returns `{models: [{provider, id}]}` for
+signed-in members. It lists only server models offered in chat. A model is
+flagged after at least three recorded turns in 15 minutes with a majority
+affected by provider availability or rate limits. A confirmed Sparky refusal
+also flags that model until a newer turn supersedes it or the sample expires.
+A failed model still counts when another model answers. Results are cached on
+the host for 30 seconds; the endpoint
+does not probe providers or disclose usage counts or member IDs. Owner-private
+chats do not contribute to this member-visible signal.
+
+In an ordinary native owner chat, a Sparky rate limit or provider outage can
+switch the turn to GPT-6 Luna on the owner's connected Copilot account. The
+worker closes the original attempt before switching and does not replay a turn
+that has already streamed output or started tool work.
+
 GitHub Copilot accounts can use encrypted server storage with explicit member consent.
 The permission belongs to one member and provider, not to an automation.
 Host administrators can access server-held credentials.
@@ -103,6 +118,74 @@ Pass that value as `?cursor=<CURSOR>` for the next page.
 Status is `ready` when both parties and the exact unexpired account remain eligible.
 Otherwise status is `unavailable`; provider catalog discovery also determines current model availability.
 Only the grantor can use `DELETE /model-accounts/grants/:id`, which permanently deletes the row.
+
+### Set daily limits on delegated models
+
+The configured owner can list all outgoing grants in one request. Use
+`GET /model-accounts/grants?groupBy=recipient` with `model-account-delegation-v1`.
+The grouped response has no cursor. Without `groupBy`, the existing paginated
+response is unchanged.
+
+```json
+{
+  "groups": [
+    {
+      "recipient": { "personId": "member-id", "displayName": "Member" },
+      "grants": [
+        {
+          "id": "grant-id",
+          "grantor": { "personId": "owner-id", "displayName": "Owner" },
+          "recipient": { "personId": "member-id", "displayName": "Member" },
+          "provider": "github-copilot",
+          "modelId": "gpt-6-luna",
+          "status": "ready",
+          "limits": { "uncachedInput24h": null, "output24h": 10000 },
+          "usage": { "uncachedInput": 123, "output": 456 }
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use `PUT /model-accounts/grants/:id/limits` to replace both limits on an outgoing
+grant. Send `{"uncachedInput24h":null,"output24h":10000}`. Each value must be a
+positive safe integer in tokens or `null` for unlimited. The response is
+`{"grant": ...}` with the same grant shape as the grouped list.
+
+The `24h` field names refer to a calendar day in `America/Los_Angeles`, not a
+rolling window. Usage resets at Pacific midnight, including daylight saving time.
+Usage includes only native turns that used delegated credentials. It is shared
+across grants for the same member, provider, and model. Uncached input is input
+tokens minus cache-read tokens. The service restores recorded totals on startup.
+Usage from before this feature is not included because it does not identify grants.
+
+Negotiate `delegated-model-limits-v1` to receive `limitReached` and `resetsAt` on
+delegated catalog choices. Personal choices omit these fields. A reached limit
+sets `resetsAt` to the next Pacific midnight in Unix milliseconds. Otherwise,
+`resetsAt` is `null`. The current totals determine picker status.
+
+At the start of a native turn, the service checks both totals and estimates the
+uncached input from the assembled prompt. It does not stop an active turn.
+If the limit is reached, the client receives HTTP `429` with an `error` object
+or a stream event with `type: "error"`. Both use these fields:
+
+```json
+{
+  "code": "delegated_limit_reached",
+  "message": "This delegated model reached its usage limit for this turn. Choose another model.",
+  "provider": "github-copilot",
+  "modelId": "gpt-6-luna",
+  "limit": "output24h",
+  "resetsAt": 1796544000000
+}
+```
+
+The `limit` value is `uncachedInput24h` or `output24h`. The reset time is `null`
+if the estimated prompt exceeds the input limit even with no prior usage.
+Without the new capability, the error contains only its code and message.
+
+### Use a delegated model
 
 Catalog choices include `accountGrantId` and `grantor` for delegated models.
 The same provider and model from two sources remain separate choices.
@@ -911,11 +994,17 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 | `ownerSubject`          | Optional verified Access subject permitted to administer access. Admin is unavailable without it.                                                                                                                                                                                     |
 | `testClientId`          | Optional Access service-token client ID for the hidden test user.                                                                                                                                                                                                                     |
 | `memberScripts`         | Optional boolean. Only `true` enables the native member script broker for this instance at startup.                                                                                                                                                                                   |
+| `nativeDispatcher`      | Optional boolean, on by default. Uses the native worker for eligible chats and automation turns for all members. Set `false` to disable it. Requires matching worker media; forked chats, explicit specialist turns, and private connector execution are not cut over.                |
 | `ownerCopilotChat`      | Optional existing chat UUID for the single-chat pilot. Requires `ownerSubject` and qualified worker media.                                                                                                                                                                            |
 | `ownerCopilotAllChats`  | Optional boolean, off by default. `true` replaces the single-chat pilot with SDK routing for eligible foreground turns from the human owner. Requires `ownerSubject` and qualified worker media. Marked private chats, delegated accounts, and scheduled runs do not use this switch. |
 | `ownerCopilotScheduled` | Optional boolean, off by default. `true` routes eligible scheduled owner automations to the SDK without a run-chat allowlist. Requires `ownerSubject` and qualified worker media.                                                                                                     |
 | `sparkySecret`          | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                                                                                                                                                                                                        |
 | `storageLimits`         | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                |
+
+Install matching worker media before starting the runtime with the native
+dispatcher enabled. If the worker is unavailable, native turns report an error
+instead of replaying on the old runner. For long chats, the native request keeps
+the newest turns that fit without removing anything from the saved transcript.
 
 The owner pilot selects a runner before starting the turn. Unsupported
 attachments, reasoning, and other features the SDK cannot handle stay on the
@@ -3409,7 +3498,7 @@ validation aborts the run; completion still requires a remote validation. Remote
 revocation is detected at the next lifecycle check, including its bounded network
 request, while locally published invalidation takes effect immediately.
 
-Each admitted turn writes one `[protected-turn-timing]` console record on
+Each admitted turn, including private Main, writes one `[protected-turn-timing]` console record on
 completion. It contains only elapsed milliseconds: `admissionMs` counts from
 request handling start; `providerRequestStartMs`, `firstProviderOutputMs`,
 `firstClientVisibleOutputMs`, and `completionMs` count from the end of admission.
@@ -3442,6 +3531,13 @@ For specialist handoffs, `childDispatchReady` marks the first child ready to
 start. `childProviderOutput` marks its first observed model output (text,
 reasoning, or tool input), and `childTextEnqueued` marks the first child text the
 server sends to an attached stream. It does not confirm receipt by the browser.
+Native turns mark when host tools and the prompt are ready, when the scratch
+workspace and worker socket are ready, and when the SDK session acknowledges
+open. These are host-observed steps and include control-channel polling.
+`modelFirstOutputMs` includes the SDK's provider-side first output when
+available; `nativeFirstRequestBytes` is the uncompressed body size from the
+first SDK usage event, when reported. Neither field logs prompt content, tool
+arguments, or request IDs.
 `modelRequests` counts the turn's finished model requests (the turn itself plus
 any specialist it started), and the other `model` fields add them up:
 `modelWallMs`; `modelFirstOutputMs`, the time from request start to the first text,

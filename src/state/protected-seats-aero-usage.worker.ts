@@ -9,7 +9,8 @@ import type {
   WorkerWriteOperationContext,
 } from "./worker-operation-registry.js";
 
-const liveTool = "live_search";
+const legacyLiveBucket = "live_search";
+const livePrefix = "call:";
 const dayMs = 86_400_000;
 const retentionDays = 30;
 
@@ -41,8 +42,8 @@ export const protectedSeatsAeroUsageOperations = {
       throw new Error("Seats.aero usage requires a member ID and a tool name.");
     }
     const day = utcDay(now);
-    // Provider aliases classified as live must share one stored bucket.
-    const bucket = live || tool === liveTool ? liveTool : tool;
+    // MCP doesn't advertise a billing class. Apply the stricter budget to every tool call.
+    const bucket = live ? `${livePrefix}${tool}` : tool;
     return writeAdmitted(
       ({ db }) => {
         const queries = getNodeSqliteKysely<UsageDatabase>(db);
@@ -51,7 +52,7 @@ export const protectedSeatsAeroUsageOperations = {
           queries
             .selectFrom("protected_seats_aero_usage")
             .where("day", "=", day)
-            .select(({ fn }) => [
+            .select(({ fn, eb }) => [
               fn.sum<number | null>("request_count").as("shared"),
               fn
                 .sum<number | null>("request_count")
@@ -59,25 +60,23 @@ export const protectedSeatsAeroUsageOperations = {
                 .as("member"),
               fn
                 .sum<number | null>("request_count")
-                .filterWhere("tool", "=", liveTool)
+                .filterWhere(
+                  eb.or([eb("tool", "=", legacyLiveBucket), eb("tool", "like", `${livePrefix}%`)]),
+                )
                 .as("sharedLive"),
               fn
                 .sum<number | null>("request_count")
-                .filterWhere("tool", "=", liveTool)
+                .filterWhere(
+                  eb.or([eb("tool", "=", legacyLiveBucket), eb("tool", "like", `${livePrefix}%`)]),
+                )
                 .filterWhere("profile_id", "=", profileId)
                 .as("memberLive"),
             ]),
         );
-        if (
-          (counts?.shared ?? 0) >= 50 ||
-          (bucket === liveTool && (counts?.sharedLive ?? 0) >= 5)
-        ) {
+        if ((counts?.shared ?? 0) >= 50 || (live && (counts?.sharedLive ?? 0) >= 5)) {
           return "shared-limit";
         }
-        if (
-          (counts?.member ?? 0) >= 10 ||
-          (bucket === liveTool && (counts?.memberLive ?? 0) >= 2)
-        ) {
+        if ((counts?.member ?? 0) >= 10 || (live && (counts?.memberLive ?? 0) >= 2)) {
           return "member-limit";
         }
         executeSqliteQuerySync(

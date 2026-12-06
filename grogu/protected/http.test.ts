@@ -8799,7 +8799,7 @@ async function exerciseCanonicalTurns(
         ),
       ],
       resolveSparkyKey: async () => "synthetic-request-only-key",
-      ...(scenario === "automation-setup-tools"
+      ...(scenario === "automation-setup-tools" || scenario === "server-accounts"
         ? {
             bindTravel: (await import("./travel-tools.js")).createProtectedTravelTools(stateDir),
           }
@@ -8903,12 +8903,16 @@ async function exerciseCanonicalTurns(
       assert.match(stream, /"type":"done"/u);
       const requests = seen.slice(from);
       const tools = requests[0]?.body.tools?.map((tool) => tool.function.name) ?? [];
-      return { requests, tools };
+      return { requests, tools, stream };
     };
     const ordinaryTurn = await send(chat.id, "Answer in my ordinary chat.");
     assert.ok(ordinaryTurn.tools.includes("research_topics"));
     assert.ok(ordinaryTurn.tools.includes("automations_start"));
     assert.ok(ordinaryTurn.tools.includes("travel_awards"));
+    assert.match(ordinaryTurn.stream, /"label":"Seats\.aero · Discover tools"/u);
+    const savedChat = await call(`/chats/${chat.id}`, { headers });
+    assert.equal(savedChat.status, 200);
+    assert.match(await savedChat.text(), /"label":"Seats\.aero · Discover tools"/u);
     assert.match(
       JSON.stringify(ordinaryTurn.requests.at(-1)?.body.messages),
       /The Seats\.aero Pro connection is unavailable/u,
@@ -8933,6 +8937,10 @@ async function exerciseCanonicalTurns(
     assert.ok(!result.tools.includes("automations_start"));
     assert.ok(!result.tools.includes("automation_complete"));
     assert.ok(!result.tools.includes("travel_awards"));
+    assert.match(
+      JSON.stringify(result.requests[0]?.body.messages),
+      /Seats\.aero is not available while editing a draft/u,
+    );
     const toolResults = (result.requests.at(-1)?.body.messages ?? []).flatMap((message) => {
       if (!isRecord(message) || message.role !== "tool" || typeof message.content !== "string") {
         return [];
@@ -9564,12 +9572,21 @@ async function exerciseCanonicalTurns(
       process.stderr.write(
         "Server-account fixture: scheduled wake with real provider/broker timers.\n",
       );
+      const scheduledRequestStart = seen.length;
       const scheduled = waitForRun(automation.id, "succeeded");
       t.mock.timers.tick(60_000);
       const scheduledNow = Date.now();
       t.mock.timers.reset();
       t.mock.timers.enable({ apis: ["Date"], now: scheduledNow });
       const run = await scheduled;
+      assert.ok(
+        seen
+          .slice(scheduledRequestStart)
+          .some(({ body }) =>
+            body.tools?.some(({ function: tool }) => tool.name === "travel_awards"),
+          ),
+        "the admitted scheduled run can discover Seats.aero through its embedded route",
+      );
       assert.equal(
         (
           await memberCall(`/automations/${automation.id}`, {

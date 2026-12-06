@@ -26,6 +26,7 @@ import {
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
+  MEMBER_WORKER_VERSION,
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
 } from "./member-worker-contract.js";
 import { NativeWorkerRequestFailure, type NativeSession } from "./member-worker-native-session.js";
@@ -58,7 +59,12 @@ type Selection = Pick<
 function visibleTool(name: string, callId: string, status: ProtectedActivity["status"]) {
   const activity = projectActivity(name, callId, status);
   if (activity) {
-    activity.tool = activityToolName(name) ?? name;
+    if (name.startsWith("browser_")) {
+      activity.label = name;
+      activity.tool = name.slice(0, 64);
+    } else {
+      activity.tool = activityToolName(name) ?? name;
+    }
   }
   return activity;
 }
@@ -133,6 +139,7 @@ export async function runNativeProtectedTurn(options: {
   history: readonly ProtectedMessage[];
   systemPrompt: string;
   tools: readonly AnyAgentTool[];
+  allowPrivateHandoff: boolean;
   sparkyBaseUrl?: string;
   resolveSparkyKey(): Promise<string>;
 }) {
@@ -148,9 +155,13 @@ export async function runNativeProtectedTurn(options: {
     description,
     parameters,
   }));
-  const revalidatePrivateRead = turn.revalidateNativeScheduledRead;
-  if (revalidatePrivateRead) {
-    await revalidatePrivateRead();
+  const offerPrivateConnections = turn.nativeOwner && turn.automationContextAccess !== "isolated";
+  const revalidatePrivateRead =
+    offerPrivateConnections && options.allowPrivateHandoff
+      ? turn.revalidateNativeScheduledRead
+      : undefined;
+  if (offerPrivateConnections) {
+    await revalidatePrivateRead?.();
     for (const name of MAIN_CONNECTOR_TOOL_NAMES) {
       definitions.push({
         name,
@@ -170,6 +181,7 @@ export async function runNativeProtectedTurn(options: {
   let started = 0;
   let recorded = false;
   let metered = false;
+  let firstModelOutputMs: number | null = null;
   let visible = false;
   let selection: Selection = turn.input;
   let reason: string | undefined;
@@ -189,30 +201,46 @@ export async function runNativeProtectedTurn(options: {
       return;
     }
     recorded = true;
-    turn.modelRequest({
-      requestId: randomUUID(),
-      provider: selection.provider,
-      model: selection.model,
-      workClass: "protected-native",
-      outcome,
-      usageSource: metered ? "sdk" : null,
-      wallDurationMs: Math.round(performance.now() - started),
-      queueWaitMs: null,
-      timeToHeadersMs: null,
-      timeToFirstByteMs: null,
-      timeToFirstOutputMs: null,
-      timeToFirstTextMs: null,
-      timeToFirstReasoningMs: null,
-      inputTokens: metered ? usage.input : null,
-      outputTokens: metered ? usage.output : null,
-      cacheReadTokens: metered ? usage.cacheRead : null,
-      cacheWriteTokens: metered ? usage.cacheWrite : null,
-      reasoningTokens: null,
-    });
+    turn.modelRequest(
+      {
+        requestId: randomUUID(),
+        provider: selection.provider,
+        model: selection.model,
+        workClass: "protected-native",
+        outcome,
+        usageSource: metered ? "sdk" : null,
+        wallDurationMs: Math.round(performance.now() - started),
+        queueWaitMs: null,
+        timeToHeadersMs: null,
+        timeToFirstByteMs: null,
+        timeToFirstOutputMs: firstModelOutputMs,
+        timeToFirstTextMs: null,
+        timeToFirstReasoningMs: null,
+        inputTokens: metered ? usage.input : null,
+        outputTokens: metered ? usage.output : null,
+        cacheReadTokens: metered ? usage.cacheRead : null,
+        cacheWriteTokens: metered ? usage.cacheWrite : null,
+        reasoningTokens: null,
+      },
+      selection.accountGrantId,
+    );
   };
+  const recordFailure = ({
+    reason: failureReason,
+    status,
+  }: NativeWorkerRequestFailure["failure"]) =>
+    record(
+      selection.provider === "sparky" && (status === 429 || status === 503 || status === 530)
+        ? "provider_unavailable"
+        : failureReason,
+    );
   const dispatch: Send["onTool"] = async (event, signal, custody) => {
-    if (revalidatePrivateRead && MAIN_CONNECTOR_TOOL_NAMES.some((name) => name === event.name)) {
-      if (!isRecord(event.arguments) || Object.keys(event.arguments).length !== 0) {
+    if (MAIN_CONNECTOR_TOOL_NAMES.some((name) => name === event.name)) {
+      if (
+        !revalidatePrivateRead ||
+        !isRecord(event.arguments) ||
+        Object.keys(event.arguments).length !== 0
+      ) {
         return { type: "reply", text: MAIN_CONNECTOR_READ_NOT_RELEASED };
       }
       await revalidatePrivateRead();
@@ -277,6 +305,12 @@ export async function runNativeProtectedTurn(options: {
   const onEvent: Send["onEvent"] = async (event) => {
     turn.assertCurrent();
     if (event.type === "usage") {
+      if (!metered) {
+        firstModelOutputMs = event.outputTtftMs ?? null;
+        if (event.requestBodyBytes !== undefined) {
+          turn.noteNativeFirstRequestBytes?.(event.requestBodyBytes);
+        }
+      }
       metered = true;
       usage.input += event.inputTokens ?? 0;
       usage.output += event.outputTokens ?? 0;
@@ -354,35 +388,72 @@ export async function runNativeProtectedTurn(options: {
           selected.thinking ?? "off",
         ).effort
       : undefined;
-    const input: Send = {
-      turn: {
+    const starts = messages.flatMap((message, index) =>
+      message.role === "user" || index === 0 ? [index] : [],
+    );
+    const id = randomUUID();
+    let input: Send | undefined;
+    let low = 0;
+    let high = starts.length - 1;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const start = starts[mid];
+      const recent = messages.slice(start);
+      const firstImage =
+        recent.find((message) => message.images?.length)?.images?.[0] ?? images.length;
+      const turnImages = images.slice(firstImage);
+      const context = recent.map(({ role, text, images: indices }) => ({
+        role,
+        text,
+        images: indices?.map((index) => index - firstImage),
+      }));
+      const request: Send["turn"] = {
         model,
         reasoningEffort,
         contextSize: selected.contextSize,
-        prompt: `${options.systemPrompt}\n\nContinue this conversation and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(messages)}`,
+        prompt: `${options.systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}`,
         tools: definitions,
-      },
-      authority: attemptAuthority,
-      images,
-      onEvent,
-      onTool: dispatch,
-    };
-    if (
-      Buffer.byteLength(
+      };
+      const bytes = Buffer.byteLength(
         JSON.stringify({
-          ...input.turn,
-          ...(images.length > 0 && { imageCount: images.length }),
-          type: "turn",
-          turnId: randomUUID(),
+          version: MEMBER_WORKER_VERSION,
+          requestId: id,
+          op: "native.exchange",
+          workspaceId: id,
+          jobId: id,
+          frame: {
+            ...request,
+            ...(turnImages.length > 0 && { imageCount: turnImages.length }),
+            type: "turn",
+            turnId: id,
+          },
         }),
-      ) > OWNER_WORKER_INFERENCE_REQUEST_BYTES
-    ) {
+      );
+      if (bytes <= OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
+        input = {
+          turn: request,
+          images: turnImages,
+          authority: attemptAuthority,
+          onEvent,
+          onTool: dispatch,
+        };
+        high = mid - 1;
+      } else {
+        low = mid + 1;
+      }
+    }
+    if (!input) {
       throw new ProtectedError(
         422,
         "native_turn_size",
         "This conversation and its tools exceed the native worker request size. Start a new chat or send a shorter message.",
       );
     }
+    if (selected.accountGrantId) {
+      // Use the prompt that fit the worker, not the model's maximum context window.
+      turn.checkDelegatedModel?.(selected.accountGrantId, Math.ceil(input.turn.prompt.length / 4));
+    }
+    turn.markStep("nativePromptReady");
     const session = await scriptBroker.openNativeCopilot(
       { ...attemptAuthority, memberId: turn.profileId, sessionId: turn.target.nativeSessionId },
       {
@@ -399,6 +470,7 @@ export async function runNativeProtectedTurn(options: {
             resolveCredential: options.resolveSparkyKey,
           }
         : undefined,
+      turn.markStep,
     );
     return { session, input };
   };
@@ -409,25 +481,46 @@ export async function runNativeProtectedTurn(options: {
   let result: NativeResult;
   try {
     await turn.saveUserMessage();
+    if (selection.accountGrantId) {
+      turn.checkDelegatedModel?.(
+        selection.accountGrantId,
+        Math.ceil(primary.input.turn.prompt.length / 4),
+      );
+    }
     started = performance.now();
     turn.markTiming("providerRequestStartMs");
-    const fallback = turn.input.fallback;
+    let fallback = turn.input.fallback;
     result = await primary.session.send(
       primary.input,
-      fallback
+      fallback || turn.prepareNativeFallback
         ? {
-            async prepare() {
+            async prepare(failure) {
+              recordFailure(failure);
+              if (
+                !fallback &&
+                (failure.reason === "rate_limit" ||
+                  failure.status === 503 ||
+                  failure.status === 530)
+              ) {
+                fallback = await turn.prepareNativeFallback?.(turn.signal);
+              }
+              if (!fallback) {
+                return;
+              }
               fallback.assertCurrent?.();
               await turn.revalidate();
               const next = await open(fallback, fallback.assertCurrent);
               return next;
             },
             onAttempt(event) {
-              record(event.reason);
+              if (!fallback) {
+                throw new Error("Native fallback started without an admitted model.");
+              }
               selection = fallback;
               reason = event.reason;
               recorded = false;
               metered = false;
+              firstModelOutputMs = null;
               usage = makeZeroUsageSnapshot();
               started = performance.now();
               turn.modelSelected?.(fallback.provider, fallback.model);
@@ -438,7 +531,23 @@ export async function runNativeProtectedTurn(options: {
     record(result.type);
   } catch (error) {
     if (started > 0) {
-      record(error instanceof NativeWorkerRequestFailure ? error.failure.reason : "error");
+      if (error instanceof NativeWorkerRequestFailure) {
+        recordFailure(error.failure);
+        if (
+          selection.provider === "sparky" &&
+          (error.failure.status === 429 ||
+            error.failure.status === 503 ||
+            error.failure.status === 530)
+        ) {
+          throw new ProtectedError(
+            503,
+            "provider_unavailable",
+            "Sparky is unavailable. Try again or choose another model.",
+          );
+        }
+      } else {
+        record("error");
+      }
     }
     throw error;
   } finally {

@@ -45,6 +45,25 @@ the Copilot SDK, MCP/Playwright, Chromium, their runtime system dependencies and
 content checks.
 No package installation is permitted during member runs.
 
+On the networked native route, the SDK owns `web_fetch`. When the turn already
+has an admitted GitHub Copilot account, it also requests Copilot's web search
+toolset. Search availability depends on that account and model. When native
+search is unavailable, the session can search public pages through its guest
+browser. This route does not use an external search key or a host web tool.
+Every native session, including isolated automations, uses Copilot SDK tool
+search to find Playwright and Grogu tools on demand. The first model request
+doesn't include all of their schemas. Native turns use one temporary browser
+instead of opening the legacy host browser too. Playwright opens Chromium when
+a tool needs it.
+
+Native sessions replace the CLI's general tool instructions with short, fixed
+guidance for SDK tool search. The SDK safety sections, tool schemas, and
+permission checks still apply.
+
+The admitted worker starts its SDK runtime when the native socket connects.
+It creates the model session only after the host sends the bound open frame.
+A dropped socket retires the runtime, even before the first session is open.
+
 The content smoke runs a synthetic Copilot turn against a job-local loopback fixture.
 It uses the same SDK turn adapter that accepts a caller's prompt and streams text
 deltas and a projection of the SDK's token counts. The smoke checks the counts

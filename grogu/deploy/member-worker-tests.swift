@@ -2,6 +2,14 @@ import Darwin
 import Foundation
 import Virtualization
 
+let rootCheck = RootCheckConsole()
+precondition(rootCheck.consume(Data("not GROGU_ROOT_CHECK:ERROR_FS\n".utf8)) == nil)
+precondition(rootCheck.consume(Data("GROGU_ROOT_CHECK:ERROR_FS extra content\n".utf8)) == nil)
+precondition(rootCheck.consume(Data("GROGU_ROOT_CH".utf8)) == nil)
+precondition(rootCheck.consume(Data("ECK:ERROR_FS\r\n".utf8)) == .error)
+precondition(rootCheck.consume(Data("GROGU_ROOT_CHECK:REPAIRED\n".utf8)) == nil)
+precondition(rootCheck.seal() == .error)
+
 func expectRefusal(_ action: () throws -> Void) {
   do {
     try action()

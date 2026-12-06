@@ -159,6 +159,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   let upstreamDisconnect = false;
   const statuses: number[] = [];
   let response = "";
+  let usageTurnId: string | undefined;
   const provider = t.mock.method(
     globalThis,
     "fetch",
@@ -212,11 +213,23 @@ test("native Sparky keeps authorization on the host and refuses a different upst
         } else if (frame.phase === "data") {
           response += Buffer.from(frame.data, "base64").toString();
         } else if (frame.phase === "end") {
+          usageTurnId = frame.turnId;
           return {
             admitted: true,
-            frame: { type: "complete", turnId: frame.turnId, text: "Relayed." },
+            frame: {
+              type: "usage",
+              turnId: frame.turnId,
+              outputTtftMs: 72,
+              requestBodyBytes: 109_201,
+              futureCounter: 4,
+            },
           };
         }
+      }
+      if (frame === null && usageTurnId) {
+        const turnId = usageTurnId;
+        usageTurnId = undefined;
+        return { admitted: true, frame: { type: "complete", turnId, text: "Relayed." } };
       }
       return { admitted: true, frame: null };
     }
@@ -226,6 +239,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     return undefined;
   });
   t.after(() => broker.shutdown());
+  const setupStages: string[] = [];
   const session = await broker.openNativeCopilot(
     scope,
     {
@@ -240,14 +254,24 @@ test("native Sparky keeps authorization on the host and refuses a different upst
       model: "fixture",
       resolveCredential: async () => secret,
     },
+    (stage) => setupStages.push(stage),
   );
-  const input = {
+  assert.deepEqual(setupStages, ["nativeWorkspaceReady", "nativeWorkerReady", "nativeSdkReady"]);
+  let usageEvents = 0;
+  const input: Parameters<typeof session.send>[0] = {
     authority: scope,
     turn: { model: "sparky/fixture", prompt: "Relay this.", tools: [] },
-    onEvent() {},
+    onEvent(event) {
+      if (event.type === "usage") {
+        usageEvents++;
+        assert.equal(event.outputTtftMs, 72);
+        assert.equal(event.requestBodyBytes, 109_201);
+      }
+    },
     onTool: async () => assert.fail("Unexpected tool call."),
   };
   assert.deepEqual(await session.send(input), { type: "complete", text: "Relayed." });
+  assert.equal(usageEvents, 1);
   assert.equal(response, "data: synthetic\n\n");
   upstreamDisconnect = true;
   await session.send(input);
@@ -406,17 +430,35 @@ test("native turns relay named activity and retire before handing off a private 
 });
 
 test("native backpressure retries on an independently prepared fallback only before output", async (t) => {
-  for (const mode of ["recover", "streamed", "revoked"] as const) {
+  for (const mode of [
+    "recover",
+    "streamed",
+    "revoked",
+    "sparky-rate-limit",
+    "sparky-down",
+  ] as const) {
     const streamed = mode === "streamed";
+    const sparkyStatus = mode === "sparky-rate-limit" ? 429 : mode === "sparky-down" ? 530 : null;
+    const primaryModel = sparkyStatus ? "sparky/fixture" : "primary";
     await t.test(
       {
         recover: "opens the admitted fallback",
         streamed: "does not replay a streamed turn",
         revoked: "holds original turn authority during separate fallback admission",
+        "sparky-rate-limit": "switches after the first Sparky 429 without asking the SDK to retry",
+        "sparky-down": "switches after the first Sparky outage without asking the SDK to retry",
       }[mode],
       async (subtest) => {
         const { scope, revoke } = invocation();
         const fallbackScope = invocation().scope;
+        const provider = sparkyStatus
+          ? subtest.mock.method(
+              globalThis,
+              "fetch",
+              async () =>
+                new Response(null, { status: sparkyStatus, headers: { "retry-after": "60" } }),
+            )
+          : undefined;
         let primaryTurnId: string | undefined;
         let primarySettled = false;
         const { broker, calls } = fixture(async (request) => {
@@ -427,6 +469,7 @@ test("native backpressure retries on an independently prepared fallback only bef
               return { accepted: true };
             case "workspace.close":
               primarySettled = true;
+              primaryTurnId = undefined;
               return { closing: true, settled: true };
             case "native.exchange": {
               const frame = request.frame;
@@ -448,11 +491,26 @@ test("native backpressure retries on an independently prepared fallback only bef
               }
               if (frame?.type === "turn") {
                 primaryTurnId = frame.turnId;
+                if (sparkyStatus) {
+                  return {
+                    admitted: true,
+                    frame: {
+                      type: "sparkyRequest",
+                      turnId: frame.turnId,
+                      requestId: randomUUID(),
+                      data: Buffer.from('{"model":"fixture","messages":[]}').toString("base64"),
+                      last: true,
+                    },
+                  };
+                }
                 if (streamed) {
                   return {
                     admitted: true,
                     frame: { type: "delta", turnId: primaryTurnId, text: "Partial" },
                   };
+                }
+                if (sparkyStatus) {
+                  assert.fail("The SDK should not receive a retryable refusal.");
                 }
               }
               const turnId = primaryTurnId;
@@ -481,7 +539,23 @@ test("native backpressure retries on an independently prepared fallback only bef
             github: { kind: "member-oauth", token: "gho_synthetic" },
             sparky: null,
           });
-        const primary = await open("primary");
+        const primary = sparkyStatus
+          ? await broker.openNativeCopilot(
+              scope,
+              {
+                type: "open",
+                sessionId: randomUUID(),
+                model: primaryModel,
+                github: null,
+                sparky: { model: "fixture" },
+              },
+              {
+                baseUrl: "https://provider.test/v1",
+                model: "fixture",
+                resolveCredential: async () => "synthetic-host-credential",
+              },
+            )
+          : await open(primaryModel);
         const observed: unknown[] = [];
         const callbacks = {
           authority: scope,
@@ -489,7 +563,7 @@ test("native backpressure retries on an independently prepared fallback only bef
           onTool: async () => assert.fail("Unexpected tool call."),
         };
         const result = primary.send(
-          { ...callbacks, turn: { model: "primary", prompt: "Primary prompt.", tools: [] } },
+          { ...callbacks, turn: { model: primaryModel, prompt: "Primary prompt.", tools: [] } },
           {
             async prepare() {
               return {
@@ -536,12 +610,16 @@ test("native backpressure retries on an independently prepared fallback only bef
           assert.deepEqual(await result, { type: "complete", text: "Recovered." });
           assert.deepEqual(observed, [
             {
-              reason: "overloaded",
-              status: 503,
-              primaryModel: "primary",
+              reason:
+                sparkyStatus === 429 ? "rate_limit" : sparkyStatus ? "server_error" : "overloaded",
+              status: sparkyStatus ?? 503,
+              primaryModel,
               fallbackModel: "fallback",
             },
           ]);
+        }
+        if (provider) {
+          assert.equal(provider.mock.callCount(), 1);
         }
         assert.equal(calls.filter(({ op }) => op === "native.start").length, streamed ? 1 : 2);
       },

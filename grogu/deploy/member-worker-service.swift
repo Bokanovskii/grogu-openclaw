@@ -698,6 +698,7 @@ final class WorkerService: VMOwner {
   let disk: Int32
   let peer: PeerIdentity
   let console: Pipe
+  let rootCheck = RootCheckConsole()
   #if MEMBER_WORKER_TEST
   var proofConsole: (@Sendable (Data) -> Void)?
   #endif
@@ -728,6 +729,7 @@ final class WorkerService: VMOwner {
   }
 
   func run() {
+    let rootCheck = self.rootCheck
     #if MEMBER_WORKER_TEST
     let proofConsole = self.proofConsole
     #endif
@@ -735,10 +737,10 @@ final class WorkerService: VMOwner {
       let bytes = handle.availableData
       #if MEMBER_WORKER_TEST
       proofConsole?(bytes)
-      #else
-      // Installed workers never retain or print guest/member content.
-      _ = bytes
       #endif
+      if let result = rootCheck.consume(bytes) {
+        workerLog.notice("Guest root check: \(result.rawValue, privacy: .public)")
+      }
     }
     DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: startup.deadline)) {
       if self.starting { self.finishBootTimeout() }
@@ -827,6 +829,10 @@ final class WorkerService: VMOwner {
 
   func finishBootTimeout() {
     let phase = vmStartPending ? "vm-start" : startup.phase.rawValue
+    if phase == "hello", let result = rootCheck.seal(), result == .error || result == .failed {
+      finish(code: 124, message: "Worker boot deadline expired (\(phase), \(result.rawValue)).")
+      return
+    }
     finish(code: 124, message: "Worker boot deadline expired (\(phase)).")
   }
 
@@ -999,6 +1005,7 @@ final class WorkerService: VMOwner {
   override func settle() {
     // The installer owns this disk even after confirmed VM destruction.
     // Process exit closes I/O descriptors only after pending work loses the VM.
+    _ = rootCheck.seal()
     console.fileHandleForReading.readabilityHandler = nil
     FileHandle.standardError.write(
       Data(

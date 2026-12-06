@@ -31,6 +31,7 @@ export type TerminalModelRequestMetadata = {
   model: string | null;
   workClass: string | null;
   outcome: string | null;
+  httpStatus?: number | null;
   usageSource: string | null;
   wallDurationMs: number | null;
   queueWaitMs: number | null;
@@ -458,6 +459,7 @@ export function createRequestTracker(
             model: telemetryCode(snapshot.model),
             workClass: telemetryCode(snapshot.workClass),
             outcome: telemetryCode(snapshot.outcome),
+            httpStatus: telemetryFinite(snapshot.httpStatus),
             usageSource: telemetryCode(snapshot.usageSource),
             wallDurationMs: telemetryFinite(snapshot.wallDurationMs),
             queueWaitMs: telemetryFinite(snapshot.queueWaitMs),

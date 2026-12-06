@@ -118,10 +118,13 @@ import {
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
+  PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
   isProtectedServerModelAccountConnectRequest,
   isProtectedServerModelCatalogRequest,
   isProtectedModelAccountGrantRequest,
+  isProtectedDelegatedModelLimits,
+  type ProtectedModelAccountGrantWithUsage,
   PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
   PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
@@ -148,6 +151,7 @@ import {
   matchesProtectedChatShare,
   type ProtectedChatShareView,
 } from "../../src/state/protected-chat-share-view.js";
+import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-delegated-model-usage.js";
 import { protectedFeedbackRetentionMs, uuidPattern } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
@@ -322,6 +326,11 @@ import {
 } from "./chats.js";
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
+import {
+  createDelegatedModelLimits,
+  DelegatedModelLimitError,
+  hasDelegatedLimits,
+} from "./delegated-model-limits.js";
 import type {
   createProtectedProxyDisclosureRegistrar,
   ExistingChatPrivacyAuthority,
@@ -346,6 +355,7 @@ import {
   type ProtectedProducedFile,
   type ProtectedReportRecord,
   type ProtectedTurnTelemetryInput,
+  readProtectedModelHealth,
 } from "./feedback-store.js";
 import {
   beginFirstTurnFiles,
@@ -478,12 +488,14 @@ import {
   type Widget,
 } from "./tool-events.js";
 import { getProtectedTopicOutcome, listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
+import type { createProtectedTravelOAuth } from "./travel-oauth.js";
 import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
 import type { ProtectedHostToolIntent, ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
 import {
   listProtectedUsage,
   listProtectedUsageHistory,
+  readProtectedDelegatedModelUsage,
   recordProtectedAutomationPrecheckSkip,
   recordProtectedUsage,
 } from "./usage-store.js";
@@ -1011,10 +1023,33 @@ export function createProtectedHttp(options: {
       );
     }
   });
+  const delegatedLimits = createDelegatedModelLimits();
+  let delegatedUsageReady = false;
+  let delegatedUsageLoad: Promise<void> | undefined;
+  const seedDelegatedUsage = () =>
+    (delegatedUsageLoad ??= readProtectedDelegatedModelUsage(
+      options.stateDir,
+      delegatedLimits.currentWindow(),
+    ).then((rows) => {
+      delegatedLimits.seed(rows);
+      delegatedUsageReady = true;
+    }));
+  const withDelegatedUsage = (
+    grant: Omit<ProtectedModelAccountGrantWithUsage, "usage">,
+  ): ProtectedModelAccountGrantWithUsage => ({
+    ...grant,
+    usage: delegatedLimits.usage({ ...grant, profileId: grant.recipient.personId }),
+  });
+  const delegatedErrorDetails = (request: Request, issue: ProtectedError) =>
+    issue instanceof DelegatedModelLimitError &&
+    hasClientCapability(request.headers, PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY)
+      ? issue.details
+      : undefined;
   const fetchServerCopilotModels = async (
     request: Request,
     account: Awaited<ReturnType<typeof modelAccounts.prepare>>,
     presentation?: Parameters<typeof fetchProtectedCopilotModels>[2],
+    signal = request.signal,
   ) => {
     const pinned = presentation?.freshPublicAccountEndpoint !== undefined;
     try {
@@ -1022,7 +1057,7 @@ export function createProtectedHttp(options: {
         account.credential,
         {
           profileId: account.requestProfileId,
-          signal: request.signal,
+          signal,
           revalidate: pinned ? account.revalidateOwnSelection : account.revalidate,
           assertCurrent: account.assertCurrent,
           invalidate: account.invalidate,
@@ -1144,7 +1179,20 @@ export function createProtectedHttp(options: {
       });
       const model = (await lookup(account)).find((candidate) => candidate.id === grant.modelId);
       if (model) {
-        result.push({ ...model, accountGrantId: grant.id, grantor: grant.grantor });
+        const limits = hasClientCapability(
+          request.headers,
+          PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
+        );
+        if (limits && !delegatedUsageReady) {
+          await seedDelegatedUsage();
+        }
+        result.push({
+          ...model,
+          accountGrantId: grant.id,
+          grantor: grant.grantor,
+          ...(limits &&
+            delegatedLimits.status({ ...grant, profileId: authority.profileId }, account.limits)),
+        });
       }
     }
     if (selection?.required && !pinned && !result.length && !grants.length) {
@@ -1242,6 +1290,15 @@ export function createProtectedHttp(options: {
   const creating = new Set<string>();
   const mutations = new Set<string>();
   const shutdown = new AbortController();
+  let travelOAuth: ReturnType<typeof createProtectedTravelOAuth> | undefined;
+  const travelOAuthActions = new Set<{
+    profileId: string;
+    sessionHash: string;
+    controller: AbortController;
+  }>();
+  let modelHealth:
+    | { expires: number; result: ReturnType<typeof readProtectedModelHealth> }
+    | undefined;
   const ownerRouteCounts = createOwnerRouteCounts();
   const { localForegroundCalendarList, syntheticForegroundCalendarList } = options;
   if (localForegroundCalendarList && syntheticForegroundCalendarList) {
@@ -1411,6 +1468,13 @@ export function createProtectedHttp(options: {
     foregroundConversation?.forgetChoices(matches);
     fixtureGmail?.abort(matches);
     ownerGmail?.abort(matches);
+    for (const action of travelOAuthActions) {
+      if (matches(action)) {
+        action.controller.abort(
+          new ProtectedError(401, "unauthorized", "Sign in again to continue."),
+        );
+      }
+    }
     for (const action of foregroundReadActions.values()) {
       if (matches(action)) {
         action.controller.abort();
@@ -2416,6 +2480,7 @@ export function createProtectedHttp(options: {
     ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
     countOwnerRoute?: true;
     interactiveOwner?: true;
+    automationOwner?: true;
     personalMcpEligible?: boolean;
     mainConnectorOwner?: LocalMainConnectorHost["owner"];
     syntheticMainConnector?: SyntheticMainConnectorHost;
@@ -2749,6 +2814,15 @@ export function createProtectedHttp(options: {
             }),
           )
         : undefined;
+    if (serverAccount?.grant) {
+      if (!delegatedUsageReady) {
+        await seedDelegatedUsage();
+      }
+      delegatedLimits.assertAvailable(
+        { ...serverAccount.grant, profileId: profile.id },
+        serverAccount.limits,
+      );
+    }
     let revalidateTestAccount: (() => Promise<void>) | undefined;
     if (testCopilot) {
       const owner = await readCopilotTestAdmission(options.ownerSubject);
@@ -2886,6 +2960,9 @@ export function createProtectedHttp(options: {
             })
           : undefined;
       fallbackServerAccount = fallbackAccount;
+      if (fallbackAccount?.grant && !delegatedUsageReady) {
+        await seedDelegatedUsage();
+      }
       const fallbackCopilot = fallbackAccount
         ? (
             await fetchServerCopilotModels(request, fallbackAccount, { includeContextSizes: true })
@@ -3355,9 +3432,6 @@ export function createProtectedHttp(options: {
       parentSessionId,
     } = admission;
     const privateReplay = ownerPrivate && tracksProtectedChatAdmission(sessionEntry, profile.id);
-    if (ownerPrivate) {
-      timing.suppressLog();
-    }
     timing.mark("admissionMs");
     // The run does not follow request.signal. A phone that sleeps or loses the tunnel only
     // detaches from the stream, and the reply still finishes and saves.
@@ -4014,10 +4088,12 @@ export function createProtectedHttp(options: {
           let messageCount: number | null = null;
           let failed = true;
           let errorCode: string | null = null;
+          const unavailableModels = new Set<string>();
           let responseId: string | null = null;
           let producedFiles: ProtectedProducedFile[] = [];
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
           const modelRequests: TerminalModelRequestMetadata[] = [];
+          const delegatedUsage: ProtectedDelegatedModelUsage[] = [];
           const timedActivity: { id: string; durationMs: number }[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           try {
@@ -4376,7 +4452,9 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
-                    ...(context.personalMcpEligible ? { travelEligible: true as const } : {}),
+                    ...(context.personalMcpEligible || context.automationId
+                      ? { travelEligible: true as const }
+                      : {}),
                     ...(countOwnerRoute
                       ? {
                           countOwnerRoute: ownerRouteCounts.record,
@@ -4424,9 +4502,81 @@ export function createProtectedHttp(options: {
                     ...(!ownerPrivate &&
                       !sessionEntry.protectedSideForkedAt && {
                         nativeHistory: context.automationRunId ? [] : before.messages,
+                        nativeOwner: context.interactiveOwner ?? context.automationOwner,
                         assertNativePrimaryAccount: serverAccount?.assertCurrent,
+                        ...(context.interactiveOwner &&
+                          input.provider === "sparky" && {
+                            prepareNativeFallback: async (fallbackSignal: AbortSignal) => {
+                              const luna = "gpt-6-luna";
+                              let account: Awaited<ReturnType<typeof modelAccounts.prepare>>;
+                              let candidate: ProtectedCopilotModel | undefined;
+                              try {
+                                account = await modelAccounts.prepare(accountAuthority, {
+                                  modelId: luna,
+                                });
+                                candidate = (
+                                  await fetchServerCopilotModels(
+                                    request,
+                                    account,
+                                    undefined,
+                                    fallbackSignal,
+                                  )
+                                ).find(({ model: candidateModel }) => candidateModel.id === luna);
+                              } catch (error) {
+                                if (
+                                  error instanceof ProtectedError &&
+                                  (error.code === "model_account_reconnect_required" ||
+                                    error.code === "provider_auth_failed" ||
+                                    error.code === "provider_credential_expired")
+                                ) {
+                                  return;
+                                }
+                                throw error;
+                              }
+                              if (!candidate) {
+                                return;
+                              }
+                              fallbackSignal.throwIfAborted();
+                              await checkRun();
+                              await account.revalidateOwnSelection();
+                              assertRun();
+                              account.assertCurrent();
+                              const fallback = withThinking(candidate.model);
+                              fallbackServerAccount = account;
+                              input.fallback = {
+                                provider: fallback.provider,
+                                model: fallback.id,
+                                credential: account.credential,
+                                assertCurrent: account.assertCurrent,
+                                copilotModel: candidate,
+                                thinking: fallback.thinking?.default,
+                                contextSize: fallback.contextSizes?.default,
+                              };
+                              return input.fallback;
+                            },
+                          }),
                         revalidateNativeScheduledRead: context.revalidateNativeScheduledRead,
                       }),
+                    ...(serverAccount?.grant || fallbackServerAccount?.grant
+                      ? {
+                          hasCappedDelegatedModel: () =>
+                            hasDelegatedLimits(serverAccount?.limits) ||
+                            hasDelegatedLimits(fallbackServerAccount?.limits),
+                          checkDelegatedModel: (grantId, estimatedInput) => {
+                            const account =
+                              grantId === serverAccount?.grant?.id
+                                ? serverAccount
+                                : fallbackServerAccount;
+                            if (account?.grant?.id === grantId) {
+                              delegatedLimits.assertAvailable(
+                                { ...account.grant, profileId: profile.id },
+                                account.limits,
+                                estimatedInput,
+                              );
+                            }
+                          },
+                        }
+                      : {}),
                     automationContextAccess: context.automationContextAccess,
                     researchPass: context.researchLane,
                     ...(decideNotification
@@ -4578,6 +4728,8 @@ export function createProtectedHttp(options: {
                     revalidate: checkRun,
                     markTiming: timing.mark,
                     markStep: timing.at,
+                    noteNativeFirstRequestBytes: (bytes) =>
+                      timing.note("nativeFirstRequestBytes", bytes),
                     toolTiming: timing.tool,
                     scriptEvidence: timing.scripts,
                     saveUserMessage,
@@ -4639,8 +4791,30 @@ export function createProtectedHttp(options: {
                     contextBudget: (value) => {
                       contextBudget = value;
                     },
-                    modelRequest: (record) => {
+                    modelRequest: (record, grantId) => {
                       modelRequests.push(record);
+                      if (!grantId || record.provider !== "github-copilot" || !record.model) {
+                        return;
+                      }
+                      if (record.inputTokens === null && record.outputTokens === null) {
+                        return;
+                      }
+                      delegatedUsage.push(
+                        delegatedLimits.record(
+                          {
+                            profileId: profile.id,
+                            provider: record.provider,
+                            modelId: record.model,
+                          },
+                          {
+                            uncachedInput: Math.max(
+                              0,
+                              (record.inputTokens ?? 0) - (record.cacheReadTokens ?? 0),
+                            ),
+                            output: record.outputTokens ?? 0,
+                          },
+                        ),
+                      );
                     },
                     answeringModel: (selection, reason) => {
                       answeringModel = selection;
@@ -4874,6 +5048,20 @@ export function createProtectedHttp(options: {
               failure = sourceError;
             }
             const rejectedAccount = coerceToFailoverError(error);
+            for (const attempt of rejectedAccount?.attempts ??
+              (rejectedAccount ? [rejectedAccount] : [])) {
+              if (
+                attempt.provider &&
+                attempt.model &&
+                (attempt.reason === "rate_limit" ||
+                  attempt.reason === "server_error" ||
+                  attempt.reason === "overloaded" ||
+                  attempt.reason === "timeout" ||
+                  attempt.reason === "model_not_found")
+              ) {
+                unavailableModels.add(`${attempt.provider}/${attempt.model}`);
+              }
+            }
             if (
               rejectedAccount?.provider === "github-copilot" &&
               (rejectedAccount.reason === "auth" || rejectedAccount.reason === "auth_permanent")
@@ -4944,7 +5132,12 @@ export function createProtectedHttp(options: {
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
               : publicError(failure);
             errorCode = issue.code;
-            send({ type: "error", code: issue.code, message: issue.message });
+            send({
+              type: "error",
+              code: issue.code,
+              message: issue.message,
+              ...delegatedErrorDetails(request, issue),
+            });
           } finally {
             closePrivatePersonalRead();
             for (const task of taskAttempts.filter((attempt) => attempt.state === "running")) {
@@ -4989,7 +5182,20 @@ export function createProtectedHttp(options: {
               requestId: record.requestId,
               provider: record.provider,
               model: record.model,
-              outcome: record.outcome,
+              outcome:
+                (fallbackReason &&
+                  record.provider === input.provider &&
+                  record.model === input.model &&
+                  (answeringModel?.provider !== input.provider ||
+                    answeringModel.id !== input.model)) ||
+                unavailableModels.has(`${record.provider}/${record.model}`) ||
+                (record.outcome === "http_error" &&
+                  (record.httpStatus === 429 ||
+                    (record.httpStatus != null &&
+                      record.httpStatus >= 500 &&
+                      record.httpStatus < 600)))
+                  ? "provider_unavailable"
+                  : record.outcome,
               usageSource: record.usageSource,
               wallDurationMs:
                 record.wallDurationMs === null ? null : Math.round(record.wallDurationMs),
@@ -5064,12 +5270,22 @@ export function createProtectedHttp(options: {
                     tokens,
                     failed,
                     now: telemetry.createdAt,
+                    ...(delegatedUsage.length ? { delegated: delegatedUsage } : {}),
                     ...(recordTelemetry ? { telemetry } : {}),
                   });
               telemetryReservation?.settle({
                 created: storedEntries.length > 0,
                 entries: storedEntries,
               });
+              if (
+                storedEntries.length > 0 &&
+                telemetryRequests.some(
+                  (record) =>
+                    record.provider === "sparky" && record.outcome === "provider_unavailable",
+                )
+              ) {
+                modelHealth = undefined;
+              }
             } catch {
               if (telemetryReservation) {
                 try {
@@ -5367,6 +5583,10 @@ export function createProtectedHttp(options: {
       ...authority,
       timing: createProtectedTurnTiming(performance.now()),
       ownerCopilot: scheduledCopilot,
+      automationOwner:
+        member.issuer === options.accessIssuer && member.subject === options.ownerSubject
+          ? true
+          : undefined,
       countOwnerRoute:
         trigger === "scheduled" &&
         options.ownerCopilotScheduled === true &&
@@ -8632,6 +8852,87 @@ export function createProtectedHttp(options: {
           throw new ProtectedError(403, "profile_mismatch", message);
         }
       };
+      const seatsAeroConnection = "/personal-connections/seats-aero";
+      if (pathname === seatsAeroConnection || pathname === `${seatsAeroConnection}/complete`) {
+        const completing = pathname !== seatsAeroConnection;
+        if (
+          !isOwner ||
+          identity.kind !== "human" ||
+          identity.ownerTestLane ||
+          (method !== "POST" && (completing || method !== "GET"))
+        ) {
+          return notFound();
+        }
+        requireProfile("Reload Settings before using the Seats.aero connection.");
+        const assertOAuthCurrent = () => {
+          assertCurrent();
+          if (retiringProfiles.has(profile.id)) {
+            unauthorized();
+          }
+        };
+        const controller = new AbortController();
+        const signal = AbortSignal.any([request.signal, controller.signal]);
+        const assertActionCurrent = () => {
+          signal.throwIfAborted();
+          assertOAuthCurrent();
+        };
+        const authority = {
+          sessionHash: session.sessionHash,
+          signal,
+          assertCurrent: assertActionCurrent,
+          revalidate: () => checkGrant(assertActionCurrent),
+        };
+        const { createProtectedTravelOAuth } = await import("./travel-oauth.js");
+        travelOAuth ??= createProtectedTravelOAuth(shutdown.signal);
+        if (method === "GET") {
+          return json(await travelOAuth.status(authority));
+        }
+        const action = { ...session, controller };
+        travelOAuthActions.add(action);
+        try {
+          if (!completing) {
+            if (Object.keys(await body(request, true, 1024)).length !== 0) {
+              return invalid();
+            }
+            return json(await travelOAuth.start(authority));
+          }
+          const input = await body(request, false, 10_240);
+          if (Object.keys(input).length !== 1 || typeof input.callback !== "string") {
+            return invalid();
+          }
+          return json(await travelOAuth.complete(authority, { callback: input.callback }));
+        } finally {
+          travelOAuthActions.delete(action);
+        }
+      }
+      if (pathname === "/model-health" && method === "GET") {
+        await revalidate();
+        for (;;) {
+          const now = Date.now();
+          if (!modelHealth || modelHealth.expires <= now) {
+            const result = readProtectedModelHealth(options.stateDir, now);
+            modelHealth = { expires: now + 30_000, result };
+            void result.catch(() => {
+              if (modelHealth?.result === result) {
+                modelHealth = undefined;
+              }
+            });
+          }
+          const cached = modelHealth;
+          const down = await cached.result;
+          await revalidate();
+          if (cached !== modelHealth) {
+            continue;
+          }
+          return json({
+            models: options.turns.models
+              .filter(({ id, provider }) =>
+                down.some((model) => model.id === id && model.provider === provider),
+              )
+              .map(({ id, provider }) => ({ provider, id })),
+          });
+        }
+      }
       const privacyRegister = options.proxyDisclosures;
       const canAccessPersonalConnectionsSettings =
         personalConnectionsSettingsNegotiated &&
@@ -11675,7 +11976,7 @@ export function createProtectedHttp(options: {
       };
       const accountConnection =
         /^\/model-accounts\/github-copilot\/connect(?:\/([a-f0-9-]{36}))?$/u.exec(pathname);
-      const modelGrant = /^\/model-accounts\/grants\/([^/]+)$/u.exec(pathname);
+      const modelGrant = /^\/model-accounts\/grants\/([^/]+)(\/limits)?$/u.exec(pathname);
       if (pathname === "/model-accounts/test-grant-recipient" && method === "GET") {
         requireProfile();
         if (
@@ -11713,11 +12014,63 @@ export function createProtectedHttp(options: {
         }
         const accountAuthority = { profileId: profile.id, assertCurrent, revalidate };
         if (pathname === "/model-accounts/grants" && method === "GET") {
-          const cursor = new URL(request.url).searchParams.get("cursor") ?? undefined;
+          const query = new URL(request.url).searchParams;
+          const cursor = query.get("cursor") ?? undefined;
+          const groupBy = query.get("groupBy");
+          if (groupBy !== null) {
+            if (groupBy !== "recipient" || cursor !== undefined) {
+              return invalid();
+            }
+            if (!isOwner || identity.kind !== "human") {
+              throw new ProtectedError(403, "owner_required", "Owner access is required.");
+            }
+            if (!delegatedUsageReady) {
+              await seedDelegatedUsage();
+            }
+            const grants = await modelAccounts.listOutgoingGrants(accountAuthority);
+            const groups = new Map<
+              string,
+              {
+                recipient: ProtectedModelAccountGrantWithUsage["recipient"];
+                grants: ProtectedModelAccountGrantWithUsage[];
+              }
+            >();
+            for (const grant of grants) {
+              const { recipient } = grant;
+              let group = groups.get(recipient.personId);
+              if (!group) {
+                group = { recipient, grants: [] };
+                groups.set(recipient.personId, group);
+              }
+              group.grants.push(withDelegatedUsage(grant));
+            }
+            return profileJson({ groups: [...groups.values()] });
+          }
           if (cursor !== undefined && (!cursor || cursor.length > 256)) {
             return invalid();
           }
           return profileJson(await modelAccounts.listGrants(accountAuthority, cursor));
+        }
+        if (modelGrant?.[2]) {
+          if (method !== "PUT") {
+            return notFound();
+          }
+          if (!isOwner || identity.kind !== "human") {
+            throw new ProtectedError(403, "owner_required", "Owner access is required.");
+          }
+          const limits = await body(request);
+          if (!isProtectedDelegatedModelLimits(limits)) {
+            return invalid();
+          }
+          if (!delegatedUsageReady) {
+            await seedDelegatedUsage();
+          }
+          const grant = await modelAccounts.setGrantLimits(
+            accountAuthority,
+            modelGrant[1]!,
+            limits,
+          );
+          return grant ? profileJson({ grant: withDelegatedUsage(grant) }) : notFound();
         }
         if (modelGrant && method === "DELETE") {
           const removed = await modelAccounts.revokeGrant(accountAuthority, modelGrant[1]!);
@@ -13869,7 +14222,16 @@ export function createProtectedHttp(options: {
       ) {
         return json({ error: issue.code }, issue.status);
       }
-      return json({ error: { code: issue.code, message: issue.message } }, issue.status);
+      return json(
+        {
+          error: {
+            code: issue.code,
+            message: issue.message,
+            ...delegatedErrorDetails(request, issue),
+          },
+        },
+        issue.status,
+      );
     } finally {
       if (!gmailSearchStarted) {
         gmailSearchDiagnostic?.finish("refused");
@@ -14059,6 +14421,7 @@ export function createProtectedHttp(options: {
             if (result.value !== "marked") {
               throw ownerRequired();
             }
+            modelHealth = undefined;
             assertOwner();
           } finally {
             release();
@@ -14115,6 +14478,7 @@ export function createProtectedHttp(options: {
   }
   return {
     ...privacy,
+    seedDelegatedUsage,
     chatDisclosures: {
       hasActive: chatDisclosures.hasActive,
       closeTrackedAdmission: (

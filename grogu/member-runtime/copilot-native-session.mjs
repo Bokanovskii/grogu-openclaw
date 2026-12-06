@@ -1,10 +1,16 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createConnection } from "node:net";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
-import { createNativeCopilotSession, NativeCopilotRequestFailure } from "./copilot-turn.mjs";
+import {
+  createNativeCopilotSession,
+  NativeCopilotRequestFailure,
+  prepareNativeCopilotRuntime,
+} from "./copilot-turn.mjs";
 
 const maxFrameBytes = 96 * 1024;
-const maxTools = 32;
+const maxToolDefinitions = 64;
+const maxPendingToolCalls = 32;
 const maxActivity = 128;
 const maxImageBytes = 2 * 1024 * 1024;
 const maxImageChunkBytes = 48 * 1024;
@@ -64,7 +70,7 @@ function writeFrame(socket, frame) {
 }
 
 function bindTools(definitions, turn, socket) {
-  if (!Array.isArray(definitions) || definitions.length > maxTools) {
+  if (!Array.isArray(definitions) || definitions.length > maxToolDefinitions) {
     throw new Error("Invalid native session tool catalog.");
   }
   const names = new Set();
@@ -87,7 +93,7 @@ function bindTools(definitions, turn, socket) {
       handler(args, invocation) {
         invocation.signal.throwIfAborted();
         const callId = invocation.toolCallId;
-        if (!isId(callId) || turn.calls.has(callId) || turn.calls.size >= maxTools) {
+        if (!isId(callId) || turn.calls.has(callId) || turn.calls.size >= maxPendingToolCalls) {
           throw new Error("Invalid native session tool call.");
         }
         let abort;
@@ -118,8 +124,40 @@ function bindTools(definitions, turn, socket) {
 
 function observeTools(turnId, publish) {
   const calls = new Map();
-  return ({ type, data }) => {
-    if (type === "tool.execution_start") {
+  const hostedSearches = new Map();
+  return ({ type, data, agentId }) => {
+    if (type === "assistant.turn_start") {
+      hostedSearches.delete(agentId);
+    } else if (type === "assistant.server_tool_progress") {
+      const { kind, outputIndex, status } = data;
+      if (
+        kind !== "web_search" ||
+        !Number.isSafeInteger(outputIndex) ||
+        outputIndex < 0 ||
+        !["in_progress", "searching", "completed"].includes(status)
+      ) {
+        return;
+      }
+      let searches = hostedSearches.get(agentId);
+      let callId = searches?.get(outputIndex);
+      if (callId === undefined) {
+        if (calls.size >= maxActivity) {
+          return;
+        }
+        if (!searches) {
+          searches = new Map();
+          hostedSearches.set(agentId, searches);
+        }
+        callId = randomUUID();
+        searches.set(outputIndex, callId);
+        calls.set(callId, kind);
+        publish({ type: "activity", turnId, callId, name: kind, status: "running" });
+      }
+      if (status === "completed" && calls.get(callId) === kind) {
+        calls.set(callId, undefined);
+        publish({ type: "activity", turnId, callId, name: kind, status: "done" });
+      }
+    } else if (type === "tool.execution_start") {
       const { toolCallId: callId } = data;
       const name = data.mcpToolName ?? data.toolName;
       if (
@@ -149,6 +187,7 @@ export async function runNativeCopilotSocket(socket) {
   const lifetime = new AbortController();
   const cancel = () => lifetime.abort();
   socket.once("close", cancel);
+  let runtime;
   let session;
   let sparky;
   let turn;
@@ -156,6 +195,8 @@ export async function runNativeCopilotSocket(socket) {
   let pendingImages;
   try {
     await once(socket, "connect");
+    const directory = process.cwd();
+    runtime = prepareNativeCopilotRuntime(directory);
     for await (const frame of readFrames(socket)) {
       if (!frame || typeof frame !== "object") {
         throw new Error("Invalid native session request.");
@@ -177,7 +218,7 @@ export async function runNativeCopilotSocket(socket) {
           });
         }
         session = await createNativeCopilotSession({
-          directory: process.cwd(),
+          directory,
           sessionId: frame.sessionId,
           model: frame.model,
           github: frame.github,
@@ -186,8 +227,8 @@ export async function runNativeCopilotSocket(socket) {
             baseUrl: sparky.baseUrl,
             key: sparky.key,
           },
-          browser: true,
           signal: lifetime.signal,
+          runtime,
         });
         writeFrame(socket, { type: "ready" });
         continue;
@@ -284,7 +325,10 @@ export async function runNativeCopilotSocket(socket) {
           onEvent: observeTools(accepted.id, (event) => writeFrame(socket, event)),
         })
         .then(
-          (text) => {
+          async (text) => {
+            // The SDK can finish at [DONE] before the host ends its bound response.
+            await sparky?.waitForEnd(accepted.id);
+            lifetime.signal.throwIfAborted();
             turn = undefined;
             writeFrame(socket, { type: "complete", turnId: accepted.id, text });
           },
@@ -310,7 +354,11 @@ export async function runNativeCopilotSocket(socket) {
   } finally {
     lifetime.abort();
     try {
-      await session?.close();
+      if (session) {
+        await session.close();
+      } else {
+        await runtime?.stop();
+      }
       await active;
     } finally {
       try {

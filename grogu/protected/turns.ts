@@ -111,7 +111,7 @@ import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import { hostResultPostMessageSchema } from "../plugins/research-topics/member-publication.schema.js";
 import { nonblank } from "../plugins/research-topics/schema-fields.js";
-import { travelPluginId } from "../plugins/travel/index.js";
+import { seatsAeroToolName, travelPluginId } from "../plugins/travel/index.js";
 import { protectedScriptGuidance, type ProtectedAgentDefinition } from "./agents.js";
 import { ALCOVE_BROWSER_PLUGIN_ID, ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import {
@@ -261,7 +261,9 @@ export type ProtectedTurn = {
   countOwnerRoute?: (rule: OwnerRouteRule) => void;
   ownerEmbeddedRule?: OwnerRouteRule;
   nativeHistory?: readonly ProtectedMessage[];
+  nativeOwner?: true;
   assertNativePrimaryAccount?: () => void;
+  prepareNativeFallback?: (signal: AbortSignal) => Promise<TurnInput["fallback"]>;
   revalidateNativeScheduledRead?: () => Promise<void>;
   ownerCopilot?: {
     testGrantId?: string;
@@ -335,6 +337,7 @@ export type ProtectedTurn = {
   revalidate: () => Promise<void>;
   markTiming: (phase: "providerRequestStartMs" | "firstProviderOutputMs") => void;
   markStep: (step: ProtectedTurnMark) => void;
+  noteNativeFirstRequestBytes?: (bytes: number) => void;
   /** Reports one finished tool call of the turn or of a specialist it started. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;
   scriptEvidence?: Pick<
@@ -379,7 +382,9 @@ export type ProtectedTurn = {
   ) => void;
   modelSelected?: (provider: string, model: string) => void;
   contextBudget: (tokens: number) => void;
-  modelRequest: (record: TerminalModelRequestMetadata) => void;
+  modelRequest: (record: TerminalModelRequestMetadata, accountGrantId?: string) => void;
+  hasCappedDelegatedModel?: () => boolean;
+  checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;
   reasoningLength: (length: number) => void;
   delta: (text: string) => Promise<void>;
   reasoning: (text: string) => Promise<void>;
@@ -433,9 +438,11 @@ function turnAgentTools(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
 }
 
 function turnAgentPrompt(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
-  return turn.automationContextAccess === "isolated"
-    ? agent.isolatedSystemPrompt
-    : agent.systemPrompt;
+  const prompt =
+    turn.automationContextAccess === "isolated" ? agent.isolatedSystemPrompt : agent.systemPrompt;
+  return turn.automationDraft
+    ? `${prompt}\n\nSeats.aero is not available while editing a draft. Use a live chat to look up awards now.`
+    : prompt;
 }
 
 function widgetDraftEvent(data: Record<string, unknown>, draftBytes: Map<string, number>) {
@@ -772,13 +779,15 @@ async function runMentionedAgent(
                 const durationMs = observeTool(data);
                 if (
                   (data.phase === "start" || data.phase === "result") &&
-                  SCRIPT_TOOL_NAMES.some((name) => name === data.name)
+                  (data.name === seatsAeroToolName ||
+                    SCRIPT_TOOL_NAMES.some((name) => name === data.name))
                 ) {
                   const callId = projectToolCallId(data.toolCallId);
                   const activity = projectActivity(
                     data.name,
                     callId ? `${child.runId}:${callId}` : undefined,
                     data.phase === "start" ? "running" : data.isError === true ? "failed" : "done",
+                    data.args,
                   );
                   const toolResult = isRecord(data.result) ? data.result : undefined;
                   const script =
@@ -796,8 +805,12 @@ async function runMentionedAgent(
                       if (!owned) {
                         throw new Error("Protected child activity authority is unavailable.");
                       }
+                      const prior = owned.activity.get(activity.id);
                       const item = {
                         ...activity,
+                        ...(data.phase === "result" && prior?.tool
+                          ? { label: prior.label, tool: prior.tool }
+                          : {}),
                         ...(script ? { script } : {}),
                         ...(durationMs === undefined ? {} : { durationMs }),
                       };
@@ -2127,7 +2140,7 @@ export function createCanonicalProtectedTurns(options: {
   scripts?: ProtectedScriptBroker;
   copilotTestWebSearch?: boolean;
   bindTravel?: ReturnType<typeof createProtectedTravelTools>;
-  nativeDispatcher?: boolean;
+  nativeDispatcher?: "public" | "public-and-private-handoff";
 }) {
   // The runner still owns session ordering and cancellation. An open remote
   // stream must not spend any other chat's local execution capacity.
@@ -2156,9 +2169,22 @@ export function createCanonicalProtectedTurns(options: {
         throw new Error("The private model route requires a marked chat and an exact destination.");
       }
       const native =
-        options.nativeDispatcher && options.scripts && turn.nativeHistory && !turn.privateReplay
+        options.nativeDispatcher &&
+        options.scripts &&
+        turn.nativeHistory &&
+        (provider === "sparky" || provider === "github-copilot") &&
+        !turn.privateReplay &&
+        !turn.mentionedAgents.length &&
+        !turn.specialistRetry
           ? { scripts: options.scripts, history: turn.nativeHistory }
           : undefined;
+      if (!native && turn.hasCappedDelegatedModel?.()) {
+        throw new ProtectedError(
+          422,
+          "model_unavailable",
+          "This delegated model requires a native chat turn to track its usage. Choose another model.",
+        );
+      }
       if (!native && turn.ownerCopilot && !turn.privateReplay) {
         let declined: Awaited<ReturnType<typeof runOwnerCopilotChat>>;
         try {
@@ -2245,6 +2271,7 @@ export function createCanonicalProtectedTurns(options: {
       const observeTool = createToolTimer(turn.toolTiming);
       // Start arguments reach only the start event; the result row keeps the same reviewed input.
       const toolInputs = new Map<string, ProtectedActivityDetail>();
+      const toolLabels = new Map<string, Pick<ProtectedActivity, "label" | "tool">>();
       const publishProgress = turn.progress;
       const progress = publishProgress
         ? createTurnProgress((event) => {
@@ -2274,12 +2301,19 @@ export function createCanonicalProtectedTurns(options: {
             data.name,
             data.toolCallId,
             data.phase === "start" ? "running" : failed ? "failed" : "done",
+            data.args,
           );
           if (activity && durationMs !== undefined) {
             activity.durationMs = durationMs;
             turn.activityTimed(activity.id, durationMs);
           }
           if (activity) {
+            if (data.phase === "start" && activity.tool && toolLabels.size < 256) {
+              toolLabels.set(activity.id, { label: activity.label, tool: activity.tool });
+            } else if (data.phase === "result") {
+              Object.assign(activity, toolLabels.get(activity.id));
+              toolLabels.delete(activity.id);
+            }
             const tool = activityToolName(data.name);
             if (tool) {
               activity.tool = tool;
@@ -2432,7 +2466,7 @@ export function createCanonicalProtectedTurns(options: {
           turn.privateReplay && turn.automationContextAccess === undefined
             ? await turn.mainConnectorGrant?.forTurn(turn)
             : undefined;
-        const routing = turn.privateReplay ? undefined : turn.routing;
+        const routing = turn.privateReplay || native ? undefined : turn.routing;
         const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
         const automationTools = turn.privateReplay
           ? undefined
@@ -2445,6 +2479,7 @@ export function createCanonicalProtectedTurns(options: {
         const researchTopics = turn.privateReplay ? undefined : turn.researchTopics;
         const fileActions = turn.privateReplay ? undefined : turn.fileActions;
         browserSession =
+          !native &&
           !turn.privateReplay &&
           turn.browserAccess === "fresh" &&
           options.browser &&
@@ -2622,9 +2657,7 @@ export function createCanonicalProtectedTurns(options: {
           toolNames: automationTools.names,
         };
         if (native) {
-          if (turn.mentionedAgents.length || turn.specialistRetry || routing) {
-            throw new Error("Native specialist execution has not been admitted.");
-          }
+          turn.markStep("nativeToolsStarting");
           const [
             { acquireAgentRunPreparedModelRuntime },
             { createOpenClawCodingToolsInternalAsync },
@@ -2690,12 +2723,15 @@ export function createCanonicalProtectedTurns(options: {
                       names,
                       { toolMeta: getPluginToolMeta },
                     );
+                    turn.markStep("nativeToolsReady");
                     return runNativeProtectedTurn({
                       turn,
                       scriptBroker: native.scripts,
                       history: native.history,
                       systemPrompt,
                       tools,
+                      allowPrivateHandoff:
+                        options.nativeDispatcher === "public-and-private-handoff",
                       sparkyBaseUrl: config.models?.providers?.sparky?.baseUrl,
                       resolveSparkyKey: options.resolveSparkyKey,
                     });

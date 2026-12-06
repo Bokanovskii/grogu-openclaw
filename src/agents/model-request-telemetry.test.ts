@@ -36,6 +36,7 @@ describe("metadata-only request telemetry", () => {
         expect(terminal).not.toHaveBeenCalled();
         createRequestTracker({ kind: "http_attempt" }).finish();
         await Promise.resolve();
+        tracker.headers(new Response(null, { status: 429 }));
         tracker.finish({ usage: { inputTokens: 7, outputTokens: 0 } });
         tracker.finish();
       },
@@ -47,6 +48,7 @@ describe("metadata-only request telemetry", () => {
     expect(observed).toMatchObject({
       provider: "synthetic",
       model: "test",
+      httpStatus: 429,
       inputTokens: 7,
       outputTokens: 0,
       queueWaitMs: null,
@@ -60,6 +62,7 @@ describe("metadata-only request telemetry", () => {
         "model",
         "workClass",
         "outcome",
+        "httpStatus",
         "usageSource",
         "wallDurationMs",
         "queueWaitMs",

@@ -16,6 +16,7 @@ export const managedResearchMemberPatchKeys: ReadonlySet<string> = new Set([
   "model",
   "fallbackModel",
   "thinking",
+  "contextSize",
   "quietHours",
 ]);
 export const managedResearchId = (profileId: string) =>

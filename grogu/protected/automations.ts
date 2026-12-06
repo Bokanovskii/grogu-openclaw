@@ -219,7 +219,23 @@ export function validateProtectedAutomationDraft(
     if (draft.thinking && model && !model.thinking?.levels.includes(draft.thinking)) {
       errors.push(error("thinking", "unsupported_thinking", "Choose a supported reasoning level."));
     }
-    if (draft.fallbackModel) {
+    if (
+      draft.contextSize !== undefined &&
+      model &&
+      !model.contextSizes?.options.includes(draft.contextSize)
+    ) {
+      errors.push(
+        error("contextSize", "unsupported_context_size", "Choose a supported context size."),
+      );
+    }
+    const selection = draft.fallbackModel;
+    if (selection) {
+      const fallback = catalog.models.find(
+        (catalogModel) =>
+          catalogModel.provider === selection.provider &&
+          catalogModel.id === selection.id &&
+          catalogModel.accountGrantId === selection.accountGrantId,
+      );
       if (!catalog.capabilities.automations.models) {
         errors.push(
           error(
@@ -228,14 +244,7 @@ export function validateProtectedAutomationDraft(
             "Update Alcove before configuring a fallback model.",
           ),
         );
-      } else if (
-        !catalog.models.some(
-          (catalogModel) =>
-            catalogModel.provider === draft.fallbackModel?.provider &&
-            catalogModel.id === draft.fallbackModel.id &&
-            catalogModel.accountGrantId === draft.fallbackModel.accountGrantId,
-        )
-      ) {
+      } else if (!fallback) {
         errors.push(
           error(
             "fallbackModel",
@@ -243,11 +252,33 @@ export function validateProtectedAutomationDraft(
             "Choose a fallback model available to your account.",
           ),
         );
-      } else if (
-        draft.fallbackModel.provider === draft.model.provider &&
-        draft.fallbackModel.id === draft.model.id
-      ) {
+      } else if (selection.provider === draft.model.provider && selection.id === draft.model.id) {
         errors.push(error("fallbackModel", "invalid_value", "Choose a different fallback model."));
+      } else {
+        if (
+          selection.thinking !== undefined &&
+          !fallback.thinking?.levels.includes(selection.thinking)
+        ) {
+          errors.push(
+            error(
+              "fallbackModel.thinking",
+              "unsupported_thinking",
+              "Choose a supported fallback reasoning level.",
+            ),
+          );
+        }
+        if (
+          selection.contextSize !== undefined &&
+          !fallback.contextSizes?.options.includes(selection.contextSize)
+        ) {
+          errors.push(
+            error(
+              "fallbackModel.contextSize",
+              "unsupported_context_size",
+              "Choose a supported fallback context size.",
+            ),
+          );
+        }
       }
     }
   }

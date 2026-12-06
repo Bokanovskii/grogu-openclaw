@@ -18,6 +18,7 @@ type Credential = {
   accessToken: string;
   expiresAt?: number;
   assertCurrent: () => void;
+  revalidateProviderRetry?: () => Promise<void>;
   destination?: {
     api: ModelDefinitionConfig["api"];
     baseUrl: string;
@@ -37,26 +38,54 @@ const requestDestination = resolveGlobalSingleton(
   Symbol.for("openclaw.requestModelDestination"),
   () => new AsyncLocalStorage<RequestDestination>(),
 );
+const requestProviderRetry = resolveGlobalSingleton(
+  Symbol.for("openclaw.requestModelProviderRetry"),
+  () =>
+    new AsyncLocalStorage<{
+      provider: string;
+      model: string;
+      revalidate: () => Promise<void>;
+    }>(),
+);
+
+export function getRequestModelProviderRetry(provider: string, model: string) {
+  const scope = requestProviderRetry.getStore();
+  return scope?.provider === provider && scope.model === model ? scope.revalidate : undefined;
+}
 
 export function withRequestModelDestination<T>(handle: RequestModelCredential, run: () => T): T {
   const credential = credentials.get(handle);
   if (!credential) {
     throw new Error("Request credential is closed.");
   }
-  const { provider, model, destination } = credential;
-  return destination
-    ? requestDestination.run(
+  const { provider, model, destination, revalidateProviderRetry } = credential;
+  const withDestination = () =>
+    destination
+      ? requestDestination.run(
+          {
+            ...destination,
+            provider,
+            model,
+            assertCurrent: () => {
+              readCurrentCredential(handle, provider, model);
+            },
+          },
+          run,
+        )
+      : run();
+  return revalidateProviderRetry
+    ? requestProviderRetry.run(
         {
-          ...destination,
           provider,
           model,
-          assertCurrent: () => {
+          async revalidate() {
+            await revalidateProviderRetry();
             readCurrentCredential(handle, provider, model);
           },
         },
-        run,
+        withDestination,
       )
-    : run();
+    : withDestination();
 }
 
 export function assertRequestModelDestination(model: {

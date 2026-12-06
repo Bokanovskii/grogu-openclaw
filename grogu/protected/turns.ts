@@ -52,6 +52,7 @@ import {
   type HostSessionAccess,
 } from "../../src/agents/tools/scoped-session-access.js";
 import { makeZeroUsageSnapshot, type NormalizedUsage } from "../../src/agents/usage.js";
+import { getReplyPayloadMetadata } from "../../src/auto-reply/reply-payload.js";
 import type { FollowupRun } from "../../src/auto-reply/reply/queue.js";
 import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { createDefaultDeps } from "../../src/cli/deps.js";
@@ -151,7 +152,7 @@ import {
   restrictChatFiles,
 } from "./chat-files.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
-import { ProtectedError, providerTimeout } from "./errors.js";
+import { copilotRateLimited, ProtectedError, providerTimeout } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
 import {
   PRIVATE_CONNECTOR_COPILOT_MODEL,
@@ -235,6 +236,7 @@ export type TurnInput = {
     model: string;
     credential?: { accessToken: string; expiresAt?: number };
     thinking?: ProtectedTurnRequest["thinking"];
+    contextSize?: number;
     copilotModel?: ProtectedCopilotModel;
     assertCurrent?: () => void;
   };
@@ -2369,19 +2371,21 @@ export function createCanonicalProtectedTurns(options: {
         }
         turn.usage(tokenTotal);
       };
-      try {
-        const accountModel = turn.input.copilotModel
+      const accountModelFor = (selection: Pick<TurnInput, "copilotModel" | "contextSize">) =>
+        selection.copilotModel
           ? {
-              baseUrl: turn.input.copilotModel.baseUrl,
+              baseUrl: selection.copilotModel.baseUrl,
               definition:
-                turn.input.contextSize === undefined
-                  ? turn.input.copilotModel.definition
+                selection.contextSize === undefined
+                  ? selection.copilotModel.definition
                   : {
-                      ...turn.input.copilotModel.definition,
-                      contextTokens: turn.input.contextSize,
+                      ...selection.copilotModel.definition,
+                      contextTokens: selection.contextSize,
                     },
             }
           : undefined;
+      try {
+        const accountModel = accountModelFor(turn.input);
         let requestCredential = createRequestModelCredential({
           provider,
           model,
@@ -2389,6 +2393,7 @@ export function createCanonicalProtectedTurns(options: {
           accessToken,
           expiresAt: turn.input.credential?.expiresAt,
           assertCurrent: pilot?.assertCurrent ?? turn.assertCurrent,
+          ...(pilot ? {} : { revalidateProviderRetry: turn.revalidate }),
           ...(pilot
             ? {
                 destination: {
@@ -2753,6 +2758,10 @@ export function createCanonicalProtectedTurns(options: {
         ) => {
           turn.modelSelected?.(candidateProvider, candidateModel);
           turn.assertCurrent();
+          const selected =
+            candidateProvider === turn.input.provider && candidateModel === turn.input.model
+              ? turn.input
+              : turn.input.fallback;
           if (candidateProvider !== provider || candidateModel !== model) {
             const fallback = turn.input.fallback;
             if (
@@ -2784,23 +2793,21 @@ export function createCanonicalProtectedTurns(options: {
               model,
               accessToken: token,
               expiresAt: fallback.credential?.expiresAt,
-              ...(fallback.copilotModel
-                ? {
-                    accountModel: {
-                      baseUrl: fallback.copilotModel.baseUrl,
-                      definition: fallback.copilotModel.definition,
-                    },
-                  }
-                : {}),
+              accountModel: accountModelFor(fallback),
               assertCurrent: turn.assertCurrent,
+              revalidateProviderRetry: turn.revalidate,
             });
             credential = requestCredential;
           }
+          const runWithDestination: typeof runEmbeddedAgent = (parameters) =>
+            withRequestModelDestination(requestCredential.handle, () =>
+              runEmbeddedAgent(parameters),
+            );
           return withProtectedGatewayAuthority(config, turn, () =>
             withoutModelRequestTelemetry(
               () =>
                 withHostSessionAccess(turn.sessionAccess, () =>
-                  runEmbeddedAgent({
+                  runWithDestination({
                     ...(candidateOptions
                       ? {
                           assistantErrorTranscript: candidateOptions.assistantErrorTranscript,
@@ -2816,14 +2823,10 @@ export function createCanonicalProtectedTurns(options: {
                             : [],
                         }
                       : {}),
-                    // The installed Sparky transport owns admission retries. The runner must
-                    // not reopen its budget after the transport returns a failure.
+                    // The protected transport owns admission retries; do not replay a run
+                    // after it exhausts its request budget.
                     ...(pilot ? { modelFallbacksOverride: [] } : {}),
-                    ...(pilot ||
-                    candidateOptions ||
-                    (provider === "sparky" && process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1")
-                      ? { providerFailureRecovery: "caller" as const }
-                      : {}),
+                    providerFailureRecovery: "caller",
                     ...turn.target,
                     sessionId: turn.id,
                     sessionTarget: { ...turn.target, sessionId: turn.id },
@@ -2834,7 +2837,10 @@ export function createCanonicalProtectedTurns(options: {
                     runId: turn.runId,
                     lane: protectedTurnExecutionLane,
                     ...(researchSession
-                      ? { sessionManager: researchSession, sessionPersistence: "detached" as const }
+                      ? {
+                          sessionManager: researchSession,
+                          sessionPersistence: "detached" as const,
+                        }
                       : {}),
                     timeoutMs: protectedTurnTimeoutMs,
                     abortSignal: turn.signal,
@@ -2853,13 +2859,8 @@ export function createCanonicalProtectedTurns(options: {
                     provider,
                     model,
                     modelSelectionLocked: true,
-                    ...(turn.input.contextSize === undefined
-                      ? {}
-                      : { contextTokenBudget: turn.input.contextSize, modelSelectionLocked: true }),
-                    thinkLevel:
-                      provider === turn.input.provider && model === turn.input.model
-                        ? turn.input.thinking
-                        : turn.input.fallback?.thinking,
+                    contextTokenBudget: selected?.contextSize,
+                    thinkLevel: selected?.thinking,
                     reasoningLevel: "stream",
                     agentHarnessRuntimeOverride: "openclaw",
                     preparedRunAdmission: admission,
@@ -2993,15 +2994,13 @@ export function createCanonicalProtectedTurns(options: {
         };
         const runCandidate: typeof runProtectedCandidate = (...args) => {
           const execute = () =>
-            withRequestModelDestination(requestCredential.handle, () =>
-              qualifiedRuntimeAuth
-                ? qualifiedRuntimeAuth(() => runProtectedCandidate(...args))
-                : turn.scriptEvidence && !pilot
-                  ? withProviderPromptToolObserver(turn.scriptEvidence.offered, () =>
-                      runProtectedCandidate(...args),
-                    )
-                  : runProtectedCandidate(...args),
-            );
+            qualifiedRuntimeAuth
+              ? qualifiedRuntimeAuth(() => runProtectedCandidate(...args))
+              : turn.scriptEvidence && !pilot
+                ? withProviderPromptToolObserver(turn.scriptEvidence.offered, () =>
+                    runProtectedCandidate(...args),
+                  )
+                : runProtectedCandidate(...args);
           return !turn.privateReplay && options.sharedTurnRuntime
             ? options.sharedTurnRuntime.run(turn.target.agentId, args[0], turn.signal, execute)
             : execute();
@@ -3066,6 +3065,16 @@ export function createCanonicalProtectedTurns(options: {
           result.meta.aborted ||
           result.meta.error
         ) {
+          if (
+            provider === "github-copilot" &&
+            result.payloads?.some(
+              (payload) =>
+                payload.isError &&
+                getReplyPayloadMetadata(payload)?.providerFailure?.reason === "rate_limit",
+            )
+          ) {
+            throw copilotRateLimited();
+          }
           if (turn.input.account === "server" || turn.input.fallback) {
             const { classifyEmbeddedAgentRunResultForModelFallback } =
               await import("../../src/agents/embedded-agent-runner/result-fallback-classifier.js");
@@ -3137,7 +3146,7 @@ export function createCanonicalProtectedTurns(options: {
         turn.answeringModel?.(answeringModel, fallbackReason);
         const effectiveBudget = result.meta.agentMeta?.contextTokens;
         if (
-          turn.input.contextSize !== undefined &&
+          source?.contextSize !== undefined &&
           result.meta.agentMeta?.provider === provider &&
           result.meta.agentMeta?.model === model &&
           typeof effectiveBudget === "number" &&

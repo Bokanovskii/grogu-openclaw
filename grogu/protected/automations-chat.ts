@@ -265,6 +265,7 @@ export function createProtectedAutomationAuthoringBindings(input: {
   chatId: string;
   boundAutomationId?: string;
   sent: { draft: ProtectedAutomationDraft; draftRevision: string; automationVersion?: string };
+  modelSettings: boolean;
   admitStorage: AdmitStorage;
   creationSafety: ProtectedAutomationCreationSafety;
   defaultIsolated: boolean;
@@ -505,6 +506,12 @@ export function createProtectedAutomationAuthoringBindings(input: {
                 agentId: sentDraft.agentId,
                 model: sentDraft.model,
                 thinking: sentDraft.thinking ?? null,
+                ...(input.modelSettings
+                  ? {
+                      contextSize: sentDraft.contextSize ?? null,
+                      fallbackModel: sentDraft.fallbackModel ?? null,
+                    }
+                  : {}),
                 schedule: sentDraft.schedule,
                 ...(input.catalog.schedule.pacing ? { pacing: sentDraft.pacing ?? null } : {}),
               },

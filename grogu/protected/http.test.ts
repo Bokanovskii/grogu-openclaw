@@ -68,6 +68,7 @@ import {
   onTrustedInternalDiagnosticEvent,
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
+  type DiagnosticFailoverEvent,
 } from "../../src/infra/diagnostic-events.js";
 import { root, walkDirectory } from "../../src/infra/fs-safe.js";
 import { bindGithubCopilotToken } from "../../src/plugin-sdk/github-copilot-domain.js";
@@ -7871,6 +7872,10 @@ async function exerciseCanonicalTurns(
   t.after(() => delegatedRelease.resolve());
   t.after(() => publicationRelease.resolve());
   const reverseFallbackPrompt = "Fallback from Sparky before work";
+  const outageFallbackPrompt = "Fallback from an unavailable Sparky";
+  const throttledChatPrompt = "Retry one rejected Copilot request";
+  const exhaustedFallbackPrompt = "Copilot remains rate limited";
+  let throttleAttempts = 0;
   const authFailurePrompt = "Do not fallback after denied authorization";
   const noFallbackPrompt = "No configured fallback for an invalid provider request";
   const toolFailurePrompt = "Do not fallback after a widget tool";
@@ -8031,6 +8036,7 @@ async function exerciseCanonicalTurns(
           case "https://api.business.githubcopilot.com/responses": {
             const body = await new Request(input, init).json();
             copilotBodies.push(body);
+            const inputText = JSON.stringify(body.input);
             if (
               JSON.stringify(body.input).includes(delegatedPublicationPrompt) &&
               !JSON.stringify(body.input).includes('"type":"function_call_output"')
@@ -8096,6 +8102,20 @@ async function exerciseCanonicalTurns(
               return Response.json(
                 { error: { message: "Rate limit exceeded", code: "rate_limit_exceeded" } },
                 { status: 429 },
+              );
+            }
+            if (
+              inputText.includes(exhaustedFallbackPrompt) ||
+              (inputText.includes(throttledChatPrompt) && throttleAttempts++ === 0)
+            ) {
+              return Response.json(
+                { error: { message: "Too many requests" } },
+                {
+                  status: 429,
+                  headers: {
+                    "retry-after": inputText.includes(exhaustedFallbackPrompt) ? "120" : "0",
+                  },
+                },
               );
             }
             if (JSON.stringify(body.input).includes(authFailurePrompt)) {
@@ -8196,6 +8216,12 @@ async function exerciseCanonicalTurns(
       const hasCompletedTool = body.messages.some(
         (message: { role?: string }) => message.role === "tool",
       );
+      if (bodyText.includes(outageFallbackPrompt) || bodyText.includes(exhaustedFallbackPrompt)) {
+        response
+          .writeHead(530, { "content-type": "application/json" })
+          .end('{"error":{"message":"HTTP 530 upstream unavailable"}}');
+        return;
+      }
       if (bodyText.includes(reverseFallbackPrompt)) {
         response
           .writeHead(429, { "content-type": "application/json" })
@@ -8712,7 +8738,13 @@ async function exerciseCanonicalTurns(
     ...(serverAccountScenario ? { providerRelay: createProviderRelay() } : {}),
     agentExtensions: [travelFixtureAgent, protectedResearchAgent, protectedCleanupAgent],
     maxChatsPerUser:
-      scenario === "turn-concurrency" ? concurrentProviderCount + 3 : serverAccountScenario ? 6 : 3,
+      scenario === "turn-concurrency"
+        ? concurrentProviderCount + 3
+        : scenario === "server-account-veto"
+          ? 8
+          : serverAccountScenario
+            ? 6
+            : 3,
     maxFileBytes: 64_000,
     storageLimits: { globalBytes: 16_000_000, userBytes: 8_000_000, freeFloorBytes: 1 },
     directory: {
@@ -9681,6 +9713,142 @@ async function exerciseCanonicalTurns(
         copilotBodies.slice(beforeReverse).every((body) => body.reasoning === undefined),
         "fallback uses its own supported default, not the primary's medium effort",
       );
+      const settingsHeaders = {
+        "x-alcove-capabilities": `${capabilities}, automations-model-settings-v1, model-context-v1`,
+      };
+      const settingsCatalog = await (
+        await memberCall("/automations/catalog", { headers: settingsHeaders })
+      ).json();
+      assert.equal(settingsCatalog.capabilities.automations.modelSettings, true);
+      assert.deepEqual(
+        settingsCatalog.models.find((model: ProtectedModel) => model.id === accountModel)
+          .contextSizes,
+        { options: [200_000, 1_000_000], default: 200_000, longContextSurcharge: true },
+      );
+      const legacyCatalog = await (await memberCall("/automations/catalog")).json();
+      assert.equal(legacyCatalog.capabilities.automations.modelSettings, undefined);
+      assert.equal(
+        legacyCatalog.models.find((model: ProtectedModel) => model.id === accountModel)
+          .contextSizes,
+        undefined,
+      );
+      const primarySettings = {
+        ...draft,
+        instructions: throttledChatPrompt,
+        fallbackModel: undefined,
+        contextSize: 200_000,
+      };
+      const primary = await memberCall("/automations", {
+        method: "POST",
+        headers: settingsHeaders,
+        body: JSON.stringify(primarySettings),
+      });
+      assert.equal(primary.status, 201, await primary.clone().text());
+      const primaryDefinition = (await primary.json()).automation;
+      assert.equal(primaryDefinition.contextSize, 200_000);
+      const primaryFinished = waitForRun(primaryDefinition.id, "succeeded");
+      assert.equal(
+        (await memberCall(`/automations/${primaryDefinition.id}/run`, { method: "POST" })).status,
+        202,
+      );
+      const primaryRun = await primaryFinished;
+      const primaryChat = await (
+        await memberCall(`/chats/${primaryRun.runChatId}`, { headers: settingsHeaders })
+      ).json();
+      assert.equal(primaryChat.usage?.contextSize, 200_000);
+      assert.equal(
+        throttleAttempts,
+        2,
+        "the rejected inference was retried without restarting the turn",
+      );
+      const cleared = await memberCall(`/automations/${primaryDefinition.id}`, {
+        method: "PATCH",
+        headers: { ...settingsHeaders, "if-match": primaryDefinition.version },
+        body: '{"contextSize":null}',
+      });
+      assert.equal(cleared.status, 200, await cleared.clone().text());
+      assert.equal((await cleared.json()).automation.contextSize, undefined);
+
+      const explicitFallback = {
+        ...draft,
+        instructions: outageFallbackPrompt,
+        model: { provider: "sparky", id: "synthetic" },
+        fallbackModel: { ...draft.model, thinking: "high", contextSize: 1_000_000 },
+      };
+      const invalid = await memberCall("/automations/drafts/validate", {
+        method: "POST",
+        headers: settingsHeaders,
+        body: JSON.stringify({
+          ...explicitFallback,
+          contextSize: 200_000,
+          fallbackModel: { ...explicitFallback.fallbackModel, thinking: "medium", contextSize: 42 },
+        }),
+      });
+      assert.deepEqual(
+        (await invalid.json()).errors.map(({ field }: { field: string }) => field),
+        ["contextSize", "fallbackModel.thinking", "fallbackModel.contextSize"],
+      );
+      const configured = await memberCall("/automations", {
+        method: "POST",
+        headers: settingsHeaders,
+        body: JSON.stringify(explicitFallback),
+      });
+      assert.equal(configured.status, 201, await configured.clone().text());
+      const configuredDefinition = (await configured.json()).automation;
+      assert.deepEqual(configuredDefinition.fallbackModel, explicitFallback.fallbackModel);
+      const legacy = await (await memberCall(`/automations/${configuredDefinition.id}`)).json();
+      assert.deepEqual(legacy.automation.fallbackModel, draft.model);
+      const failovers: DiagnosticFailoverEvent[] = [];
+      const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+      setDiagnosticsEnabledForProcess(true);
+      t.after(() => setDiagnosticsEnabledForProcess(diagnosticsEnabled));
+      t.after(
+        onInternalDiagnosticEvent(
+          (event) => {
+            if (event.type === "model.failover") {
+              failovers.push(event);
+            }
+          },
+          { include: ["model.failover"] },
+        ),
+      );
+      const configuredFinished = waitForRun(configuredDefinition.id, "succeeded");
+      const beforeConfigured = copilotBodies.length;
+      assert.equal(
+        (await memberCall(`/automations/${configuredDefinition.id}/run`, { method: "POST" }))
+          .status,
+        202,
+      );
+      const configuredRun = await configuredFinished;
+      const configuredChat = await (
+        await memberCall(`/chats/${configuredRun.runChatId}`, { headers: settingsHeaders })
+      ).json();
+      assert.equal(configuredChat.usage?.contextSize, 1_000_000);
+      assert.equal(copilotBodies.at(beforeConfigured)?.reasoning?.effort, "high");
+      await waitForDiagnosticEventsDrained();
+      assert.deepEqual(
+        failovers.map(({ fromProvider, fromModel, toProvider, toModel, reason }) => [
+          fromProvider,
+          fromModel,
+          toProvider,
+          toModel,
+          reason,
+        ]),
+        [["sparky", "synthetic", "github-copilot", accountModel, "server_error"]],
+      );
+      const exhausted = await memberCall("/automations", {
+        method: "POST",
+        headers: settingsHeaders,
+        body: JSON.stringify({ ...explicitFallback, instructions: exhaustedFallbackPrompt }),
+      });
+      assert.equal(exhausted.status, 201, await exhausted.clone().text());
+      const exhaustedId = (await exhausted.json()).automation.id;
+      const exhaustedFinished = waitForRun(exhaustedId, "failed");
+      assert.equal(
+        (await memberCall(`/automations/${exhaustedId}/run`, { method: "POST" })).status,
+        202,
+      );
+      assert.equal((await exhaustedFinished).errorCode, "provider_busy");
       fixtureCompleted = true;
       await shutdown();
       return;
@@ -11976,7 +12144,7 @@ void test("Family rate limits separate busy Sparky from personal plan limits", (
       }),
     ).code;
   assert.equal(limited("sparky"), "provider_busy");
-  assert.equal(limited("github-copilot"), "rate_limit");
+  assert.equal(limited("github-copilot"), "provider_rate_limited");
 });
 
 void test("An in-flight session capability stops when its profile is merged", async (t) => {
@@ -13119,6 +13287,7 @@ void test("automation authoring chats hold a server binding and save only the se
           id: "synthetic-sparky",
           label: "Synthetic Sparky",
           thinking: { levels: ["low" as const], default: "low" as const },
+          contextSizes: { options: [128_000, 256_000], default: 128_000 },
         },
       ],
       async run(turn) {
@@ -13827,4 +13996,41 @@ void test("automation authoring chats hold a server binding and save only the se
   assert.equal(intradaySaved.id, intradayChat.id);
   assert.equal(intradaySaved.enabled, false);
   assert.deepEqual(intradaySaved.schedule, { ...schedule, expr: "5,30 * * * *" });
+
+  const legacyModelSettings = `${intraday}, automations-models-v1`;
+  const modelSettings = `${legacyModelSettings}, automations-model-settings-v1`;
+  const settingsSave = await turn(
+    "alice",
+    intradayChat.id,
+    "Please save",
+    {
+      draft: { ...intradayDraft, contextSize: 256_000 },
+      draftRevision: "2",
+      automationVersion: intradaySaved.version,
+    },
+    modelSettings,
+  );
+  const settingsSaved = ofType(settingsSave.events, "automation-saved")[0]?.automation;
+  assert.ok(settingsSaved, JSON.stringify(settingsSave));
+  assert.equal(settingsSaved.contextSize, 256_000);
+
+  const legacySave = await turn(
+    "alice",
+    intradayChat.id,
+    "Please save",
+    {
+      draft: { ...intradayDraft, name: "Renamed without model settings" },
+      draftRevision: "3",
+      automationVersion: settingsSaved.version,
+    },
+    legacyModelSettings,
+  );
+  assert.ok(
+    ofType(legacySave.events, "automation-saved")[0]?.automation,
+    JSON.stringify(legacySave),
+  );
+  const refreshed = (
+    await (await call("alice", `/automations/${intradayChat.id}`, {}, modelSettings)).json()
+  ).automation;
+  assert.equal(refreshed.contextSize, 256_000);
 });

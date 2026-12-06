@@ -354,10 +354,11 @@ test("owner inference binds model and destination and honors a long Retry-After 
   assert.deepEqual(failures, [{ status: 429, retryAfterSeconds: 120, attempt: 1 }]);
 });
 
-test("owner inference retries one busy response and logs both upstream refusals", async (t) => {
+test("owner inference bounds retries and logs each upstream refusal", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const failures: unknown[] = [];
   const announced = Promise.withResolvers<void>();
+  const retried = Promise.withResolvers<void>();
   let calls = 0;
   let revalidations = 0;
   const infer = createOwnerWorkerInference({
@@ -374,6 +375,9 @@ test("owner inference retries one busy response and logs both upstream refusals"
     onProviderFailure(event) {
       failures.push(event);
       announced.resolve();
+      if (event.attempt === 2) {
+        retried.resolve();
+      }
     },
     fetch: async () =>
       ++calls === 1
@@ -388,12 +392,16 @@ test("owner inference retries one busy response and logs both upstream refusals"
   t.mock.timers.tick(999);
   assert.equal(calls, 1);
   t.mock.timers.tick(1);
+  await retried.promise;
+  await setImmediate();
+  t.mock.timers.tick(1000);
   await rejected;
-  assert.equal(calls, 2);
-  assert.equal(revalidations, 2);
+  assert.equal(calls, 3);
+  assert.equal(revalidations, 3);
   assert.deepEqual(failures, [
     { status: 429, retryAfterSeconds: 1, attempt: 1 },
     { status: 503, retryAfterSeconds: null, attempt: 2 },
+    { status: 503, retryAfterSeconds: null, attempt: 3 },
   ]);
 });
 
@@ -424,7 +432,9 @@ test("owner inference does not retry with a credential revoked during backoff", 
   assert.equal(calls, 1);
 });
 
-test("owner search continues with the exact host result and opaque provider reasoning", async (t) => {
+test("owner search retries a rejected continuation without replaying the search", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const rejectedContinuation = Promise.withResolvers<void>();
   const model = "gpt-6-luna";
   const call = {
     type: "function_call",
@@ -455,6 +465,7 @@ test("owner search continues with the exact host result and opaque provider reas
     baseUrl: "https://api.individual.githubcopilot.com",
     model,
     reasoningEffort: "medium",
+    onProviderFailure: () => rejectedContinuation.resolve(),
     onProviderUsage: ({ input, output: generated, cacheRead }) =>
       measured.push([input, generated, cacheRead]),
     resolveCredential: async () => "fixture-oauth-token",
@@ -475,7 +486,7 @@ test("owner search continues with the exact host result and opaque provider reas
       assert.equal(body.parallel_tool_calls, false);
       assert.deepEqual(body.include, ["reasoning.encrypted_content"]);
       dispatches++;
-      if (dispatches === 2) {
+      if (dispatches > 1) {
         assert.deepEqual(body.input, [
           noScriptInstruction,
           { role: "user", content: "Hi" },
@@ -485,6 +496,9 @@ test("owner search continues with the exact host result and opaque provider reas
           call,
           { type: "function_call_output", call_id: "call_1", output },
         ]);
+      }
+      if (dispatches === 2) {
+        return new Response(null, { status: 429, headers: { "retry-after": "1" } });
       }
       const finish = {
         type: "response.completed",
@@ -538,7 +552,7 @@ test("owner search continues with the exact host result and opaque provider reas
   assert.match(result.frames, /Host-owned search result/u);
   assert.equal(result.disposition, "continue");
   await assert.rejects(relay(rpc).next(), { code: "invalid_request" });
-  const next = await collect(
+  const continuing = collect(
     relay({
       model,
       stream: true,
@@ -548,10 +562,14 @@ test("owner search continues with the exact host result and opaque provider reas
       ],
     }),
   );
+  await rejectedContinuation.promise;
+  await setImmediate();
+  t.mock.timers.tick(1000);
+  const next = await continuing;
   assert.match(next.frames, /"finish_reason":"stop"/u);
   assert.equal(next.disposition, undefined);
   await assert.rejects(infer(request(model), t.signal).next(), { code: "conflict" });
-  assert.equal(dispatches, 2);
+  assert.equal(dispatches, 3);
   assert.equal(searches, 1);
   assert.deepEqual(measured, [
     [9, 3, 2],

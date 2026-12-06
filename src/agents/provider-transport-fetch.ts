@@ -35,6 +35,7 @@ import { isRetryableProviderHttpStatus } from "./failover/retry-evidence.js";
 import { loadGroguPrivateProfile } from "./grogu-private-profile.js";
 import { observeModelHttpResponse } from "./model-request-telemetry-wire.js";
 import { instrumentModelFetch } from "./model-request-telemetry.js";
+import { retryRejectedModelRequest } from "./provider-admission-retry.js";
 import {
   ProviderHttpError,
   readResponseTextLimited,
@@ -59,7 +60,10 @@ import {
   isProviderJsonContentType,
   prepareOpenAISdkSseResponse,
 } from "./provider-transport-sse.js";
-import { assertRequestModelDestination } from "./request-model-credential.js";
+import {
+  assertRequestModelDestination,
+  getRequestModelProviderRetry,
+} from "./request-model-credential.js";
 import { queueSparkyFetch } from "./sparky-request-queue.js";
 
 function checkedModelRequestBody(body: RequestInit["body"], expected: string): string | undefined {
@@ -424,6 +428,7 @@ export function buildGuardedModelFetch(
   const dispatcherPolicy = buildProviderRequestDispatcherPolicy(requestConfig);
   const requestTimeoutMs = resolveModelRequestTimeoutMs(model, timeoutMs);
   const groguProfile = loadGroguPrivateProfile();
+  const revalidateRetry = getRequestModelProviderRetry(model.provider, model.id);
   const guardedFetch: typeof fetch = async (input, init) => {
     const destination = pinnedDestination ?? assertRequestModelDestination(model);
     destination?.assertCurrent();
@@ -562,7 +567,11 @@ export function buildGuardedModelFetch(
     const sparkyOwnsAdmission =
       model.provider === "sparky" &&
       (groguProfile || process.env.OPENCLAW_PROTECTED_RELEASE_ENTRY === "1");
-    if (!sparkyOwnsAdmission && shouldBypassLongSdkRetry(response)) {
+    if (
+      !sparkyOwnsAdmission &&
+      !(revalidateRetry && (response.status === 429 || response.status === 503)) &&
+      shouldBypassLongSdkRetry(response)
+    ) {
       const headers = new Headers(response.headers);
       headers.set("x-should-retry", "false");
       response = new Response(response.body, {
@@ -609,7 +618,7 @@ export function buildGuardedModelFetch(
     }
     return prepared;
   };
-  return groguProfile
+  const send = groguProfile
     ? instrumentModelFetch(
         model,
         queueSparkyFetch(model, guardedFetch, {
@@ -619,4 +628,25 @@ export function buildGuardedModelFetch(
         { timeoutMs: requestTimeoutMs },
       )
     : guardedFetch;
+  if (!revalidateRetry) {
+    return send;
+  }
+  return (input, init) => {
+    // The SDK passes a lowercase method and can send compressed JSON as bytes.
+    // Do not replay a request stream.
+    if (init?.method?.toUpperCase() !== "POST") {
+      return send(input, init);
+    }
+    const body = init.body;
+    if (typeof body !== "string" && !(body instanceof Uint8Array)) {
+      return send(input, init);
+    }
+    const request = typeof body === "string" ? init : { ...init, body: new Uint8Array(body) };
+    return retryRejectedModelRequest(async (retry) => {
+      if (retry) {
+        await revalidateRetry();
+      }
+      return send(input, request);
+    }, request.signal ?? undefined);
+  };
 }

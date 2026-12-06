@@ -321,6 +321,7 @@ export type MemberWorkerControl = {
     request: MemberWorkerRequest,
     assertCurrent: () => void,
     signal?: AbortSignal,
+    onDispatch?: () => void,
   ) => Promise<unknown>;
 };
 

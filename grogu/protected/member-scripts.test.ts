@@ -33,6 +33,7 @@ function fixture(
     memberContextReady?: boolean;
     documentsReady?: boolean;
   },
+  beforeDispatch?: (request: MemberWorkerRequest) => Promise<void>,
 ) {
   const calls: MemberWorkerRequest[] = [];
   const statuses = new Map<string, "running" | "exited">();
@@ -45,8 +46,13 @@ function fixture(
     supportsOwnerResearch: ownerCopilot?.researchReady ? async () => true : undefined,
     supportsOwnerMemberContext: ownerCopilot?.memberContextReady ? async () => true : undefined,
     supportsOwnerDocuments: ownerCopilot?.documentsReady ? async () => true : undefined,
-    async exchange(request, assertCurrent) {
+    async exchange(request, assertCurrent, _signal, onDispatch) {
       assertCurrent();
+      if (beforeDispatch) {
+        await beforeDispatch(request);
+        assertCurrent();
+      }
+      onDispatch?.();
       calls.push(request);
       let result: object;
       const override = await reply?.(request);
@@ -152,7 +158,7 @@ test("the broker declines member Research when either worker capability is missi
 });
 
 test("a failed native start does not disable later turns after workspace settlement", async (t) => {
-  for (const failure of ["capacity", "workspace-open", "unconfirmed-close"] as const) {
+  for (const failure of ["workspace-open", "unconfirmed-close"] as const) {
     await t.test(failure, async (subtest) => {
       const { scope } = invocation();
       let workspace: string | undefined;
@@ -166,25 +172,16 @@ test("a failed native start does not disable later turns after workspace settlem
           case "workspace.open":
             if (workspace === undefined) {
               workspace = request.workspaceId;
-              if (failure === "capacity") {
-                return { error: "capacity" };
-              }
               if (failure === "workspace-open") {
                 throw new Error("Open reply lost.");
               }
             } else {
-              assert.ok(
-                settled || failure === "capacity",
-                "Previous workspace must settle before opening another.",
-              );
+              assert.equal(settled, true, "Previous workspace must settle before opening another.");
             }
             return { opened: true };
           case "workspace.close":
             if (request.workspaceId === workspace) {
               closeAttempts++;
-              if (failure === "capacity") {
-                return { error: "not-found" };
-              }
               if (!allowClose) {
                 throw new Error("Close reply lost.");
               }
@@ -217,9 +214,7 @@ test("a failed native start does not disable later turns after workspace settlem
           github: { kind: "member-oauth", token: "gho_synthetic" },
           sparky: null,
         });
-      if (failure === "capacity") {
-        await assert.rejects(open(), /Script worker: capacity/);
-      } else if (failure === "workspace-open") {
+      if (failure === "workspace-open") {
         allowClose = true;
         await assert.rejects(open(), /Open reply lost/);
       } else {
@@ -228,10 +223,7 @@ test("a failed native start does not disable later turns after workspace settlem
         allowClose = true;
       }
       const next = await open();
-      assert.equal(
-        closeAttempts,
-        { capacity: 0, "workspace-open": 1, "unconfirmed-close": 3 }[failure],
-      );
+      assert.equal(closeAttempts, failure === "workspace-open" ? 1 : 3);
       assert.deepEqual(
         await next.send({
           authority: scope,
@@ -245,6 +237,147 @@ test("a failed native start does not disable later turns after workspace settlem
     });
   }
 });
+
+test("native chat waits for confirmed workspace and start capacity without replaying the model", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const deniedWorkspace = Promise.withResolvers<void>();
+  const deniedStart = Promise.withResolvers<void>();
+  let workspaceAvailable = false;
+  let startAvailable = false;
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true };
+      case "workspace.open":
+        if (!workspaceAvailable) {
+          deniedWorkspace.resolve();
+          return { error: "capacity" };
+        }
+        return { opened: true };
+      case "native.start":
+        if (!startAvailable) {
+          deniedStart.resolve();
+          return { error: "capacity" };
+        }
+        return { accepted: true };
+      case "native.exchange":
+        return { admitted: true, frame: request.frame ? { type: "ready" } : null };
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  const opening = broker.openNativeCopilot(invocation().scope, {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github: { kind: "member-oauth", token: "gho_synthetic" },
+    sparky: null,
+  });
+  // Observe the rejection during the pre-fix run without an unhandled promise.
+  const result = opening.then(
+    (session) => ({ session }),
+    (error) => ({ error }),
+  );
+  assert.equal(await Promise.race([deniedWorkspace.promise, result]), undefined);
+  await setImmediate();
+  workspaceAvailable = true;
+  t.mock.timers.tick(250);
+  assert.equal(await Promise.race([deniedStart.promise, result]), undefined);
+  await setImmediate();
+  startAvailable = true;
+  t.mock.timers.tick(250);
+  const session = await opening;
+  assert.deepEqual(
+    calls.map(({ op }) => op),
+    [
+      "readiness",
+      "readiness.native",
+      "workspace.open",
+      "workspace.open",
+      "native.start",
+      "native.start",
+      "native.exchange",
+      "native.exchange",
+    ],
+  );
+  await session.close();
+});
+
+test("cancelling the first native workspace waiter releases the next waiter", async (t) => {
+  for (const phase of ["backoff", "before dispatch"] as const) {
+    await t.test(phase, (child) => testCanceledWorkspaceWaiter(child, phase));
+  }
+});
+
+async function testCanceledWorkspaceWaiter(t: TestContext, phase: "backoff" | "before dispatch") {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const denied = Promise.withResolvers<void>();
+  const connecting = Promise.withResolvers<void>();
+  const connected = Promise.withResolvers<void>();
+  const cancel = new AbortController();
+  let available = false;
+  let deniedWorkspace: string | undefined;
+  const { broker, calls } = fixture(
+    async (request) => {
+      switch (request.op) {
+        case "readiness.native":
+          return { ready: true };
+        case "workspace.open":
+          if (!available) {
+            deniedWorkspace = request.workspaceId;
+            denied.resolve();
+            return { error: "capacity" };
+          }
+          return { opened: true };
+        case "workspace.close":
+          return request.workspaceId === deniedWorkspace ? { error: "not-found" } : undefined;
+        case "native.start":
+          return { accepted: true };
+        case "native.exchange":
+          return { admitted: true, frame: request.frame ? { type: "ready" } : null };
+        default:
+          return undefined;
+      }
+    },
+    undefined,
+    undefined,
+    undefined,
+    async (request) => {
+      if (request.op === "workspace.open" && request.workspaceId === deniedWorkspace) {
+        connecting.resolve();
+        await connected.promise;
+      }
+    },
+  );
+  t.after(() => broker.shutdown());
+  const open = (scope: ScriptInvocation) =>
+    broker.openNativeCopilot(scope, {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "fixture",
+      github: { kind: "member-oauth", token: "gho_synthetic" },
+      sparky: null,
+    });
+  const first = assert.rejects(open({ ...invocation().scope, signal: cancel.signal }), {
+    name: "AbortError",
+  });
+  await denied.promise;
+  const second = open(invocation().scope);
+  await setImmediate();
+  if (phase === "before dispatch") {
+    t.mock.timers.tick(250);
+    await connecting.promise;
+  }
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
+  available = true;
+  cancel.abort();
+  connected.resolve();
+  await first;
+  await (await second).close();
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 2);
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);
+}
 
 test("native Sparky keeps authorization on the host and refuses a different upstream model", async (t) => {
   const { scope } = invocation();

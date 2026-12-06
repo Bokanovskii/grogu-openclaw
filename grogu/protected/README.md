@@ -2538,6 +2538,11 @@ table) keep only report, usage, telemetry, and cross-chat artifact hiding;
 the marker no longer changes model routing, tools, logging, sharing, or
 side creation. Scheduled private custody can still create marked chats.
 
+When all worker workspaces are busy, native chats wait in arrival order for up
+to 15 seconds. An explicit capacity refusal at job start can be retried
+within the existing native startup deadline. A refused or canceled
+wait never stops another chat, and an unconfirmed start is not replayed.
+
 The exact native Main uses the chat disclosure registry for foreground turns,
 specialist replies, and alert and Research appends. It also tracks side fork
 commits, returns to Main, and creation and reply records appended to Main.

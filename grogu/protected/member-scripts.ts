@@ -3,6 +3,7 @@ import { setImmediate as yieldControl, setTimeout as pause } from "node:timers/p
 import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
+import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { wrapExternalContent } from "../../src/security/external-content.js";
 import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
 import { ProtectedError } from "./errors.js";
@@ -33,7 +34,10 @@ import {
   type MemberWorkerRequest,
   type WorkspaceRequest,
 } from "./member-worker-contract.js";
-import { openMemberWorkerNativeSession } from "./member-worker-native-session.js";
+import {
+  openMemberWorkerNativeSession,
+  retryNativeWorkerCapacity,
+} from "./member-worker-native-session.js";
 import {
   createOwnerWorkerInference,
   type OwnerAutomationTool,
@@ -139,6 +143,7 @@ export function createProtectedScriptBroker(options: {
   onCleanupError: (error: unknown) => void;
 }) {
   const scopes = new Set<Scope>();
+  const pendingNativeOpens: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const memberKeys = new Map<string, string>();
   const pending: Job[] = [];
   const active = new Set<Job>();
@@ -227,12 +232,13 @@ export function createProtectedScriptBroker(options: {
     fields: T,
     assertCurrent: () => void,
     signal?: AbortSignal,
+    onDispatch?: () => void,
   ): Promise<Static<TObject<T>>> {
     if (!options.control) {
       unavailable();
     }
     assertCurrent();
-    const value = await options.control.exchange(operation, assertCurrent, signal);
+    const value = await options.control.exchange(operation, assertCurrent, signal, onDispatch);
     assertCurrent();
     return parseMemberWorkerResponse(operation, fields, value);
   }
@@ -274,6 +280,7 @@ export function createProtectedScriptBroker(options: {
     fields: T,
     cleanup = false,
     assertReleaseCurrent?: () => void,
+    onDispatch?: () => void,
   ) {
     const operationPromise = request(
       {
@@ -294,6 +301,7 @@ export function createProtectedScriptBroker(options: {
             assertReleaseCurrent?.();
           },
       cleanup ? undefined : scope.lifetime.signal,
+      onDispatch,
     );
     return track(scope, operationPromise);
   }
@@ -325,9 +333,13 @@ export function createProtectedScriptBroker(options: {
     if (!scope.opened) {
       if (!scope.opening) {
         if ([...scopes].filter((item) => item.opened || item.opening).length >= 2) {
+          if (scope.native) {
+            throw new MemberWorkerFailure("capacity");
+          }
           conflict("Two temporary workspaces are already resident. Close a turn before retrying.");
         }
         scope.opening = (async () => {
+          let dispatched = false;
           try {
             await command(
               scope,
@@ -339,15 +351,19 @@ export function createProtectedScriptBroker(options: {
               {
                 opened: Type.Literal(true),
               },
+              false,
+              undefined,
+              () => {
+                dispatched = true;
+              },
             );
             scope.opened = true;
           } catch (error) {
-            // Capacity is refused before allocation. Other outcomes may still own a workspace.
-            scope.opened = !(
-              scope.native &&
-              error instanceof MemberWorkerFailure &&
-              error.reason === "capacity"
-            );
+            // A dispatched open may own a workspace unless allocation was explicitly refused.
+            scope.opened =
+              !scope.native ||
+              (dispatched &&
+                !(error instanceof MemberWorkerFailure && error.reason === "capacity"));
             if (!scope.native && (!scope.parent || !scope.closed)) {
               failure = error;
             }
@@ -360,6 +376,35 @@ export function createProtectedScriptBroker(options: {
       await scope.opening;
     }
     await check(scope);
+  }
+
+  async function openNativeWorkspace(scope: Scope) {
+    const turn = Promise.withResolvers<void>();
+    const deadline = AbortSignal.timeout(15_000);
+    const signal = AbortSignal.any([scope.lifetime.signal, deadline]);
+    if (pendingNativeOpens.length === 0) {
+      turn.resolve();
+    }
+    pendingNativeOpens.push(turn);
+    try {
+      await racePromiseWithAbortSignal(turn.promise, signal);
+      await retryNativeWorkerCapacity(() => open(scope), signal);
+    } catch (error) {
+      scope.lifetime.signal.throwIfAborted();
+      if (
+        deadline.aborted &&
+        (error === deadline.reason || (error instanceof Error && error.cause === deadline.reason))
+      ) {
+        throw new ProtectedError(503, "worker_busy", "The worker is still busy. Try again.");
+      }
+      throw error;
+    } finally {
+      const index = pendingNativeOpens.indexOf(turn);
+      pendingNativeOpens.splice(index, 1);
+      if (index === 0) {
+        pendingNativeOpens[0]?.resolve();
+      }
+    }
   }
 
   function fileOperation<T>(scope: Scope, run: () => Promise<T>) {
@@ -1181,7 +1226,7 @@ export function createProtectedScriptBroker(options: {
       }
       const scope = openScope({ ...invocation, runId: randomUUID(), inputs: [] }, { native: true });
       try {
-        await open(scope);
+        await openNativeWorkspace(scope);
         markSetup?.("nativeWorkspaceReady");
       } catch (error) {
         try {

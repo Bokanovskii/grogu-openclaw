@@ -25,6 +25,7 @@ import {
   PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
+  PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
@@ -401,6 +402,7 @@ const predecessors = [
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
   PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
+  PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
 ] as const;
 it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
@@ -478,7 +480,11 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         )
         .all();
       migrated.exec(`
-        DROP TABLE protected_copilot_token_alerts;
+        DROP TABLE IF EXISTS user_model_account_grants;
+        ${extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "user_model_account_grants", {
+          endMarker: "ON user_model_account_grants(recipient_profile_id, id);\n",
+        })}
+        ${previousVersion < PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION ? "DROP TABLE protected_copilot_token_alerts;" : ""}
         ${previousVersion < PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION ? "DROP TABLE protected_seats_aero_usage;" : ""}
         ${previousVersion < PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ? "DROP TABLE protected_chat_share_pins;" : ""}
         ${

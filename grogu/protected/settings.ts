@@ -3,11 +3,13 @@ import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { SecretRef } from "../../src/config/types.secrets.js";
+import { registerSecretValueForRedaction } from "../../src/logging/secret-redaction-registry.js";
 import { travelPluginId } from "../plugins/travel/index.js";
 import type { StorageLimits } from "./capacity.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { parseDeploySettings } from "./deployment-settings.js";
 import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
+import { nativeSessionCredential } from "./member-worker-contract.js";
 import { protectedOwnerTestDigestPattern } from "./owner-test-grant.js";
 import { reportReaderDigestPattern } from "./report-reader.js";
 import type { ProtectedModel } from "./turns.js";
@@ -34,6 +36,58 @@ export const protectedMaxFileBytes = null;
 // Sparky streams long reasoning and large widget calls slowly when it shares its GPU; a two-minute
 // budget ended ordinary travel replies. Stop and identity revalidation still end a turn early.
 export const protectedConnectorGrantTimeoutMs = 15 * 60_000;
+const defaultDelegationSentinel = "Bokanovskii/Alcove";
+const repositorySlug = /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/u;
+
+export async function readOwnerCopilotDelegationCredential(file: string) {
+  const { resolveSecretRefString } = await import("../../src/secrets/resolve.js");
+  const token = await resolveSecretRefString(
+    { source: "file", provider: "owner-copilot-delegation", id: "value" },
+    {
+      config: {
+        secrets: {
+          providers: {
+            "owner-copilot-delegation": {
+              source: "file",
+              path: file,
+              mode: "singleValue",
+              maxBytes: 514,
+            },
+          },
+        },
+      },
+    },
+  );
+  const credential = nativeSessionCredential(token);
+  if (credential?.kind !== "delegated-copilot" || credential.token.length > 512) {
+    throw new Error("The protected owner Copilot delegation credential must be a scoped PAT.");
+  }
+  registerSecretValueForRedaction(credential.token);
+  return credential;
+}
+
+export async function verifyOwnerCopilotDelegationRepositoryDenial(
+  token: string,
+  repository: string,
+  request: typeof fetch = fetch,
+): Promise<void> {
+  if (!repositorySlug.test(repository)) {
+    throw new Error("The owner Copilot delegation sentinel must name a GitHub repository.");
+  }
+  const response = await request(`https://api.github.com/repos/${repository}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => {
+    throw new Error("GitHub did not respond to the owner Copilot delegation scope check.");
+  });
+  await response.body?.cancel();
+  if (response.status !== 403 && response.status !== 404) {
+    throw new Error(
+      `The owner Copilot delegation credential did not pass the private repository denial check (HTTP ${response.status}).`,
+    );
+  }
+}
 
 export function parseRuntimeSettings(value: unknown) {
   const deploy = parseDeploySettings(value);
@@ -44,6 +98,8 @@ export function parseRuntimeSettings(value: unknown) {
     stateDir,
     allowedSubjects,
     sparkySecret,
+    ownerCopilotDelegationCredentialFile,
+    ownerCopilotDelegationPrivateRepository = defaultDelegationSentinel,
     ownerSubject,
     browser,
     memberScripts,
@@ -66,6 +122,20 @@ export function parseRuntimeSettings(value: unknown) {
   const limits = value.storageLimits;
   const positive = (number: unknown): number is number =>
     typeof number === "number" && Number.isSafeInteger(number) && number > 0;
+  if (
+    typeof ownerCopilotDelegationCredentialFile !== "string" ||
+    !path.isAbsolute(ownerCopilotDelegationCredentialFile)
+  ) {
+    throw new Error(
+      "Protected runtime settings require the owner Copilot delegation credential file.",
+    );
+  }
+  if (
+    typeof ownerCopilotDelegationPrivateRepository !== "string" ||
+    !repositorySlug.test(ownerCopilotDelegationPrivateRepository)
+  ) {
+    throw new Error("The owner Copilot delegation sentinel must name a GitHub repository.");
+  }
   if (
     typeof stateDir !== "string" ||
     !path.isAbsolute(stateDir) ||
@@ -132,6 +202,8 @@ export function parseRuntimeSettings(value: unknown) {
     ...(reportReaderDigest === undefined ? {} : { reportReaderDigest }),
     ...(ownerTestDigest === undefined ? {} : { ownerTestDigest }),
     sparkySecret: sparkyRef,
+    ownerCopilotDelegationCredentialFile,
+    ownerCopilotDelegationPrivateRepository,
     storageLimits: {
       userBytes: limits.userBytes,
       globalBytes: limits.globalBytes,

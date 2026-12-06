@@ -16,7 +16,6 @@ import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schem
 import { removeProtectedDelegatedModelUsage } from "./protected-delegated-model-usage.js";
 import type { ProtectedStoredDataEntry } from "./protected-feedback.js";
 import { isActiveMember, readDisplayName } from "./protected-sharing.js";
-import { readSelectedUserModelAccountInDatabase } from "./user-model-accounts.js";
 import { publishUserModelAccountGrantChange } from "./user-profile-events.js";
 import { selectResolvedUserProfileMetadataById } from "./user-profiles-internal.js";
 
@@ -26,7 +25,7 @@ type GrantRow = {
   recipient_profile_id: string;
   provider: "github-copilot";
   model_id: string;
-  auth_profile_id: string;
+  revoked_at: number | null;
   created_at: number;
   storage_bytes: number;
   uncached_input_limit: number | null;
@@ -53,8 +52,8 @@ type GrantInput = {
   profileId: string;
   recipientProfileId: string;
   modelId: string;
-  authProfileId: string;
   grantId: string;
+  regrantId?: string;
   now: number;
   storageOverheadBytes: number;
 };
@@ -65,7 +64,6 @@ function grantFields(input: GrantInput) {
     recipient_profile_id: input.recipientProfileId,
     provider: "github-copilot" as const,
     model_id: input.modelId,
-    auth_profile_id: input.authProfileId,
     created_at: input.now,
   };
 }
@@ -99,25 +97,12 @@ function requireMember(db: DatabaseSync, profileId: string) {
     throw new Error("Model grant member is unavailable.");
   }
 }
-function eligibleAccount(db: DatabaseSync, profileId: string, provider: GrantRow["provider"]) {
-  const account = readSelectedUserModelAccountInDatabase(db, profileId, provider, true);
-  return account?.credential.type === "token" &&
-    account.credential.token &&
-    (account.credential.expires === undefined || account.credential.expires > Date.now())
-    ? account
-    : undefined;
-}
-function selectedAccount(db: DatabaseSync, row: GrantRow) {
-  if (!activeProfile(db, row.grantor_profile_id) || !activeProfile(db, row.recipient_profile_id)) {
-    return undefined;
-  }
-  const account = eligibleAccount(db, row.grantor_profile_id, row.provider);
-  return account?.id === row.auth_profile_id ? account : undefined;
-}
 function project(
   db: DatabaseSync,
   row: GrantRow,
-  ready = Boolean(selectedAccount(db, row)),
+  ready = row.revoked_at === null &&
+    activeProfile(db, row.grantor_profile_id) &&
+    activeProfile(db, row.recipient_profile_id),
   displayName = (id: string) => readDisplayName(db, id),
 ): UserModelAccountGrant {
   return {
@@ -196,7 +181,6 @@ export function listOutgoingUserModelAccountGrants(
             .where("grantor_profile_id", "=", input.profileId)
             .orderBy(["recipient_profile_id", "model_id", "id"]),
         ).rows;
-        const account = eligibleAccount(db, input.profileId, "github-copilot");
         const people = new Map<string, { name: string; active: boolean }>();
         const person = (id: string) => {
           let result = people.get(id);
@@ -211,7 +195,7 @@ export function listOutgoingUserModelAccountGrants(
             project(
               db,
               row,
-              account?.id === row.auth_profile_id && person(row.recipient_profile_id).active,
+              row.revoked_at === null && person(row.recipient_profile_id).active,
               (id) => person(id).name,
             ),
             { limits: grantLimits(row) },
@@ -267,7 +251,7 @@ export function setUserModelAccountGrantLimits(
 
 export function readSelectedUserModelAccountGrantInDatabase(
   db: DatabaseSync,
-  input: { profileId: string; grantId: string; modelId: string },
+  input: { profileId: string; grantId: string; modelId: string; includeRevoked?: true },
 ) {
   requireMember(db, input.profileId);
   if (!hasGrants(db)) {
@@ -282,9 +266,10 @@ export function readSelectedUserModelAccountGrantInDatabase(
       .where("recipient_profile_id", "=", input.profileId)
       .where("model_id", "=", input.modelId),
   );
-  const account = row && selectedAccount(db, row);
-  return row && account
-    ? { grant: project(db, row, true), account, limits: grantLimits(row) }
+  return row &&
+    (row.revoked_at === null || input.includeRevoked) &&
+    activeProfile(db, row.grantor_profile_id)
+    ? { grant: project(db, row, row.revoked_at === null), limits: grantLimits(row) }
     : undefined;
 }
 
@@ -321,38 +306,46 @@ export function createUserModelAccountGrant(
       if (input.profileId === input.recipientProfileId) {
         throw new Error("A model grant requires another member.");
       }
-      const account = readSelectedUserModelAccountInDatabase(
-        db,
-        input.profileId,
-        "github-copilot",
-        true,
-      );
-      if (
-        !account ||
-        account.id !== input.authProfileId ||
-        account.credential.type !== "token" ||
-        !account.credential.token ||
-        (account.credential.expires !== undefined && account.credential.expires <= Date.now())
-      ) {
-        throw new Error("Model grant account changed or requires reconnection.");
-      }
+      const matching = queries(db)
+        .selectFrom("user_model_account_grants")
+        .selectAll()
+        .where("grantor_profile_id", "=", input.profileId)
+        .where("recipient_profile_id", "=", input.recipientProfileId)
+        .where("provider", "=", "github-copilot")
+        .where("model_id", "=", input.modelId)
+        .orderBy("revoked_at", "asc")
+        .orderBy("id");
       const existing = executeSqliteQueryTakeFirstSync(
         db,
-        queries(db)
-          .selectFrom("user_model_account_grants")
-          .selectAll()
-          .where("grantor_profile_id", "=", input.profileId)
-          .where("recipient_profile_id", "=", input.recipientProfileId)
-          .where("provider", "=", "github-copilot")
-          .where("model_id", "=", input.modelId)
-          .where("auth_profile_id", "=", input.authProfileId),
+        input.regrantId ? matching.where("id", "=", input.regrantId) : matching,
       );
       if (existing) {
         input.assertCurrent("transaction");
+        if (existing.revoked_at !== null) {
+          executeSqliteQuerySync(
+            db,
+            queries(db)
+              .updateTable("user_model_account_grants")
+              .set({ revoked_at: null })
+              .where("id", "=", existing.id),
+          );
+          publishUserModelAccountGrantChange(db, existing.id);
+          input.assertCurrent("commit");
+          return {
+            created: false,
+            regranted: true,
+            grant: project(db, { ...existing, revoked_at: null }),
+            entries: [],
+          };
+        }
         return { created: false, grant: project(db, existing), entries: [] };
+      }
+      if (input.regrantId) {
+        return undefined;
       }
       const row: GrantRow = {
         ...grantFields(input),
+        revoked_at: null,
         storage_bytes: userModelAccountGrantStorageBytes(input),
         uncached_input_limit: null,
         output_limit: null,
@@ -386,9 +379,11 @@ export function revokeUserModelAccountGrant(
       const row = executeSqliteQueryTakeFirstSync(
         db,
         queries(db)
-          .deleteFrom("user_model_account_grants")
+          .updateTable("user_model_account_grants")
+          .set({ revoked_at: Date.now() })
           .where("id", "=", input.grantId)
           .where("grantor_profile_id", "=", input.profileId)
+          .where("revoked_at", "is", null)
           .returningAll(),
       );
       if (!row) {
@@ -396,7 +391,7 @@ export function revokeUserModelAccountGrant(
       }
       publishUserModelAccountGrantChange(db, row.id);
       input.assertCurrent("commit");
-      return [storedEntry(row)];
+      return true;
     },
     options,
     { operationLabel: "users.model-accounts.grants.revoke" },

@@ -7,10 +7,60 @@ import {
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { ensureFirstUseStateColumns } from "./openclaw-state-db-schema-helpers.js";
 import {
+  detachProtectedModelGrantCredentialsInTransaction,
   PROTECTED_SHARED_STATE_SCHEMA_SQL,
   widenProtectedCronScratchInDatabase,
 } from "./openclaw-state-protected-schema.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+
+it("detaches credentials without changing model grant IDs and limits", () => {
+  using db = new DatabaseSync(":memory:");
+  const table = "user_model_account_grants";
+  const predecessor = extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, table, {
+    endMarker: "ON user_model_account_grants(recipient_profile_id, id);\n",
+  });
+  db.exec(`
+    CREATE TABLE user_profiles (id TEXT PRIMARY KEY) STRICT;
+    INSERT INTO user_profiles VALUES ('owner'), ('member');
+    ${predecessor}
+    INSERT INTO user_model_account_grants VALUES
+      ('first', 'owner', 'member', 'github-copilot', 'luna', 'older-account', 1, 100, 200, 300),
+      ('second', 'owner', 'member', 'github-copilot', 'luna', 'newer-account', 2, 110, NULL, 400);
+    BEGIN IMMEDIATE;
+  `);
+  detachProtectedModelGrantCredentialsInTransaction(
+    db,
+    42,
+    (_grantor, _recipient, account) => account === "newer-account",
+  );
+  db.exec("COMMIT");
+  expect(db.prepare("SELECT * FROM user_model_account_grants ORDER BY id").all()).toEqual([
+    {
+      id: "first",
+      grantor_profile_id: "owner",
+      recipient_profile_id: "member",
+      provider: "github-copilot",
+      model_id: "luna",
+      revoked_at: 42,
+      created_at: 1,
+      storage_bytes: 100,
+      uncached_input_limit: 200,
+      output_limit: 300,
+    },
+    {
+      id: "second",
+      grantor_profile_id: "owner",
+      recipient_profile_id: "member",
+      provider: "github-copilot",
+      model_id: "luna",
+      revoked_at: null,
+      created_at: 2,
+      storage_bytes: 110,
+      uncached_input_limit: null,
+      output_limit: 400,
+    },
+  ]);
+});
 
 it("upgrades populated automation tables without rewriting rows or resetting a cursor on replay", () => {
   const db = new DatabaseSync(":memory:");

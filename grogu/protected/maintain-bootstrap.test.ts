@@ -81,6 +81,7 @@ void test("owner test issuance persists only a digest under the stopped-listener
       stateDir: service.stateDir,
       allowedSubjects: [],
       sparkySecret: sparkyRef,
+      ownerCopilotDelegationCredentialFile: "/private/isolated/secrets/copilot-requests-pat",
       storageLimits: { userBytes: 1024, globalBytes: 2048, freeFloorBytes: 1024 },
       ownerSubject: "11111111-1111-1111-1111-111111111111",
       testClientId: `${"b".repeat(32)}.access`,

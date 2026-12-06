@@ -69,6 +69,7 @@ void test("the stopped-listener operator command creates one settled witness and
     allowedSubjects: [],
     ownerSubject: subject,
     sparkySecret: sparkyRef,
+    ownerCopilotDelegationCredentialFile: "/private/isolated/secrets/copilot-requests-pat",
     storageLimits: { globalBytes: 32, userBytes: 16, freeFloorBytes: 1 },
   });
   await writeFile(runtimePath, settings, { mode: 0o600 });

@@ -1,7 +1,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { constants, DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import {
@@ -157,7 +157,7 @@ function protectedGrantFixture(
 }
 
 describe("personal model accounts", () => {
-  it("binds delegated access to the exact recipient, model and renewable credential record", () => {
+  it("binds delegated access to the exact recipient and model, not the owner's personal credential", () => {
     protectedGrantFixture(({ options, members }) => {
       const { grantor, recipient, other } = members;
       const connect = (replacement?: ReturnType<typeof readSelectedUserModelAccount>) =>
@@ -181,7 +181,6 @@ describe("personal model accounts", () => {
           profileId: grantor.id,
           recipientProfileId: recipient.id,
           modelId: "synthetic-model",
-          authProfileId: account.authProfileId,
           grantId: "synthetic-grant",
           now: 1,
           storageOverheadBytes: 64,
@@ -191,12 +190,14 @@ describe("personal model accounts", () => {
       );
       const selection = {
         profileId: recipient.id,
-        grantId: created.grant.id,
+        grantId: "synthetic-grant",
         modelId: "synthetic-model",
       };
-      expect(readSelectedUserModelAccountGrant(selection, options)?.account.id).toBe(
-        account.authProfileId,
-      );
+      assert(created);
+      expect(readSelectedUserModelAccountGrant(selection, options)).toEqual({
+        grant: created.grant,
+        limits: { uncachedInput24h: null, output24h: null },
+      });
       expect(
         readSelectedUserModelAccountGrant({ ...selection, profileId: other.id }, options),
       ).toBeUndefined();
@@ -210,17 +211,14 @@ describe("personal model accounts", () => {
         connect(readSelectedUserModelAccount(grantor.id, "github-copilot", options, true))
           .authProfileId,
       ).toBe(account.authProfileId);
-      expect(readSelectedUserModelAccountGrant(selection, options)?.account.id).toBe(
-        account.authProfileId,
-      );
       clearUserProfileAuthLink(
         { profileId: grantor.id, provider: "github-copilot", assertCurrent() {} },
         options,
       );
-      expect(readSelectedUserModelAccountGrant(selection, options)).toBeUndefined();
+      expect(readSelectedUserModelAccountGrant(selection, options)?.grant).toEqual(created.grant);
       expect(connect().authProfileId).not.toBe(account.authProfileId);
       expect(listUserModelAccountGrants({ profileId: recipient.id }, options).grants).toEqual([
-        expect.objectContaining({ id: created.grant.id, status: "unavailable" }),
+        expect.objectContaining({ id: created.grant.id, status: "ready" }),
       ]);
       expect(
         revokeUserModelAccountGrant(
@@ -233,9 +231,28 @@ describe("personal model accounts", () => {
           { profileId: grantor.id, grantId: created.grant.id, assertCurrent() {} },
           options,
         ),
-      ).toEqual(created.entries);
-      expect(listUserModelAccountGrants({ profileId: recipient.id }, options).grants).toEqual([]);
-      expect(readUserModelAccountGrantStorage(options)).toEqual([]);
+      ).toBe(true);
+      expect(readSelectedUserModelAccountGrant(selection, options)).toBeUndefined();
+      expect(listUserModelAccountGrants({ profileId: recipient.id }, options).grants).toEqual([
+        expect.objectContaining({ id: created.grant.id, status: "unavailable" }),
+      ]);
+      expect(readUserModelAccountGrantStorage(options)).toEqual(created.entries);
+      const renewed = createUserModelAccountGrant(
+        {
+          profileId: grantor.id,
+          recipientProfileId: recipient.id,
+          modelId: selection.modelId,
+          grantId: "different-new-id",
+          now: 2,
+          storageOverheadBytes: 64,
+          assertCurrent() {},
+          regrantId: created.grant.id,
+        },
+        options,
+      );
+      assert(renewed);
+      expect(renewed.grant.id).toBe(created.grant.id);
+      expect(readSelectedUserModelAccountGrant(selection, options)?.grant.status).toBe("ready");
     });
   });
 
@@ -243,25 +260,11 @@ describe("personal model accounts", () => {
     protectedGrantFixture(({ options, members }) => {
       const { grantor: source, recipient, other: target } = members;
       const grant = (member: typeof source, id: string) => {
-        const account = connectUserModelAccount(
-          {
-            ownerProfileId: member.id,
-            credential: {
-              type: "token",
-              provider: "github-copilot",
-              token: `synthetic-${id}-token`,
-            },
-            requireProtectedStorage: true,
-            assertCurrent() {},
-          },
-          options,
-        );
         return createUserModelAccountGrant(
           {
             profileId: member.id,
             recipientProfileId: recipient.id,
             modelId: "synthetic-model",
-            authProfileId: account.authProfileId,
             grantId: id,
             now: 1,
             storageOverheadBytes: 64,
@@ -272,6 +275,7 @@ describe("personal model accounts", () => {
       };
       grant(source, "source-grant");
       const retained = grant(target, "target-grant");
+      assert(retained);
       linkEmail("grantor@example.test", target.id, options);
       expect(listUserModelAccountGrants({ profileId: recipient.id }, options).grants).toEqual([
         expect.objectContaining({ id: retained.grant.id, status: "ready" }),

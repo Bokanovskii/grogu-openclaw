@@ -111,10 +111,12 @@ def admit(inputs, expected):
             require(digest(root / name, limit) == pins[phase][name],
                     f"Reviewed {phase} artifact differs: {name}.")
             no_acl(root / name)
-    require(all(pins["old"][name] == pins["next"][name] for name in ("kernel", "initrd"))
+    initrd = (pins["old"]["initrd"], pins["next"]["initrd"])
+    require(pins["old"]["kernel"] == pins["next"]["kernel"]
+            and (initrd[0] == initrd[1] or initrd == installer.ROOT_CHECK_INITRD_TRANSITION)
             and pins["old"]["seed.iso"] != pins["next"]["seed.iso"]
             and pins["old"]["control.iso"] != pins["next"]["control.iso"],
-            "The proof must change both media and keep the admitted kernel and initrd.")
+            "The proof must change both media and keep the admitted boot inputs or initrd transition.")
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(launcher)], check=True,
                    timeout=15)
     return launcher

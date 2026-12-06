@@ -5,6 +5,53 @@ import Virtualization
 let bootVersion = "member-worker-boot-v1"
 let bootFrameLimit = 1024
 
+// The pre-mount hook emits one fixed status. Console bytes never leave the pipe reader.
+final class RootCheckConsole: @unchecked Sendable {
+  enum Result: String {
+    case clean = "CLEAN", repaired = "REPAIRED", error = "ERROR_FS", failed = "CHECK_FAILED"
+  }
+
+  private let lock = NSLock()
+  private var line: [UInt8] = []
+  private var overflow = false
+  private var sealed = false
+  private var result: Result?
+
+  func consume(_ bytes: Data) -> Result? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !sealed, result == nil else { return nil }
+    for byte in bytes {
+      if byte == 10 || byte == 13 {
+        if !overflow {
+          let text = String(decoding: line, as: UTF8.self)
+          let prefix = "GROGU_ROOT_CHECK:"
+          if text.hasPrefix(prefix), let parsed = Result(rawValue: String(text.dropFirst(prefix.count))) {
+            result = parsed
+            line.removeAll()
+            return parsed
+          }
+        }
+        line.removeAll(keepingCapacity: true)
+        overflow = false
+      } else if line.count < 32 {
+        line.append(byte)
+      } else {
+        overflow = true
+      }
+    }
+    return nil
+  }
+
+  func seal() -> Result? {
+    lock.lock()
+    defer { lock.unlock() }
+    sealed = true
+    line.removeAll()
+    return result
+  }
+}
+
 struct HostClockSample {
   let unixNs: Int
   let monotonicNs: UInt64
@@ -321,7 +368,8 @@ extension WorkerService {
       startup.current(token, now: DispatchTime.now().uptimeNanoseconds)
     else { return }
     do {
-      _ = try startup.accept(proof, token: token, now: DispatchTime.now().uptimeNanoseconds)
+      let accepted = try startup.accept(proof, token: token, now: DispatchTime.now().uptimeNanoseconds)
+      if accepted, case .hello = proof.result { _ = rootCheck.seal() }
       if starting {
         retryBoot()
       } else if let maintenance = proof.maintenance {

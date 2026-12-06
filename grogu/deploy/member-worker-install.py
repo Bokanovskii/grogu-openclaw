@@ -35,11 +35,11 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
-    "worker": "c6cc0f01e1195c81f877918bf58316d4fb2ac0007a6879e496873ec5d9cd2e33",
+    "worker": "0e515b2497402d56efac48f8653d6b40380877e57bbed2d446c084d8745a4fa3",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "initrd": "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
-    "seed.iso": "916ca8e563ee1d8e622442397e64163a308f67c3cf694de17b65814b675e2e74",
-    "control.iso": "3de89509fbc0b5e70ef31056ca6192b2dfd1ddec064ed69ba891b3a120cf9724",
+    "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
+    "seed.iso": "5d79cfc464a1d9c9c3cb42da3c5c3e556591b58dd823a4de561ecd4c1fdd52e5",
+    "control.iso": "8805b39217947a91bc1b249c5dcb348e4f3bd50907b7f2b2df74a45684e3c58f",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_REPLACEMENT_FROM_PINS = {
@@ -53,6 +53,10 @@ MEDIA_REPLACEMENT_FROM_PINS = {
 MEDIA_STAGE = ".payload-media-next"
 MEDIA_START = ".guest-media-start"
 MEDIA_METADATA_HEADROOM = 1024**2
+ROOT_CHECK_INITRD_TRANSITION = (
+    "86e1b682fc0655e7b6d455c44f8ea2d7f0d35a8ff097e292da6ee46a206041fd",
+    "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
+)
 LIMITS = {
     "worker": 64 * 1024**2,
     "kernel": 128 * 1024**2,
@@ -94,9 +98,13 @@ def media_replacement_contract():
                     for pin in previous.values()),
             "Guest-media replacement requires a reviewed prior installation.")
     changed = {name for name in pins if previous[name] != pins[name]}
+    allowed = {"worker", "seed.iso", "control.iso"}
+    if (previous["initrd"], pins["initrd"]) == ROOT_CHECK_INITRD_TRANSITION:
+        allowed.add("initrd")
     require(changed & {"seed.iso", "control.iso"}
-            and changed <= {"worker", "seed.iso", "control.iso"},
-            "Guest-media replacement can change only the seed, control, and native worker.")
+            and changed <= allowed,
+            "Guest-media replacement can change only the seed, control, native worker, "
+            "and the exact admitted root-check initrd transition.")
     return previous, pins, changed
 
 

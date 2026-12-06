@@ -116,6 +116,11 @@ import {
   validProtectedChatId as validId,
 } from "./chat-session-store.js";
 import { ProtectedError, publicError, unavailable } from "./errors.js";
+import {
+  assertSdkJournalPublication,
+  type SdkJournalLease,
+  type StoredSdkJournal,
+} from "./sdk-journal-snapshot.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
 import {
@@ -614,6 +619,62 @@ export function createProtectedChats(options: {
     );
     // A refusal thrown inside the worker scope retires the read worker; the next read pays its boot.
     return check(authority, id, entry);
+  };
+  const commitSdkJournal = async (
+    authority: ProtectedChatAuthority,
+    lease: SdkJournalLease,
+    next: StoredSdkJournal,
+    readWorkerFence: () => Pick<
+      SdkJournalLease,
+      "leaseId" | "bootGeneration" | "workspaceId" | "jobId"
+    >,
+    acknowledge: () => void,
+  ) => {
+    const assertCurrent = () => {
+      authority.assertCurrent();
+      assertSdkJournalPublication(lease, {
+        ...lease,
+        ...readWorkerFence(),
+        committed: lease.expected,
+      });
+    };
+    assertCurrent();
+    if (authority.profileId !== lease.profileId || !validId(lease.chatId)) {
+      return missing();
+    }
+    let committed = false;
+    await patchSessionEntryCore(
+      scope(authority, lease.chatId),
+      (candidate) => {
+        const entry = check(authority, lease.chatId, candidate);
+        const previous = entry.protectedSdkJournal;
+        if (previous && previous.lifecycleRevision !== entry.lifecycleRevision) {
+          throw new Error("The stored SDK journal does not match this chat lifecycle.");
+        }
+        assertSdkJournalPublication(lease, {
+          ...lease,
+          ...readWorkerFence(),
+          lifecycleRevision: entry.lifecycleRevision ?? "",
+          committed: previous ?? null,
+        });
+        return {
+          protectedSdkJournal: { ...next, lifecycleRevision: lease.lifecycleRevision },
+        };
+      },
+      {
+        workerGuard: { assertCurrent },
+        requireWriteSuccess: true,
+        onCommitted: (entry) => {
+          committed = entry.protectedSdkJournal?.generation === next.generation;
+          if (committed) {
+            acknowledge();
+          }
+        },
+      },
+    );
+    if (!committed) {
+      throw new Error("The SDK journal generation was not committed.");
+    }
   };
   const updateMetadata = async (
     authority: ProtectedChatAuthority,
@@ -1548,6 +1609,7 @@ export function createProtectedChats(options: {
       return { messages: chat.messages, modelHistory: effectiveHistory };
     },
     readWithUsage,
+    commitSdkJournal,
     async readOwnerReportChat(authority: ProtectedChatAuthority, id: string, responseId?: string) {
       const { entry, events } = await readTranscriptSource(authority, id);
       const runIds = new Set<string>();

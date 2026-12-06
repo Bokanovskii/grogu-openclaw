@@ -508,6 +508,13 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedAutomationId?: string;
     /** Automation whose scheduled and manual runs share this protected chat. */
     protectedAutomationRunId?: string;
+    /** Committed SDK journal generation for this exact protected chat lifecycle. */
+    protectedSdkJournal?: {
+      generation: string;
+      sdkSessionId: string;
+      lifecycleRevision: string;
+      files: { name: "events.jsonl" | "workspace.yaml"; bytes: number; sha256: string }[];
+    };
     /** Protected side chat: the owner's main chat it was forked from; one level only. */
     protectedSideParentId?: string;
     /**

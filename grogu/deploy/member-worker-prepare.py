@@ -171,7 +171,8 @@ def seed_user_data(probe, operation=None, manifest_sha=None, relay_sources=None,
     contents = "\n".join("      " + line for line in probe.splitlines())
     control = ""
     if operation:
-        if operation not in ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof", "service"):
+        if operation not in ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity",
+                             "relay-proof", "native-copilot-proof", "service"):
             raise ValueError("Unknown trusted control operation.")
         if len(manifest_sha or "") != 64 or any(c not in "0123456789abcdef" for c in manifest_sha):
             raise ValueError("The control manifest needs a SHA-256 pin.")
@@ -319,7 +320,7 @@ def write_seed(stage, operation=None, manifest_sha=None, relay_sources=None, rel
                               copilot_control_proof=copilot_control_proof, owner_image=owner_image)
     (seed / "user-data").write_text(user_data)
     network_config = ("version: 2\nethernets:\n  eth0:\n    dhcp4: true\n"
-                      if operation == "service" else "version: 2\nethernets: {}\n")
+                      if operation in ("service", "native-copilot-proof") else "version: 2\nethernets: {}\n")
     instance = ("member-worker-service-" +
                 hashlib.sha256((user_data + "\0" + network_config).encode()).hexdigest()
                 if operation == "service" else "grogu-native-prototype-v1")

@@ -38,6 +38,7 @@ MEDIA = Path("/mnt/grogu-inputs")
 ARTIFACT_LIMIT = 2 * 1024**3
 CHUNK_LIMIT = 1024**2
 SERVICE_FREE_BYTES = 256 * 1024**2
+NATIVE_PROOF_NETWORK = "grogu-native-proof"
 SERVICE_TMPFILES = "/etc/grogu-member-worker-tmpfiles.conf"
 RUNTIME_IMAGE_NAME = "docker.io/library/grogu-runtime"
 END = 0
@@ -80,17 +81,21 @@ def require_service_space():
         raise OSError(errno.ENOSPC, "Guest runtime disk is below its startup space floor.")
 
 
-def execute(args, seconds=120, limit=256 * 1024, check=True):
+def execute(args, seconds=120, limit=256 * 1024, check=True, *, input_bytes=None):
     """Drain both streams with one total byte/deadline bound and own descendants."""
     with COMMAND_LOCK:
         require(not STOP_EXECUTION.is_set(), "Trusted initialization is stopping.")
         process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.PIPE if input_bytes is not None else None,
                                    start_new_session=True, env=os.environ)
         COMMANDS.add(process)
     output = bytearray()
     reason = None
     deadline = min(END, time.monotonic() + seconds)
     try:
+        if input_bytes is not None:
+            with process.stdin:
+                process.stdin.write(input_bytes)
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while selector.get_map():
@@ -243,7 +248,8 @@ def verify_media():
     COPILOT_CONTROL_PROOF = (OPERATION in ("relay-proof", "service")
                              and data.get("copilotControlProof") is True)
     OWNER_COPILOT = production and data.get("ownerCopilot") is True
-    keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service") else set())
+    image_operations = ("proof", "sandbox", "capacity", "relay-proof", "native-copilot-proof", "service")
+    keys = {"kind", "operation", "files"} | ({"imageDigest"} if OPERATION in image_operations else set())
     if COPILOT_CONTROL_PROOF:
         keys.add("copilotControlProof")
     if OWNER_COPILOT:
@@ -255,7 +261,7 @@ def verify_media():
     expected = {"docker.tgz", "buildkit.tgz", "seccomp.json"}
     if OPERATION in ("apt-plan", "runtime"):
         expected |= {"inputs.tar", "recipe.tar"}
-    elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "service"):
+    elif OPERATION in image_operations:
         expected.add("inputs.tar")
         IMAGE_DIGEST = data["imageDigest"]
         require(isinstance(IMAGE_DIGEST, str) and len(IMAGE_DIGEST) == 71
@@ -318,6 +324,10 @@ def ctr(*args):
     return ["ctr", "--address", "/run/grogu/containerd.sock", "--namespace", "grogu", *args]
 
 
+def native_network_requested():
+    return "grogu.member_network=nat" in Path("/proc/cmdline").read_text().split()
+
+
 def bootstrap():
     require(os.geteuid() == 0, "Only the trusted guest bootstrap runs as root.")
     production = globals().get("OPERATION") == "service"
@@ -366,13 +376,24 @@ def bootstrap():
     Path("/run/grogu").mkdir(mode=0o700)
     launch(["containerd", "--root", str(ROOT / "containerd"), "--state", "/run/grogu/containerd",
             "--address", "/run/grogu/containerd.sock"], ctr("version"))
+    native_proof = OPERATION == "native-copilot-proof"
+    if native_proof:
+        require(native_network_requested()
+                and {p.name for p in Path("/sys/class/net").iterdir()} == {"lo", "eth0"},
+                "Native proof requires the dedicated disposable NAT boot.")
+        execute(["/lib/systemd/systemd-networkd-wait-online", "--interface=eth0:routable",
+                 "--ipv4", "--timeout=30"], seconds=35)
     launch(["dockerd", "--host=unix:///run/grogu/docker.sock",
             "--data-root=" + str(ROOT / "docker-state"), "--exec-root=/run/grogu/docker",
             "--pidfile=/run/grogu/docker.pid", "--containerd=/run/grogu/containerd.sock",
             "--containerd-namespace=grogu", "--containerd-plugins-namespace=grogu-plugins",
             "--feature=containerd-snapshotter=true", "--exec-opt=native.cgroupdriver=cgroupfs",
-            "--bridge=none", "--iptables=false", "--ip6tables=false",
-            "--ip-forward=false", "--ip-masq=false", "--log-driver=none"], docker("info"))
+            "--bridge=none", "--ip6tables=false",
+            *(["--iptables=true", "--ip-forward=true", "--ip-masq=true"] if native_proof
+              else ["--iptables=false", "--ip-forward=false", "--ip-masq=false"]),
+            "--log-driver=none"], docker("info"))
+    if native_proof:
+        install_native_proof_network()
     if not production:
         launch(["buildkitd", "--addr", "unix:///run/grogu/buildkit.sock",
                 "--root", str(ROOT / "buildkit-state"), "--oci-worker=false",
@@ -388,6 +409,21 @@ def bootstrap():
     EVIDENCE["aggregate"] = {name: (CGROUP / name).read_text().strip()
                              for name in ("cpu.max", "memory.max", "memory.swap.max", "io.max")}
     EVIDENCE["device"] = device
+
+
+def install_native_proof_network():
+    bridge = "grogu-proof0"
+    execute(docker("network", "create", "--driver=bridge", "--ipv6=false",
+                   "--opt", f"com.docker.network.bridge.name={bridge}",
+                   "--opt", "com.docker.network.bridge.enable_icc=false", NATIVE_PROOF_NETWORK))
+    # The disposable VM permits public IPv4 egress, not access to guest services or the LAN.
+    execute(["iptables", "-I", "INPUT", "1", "-i", bridge, "-j", "DROP"])
+    for target in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+                   "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3"):
+        execute(["iptables", "-I", "DOCKER-USER", "1", "-i", bridge, "-d", target, "-j", "DROP"])
+    execute(["iptables", "-I", "DOCKER-USER", "1", "-i", bridge, "!", "-o", "eth0", "-j", "DROP"])
+    execute(["iptables", "-I", "DOCKER-USER", "1", "-o", bridge, "-m", "conntrack",
+             "!", "--ctstate", "ESTABLISHED,RELATED", "-j", "DROP"])
 
 
 def install_browser_profile():
@@ -586,9 +622,12 @@ def prune_service_images(current):
     return True
 
 
-def job(image, command, browser=False):
+def job(image, command, browser=False, *, proof_token=None):
     global ACTIVE_BROWSER, JOB_SEQUENCE
     # Only fixed synthetic proof calls reach this function. Later member admission is separate.
+    native_proof = proof_token is not None
+    require(not native_proof or (OPERATION == "native-copilot-proof" and browser),
+            "Native egress requires the disposable Copilot browser proof.")
     with JOB_LOCK:
         require(len(ACTIVE) < 2 and not (browser and ACTIVE_BROWSER), "Synthetic worker admission is full.")
         JOB_SEQUENCE += 1
@@ -604,6 +643,11 @@ def job(image, command, browser=False):
     args = container_args(name, name, image, ROOT / "browser-seccomp.json" if browser
                           else ROOT / "seccomp.json", capacity_trial=capacity_trial,
                           browser=browser_policy)
+    if native_proof:
+        # Keep the shared, release-pinned member policy intact.
+        args[args.index("--network=none")] = f"--network={NATIVE_PROOF_NETWORK}"
+        args += ["--interactive", "--sysctl=net.ipv6.conf.all.disable_ipv6=1",
+                 "--sysctl=net.ipv6.conf.default.disable_ipv6=1"]
     args += [image, "bash", "-c", 'mkdir -m 700 /work/home && exec "$@"',
              "grogu-synthetic", *command]
     created = False
@@ -628,8 +672,10 @@ def job(image, command, browser=False):
             sampler.start()
         reason = None
         try:
-            _, output = execute(docker("start", "--attach", name), seconds=EXECUTION_SECONDS,
-                                limit=TEXT_LIMIT, check=False)
+            flags = ("--attach", "--interactive") if native_proof else ("--attach",)
+            _, output = execute(docker("start", *flags, name),
+                                seconds=320 if native_proof else EXECUTION_SECONDS,
+                                limit=TEXT_LIMIT, check=False, input_bytes=proof_token)
         except ValueError as error:
             reason = str(error)
             output = b""
@@ -1076,7 +1122,7 @@ class GuestBoot:
             require(self.initializing(), "Guest initialization lost its boot authority.")
             phase = "engine"
             # Only the native launcher can select the production VM network.
-            networked = "grogu.member_network=nat" in Path("/proc/cmdline").read_text().split()
+            networked = native_network_requested()
             engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"],
                             **({"networked": True} if networked else {}))
             if not pruned:
@@ -1202,13 +1248,47 @@ def service():
     listener.run()
 
 
+def prove_native_copilot(image, connection, health):
+    def receive(limit):
+        count = struct.unpack("!I", health.receive_exact(connection, 4, END))[0]
+        require(0 < count <= limit, "Invalid disposable proof input length.")
+        return health.receive_exact(connection, count, END)
+
+    model = receive(128)
+    token = receive(512).removesuffix(b"\n")
+    require(re.fullmatch(rb"[a-zA-Z0-9._/-]+", model)
+            and re.fullmatch(rb"github_pat_[a-zA-Z0-9_]+", token),
+            "The disposable proof needs a catalog model and a fine-grained token.")
+    result = job(image, ["node", "/opt/member-runtime/copilot-native-proof.mjs",
+                         "/work", model.decode()], browser=True, proof_token=token)
+    if result["exit"] != 0 or result["reason"] is not None:
+        failure = re.search(
+            r"(?m)^Native Copilot proof failed during (sign-in|hosted search|native web fetch|guest browser|Claude and native bash)\.",
+            result["output"],
+        )
+        stage = failure.group(1) if failure else "container execution or cleanup"
+        raise ValueError(f"Native Copilot proof failed during {stage}.")
+    try:
+        proof = json.loads(result["output"])
+    except ValueError:
+        raise ValueError("Native Copilot proof did not return a valid evidence record.") from None
+    require(isinstance(proof, dict) and proof.get("actualModel") == "claude-haiku-5.5"
+            and all(proof.get(key) is True for key in
+                    ("hostedSearch", "hostedResult", "nativeFetch", "browser", "shellCompleted")),
+            "Native Copilot proof returned incomplete evidence.")
+    EVIDENCE["nativeCopilot"] = {
+        key: proof[key] for key in
+        ("hostedSearch", "hostedResult", "nativeFetch", "browser", "actualModel", "shellCompleted")
+    }
+
+
 def main():
     global END
     END = time.monotonic() + 1200
     spec = importlib.util.spec_from_file_location("health", Path(__file__).with_name("member-worker-health.py"))
     health = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(health)
-    health.validate_environment()
+    health.validate_environment(native_proof=OPERATION == "native-copilot-proof")
     with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
         listener.settimeout(120)
         listener.bind((socket.VMADDR_CID_ANY, health.PORT))
@@ -1232,13 +1312,15 @@ def main():
                     artifact = build()
                     if artifact:
                         import_runtime(artifact, EVIDENCE["imageDigest"])
-                elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof"):
+                elif OPERATION in ("proof", "sandbox", "capacity", "relay-proof", "native-copilot-proof"):
                     layout = ROOT / "proof-layout"
                     extract(MEDIA / "inputs.tar", layout)
                     EVIDENCE["imageDigest"] = inspect_oci(layout, IMAGE_DIGEST)
                     EVIDENCE["inputArchiveSHA256"] = sha(MEDIA / "inputs.tar")
                     image_ref = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST)
-                    if OPERATION == "relay-proof":
+                    if OPERATION == "native-copilot-proof":
+                        prove_native_copilot(image_ref, connection, health)
+                    elif OPERATION == "relay-proof":
                         prove_relay(image_ref, connection)
                     else:
                         prove_jobs(image_ref, sandbox_only=OPERATION != "proof")

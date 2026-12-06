@@ -106,12 +106,15 @@ func validateIsolation(
 
 func makeConfiguration(
   stage: URL, disk: URL, console: Pipe, control: Bool = false, production: Bool = false,
-  networked: Bool = false
+  networked: Bool = false, disposableNativeProof: Bool = false
 ) throws
   -> VZVirtualMachineConfiguration
 {
   try require(!production || control, "Production boot requires read-only control media.")
-  try require(!networked || production, "Network access requires a production worker boot.")
+  try require(!disposableNativeProof || (control && networked && !production),
+    "The native Copilot proof requires its disposable control boot.")
+  try require(!networked || production || disposableNativeProof,
+    "Network access requires a production worker or the disposable native proof.")
   let configuration = VZVirtualMachineConfiguration()
   let boot = VZLinuxBootLoader(kernelURL: stage.appendingPathComponent("kernel"))
   boot.initialRamdiskURL = stage.appendingPathComponent("initrd")
@@ -412,6 +415,21 @@ func exchangeControl(
     let mode = copilotProof ? "\(operation):copilot-control" : operation
     let request = Data("grogu-trusted-build-v1:\(mode)\n".utf8)
     try frames.send(request)
+    if operation == "native-copilot-proof" {
+      guard let model = ProcessInfo.processInfo.environment["GROGU_NATIVE_PROOF_SEARCH_MODEL"],
+        model.range(of: #"^[a-zA-Z0-9._/-]{1,128}$"#, options: .regularExpression) != nil,
+        isatty(STDIN_FILENO) == 0
+      else { return false }
+      let input = FileHandle.standardInput
+      var token = Data()
+      while let chunk = try input.read(upToCount: 513 - token.count), !chunk.isEmpty {
+        token.append(chunk)
+        try require(token.count <= 512, "The native proof token exceeds its bound.")
+      }
+      try require(!token.isEmpty, "The native proof requires a scoped token on stdin.")
+      try frames.send(Data(model.utf8))
+      try frames.send(token)
+    }
     var report = try frames.receive(limit: 65536)
     var forwardedText = ""
     var sequence = 0
@@ -517,14 +535,15 @@ func exchangeHealth(fd: Int32) -> Bool {
       guard arguments.count == 3 || operation != nil,
         !copilotProof || operation == "relay-proof",
         operation == nil
-          || ["bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof"]
+          || ["bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof",
+              "native-copilot-proof"]
             .contains(
               operation!),
         let deadline = Int(arguments[2]), (1...(operation == nil ? 120 : 1200)).contains(deadline)
       else {
         FileHandle.standardError.write(
           Data(
-            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|capacity|relay-proof [--copilot-control-proof]]\n"
+            "Usage: member-worker /absolute/private/stage DEADLINE_SECONDS [--control bootstrap|apt-plan|runtime|proof|sandbox|capacity|relay-proof|native-copilot-proof [--copilot-control-proof]]\n"
               .utf8))
         exit(64)
       }
@@ -584,10 +603,12 @@ func exchangeHealth(fd: Int32) -> Bool {
           let disk = stage.appendingPathComponent("run/disk.img")
           try reserveDisk(rootImage: stage.appendingPathComponent("root.img"), at: disk)
           let console = Pipe()
+          let nativeProof = operation == "native-copilot-proof"
           let configuration = try makeConfiguration(
-            stage: stage, disk: disk, console: console, control: operation != nil)
+            stage: stage, disk: disk, console: console, control: operation != nil,
+            networked: nativeProof, disposableNativeProof: nativeProof)
           print(
-            "configuration: cpu=2 memory=2147483648 disk=8589934592 reserved=true nic=0 shares=0 vsock=1 seed=read-only snapshots=0"
+            "configuration: cpu=2 memory=2147483648 disk=8589934592 reserved=true nic=\(nativeProof ? 1 : 0) shares=0 vsock=1 seed=read-only snapshots=0"
           )
           fflush(stdout)
           let prototype = Prototype(

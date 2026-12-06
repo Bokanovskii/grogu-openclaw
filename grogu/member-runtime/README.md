@@ -85,6 +85,35 @@ settlement, then retires scratch with the turn. This adds no browser, network,
 attachment, or durable file grant and does not change the two-workspace limit.
 Older worker media report no paired capability and do not offer these tools.
 
+## Disposable native Copilot web proof
+
+This operator proof does not install or start a service. Build the pinned Linux
+arm64 OCI archive from the candidate. Prepare a fresh private worker stage with
+`member-worker-prepare.py`, then prepare its control media with:
+
+```sh
+python3 grogu/deploy/member-worker-media.py "$stage" native-copilot-proof \
+  --inputs "$oci_archive" --inputs-sha256 "$archive_sha256" --image-digest "$image_digest"
+bash grogu/deploy/member-worker-build.sh "$stage"
+GROGU_NATIVE_PROOF_SEARCH_MODEL="$search_model" "$stage/member-worker" \
+  "$stage" 900 --control native-copilot-proof < "$scoped_pat_file"
+```
+
+The search model must be a signed-in catalog model with hosted search. Use only
+the approved fine-grained Copilot Requests token. Pass it on stdin, not in
+arguments, environment, seed, or OCI layers. Keep the token file private and do
+not copy it into the stage. The runner uses private `/work` tmpfs in the disposable
+job, launches the bundled sandboxed browser, and gets public IPv4 access from a
+dedicated guest bridge. Other proof and member modes do not select that bridge.
+
+The guest's bounded `control-report.json` records hosted search completion and a
+source, native fetch article text, browser navigation and article text, Haiku
+usage, and successful native bash output. A failure names the failed stage
+without its provider payload. The host still needs to verify the proof on the
+reviewed OCI and boot inputs before treating the result as working.
+
+## Updating pins
+
 Regenerate locks with normal package managers, then review their complete diff:
 
 ```sh

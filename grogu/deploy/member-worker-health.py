@@ -40,14 +40,15 @@ def handshake(connection):
     connection.sendall(struct.pack("!I", len(RESPONSE)) + RESPONSE)
 
 
-def validate_environment():
+def validate_environment(*, native_proof=False):
     release = Path("/etc/os-release").read_text()
     if 'VERSION_ID="24.04"' not in release or "ID=ubuntu" not in release:
         raise RuntimeError("The probe requires Ubuntu Noble.")
     if os.uname().machine != "aarch64":
         raise RuntimeError("The probe requires arm64.")
-    if {entry.name for entry in Path("/sys/class/net").iterdir()} != {"lo"}:
-        raise RuntimeError("A guest network device exists.")
+    expected_devices = {"lo", "eth0"} if native_proof else {"lo"}
+    if {entry.name for entry in Path("/sys/class/net").iterdir()} != expected_devices:
+        raise RuntimeError("Guest network devices differ from the selected boot mode.")
     if any(" - virtiofs " in line or " - 9p " in line
            for line in Path("/proc/self/mountinfo").read_text().splitlines()):
         raise RuntimeError("A shared guest filesystem exists.")

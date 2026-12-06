@@ -40,6 +40,41 @@ retained_proof = load("member-worker-retained-proof")
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_native_proof_passes_token_only_to_the_fixed_job_and_filters_evidence(self):
+        token = b"github_pat_synthetic"
+        model = b"synthetic-search-model"
+        payload = b"".join(struct.pack("!I", len(value)) + value for value in (model, token + b"\n"))
+        expected = {
+            "hostedSearch": True, "hostedResult": True, "nativeFetch": True,
+            "browser": True, "shellCompleted": True, "actualModel": "claude-haiku-5.5",
+        }
+        host, guest = socket.socketpair()
+        output = json.dumps({**expected, "unexpected": token.decode()})
+        with host, guest, patch.multiple(
+            control, END=time.monotonic() + 2, EVIDENCE={},
+            job=MagicMock(return_value={"exit": 0, "reason": None, "output": output}),
+        ):
+            host.sendall(payload)
+            control.prove_native_copilot("fixture-image", guest, health)
+            control.job.assert_called_once_with(
+                "fixture-image", ["node", "/opt/member-runtime/copilot-native-proof.mjs",
+                                  "/work", model.decode()], browser=True, proof_token=token,
+            )
+            self.assertEqual(control.EVIDENCE, {"nativeCopilot": expected})
+
+    def test_native_proof_seed_requests_dhcp_without_enabling_it_for_ordinary_jobs(self):
+        for operation in ("native-copilot-proof", "sandbox"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
+                stage = Path(directory)
+                def create_iso(*args, **kwargs):
+                    seed = stage / "seed"
+                    self.assertEqual("dhcp4: true" in (seed / "network-config").read_text(),
+                                     operation == "native-copilot-proof")
+                    self.assertIn(f"OPERATION = {operation!r}", (seed / "user-data").read_text())
+                    (stage / "seed.iso").touch()
+                with patch.object(prepare.subprocess, "run", side_effect=create_iso):
+                    prepare.write_seed(stage, operation, "a" * 64)
+
     def test_failed_daemon_reports_only_the_bounded_printable_stderr_tail(self):
         processes = []
         with patch.multiple(control, DAEMONS=processes, END=time.monotonic() + 5,
@@ -539,6 +574,7 @@ class BootstrapTests(unittest.TestCase):
                         patch.object(control.shutil, "disk_usage", return_value=SimpleNamespace(free=free)), \
                         patch.multiple(control, execute=MagicMock(return_value=(0, b"")),
                                        bootstrap=MagicMock(), IMAGE_DIGEST=image,
+                                       native_network_requested=MagicMock(return_value=False),
                                        COPILOT_CONTROL_PROOF=True, OWNER_COPILOT=media_owner,
                                        EVIDENCE={"seccompSHA256": seccomp},
                                        inspect_service_oci=MagicMock(),

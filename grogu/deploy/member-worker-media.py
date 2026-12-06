@@ -28,7 +28,8 @@ PINS = {
         "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406",
     ),
 }
-OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof")
+OPERATIONS = ("bootstrap", "apt-plan", "runtime", "proof", "sandbox", "capacity", "relay-proof",
+              "native-copilot-proof")
 LIMIT = 2 * 1024**3
 BROWSER_PROOF_BYTES = 32910
 BROWSER_PROOF_SHA256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048"
@@ -188,7 +189,7 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
         raise ValueError("A live run owns this stage.")
     if operation in ("apt-plan", "runtime") and not (inputs and inputs_sha and recipe):
         raise ValueError("This operation requires exact-hash inputs and a reviewed recipe archive.")
-    if operation in ("proof", "sandbox", "capacity", "relay-proof") or production:
+    if operation in ("proof", "sandbox", "capacity", "relay-proof", "native-copilot-proof") or production:
         if not (inputs and inputs_sha and (image_digest or production)) or recipe:
             raise ValueError("Proof requires only a verified OCI archive and its image digest.")
         if image_digest and (not image_digest.startswith("sha256:") or len(image_digest) != 71

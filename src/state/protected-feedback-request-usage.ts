@@ -74,7 +74,7 @@ export function readProtectedModelHealth(
         eb.or([
           eb.and([
             eb(eb.fn.countAll(), ">=", 3),
-            eb(eb.fn.sum("failed"), ">", sql`count(*) / 2.0`),
+            eb(eb.fn.sum("failed"), ">", sql<number>`count(*) / 2.0`),
           ]),
           eb.and([
             eb("provider", "=", "sparky"),

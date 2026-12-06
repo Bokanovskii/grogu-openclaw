@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, watch, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import type { ProtectedActivity, ProtectedMessage } from "@openclaw/gateway-protocol/protected";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
 import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
@@ -1054,6 +1055,15 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     offset: 0,
     totalBytes: Buffer.byteLength(scriptOutput),
   });
+  const savedScript = await ok(
+    await call("admin", `/chats/${scriptChat.id}`, {}, "activity-details-v1,member-scripts-v1"),
+  );
+  assert.deepEqual(
+    savedScript.chat.messages
+      .flatMap((message: ProtectedMessage) => message.activity ?? [])
+      .find((item: ProtectedActivity) => item.tool === "Script")?.script,
+    scriptActivity?.script,
+  );
   const { share } = await ok(await call("admin", `/chats/${chat.id}/share`, { method: "POST" }));
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
   const shared = await ok(

@@ -3545,7 +3545,12 @@ trace one native GitHub Copilot turn. Other requests do not enable tracing.
 The trace leaves tools and model settings unchanged. The SDK writes without
 content capture to memory-backed scratch private to that worker. The worker
 removes the raw trace and sends only fixed phase names and elapsed times.
-`nativeSdk.sendMs` and span start times use the same worker startup clock.
+`nativeSdk.sendMs` marks the start of worker-side turn preparation.
+`sdkSendMs` marks the call to the SDK, and `firstPublicDeltaMs` marks
+the first nonblank reasoning or answer delta forwarded by the worker.
+These offsets and span start times share one clock. The SDK's transport
+spans report HTTP response headers or WebSocket first model output when
+available; they do not report the first raw response byte.
 Spans can overlap. A phase that does not appear was not measured.
 If no trace was collected, the report records `unavailable`.
 Install a host that accepts `sdkFirstTextMs` before you activate worker media

@@ -120,7 +120,7 @@ export async function createNativeSdkTiming(scratch) {
     startSend() {
       return Date.now() - origin;
     },
-    async report(sendMs, bufferedWarm = false) {
+    async report(sendMs, bufferedWarm = false, { sdkSendMs, firstPublicDeltaMs } = {}) {
       try {
         if (!(sendMs >= 0 && sendMs <= maxSdkTimingMs)) {
           return unavailable;
@@ -154,6 +154,14 @@ export async function createNativeSdkTiming(scratch) {
         return {
           status: spans.length > maxSdkTimingSpans ? "truncated" : "recorded",
           sendMs,
+          ...(sdkSendMs >= sendMs &&
+            sdkSendMs <= maxSdkTimingMs && {
+              sdkSendMs,
+              ...(firstPublicDeltaMs >= sdkSendMs &&
+                firstPublicDeltaMs <= maxSdkTimingMs && {
+                  firstPublicDeltaMs,
+                }),
+            }),
           spans: bufferedWarm
             ? bounded.map(({ phase, startMs, durationMs }) => ({
                 phase,

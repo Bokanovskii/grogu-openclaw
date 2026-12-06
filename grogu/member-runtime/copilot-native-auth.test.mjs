@@ -77,13 +77,22 @@ test("a promoted SDK report separates buffered warm-up from Send without exporti
       )
       .join("\n"),
   );
-  assert.deepEqual(await timing.report(30, true), {
+  const report = {
     status: "recorded",
     sendMs: 30,
     spans: [
       { phase, startMs: 5, durationMs: 10, stage: "warm" },
       { phase, startMs: 30, durationMs: 10, stage: "send" },
     ],
+  };
+  assert.deepEqual(await timing.report(30, true, { sdkSendMs: 35, firstPublicDeltaMs: 61 }), {
+    ...report,
+    sdkSendMs: 35,
+    firstPublicDeltaMs: 61,
+  });
+  assert.deepEqual(await timing.report(30, true, { sdkSendMs: 35, firstPublicDeltaMs: 34 }), {
+    ...report,
+    sdkSendMs: 35,
   });
   await timing.dispose();
 });

@@ -507,13 +507,20 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
       pendingImages = undefined;
       turn = accepted;
       const sendMs = sdkTiming?.startSend();
+      let sdkSendMs;
+      let firstPublicDeltaMs;
+      const markPublicDelta = (text) => {
+        if (sdkTiming && firstPublicDeltaMs === undefined && text.trim()) {
+          firstPublicDeltaMs = sdkTiming.startSend();
+        }
+      };
       const finishTiming = async () => {
         tracingSettled = true;
         let report;
         try {
           // The SDK flushes the local exporter when the owned runtime stops.
           await session.close();
-          report = await sdkTiming?.report(sendMs, bufferedWarm);
+          report = await sdkTiming?.report(sendMs, bufferedWarm, { sdkSendMs, firstPublicDeltaMs });
         } catch {
           report = undefined;
         }
@@ -540,10 +547,15 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           timeoutMs: 60_000,
           signal: lifetime.signal,
           tools: bindTools(frame.tools, accepted, socket),
-          onDelta: (text, sdkFirstTextMs) =>
-            writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs }),
-          onReasoning: (text) =>
-            writeFrame(socket, { type: "reasoning", turnId: accepted.id, text }),
+          ...(sdkTiming && { onSdkSend: () => (sdkSendMs = sdkTiming.startSend()) }),
+          onDelta: (text, sdkFirstTextMs) => {
+            markPublicDelta(text);
+            writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs });
+          },
+          onReasoning: (text) => {
+            markPublicDelta(text);
+            writeFrame(socket, { type: "reasoning", turnId: accepted.id, text });
+          },
           onUsage: (usage) => writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
           onEvent(event) {
             if (

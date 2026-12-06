@@ -153,7 +153,18 @@ async function withDisposableCopilotSession({ directory, model, baseUrl, tools }
 
 async function sendTurn(
   session,
-  { prompt, attachments, timeoutMs, signal, onDelta, onReasoning, onUsage, onEvent, native },
+  {
+    prompt,
+    attachments,
+    timeoutMs,
+    signal,
+    onDelta,
+    onReasoning,
+    onUsage,
+    onEvent,
+    onSdkSend,
+    native,
+  },
 ) {
   signal.throwIfAborted();
   let deliveryError;
@@ -258,6 +269,7 @@ async function sendTurn(
     }
   });
   const cancellation = addAbortListener(signal, stop);
+  onSdkSend?.();
   const outcome = await session
     .sendAndWait({ prompt, ...(attachments && { attachments }) }, timeoutMs)
     .then(

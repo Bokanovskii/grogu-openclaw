@@ -21,6 +21,16 @@ precondition(
   guestDeath.consume(Data("[   23.263] Kernel panic - not syncing: private detail\n".utf8))
     == ["kernel-panic"])
 
+var diskWarnings = GuestDiskWarnings()
+let mib = 1024 * 1024
+precondition(diskWarnings.sample(freeBytes: 1024 * mib).due.isEmpty)
+precondition(diskWarnings.sample(freeBytes: 768 * mib).due == [.warning])
+precondition(diskWarnings.sample(freeBytes: 768 * mib - 1).due == [.critical])
+precondition(!diskWarnings.sample(freeBytes: 900 * mib).recovered)
+precondition(diskWarnings.sample(freeBytes: 700 * mib).due.isEmpty)
+precondition(diskWarnings.sample(freeBytes: 1024 * mib).recovered)
+precondition(diskWarnings.sample(freeBytes: 700 * mib).due == [.warning, .critical])
+
 func expectRefusal(_ action: () throws -> Void) {
   do {
     try action()

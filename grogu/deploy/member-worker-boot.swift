@@ -176,6 +176,28 @@ struct GuestMaintenance {
   }
 }
 
+struct GuestDiskWarnings {
+  enum Tier: Int, CaseIterable, Hashable {
+    case warning = 1024
+    case critical = 768
+
+    var bytes: Int { rawValue * 1024 * 1024 }
+  }
+
+  private var sent: Set<Tier> = []
+
+  mutating func sample(freeBytes: Int) -> (due: [Tier], recovered: Bool) {
+    if freeBytes >= Tier.warning.bytes {
+      let recovered = !sent.isEmpty
+      sent.removeAll()
+      return ([], recovered)
+    }
+    let due = Tier.allCases.filter { freeBytes < $0.bytes && !sent.contains($0) }
+    sent.formUnion(due)
+    return (due, false)
+  }
+}
+
 struct BootExchange {
   let op: String
   let bootId: String

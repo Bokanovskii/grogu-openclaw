@@ -48,6 +48,12 @@ archive. The owner-capable seed and control media must agree before the guest
 answers owner readiness. Composition does not install these files or switch
 any chat to the worker.
 
+For forward `service` composition, pass `--live-image-digest` with the exact
+OCI digest of the running worker before release. For a fresh install, pass the
+target digest. The seed pins the control manifest, which carries both digests.
+Compose the seed and control media together. A manifest without the live
+digest cannot start the new guest.
+
 ## Required production cutover
 
 `member-worker-service-v1` has a [native entrypoint](../deploy/member-worker-service.swift), not a prototype flag.
@@ -241,13 +247,17 @@ waits within the existing deadline so it can remove the container. The timer
 is a backstop for aged system files. Boot recovery cleans up owned work that a
 guest crash interrupts.
 
-The relay only runs image cleanup when no workspace is open or opening. The
-existing container inventory guards protect stored containers, the pinned
-image, and unrelated images.
+The guest prunes obsolete runtime image references before release import and
+during regular maintenance. The relay runs regular image cleanup only when
+no workspace is open or opening. Both paths leave stored containers, the
+manifest's live and target images, and unrelated images alone.
 
 Bounded cleanup results and free-space samples cross the private boot control
-channel. The host checks every five minutes and keeps the results and a warning
-below 1 GiB in the host's rotated unified log. It does not collect raw guest
+channel. The host records a warning below 1 GiB and a critical warning below
+768 MiB in its rotated unified log. It records each tier once until free
+space returns to 1 GiB. The critical tier is just above the 752.25 MiB
+import floor for the Haiku 5.5 worker archive. The import gate always uses
+the actual target archive size. The host does not collect raw guest
 journal, console, or member content. Use `log show --predicate 'subsystem ==
 "ai.grogu.member-worker" AND category == "guest-disk"'` on the host to inspect it.
 If the exact image is absent, import requires room for the verified OCI archive

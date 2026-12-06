@@ -367,7 +367,7 @@ class BootstrapTests(unittest.TestCase):
                                              {"bytes": 29905, "sha256": pin})
                         self.assertFalse((stage / "control-media").exists())
 
-    def test_guest_media_accepts_only_fixed_browser_artifact_in_relay_proof(self):
+    def test_guest_media_accepts_service_pins_and_only_fixed_relay_browser_artifact(self):
         payload = b"a" * media.BROWSER_PROOF_BYTES
         descriptor = {"bytes": media.BROWSER_PROOF_BYTES,
                       "sha256": media.BROWSER_PROOF_SHA256}
@@ -391,6 +391,7 @@ class BootstrapTests(unittest.TestCase):
              "63b6dee5f675c8ce155f5b213666d76bca4e8d4144d301a7a854f0259e961f70"}, False),
             ("sandbox", payload, descriptor, False),
             ("service", payload, descriptor, False),
+            ("service", None, None, True),
         ):
             with self.subTest(operation=operation, descriptor=browser_descriptor,
                               content=content is not None), \
@@ -406,6 +407,8 @@ class BootstrapTests(unittest.TestCase):
                             "files": {name: {"bytes": len(value),
                                             "sha256": hashlib.sha256(value).hexdigest()}
                                       for name, value in files.items()}}
+                if operation == "service":
+                    manifest["liveImageDigest"] = "sha256:" + "b" * 64
                 if content is not None:
                     manifest["files"]["browser.mjs"] = browser_descriptor
                 encoded = json.dumps(manifest).encode()
@@ -433,8 +436,10 @@ class BootstrapTests(unittest.TestCase):
                         patch.object(subprocess, "Popen",
                                      side_effect=AssertionError("Kernel/Docker/VM execution is unavailable.")):
                     if accepted:
-                        control.verify_media()
+                        live_image = control.verify_media()
                         self.assertEqual(control.IMAGE_DIGEST, manifest["imageDigest"])
+                        if operation == "service":
+                            self.assertEqual(live_image, "docker.io/library/grogu-runtime@sha256:" + "b" * 64)
                     else:
                         refusal = ("browser proof artifact differs"
                                    if operation == "relay-proof" and browser_descriptor != descriptor
@@ -535,8 +540,11 @@ class BootstrapTests(unittest.TestCase):
                         patch.object(media.os, "getuid", return_value=501), \
                         patch.object(media, "fetch_relay_sources", return_value=sources), \
                         patch.object(media.urllib.request, "urlopen") as network:
-                    with self.assertRaisesRegex(ValueError, "remains disabled"):
+                    with self.assertRaisesRegex(ValueError, "exact live OCI image digest"):
                         media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64)
+                    with self.assertRaisesRegex(ValueError, "remains disabled"):
+                        media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
+                                      live_image_digest="sha256:" + "b" * 64)
                 self.assertFalse(stage.exists())
                 network.assert_not_called()
                 with self.assertRaisesRegex(ValueError, "never a refreshed seed"):
@@ -552,7 +560,8 @@ class BootstrapTests(unittest.TestCase):
                     patch.object(media, "SERVICE_RELAY_SOURCE", old_closure), \
                     patch.object(media, "fetch_relay_sources") as fetch:
                 with self.assertRaisesRegex(ValueError, "guest and pinned relay engine"):
-                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64)
+                    media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
+                                  live_image_digest="sha256:" + "b" * 64)
                 fetch.assert_not_called()
             self.assertFalse(stage.exists())
 
@@ -609,12 +618,13 @@ class BootstrapTests(unittest.TestCase):
                         patch.object(media.subprocess, "run") as process:
                     if refusal is None:
                         with self.assertRaisesRegex(RuntimeError, "Native preparation boundary unavailable"):
-                            media.prepare(stage, "service", inputs, media.digest(inputs))
+                            media.prepare(stage, "service", inputs, media.digest(inputs),
+                                          live_image_digest="sha256:" + "b" * 64)
                         native.assert_called_once_with(stage, production=True)
                     else:
                         with self.assertRaisesRegex(ValueError, refusal):
                             media.prepare(stage, "service", inputs, media.digest(inputs),
-                                          image_digest=image_digest)
+                                          image_digest=image_digest, live_image_digest="sha256:" + "b" * 64)
                         native.assert_not_called()
                     network.assert_not_called()
                     process.assert_not_called()
@@ -628,10 +638,10 @@ class BootstrapTests(unittest.TestCase):
                     patch.object(media, "fetch_relay_sources") as fetch:
                 with self.assertRaisesRegex(ValueError, "exact qualified OCI archive"):
                     media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
-                                  copilot_control_proof=True)
+                                  copilot_control_proof=True, live_image_digest="sha256:" + "b" * 64)
                 with self.assertRaisesRegex(ValueError, "exact qualified OCI archive"):
                     media.prepare(stage, "service", Path("/synthetic/image.tar"), "a" * 64,
-                                  owner_copilot=True)
+                                  owner_copilot=True, live_image_digest="sha256:" + "b" * 64)
                 with self.assertRaisesRegex(ValueError, "only for service media"):
                     media.prepare(stage, "relay-proof", Path("/synthetic/image.tar"), "c" * 64,
                                   owner_copilot=True)
@@ -661,17 +671,20 @@ class BootstrapTests(unittest.TestCase):
     def test_guest_boot_admits_owner_only_when_seed_and_control_agree(self):
         image = "sha256:" + "a" * 64
         image_ref = "docker.io/library/grogu-runtime@" + image
+        live_ref = "docker.io/library/grogu-runtime@sha256:" + "d" * 64
         seccomp = "b" * 64
         for seed, media_owner, scenario in (
             (False, False, None), (True, False, "media"), (False, True, "media"),
             (True, True, None), (True, True, "import-error"), (True, True, "space-floor"),
             (True, True, "import-headroom"), (True, True, "retained-image"),
-            (True, True, "recover-then-import"),
+            (True, True, "recover-then-import"), (True, True, "no-reclaim"),
         ):
             with self.subTest(seed=seed, media_owner=media_owner, scenario=scenario), \
                     tempfile.TemporaryDirectory() as directory:
                 media_dir = Path(directory)
-                (media_dir / "inputs.tar").write_bytes(b"synthetic archive")
+                # Match the admitted release archive size without materializing payload bytes.
+                with (media_dir / "inputs.tar").open("wb") as archive:
+                    archive.truncate(520357376)
                 pins = {"image": image_ref, "seccompSha256": seccomp, "copilotControlProof": True}
                 if seed:
                     pins["ownerCopilot"] = True
@@ -683,7 +696,9 @@ class BootstrapTests(unittest.TestCase):
                 engine = MagicMock()
                 retained_container = scenario == "recover-then-import"
                 old_image = b"docker.io/library/grogu-runtime@sha256:" + b"b" * 64
-                refs = {old_image} if retained_container else set()
+                refs = {live_ref.encode()}
+                if retained_container:
+                    refs.add(old_image)
                 if scenario == "retained-image":
                     refs.add(image_ref.encode())
 
@@ -701,8 +716,12 @@ class BootstrapTests(unittest.TestCase):
                     "member_worker_relay_protocol": SimpleNamespace(Refused=RuntimeError),
                 }
                 def disk_usage(_):
-                    if scenario == "space-floor" or old_image in refs:
+                    if scenario == "space-floor":
                         return SimpleNamespace(free=16 * 1024**2)
+                    if scenario == "no-reclaim" or old_image in refs:
+                        return SimpleNamespace(free=551497728)
+                    if scenario == "recover-then-import":
+                        return SimpleNamespace(free=788792832)
                     if scenario in ("import-headroom", "retained-image"):
                         return SimpleNamespace(free=256 * 1024**2 + 1)
                     return SimpleNamespace(free=1024**3)
@@ -712,8 +731,8 @@ class BootstrapTests(unittest.TestCase):
                         return 0, b"interrupted-container\n"
                     if args == control.ctr("images", "list", "--quiet"):
                         return 0, b"\n".join(sorted(refs))
-                    if args == control.ctr("images", "rm", "--sync", old_image.decode()):
-                        refs.remove(old_image)
+                    if args[:8] == control.ctr("images", "rm", "--sync"):
+                        refs.difference_update(ref.encode() for ref in args[8:])
                     return 0, b""
 
                 def import_image(*_, **__):
@@ -724,7 +743,7 @@ class BootstrapTests(unittest.TestCase):
                 with patch.dict(sys.modules, modules), \
                         patch.object(control.shutil, "disk_usage", side_effect=disk_usage), \
                         patch.multiple(control, execute=MagicMock(side_effect=run),
-                                       bootstrap=MagicMock(), IMAGE_DIGEST=image,
+                                       bootstrap=MagicMock(return_value=live_ref), IMAGE_DIGEST=image,
                                        native_network_requested=MagicMock(return_value=True),
                                        install_native_job_network=MagicMock(return_value="grogu-native-jobs"),
                                        COPILOT_CONTROL_PROOF=True, OWNER_COPILOT=media_owner,
@@ -732,9 +751,11 @@ class BootstrapTests(unittest.TestCase):
                                        inspect_service_oci=MagicMock(),
                                        import_runtime=MagicMock(side_effect=import_image)):
                     boot.initialize()
-                    if scenario in ("space-floor", "import-headroom", "retained-image"):
+                    if scenario in ("space-floor", "import-headroom", "retained-image", "no-reclaim"):
                         control.import_runtime.assert_not_called()
-                if scenario in ("media", "import-error", "space-floor", "import-headroom"):
+                    if scenario in ("recover-then-import", "no-reclaim"):
+                        self.assertEqual(refs, {live_ref.encode()})
+                if scenario in ("media", "import-error", "space-floor", "import-headroom", "no-reclaim"):
                     self.assertEqual(boot.phase, "failed")
                     relay.assert_not_called()
                     ready = {"version": "member-worker-boot-v1", "op": "ready",
@@ -758,15 +779,22 @@ class BootstrapTests(unittest.TestCase):
                                                      "memory_admission": engine.memory_admission}
                                                     if seed else {}))
 
-    def test_runtime_cache_retirement_preserves_current_and_container_references(self):
+    def test_regular_maintenance_preserves_release_pins_and_stored_container_references(self):
         current = "docker.io/library/grogu-runtime@sha256:" + "a" * 64
         old = "docker.io/library/grogu-runtime@sha256:" + "b" * 64
         other = "docker.io/library/other@sha256:" + "c" * 64
-        refs = {current, old, other}
+        live = "docker.io/library/grogu-runtime@sha256:" + "d" * 64
+        retained = frozenset({current, live})
+        refs = {current, live, old, other}
+        boot = control.GuestBoot({"image": current})
+        boot.retained_images = retained
+        boot.relay = SimpleNamespace(prune_idle_images=lambda action: action())
         docker_containers = b"created-not-started\n"
         containers = b""
 
         def run(args, **_):
+            if args[0] in ("systemd-tmpfiles", "apt-get"):
+                return 0, b""
             if args == control.docker("ps", "--all", "--quiet"):
                 return 0, docker_containers
             self.assertEqual(args[1:5], ["--address", "/run/grogu/containerd.sock", "--namespace", "grogu"])
@@ -779,15 +807,18 @@ class BootstrapTests(unittest.TestCase):
             return 0, b""
 
         with patch.object(control, "execute", side_effect=run):
-            control.prune_service_images(current)
-            self.assertEqual(refs, {current, old, other})
+            boot.maintain()
+            self.assertEqual(boot.cleanup_result, "busy")
+            self.assertEqual(refs, {current, live, old, other})
             docker_containers = b""
             containers = b"stored-container\n"
-            control.prune_service_images(current)
-            self.assertEqual(refs, {current, old, other})
+            boot.maintain()
+            self.assertEqual(boot.cleanup_result, "busy")
+            self.assertEqual(refs, {current, live, old, other})
             containers = b""
-            control.prune_service_images(current)
-            self.assertEqual(refs, {current, other})
+            boot.maintain()
+            self.assertEqual(boot.cleanup_result, "ok")
+            self.assertEqual(refs, {current, live, other})
 
     def test_installed_engine_reuse_repairs_owned_bytes_and_refuses_unknown_paths(self):
         with tempfile.TemporaryDirectory() as directory:

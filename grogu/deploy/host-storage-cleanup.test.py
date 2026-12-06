@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -107,6 +108,79 @@ class HostStorageCleanup(unittest.TestCase):
             os.utime(path, (self.now - cleanup.DAY, self.now - cleanup.DAY))
         self.assertEqual(self.sweep(), 1)
         self.assertFalse(stage.exists())
+
+    def test_p0_stages_require_producer_settlement_and_no_disk_custody(self):
+        self.assertEqual(cleanup.run_stage(self.home, "p0-overlay", ["/usr/bin/true"],
+                                           keep_completed=True), 0)
+        eligible, = self.home.iterdir()
+        self.assertTrue(eligible.name.startswith("p0-overlay-"))
+        legacy = self.stage("p0-builder-a5f84e99", settled=False)
+        delivery = self.stage("p0-final-a5f84e99")
+        disk = self.stage("p0-qualify-a5f84e99")
+        (disk / "root.img").touch()
+        for path in (eligible, eligible / cleanup.STATE, disk):
+            os.utime(path, (self.now - cleanup.DAY, self.now - cleanup.DAY))
+        self.assertEqual(self.sweep(), 1)
+        self.assertFalse(eligible.exists())
+        self.assertTrue(all(path.exists() for path in (legacy, delivery, disk)))
+
+    def test_protected_store_prune_uses_fixed_account_and_release_lock(self):
+        protected = self.home / "protected"
+        store = protected / "Library/pnpm/store"
+        target = store / "v11"
+        target.mkdir(parents=True)
+        release_lock = self.home / "release.lock"
+        service = SimpleNamespace(pw_uid=os.getuid(), pw_dir=str(protected))
+
+        def run(user, args, *, timeout):
+            self.assertTrue(release_lock.is_dir())
+            self.assertIs(user, service)
+            self.assertEqual(args, [
+                str(protected / "runtime/node/bin/node"),
+                str(protected / "runtime/pnpm/lib/node_modules/pnpm/bin/pnpm.mjs"),
+                "--store-dir", str(store), "store", args[-1],
+            ])
+            if args[-1] == "path":
+                return os.fsencode(target) + b"\n"
+            self.assertEqual(args[-1], "prune")
+
+        with (patch.object(cleanup, "PROTECTED", protected),
+              patch.object(cleanup, "RELEASE_LOCK", release_lock),
+              patch.object(cleanup.pwd, "getpwnam", return_value=service) as account,
+              patch.object(cleanup, "as_user", side_effect=run) as invoke):
+            release_lock.mkdir()
+            self.assertFalse(cleanup.prune_protected_store())
+            invoke.assert_not_called()
+            release_lock.rmdir()
+            self.assertTrue(cleanup.prune_protected_store())
+            self.assertEqual([call.args[1][-1] for call in invoke.call_args_list],
+                             ["path", "prune"])
+            account.assert_called_once_with("groguProtected")
+            self.assertFalse(release_lock.exists())
+            target.rmdir()
+            target.symlink_to(self.home)
+            with self.assertRaisesRegex(ValueError, "Invalid protected pnpm versioned store"):
+                cleanup.prune_protected_store()
+            target.unlink()
+            target.mkdir()
+            alias = target / "files"
+            alias.symlink_to(self.home)
+            with self.assertRaisesRegex(ValueError, "Protected pnpm store has an aliased entry"):
+                cleanup.prune_protected_store()
+            alias.unlink()
+            target.rmdir()
+            store.rmdir()
+            store.symlink_to(self.home)
+            with self.assertRaisesRegex(ValueError, "Invalid protected pnpm store"):
+                cleanup.prune_protected_store()
+            self.assertFalse(release_lock.exists())
+
+    def test_early_sweep_retries_during_sustained_pressure(self):
+        free = cleanup.CLEANUP_FLOOR - 1
+        self.assertTrue(cleanup.early_sweep_due(free, self.now, 0))
+        self.assertFalse(cleanup.early_sweep_due(free, self.now + 300, self.now))
+        self.assertTrue(cleanup.early_sweep_due(free, self.now + 3600, self.now))
+        self.assertFalse(cleanup.early_sweep_due(cleanup.CLEANUP_FLOOR, self.now + 3600, self.now))
 
     def test_launchd_runs_a_fixed_root_driver_with_daily_and_space_checks(self):
         with (HERE / "ai.grogu.host-storage.plist").open("rb") as source:

@@ -664,7 +664,8 @@ the profile's recovery directory need a separate, reviewed one-time cleanup.
 
 The host job is separate from the personal Gateway's cleanup job. The job
 checks free space every five minutes and sweeps daily at 03:15 local time.
-If free space drops below 30 GiB, the job can sweep before the daily time.
+If free space stays below 34 GiB, the job can sweep once an hour.
+This gives a disposable worker proof room to meet its 33 GiB start requirement.
 It sends one owner push below 30 GiB and another below 20 GiB. Each threshold
 stays claimed until free space returns to 30 GiB. The job does not retry an
 uncertain send. Treat its log as an attempt record, not a delivery receipt.
@@ -679,7 +680,8 @@ service home or the production disk locations. The host job does not adopt
 legacy scratch by name alone. Review those directories separately.
 
 To create disposable scratch for a command, run the installed helper as the
-operator with `stage build` or `stage proof` followed by the command. Use
+operator with `stage build` or `stage proof` followed by the command. For P0
+worker scratch, use `stage p0-builder`, `stage p0-overlay`, or `stage p0-qualify`. Use
 `GROGU_STAGE` as its scratch path. If the command fails or leaves a custody
 marker, the helper keeps the stage. If the command succeeds, the helper
 removes its own disposable stage. For output that needs a short retention
@@ -688,6 +690,8 @@ mode becomes eligible for removal after 24 hours. Do not use it for release
 or recovery material. Hold `cache-use` around operator builds that use the
 default package caches. The sweep runs pnpm store and cache pruning and npm
 cache verification as that same operator, with no root access to those caches.
+The job also runs `pnpm store prune` as `groguProtected` against only that
+account's package store. It holds the protected release lock during that prune.
 
 Install only from a verified release revision. Install the protected runtime
 and the compatible Alcove service worker before enabling the host job. The

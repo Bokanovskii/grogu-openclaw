@@ -10,8 +10,8 @@ Keep the personal Gateway on until the owner approves shutdown. A passing chat j
 - [x] Record native chat recovery after the guest disk filled.
 - [x] Record backend `0e6f084a` as live. It includes script output in the live tool row, the Main alert filter, and support for larger `web_fetch` response headers.
 - [x] Record that backend `e9be38b0` introduced Copilot token alert persistence and frontend `b05ac097` shipped the inactive chat warm-up client.
-- [ ] Make sure that the saved script tool row keeps stdout and exit status. Scripts are live, but the saved view loses output. A fix is in progress.
-- [ ] Make sure that eligible automation alerts reach Main without internal run details.
+- [x] Verify live on `beaabddc` that the script tool row keeps stdout and exit status after the chat reopens.
+- [x] Verify live on `beaabddc` that the Main alert filter hides internal run details. The required schedules and their alert delivery still need separate proof.
 - [ ] Make sure that `web_fetch` succeeds on Yahoo. The larger-header fix is live, but Yahoo is unverified.
 - [ ] After the host warm-up endpoint ships, measure chat warm-up before recording a latency benefit.
 - [x] Record the verified Automations UI and the successful manual run. The run left the queue after 779 ms and saved a native Luna reply without fallback.

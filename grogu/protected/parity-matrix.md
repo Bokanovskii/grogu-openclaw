@@ -12,11 +12,11 @@ The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokano
 
 ## Current release and recovery
 
-The live backend is `0e6f084a` and the last reported live frontend is `b05ac097`. Native chat resumed after the guest disk filled. An earlier release confirmed the [#847](https://github.com/Bokanovskii/grogu-openclaw/pull/847) worker with SDK preparation timing.
+The live backend is `beaabddc` and the last reported live frontend is `b05ac097`. Native chat resumed after the guest disk filled. An earlier release confirmed the [#847](https://github.com/Bokanovskii/grogu-openclaw/pull/847) worker with SDK preparation timing.
 
-Native scripts are live, but the saved view loses output. A fix is in progress. [#872](https://github.com/Bokanovskii/grogu-openclaw/pull/872) adds stdout and exit status to the live tool row.
+Native scripts passed live verification. The tool row shows stdout and exit status ([#872](https://github.com/Bokanovskii/grogu-openclaw/pull/872)) and keeps them when the chat reopens ([#877](https://github.com/Bokanovskii/grogu-openclaw/pull/877)).
 
-[#873](https://github.com/Bokanovskii/grogu-openclaw/pull/873) filters internal automation run details out of Main alerts. Eligible alerts from scheduled runs still need live proof.
+The Main alert filter passed live verification. It removes internal automation run details from new alerts ([#873](https://github.com/Bokanovskii/grogu-openclaw/pull/873)) and when saved alerts load ([#876](https://github.com/Bokanovskii/grogu-openclaw/pull/876)). Delivery from the required schedules still needs separate proof.
 
 [#874](https://github.com/Bokanovskii/grogu-openclaw/pull/874) lets `web_fetch` accept larger HTTP/1 response headers. Yahoo `web_fetch` remains unverified.
 

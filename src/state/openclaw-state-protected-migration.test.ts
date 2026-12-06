@@ -22,6 +22,7 @@ import { cleanupProtectedSharedStateAfterMigration } from "./openclaw-state-prot
 import {
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
+  PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
   LEGACY_PROTECTED_SHARED_STATE_SCHEMA_VERSION,
   PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
@@ -399,6 +400,7 @@ const predecessors = [
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
+  PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
 ] as const;
 it.each(predecessors)("upgrades protected v%s history", async (previousVersion) => {
   await withTempDir("protected-shared-startup-", async (directory) => {
@@ -476,7 +478,8 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         )
         .all();
       migrated.exec(`
-        DROP TABLE protected_seats_aero_usage;
+        DROP TABLE protected_copilot_token_alerts;
+        ${previousVersion < PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION ? "DROP TABLE protected_seats_aero_usage;" : ""}
         ${previousVersion < PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ? "DROP TABLE protected_chat_share_pins;" : ""}
         ${
           previousVersion < PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION
@@ -607,6 +610,7 @@ it.each(predecessors)("upgrades protected v%s history", async (previousVersion) 
         user_version: PROTECTED_SHARED_STATE_SCHEMA_VERSION,
       });
       expect(reader.prepare("SELECT * FROM protected_seats_aero_usage").all()).toEqual([]);
+      expect(reader.prepare("SELECT * FROM protected_copilot_token_alerts").all()).toEqual([]);
       const predecessor = inspectStateDatabaseSchema(reader, {
         pathname,
         supportedVersion: previousVersion,

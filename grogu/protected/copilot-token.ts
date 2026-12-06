@@ -1,8 +1,10 @@
 import { GatewayScheduler, type GatewaySchedulerClock } from "../../src/infra/gateway-scheduler.js";
+import { executeOpenClawStateWorker } from "../../src/state/openclaw-state-worker-store.js";
 import { listProtectedAdmissions } from "./admission-store.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedModelAccounts, githubLoginPattern } from "./model-accounts.js";
-import { notifyProtectedCopilotTokenExpiry } from "./push.js";
+import { notifyProtectedCopilotTokenExpiry, ProtectedPushDeliveryError } from "./push.js";
+import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 const dayMs = 24 * 60 * 60_000;
 const sweepIntervalMs = 60 * 60_000;
@@ -115,19 +117,18 @@ export async function verifyCopilotPersonalAccessToken(
   return { expiresAt, ...(login ? { login } : {}) };
 }
 
-/** Days-left alert crossed in the hour ending at `now`, if any. */
-export function copilotTokenAlertDue(expiresAt: number, now: number, windowMs = sweepIntervalMs) {
-  return alertDays.find((days) => {
-    const at = expiresAt - days * dayMs;
-    return at <= now && at > now - windowMs;
-  });
+/** Most urgent days-left alert already due, until a day after the token expires. */
+export function copilotTokenAlertDue(expiresAt: number, now: number) {
+  if (now >= expiresAt + dayMs) {
+    return undefined;
+  }
+  return alertDays.findLast((days) => expiresAt - days * dayMs <= now);
 }
 
 export async function sweepCopilotTokenExpiry(params: {
   stateDir: string;
   issuer: string;
   now: number;
-  windowMs?: number;
   notify?: typeof notifyProtectedCopilotTokenExpiry;
 }) {
   const accounts = createProtectedModelAccounts(params.stateDir, () => {});
@@ -135,6 +136,7 @@ export async function sweepCopilotTokenExpiry(params: {
     return;
   }
   const notify = params.notify ?? notifyProtectedCopilotTokenExpiry;
+  const worker = captureProtectedStateWorkerContext(params.stateDir);
   for (const person of await listProtectedAdmissions(params.stateDir)) {
     if (person.status !== "approved" || person.issuer !== params.issuer || !person.profileId) {
       continue;
@@ -144,16 +146,37 @@ export async function sweepCopilotTokenExpiry(params: {
       const expiry = await accounts.tokenExpiry(person.profileId);
       const daysLeft =
         expiry?.credential === "personal-access-token"
-          ? copilotTokenAlertDue(expiry.expiresAt, params.now, params.windowMs)
+          ? copilotTokenAlertDue(expiry.expiresAt, params.now)
           : undefined;
-      if (daysLeft !== undefined) {
+      if (!expiry || daysLeft === undefined) {
+        continue;
+      }
+      const alert = { profileId: person.profileId, expiresAt: expiry.expiresAt, daysLeft };
+      if (
+        await executeOpenClawStateWorker(worker, {
+          type: "protectedCopilotTokenAlerts.sent",
+          input: alert,
+        })
+      ) {
+        continue;
+      }
+      try {
         await notify({
           stateDir: params.stateDir,
           issuer: params.issuer,
           profileId: person.profileId,
           daysLeft,
         });
+      } catch (error) {
+        // Retry only when no device showed the alert; a partial delivery must not repeat hourly.
+        if (!(error instanceof ProtectedPushDeliveryError) || error.accepted === 0) {
+          throw error;
+        }
       }
+      await executeOpenClawStateWorker(worker, {
+        type: "protectedCopilotTokenAlerts.record",
+        input: { ...alert, now: params.now },
+      });
     } catch (error) {
       process.stderr.write(
         `${JSON.stringify({
@@ -164,6 +187,10 @@ export async function sweepCopilotTokenExpiry(params: {
       );
     }
   }
+  await executeOpenClawStateWorker(worker, {
+    type: "protectedCopilotTokenAlerts.prune",
+    input: params.now,
+  });
 }
 
 export function startProtectedCopilotTokenAlerts(
@@ -172,17 +199,13 @@ export function startProtectedCopilotTokenAlerts(
   clock?: GatewaySchedulerClock,
 ) {
   const scheduler = new GatewayScheduler({ clock });
-  let lastNow = scheduler.now();
+  // The first sweep runs at startup so alerts that came due while the Gateway was down still go out.
   scheduler.schedule({
     id: "protected-copilot-token-expiry",
-    delayMs: sweepIntervalMs - (scheduler.now() % sweepIntervalMs),
+    delayMs: 0,
     everyMs: sweepIntervalMs,
     run: async () => {
-      // Cover the whole span since the previous sweep so a late or skipped tick loses no alert.
-      const now = scheduler.now();
-      const windowMs = now - lastNow;
-      lastNow = now;
-      await sweepCopilotTokenExpiry({ stateDir, issuer, now, windowMs });
+      await sweepCopilotTokenExpiry({ stateDir, issuer, now: scheduler.now() });
     },
   });
   return {

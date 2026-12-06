@@ -120,6 +120,7 @@ import type { MemberWorkerControl, MemberWorkerRequest } from "./member-worker-c
 import { createProtectedMemoryReview } from "./memory-review.js";
 import { withThinking } from "./models.js";
 import { createProviderRelay } from "./provider-relay.js";
+import { ProtectedPushDeliveryError } from "./push.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import { closeProtectedServer } from "./server-close.js";
 import { createProtectedServer } from "./server.js";
@@ -9658,23 +9659,34 @@ async function exerciseCanonicalTurns(
       "replacing a token keeps the account id its grants use",
     );
     const alerts: Array<{ profileId: string; daysLeft: number }> = [];
-    await sweepCopilotTokenExpiry({
-      stateDir,
-      issuer: "https://synthetic.example",
-      now: patExpiresAt - 3 * 24 * 60 * 60_000 + 1,
-      notify: async ({ profileId, daysLeft }) => {
-        alerts.push({ profileId, daysLeft });
-      },
-    });
+    const sweep = (now: number, accepted?: number) =>
+      sweepCopilotTokenExpiry({
+        stateDir,
+        issuer: "https://synthetic.example",
+        now,
+        notify: async ({ profileId, daysLeft }) => {
+          if (accepted !== undefined) {
+            throw new ProtectedPushDeliveryError(accepted);
+          }
+          alerts.push({ profileId, daysLeft });
+        },
+      });
+    const alertDay = 24 * 60 * 60_000;
+    // A sweep days after the 3-day threshold, as after downtime, still sends it once.
+    await sweep(patExpiresAt - 2 * alertDay);
+    await sweep(patExpiresAt - 2 * alertDay + 60 * 60_000);
     assert.deepEqual(alerts, [{ profileId: user.id, daysLeft: 3 }]);
-    await sweepCopilotTokenExpiry({
-      stateDir,
-      issuer: "https://synthetic.example",
-      now: patExpiresAt - 24 * 60 * 60_000 + 1,
-      notify: async () => {
-        throw new Error("synthetic push failure");
-      },
-    });
+    await sweep(patExpiresAt - alertDay + 1, 0);
+    await sweep(patExpiresAt - alertDay + 2);
+    await sweep(patExpiresAt - alertDay + 3);
+    assert.deepEqual(
+      alerts.map(({ daysLeft }) => daysLeft),
+      [3, 1],
+      "a push no device accepted is retried once by the next sweep",
+    );
+    await sweep(patExpiresAt, 1);
+    await sweep(patExpiresAt + 1);
+    assert.equal(alerts.length, 2, "a push one device accepted is not repeated");
     fixtureCompleted = true;
     await shutdown();
     return;

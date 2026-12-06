@@ -2335,10 +2335,18 @@ permission failures from timeouts. It never includes arguments, result content,
 or error text. Existing clients still receive only `"interrupted"` as a failure
 detail, and shared recipients receive no failure detail.
 
+Native Playwright steps show the exact tool name in live and saved chats.
+The owner also sees a short, redacted target, such as `browser_click · Log in`.
+Navigation shows only the host. Form steps show only element references, not
+selectors, descriptions, or values.
+Saved native steps retain the redacted target, not the tool arguments.
+Update the protected runtime before the member worker image. Older workers omit
+the target, so their rows still show the tool name.
+
 The live turn stream reaches only the member who runs the turn. Saved reads keep
 `finishedAt` and `detail` only for that chat's owner. Shared recipients see
-`tool` and the restricted row. Without the capability all three fields are
-removed.
+`tool` and the restricted row, without native browser targets. Without the
+capability all three fields are removed.
 
 The projection never includes these:
 

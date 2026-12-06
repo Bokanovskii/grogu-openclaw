@@ -34,6 +34,7 @@ import {
   activityToolName,
   mergeActivityDetail,
   projectActivity,
+  projectNativeBrowserActivity,
   projectToolInput,
   projectToolOutcome,
   projectToolResult,
@@ -56,15 +57,19 @@ type Selection = Pick<
   | "contextSize"
 >;
 
-function visibleTool(name: string, callId: string, status: ProtectedActivity["status"]) {
+function visibleTool(
+  name: string,
+  callId: string,
+  status: ProtectedActivity["status"],
+  browserTarget?: string,
+) {
+  const browser = projectNativeBrowserActivity(name, callId, status, browserTarget);
+  if (browser) {
+    return browser;
+  }
   const activity = projectActivity(name, callId, status);
   if (activity) {
-    if (name.startsWith("browser_")) {
-      activity.label = name;
-      activity.tool = name.slice(0, 64);
-    } else {
-      activity.tool = activityToolName(name) ?? name;
-    }
+    activity.tool = activityToolName(name) ?? name;
   }
   return activity;
 }
@@ -174,7 +179,10 @@ export async function runNativeProtectedTurn(options: {
     | { receipt: Omit<Retired, "type">; intent: ProtectedHostToolIntent }
     | undefined;
   let usage = makeZeroUsageSnapshot();
-  const retainedActivity = new Map<string, { name: string; failed: boolean; timestamp: number }>();
+  const retainedActivity = new Map<
+    string,
+    { name: string; failed: boolean; timestamp: number; browserTarget?: string }
+  >();
   const retainedWidgets = new Map<string, { id: string; title: string }>();
   const hostActivity = new Map<string, ProtectedActivity>();
   const activityStartedAt = new Map<string, number>();
@@ -324,7 +332,15 @@ export async function runNativeProtectedTurn(options: {
       await turn.delta(event.text);
     } else {
       const enriched = event.status !== "running" ? hostActivity.get(event.callId) : undefined;
-      const activity = enriched ?? visibleTool(event.name, event.callId, event.status);
+      const previous = retainedActivity.get(event.callId);
+      const activity =
+        enriched ??
+        visibleTool(
+          event.name,
+          event.callId,
+          event.status,
+          event.target ?? (previous?.name === event.name ? previous.browserTarget : undefined),
+        );
       if (activity) {
         if (event.status === "running") {
           activityStartedAt.set(event.callId, performance.now());
@@ -343,6 +359,7 @@ export async function runNativeProtectedTurn(options: {
           name: event.name,
           failed: event.status !== "done",
           timestamp: Date.now(),
+          browserTarget: enriched ? undefined : activity.detail?.target,
         });
       }
     }
@@ -624,7 +641,14 @@ export async function runNativeProtectedTurn(options: {
                 return [
                   {
                     ...message,
-                    content: [{ type: "toolCall", id, name: activity.name, arguments: {} }],
+                    content: [
+                      {
+                        type: "toolCall",
+                        id,
+                        name: activity.name,
+                        arguments: activity.browserTarget ? { target: activity.browserTarget } : {},
+                      },
+                    ],
                     stopReason: "toolUse",
                     usage: makeZeroUsageSnapshot(),
                     timestamp: activity.timestamp,

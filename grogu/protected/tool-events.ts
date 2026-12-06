@@ -202,6 +202,42 @@ function detailText(value: unknown, max: number) {
   return text ? text.slice(0, max) : undefined;
 }
 
+const nativeBrowserToolName = /^browser_[a-z0-9_]{1,56}$/u;
+
+export function projectNativeBrowserActivity(
+  name: unknown,
+  toolCallId: unknown,
+  status: ProtectedActivity["status"],
+  target: unknown,
+): ProtectedActivity | undefined {
+  const id = projectToolCallId(toolCallId);
+  if (!id || typeof name !== "string" || !nativeBrowserToolName.test(name)) {
+    return undefined;
+  }
+  const safeTarget =
+    typeof target === "string" && target.length <= 256 ? detailText(target, 256) : undefined;
+  return {
+    id,
+    kind: "tool",
+    label: name,
+    tool: name,
+    status,
+    ...(safeTarget && { detail: { target: safeTarget } }),
+  };
+}
+
+export function activityForOwner(activity: ProtectedActivity): ProtectedActivity {
+  const { tool, detail } = activity;
+  if (!tool || activity.label !== tool || !nativeBrowserToolName.test(tool) || !detail?.target) {
+    return activity;
+  }
+  const { target, ...rest } = detail;
+  // Existing clients use `tool` as the row text when it is present.
+  const full = `${tool} · ${target}`;
+  const label = full.length <= 64 ? full : `${full.slice(0, 63).trimEnd()}…`;
+  return { ...activity, label, tool: label, detail: compactDetail(rest) };
+}
+
 // Only the host: paths, query strings and fragments can carry secrets or private identifiers.
 function detailTarget(value: unknown) {
   if (typeof value !== "string" || value.length > 8192) {

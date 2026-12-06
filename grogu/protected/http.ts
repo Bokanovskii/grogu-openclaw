@@ -478,6 +478,7 @@ import {
   activityDetailsCapability,
   activityDetailForClient,
   activityDurations,
+  activityForOwner,
   activityFileId,
   activityFilesCapability,
   activityTimingCapability,
@@ -4858,7 +4859,8 @@ export function createProtectedHttp(options: {
                       send({ type: "reasoning", text: value });
                     },
                     activity: async (item) => {
-                      const { script, durationMs, tool, finishedAt, detail, ...legacy } = item;
+                      const { script, durationMs, tool, finishedAt, detail, ...legacy } =
+                        activityForOwner(item);
                       // The turn stream reaches only the member who owns this chat's run.
                       const details = hasClientCapability(
                         request.headers,
@@ -9467,7 +9469,15 @@ export function createProtectedHttp(options: {
           }
         }
         const activityDetails = hasClientCapability(request.headers, activityDetailsCapability);
-        if (!activityDetails || owner.profileId !== authority.profileId) {
+        const ownsChat = owner.profileId === authority.profileId;
+        if (ownsChat) {
+          for (const message of chat.messages) {
+            if (message.activity) {
+              message.activity = message.activity.map(activityForOwner);
+            }
+          }
+        }
+        if (!activityDetails || !ownsChat) {
           for (const message of chat.messages) {
             for (const activity of message.activity ?? []) {
               if (activityDetails) {

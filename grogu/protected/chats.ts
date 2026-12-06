@@ -129,6 +129,7 @@ import {
   createWidgetChain,
   mergeActivityDetail,
   projectActivity,
+  projectNativeBrowserActivity,
   projectConnectorFailure,
   projectFileOutcome,
   projectToolCallId,
@@ -1174,6 +1175,22 @@ export function createProtectedChats(options: {
             reasoning.push(block.thinking.trim());
           }
           if (block.type === "toolCall") {
+            if (
+              message.excludeFromContext === true &&
+              typeof message.idempotencyKey === "string" &&
+              message.idempotencyKey.startsWith("protected-native:")
+            ) {
+              const browser = projectNativeBrowserActivity(
+                block.name,
+                block.id,
+                "running",
+                isRecord(block.arguments) ? block.arguments.target : undefined,
+              );
+              if (browser) {
+                activity.set(browser.id, browser);
+                continue;
+              }
+            }
             const item = projectActivity(block.name, block.id, "running", block.arguments);
             if (item) {
               const tool = activityToolName(block.name);

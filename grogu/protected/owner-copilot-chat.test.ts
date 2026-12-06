@@ -178,7 +178,7 @@ test("native turns preserve chat history and retire before a scheduled private h
   });
 
   const prompts: string[] = [];
-  const pending = new Map<string, { turnId: string; finished: boolean }>();
+  const pending = new Map<string, { turnId: string; step: number }>();
   const copilotPending = new Map<string, string>();
   let copilotTurns = 0;
   let copilotOpens = 0;
@@ -289,7 +289,7 @@ test("native turns preserve chat history and retire before a scheduled private h
               prompts.push(frame.prompt);
               assert.ok(!frame.tools.some(({ name }) => name === "web_search" || name === "exec"));
               assert.equal(frame.tools.filter(({ name }) => name === "travel_awards").length, 1);
-              pending.set(request.jobId, { turnId: frame.turnId, finished: false });
+              pending.set(request.jobId, { turnId: frame.turnId, step: 0 });
               if (prompts.length === 1) {
                 return {
                   ...base,
@@ -336,19 +336,35 @@ test("native turns preserve chat history and retire before a scheduled private h
             );
             const turn = pending.get(request.jobId);
             if (turn && frame === null) {
-              if (!turn.finished) {
-                turn.finished = true;
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "activity",
-                    turnId: turn.turnId,
-                    callId: "synthetic-search",
-                    name: "web_search",
-                    status: "done",
-                  },
-                };
+              const step = turn.step++;
+              switch (step) {
+                case 0:
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "activity",
+                      turnId: turn.turnId,
+                      callId: "synthetic-search",
+                      name: "web_search",
+                      status: "done",
+                    },
+                  };
+                case 1:
+                case 2:
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "activity",
+                      turnId: turn.turnId,
+                      callId: "synthetic-browser",
+                      name: "browser_click",
+                      ...(step === 1
+                        ? { status: "running", target: "  Log in\nbutton  " }
+                        : { status: "failed" }),
+                    },
+                  };
               }
               pending.delete(request.jobId);
               return {
@@ -444,10 +460,16 @@ test("native turns preserve chat history and retire before a scheduled private h
     assert.deepEqual(
       events
         .filter((event) => event.type === "activity")
-        .map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
+        .map(({ label, tool, status }: { label: string; tool: string; status: string }) => [
+          label,
+          tool,
+          status,
+        ]),
       [
-        ["Web search", "running"],
-        ["Web search", "done"],
+        ["Searching the web", "Web search", "running"],
+        ["Searching the web", "Web search", "done"],
+        ["browser_click · Log in button", "browser_click · Log in button", "running"],
+        ["browser_click · Log in button", "browser_click · Log in button", "failed"],
       ],
     );
   }
@@ -457,6 +479,7 @@ test("native turns preserve chat history and retire before a scheduled private h
   assert.ok(secondPrompt);
   assert.match(secondPrompt, /First synthetic question\./u);
   assert.match(secondPrompt, /Synthetic native reply\./u);
+  assert.doesNotMatch(secondPrompt, /Log in button/u);
   const continued = await call("admin", `/chats/${chat.id}/turns`, {
     method: "POST",
     body: {
@@ -478,9 +501,24 @@ test("native turns preserve chat history and retire before a scheduled private h
   for (const reply of replies) {
     assert.deepEqual(
       reply.activity.map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
-      [["Web search", "done"]],
+      [
+        ["Web search", "done"],
+        ["browser_click · Log in button", "failed"],
+      ],
     );
   }
+  const { share } = await ok(await call("admin", `/chats/${chat.id}/share`, { method: "POST" }));
+  await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
+  const shared = await ok(
+    await call(
+      "recipient",
+      `/shared/chats/${fixture.id("admin")}/${chat.id}`,
+      {},
+      "sharing-v1,activity-details-v1",
+    ),
+  );
+  assert.doesNotMatch(JSON.stringify(shared), /Log in button/u);
+  assert.match(JSON.stringify(shared), /"label":"browser_click"/u);
   failure = undefined;
   const member = await ok(await call("recipient", "/chats", { method: "POST", body: {} }));
   const memberTurn = await call("recipient", `/chats/${member.chat.id}/turns`, {

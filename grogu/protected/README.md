@@ -5327,8 +5327,9 @@ admission returns `401`, and a reader failure returns a generic `503`.
 The ordinary release launch has no status reader. When owner-only host
 registration is supplied, status is available only to the exact owner profile
 and human login, and reports only current, verified Calendar and recent Messages
-observations. The installed Seaglass reader reports Messages status even though
-its Settings conversation reads stay off. Configuration, another account's health, and a successful tool
+observations. The installed Main-only Seaglass reader reports Messages status
+using its pinned registration, even from another browser login for the same owner.
+Its Settings reads stay off. Configuration, another account's health, and a successful tool
 call are not status evidence. If the source revokes the connection before HTTP
 sends the status, the response omits its row.
 

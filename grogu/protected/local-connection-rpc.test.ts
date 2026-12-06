@@ -485,7 +485,6 @@ const messagesReaderCases = [
   "HTTP relay status changes before release",
   "HTTP relay revoked before release",
   "HTTP relay wrong retirement receipt",
-  "HTTP relay installed Main-only status",
 ] as const;
 
 test("foreground Calendar admits one exact approved action and recent Messages shares its helper boundary", (t) =>
@@ -624,6 +623,8 @@ void test("scheduled Calendar control checks exact receipts, reader identity, an
 });
 void test("dedicated Seaglass relay binds one reviewed conversation to owner consent", (t) =>
   proveForegroundReads(t, messagesReaderCases));
+void test("installed Main-only Messages status works from a second owner login", (t) =>
+  proveForegroundReads(t, ["HTTP relay installed Main-only status"]));
 
 async function proveForegroundReads(
   t: TestContext,
@@ -632,6 +633,7 @@ async function proveForegroundReads(
     | (typeof hostReadCases)[number]
     | (typeof fixedCalendarCases)[number]
     | (typeof messagesReaderCases)[number]
+    | "HTTP relay installed Main-only status"
   )[],
 ) {
   await withTestDir({ prefix: "foreground-calendar-rpc-" }, async (dir) => {
@@ -1078,7 +1080,9 @@ async function proveForegroundReads(
               observation = "connected";
               for (const login of blocked
                 ? ["primary", "member", "second"]
-                : ["member", "second"]) {
+                : mainOnly
+                  ? ["member"]
+                  : ["member", "second"]) {
                 const me = await inspect("/me", true, login);
                 assert.equal(me.status, 200);
                 assert.doesNotMatch(
@@ -1139,6 +1143,13 @@ async function proveForegroundReads(
               });
               assert.equal(admissions.length, 0);
               if (mainOnly) {
+                const secondStatus = await inspect("/personal-connections/status", true, "second");
+                assert.equal(secondStatus.status, 200);
+                assert.deepEqual(await secondStatus.json(), {
+                  connections: [{ id: "connector", kind: "seaglass", state: "connected" }],
+                });
+                await rejected(await send("", "POST", messagesInput, "second"), 404);
+                assert.equal(admissions.length, 0);
                 return;
               }
               observation = "wrong-generation";

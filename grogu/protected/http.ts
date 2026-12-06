@@ -9089,14 +9089,24 @@ export function createProtectedHttp(options: {
         foregroundMessages?.available(profile.id, identity.sessionId)
           ? foregroundMessages
           : undefined;
-      // Status lists every installed connector, including a Main-only Messages reader.
+      // Main-only Messages observes the host registration, not a browser read grant.
       const observedForegroundConnections =
         isOwner && identity.kind === "human"
-          ? [foregroundCalendar, foregroundMessages].flatMap((source) =>
-              source?.status && source.available(profile.id, identity.sessionId)
-                ? [source.status]
-                : [],
-            )
+          ? [
+              ...(foregroundCalendar?.status &&
+              foregroundCalendar.available(profile.id, identity.sessionId)
+                ? [foregroundCalendar.status]
+                : []),
+              ...(foregroundMessages?.status &&
+              foregroundMessages.available(
+                profile.id,
+                localForegroundMessagesReader?.mainOnly
+                  ? localForegroundMessagesReader.operator.sessionId
+                  : identity.sessionId,
+              )
+                ? [foregroundMessages.status]
+                : []),
+            ]
           : [];
       const negotiatedMessagesConversation = () =>
         isOwner &&

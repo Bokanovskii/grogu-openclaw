@@ -618,6 +618,20 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**send, "frame": frame})
 
+    def test_native_context_tier_is_closed_and_exclusive(self):
+        turn = {"type": "turn", "turnId": REQUEST_ID, "model": "claude-haiku-5.5",
+                "prompt": "Answer.", "tools": []}
+        send = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                       frame=turn)
+        for tier in ("default", "long_context"):
+            valid = {**send, "frame": {**turn, "contextTier": tier}}
+            self.assertEqual(protocol.validate_request(valid), valid)
+        for frame in ({**turn, "contextTier": "other"},
+                      {**turn, "contextTier": "default", "contextSize": 100000},
+                      {"type": "close", "contextTier": "default"}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**send, "frame": frame})
+
     def test_owner_automation_tools_reject_unknown_duplicate_and_capability_fields(self):
         definition = {"name": "notification_decision", "description": "Record intent.",
                       "parameters": {"type": "object"}}
@@ -663,7 +677,7 @@ class FramingTest(unittest.TestCase):
                                    ("grogu-native-jobs", True)):
             with self.subTest(network=network, available=available):
                 relay = relay_module.Relay(SimpleNamespace(native_network=network, available=available))
-                expected = {"ready": True} if network and available else {"error": "not-ready"}
+                expected = {"ready": True, "contextTiers": True} if network and available else {"error": "not-ready"}
                 self.assertEqual(relay.dispatch(probe), {**probe, **expected})
 
     def test_same_member_inference_can_fill_both_worker_slots_beside_one_ordinary_script(self):

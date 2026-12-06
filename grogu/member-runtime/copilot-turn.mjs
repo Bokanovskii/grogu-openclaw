@@ -493,6 +493,7 @@ export async function createNativeCopilotSession({
       reasoningSummary,
       streamReasoning,
       contextSize,
+      contextTier,
       tools = [],
       ...turn
     }) {
@@ -504,6 +505,8 @@ export async function createNativeCopilotSession({
       }
       active = true;
       try {
+        const effectiveTier =
+          contextTier ?? (selectedModel?.contextTier === "long_context" ? "default" : undefined);
         if (reasoningSummary && !allowCopilotInference) {
           throw new Error("This session cannot stream Copilot reasoning summaries.");
         }
@@ -512,10 +515,12 @@ export async function createNativeCopilotSession({
           (model !== (selectedModel?.id ?? initialModel) ||
             ((reasoningEffort !== undefined ||
               reasoningSummary !== undefined ||
-              contextSize !== undefined) &&
+              contextSize !== undefined ||
+              effectiveTier !== undefined) &&
               (reasoningEffort !== selectedModel?.reasoningEffort ||
                 reasoningSummary !== selectedModel?.reasoningSummary ||
-                contextSize !== selectedModel?.contextSize)))
+                contextSize !== selectedModel?.contextSize ||
+                (effectiveTier ?? "default") !== (selectedModel?.contextTier ?? "default"))))
         ) {
           if (sparky && model !== `sparky/${sparky.model}`) {
             throw new Error("This session cannot select a GitHub Copilot model.");
@@ -523,11 +528,19 @@ export async function createNativeCopilotSession({
           await session.setModel(model, {
             reasoningEffort,
             ...(reasoningSummary && { reasoningSummary }),
-            ...(contextSize !== undefined && {
-              modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
-            }),
+            ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
+            ...(sparky &&
+              contextSize !== undefined && {
+                modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
+              }),
           });
-          selectedModel = { id: model, reasoningEffort, reasoningSummary, contextSize };
+          selectedModel = {
+            id: model,
+            reasoningEffort,
+            reasoningSummary,
+            contextSize,
+            contextTier: effectiveTier,
+          };
         }
         signal.throwIfAborted();
         const boundTools = [];

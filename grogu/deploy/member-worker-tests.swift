@@ -304,6 +304,10 @@ let nativeProbeObject: [String: Any] = [
   "version": workerVersion, "op": "readiness.native", "requestId": requestID,
 ]
 let nativeProbe = try ControlRequest(json(nativeProbeObject))
+try nativeProbe.validateResponse(json([
+  "version": workerVersion, "op": "readiness.native", "requestId": requestID,
+  "ready": true, "contextTiers": true,
+]))
 var nativeProbeReply = nativeProbeObject
 nativeProbeReply["ready"] = true
 try nativeProbe.validateResponse(json(nativeProbeReply))
@@ -358,6 +362,17 @@ expectRefusal {
   _ = try nativeExchange(["type": "close", "prepareSdk": true])
 }
 _ = try nativeExchange(nativeTurn)
+for tier in ["default", "long_context"] {
+  var copilotTurn = nativeTurn
+  copilotTurn["model"] = "claude-haiku-5.5"
+  copilotTurn["contextTier"] = tier
+  _ = try nativeExchange(copilotTurn)
+  copilotTurn["contextSize"] = 100_000
+  expectRefusal { _ = try nativeExchange(copilotTurn) }
+}
+var invalidTier = nativeTurn
+invalidTier["contextTier"] = "other"
+expectRefusal { _ = try nativeExchange(invalidTier) }
 var thinkingTurn = nativeTurn
 thinkingTurn["reasoningSummary"] = "concise"
 thinkingTurn["streamReasoning"] = true

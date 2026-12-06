@@ -486,6 +486,14 @@ export async function runNativeProtectedTurn(options: {
         ).effort
       : undefined;
     const streamReasoning = selected.thinking !== undefined && selected.thinking !== "off";
+    // Alcove's numeric tier choices are prompt budgets, not total SDK windows.
+    const contextOptions = selected.copilotModel?.model.contextSizes?.options;
+    const contextTier =
+      selected.contextSize !== undefined && contextOptions?.includes(selected.contextSize)
+        ? selected.contextSize === contextOptions[0]
+          ? ("default" as const)
+          : ("long_context" as const)
+        : undefined;
     const reasoningSummary =
       !sparky &&
       selected.copilotModel?.definition.api === "openai-responses" &&
@@ -518,7 +526,8 @@ export async function runNativeProtectedTurn(options: {
         reasoningEffort,
         reasoningSummary,
         ...(streamReasoning && { streamReasoning: true }),
-        contextSize: selected.contextSize,
+        ...(contextTier && { contextTier }),
+        ...(sparky && { contextSize: selected.contextSize }),
         prompt: `${options.systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}`,
         tools: definitions,
       };
@@ -589,6 +598,7 @@ export async function runNativeProtectedTurn(options: {
           model,
           selected.accountGrantId,
           selected.contextSize,
+          contextTier,
           reasoningEffort,
           reasoningSummary,
           streamReasoning,

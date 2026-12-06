@@ -1483,6 +1483,7 @@ export function createProtectedScriptBroker(options: {
             memoryAdmission: Type.Optional(Type.Literal(true)),
             warmAdmission: Type.Optional(Type.Literal(true)),
             residentAdmission: Type.Optional(Type.Literal(true)),
+            contextTiers: Type.Optional(Type.Literal(true)),
           },
           assertCurrent,
           AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
@@ -1522,6 +1523,7 @@ export function createProtectedScriptBroker(options: {
         }
         const session = await openMemberWorkerNativeSession({
           opening: { ...frame, ...(native.sdkCache && { sdkCache }) },
+          relayContextTiers: native.contextTiers === true,
           warm: warm ? true : undefined,
           residentAdmission: native.residentAdmission,
           sparky,

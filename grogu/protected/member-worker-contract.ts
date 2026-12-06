@@ -103,6 +103,7 @@ export type NativeSessionFrame =
       streamReasoning?: true;
       traceWarmSdk?: true;
       contextSize?: number;
+      contextTier?: "default" | "long_context";
       imageCount?: number;
       tools: readonly { name: string; description: string; parameters: object }[];
     }
@@ -163,6 +164,7 @@ const nativeEvent = Type.Union([
       retainedState: Type.Optional(Type.Literal(true)),
       reasoningSummaries: Type.Optional(Type.Literal(true)),
       streamReasoning: Type.Optional(Type.Literal(true)),
+      contextTiers: Type.Optional(Type.Literal(true)),
       prepareSdk: Type.Optional(Type.Literal(true)),
       traceSdk: Type.Optional(Type.Literal(true)),
     },

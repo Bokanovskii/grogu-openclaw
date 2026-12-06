@@ -3330,6 +3330,10 @@ server sends to an attached stream. It does not confirm receipt by the browser.
 Native turns mark when host tools and the prompt are ready, when the scratch
 workspace and worker socket are ready, and when the SDK session acknowledges
 open. These are host-observed steps and include control-channel polling.
+Native turns with a configured provider reuse the confined model runtime
+prepared at listener startup. Each turn still admits its own host tools and
+checks its current authority. If the shared runtime is unavailable, the turn
+prepares its requested model as before.
 `modelFirstOutputMs` includes the SDK's provider-side first output when
 available; `nativeFirstRequestBytes` is the uncompressed body size from the
 first SDK usage event, when reported. Neither field logs prompt content, tool

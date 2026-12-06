@@ -91,8 +91,15 @@ The service must use only these resources:
 | Boot inputs            | Root-owned `kernel`, `initrd`, `seed.iso`, and `control.iso` in `payload`                    |
 | Writable VM disk       | `/private/var/db/ai.grogu.member-worker/state/disk.img`, exactly 8 GiB, backed by host space |
 | Host control directory | Private `state/control`, without host mounts or a guest-selected host operation              |
-| VM hardware            | Two CPUs, 2 GiB memory, zero NICs, zero shared directories                                   |
+| VM hardware            | Two CPUs, 10 GiB memory ceiling, one native NAT device, zero shared directories              |
 | Shutdown               | SIGTERM and SIGINT request a guest power-off before any forced VM stop                       |
+
+The native worker reclaims toward 2 GiB when the guest has spare memory.
+It restores memory when guest pressure or qualified admission needs it and
+the host has room. A balloon target is a request, not a measurement: the
+worker waits for authenticated Linux memory counters before taking another step.
+The host needs at least 16 GiB of physical memory for this ceiling and reserve.
+Deploy the matching worker, seed, and control together; restore all three on rollback.
 
 The producer cannot reserve another disk, grow the disk, snapshot it, or create saved VM state.
 It must settle guest descendants and temporary resources before shutdown completes.

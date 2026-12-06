@@ -754,6 +754,59 @@ final class FramedSocket {
   }
 }
 
+struct WorkerBalloon {
+  private static let step: UInt64 = 512 * 1024 * 1024
+  private static let tolerance: UInt64 = 128 * 1024 * 1024
+  private(set) var target = WorkerMemoryEnvelope.ceiling
+  private var baseline: UInt64?
+  private(set) var awaiting = false
+  private var shrinking = false
+  private var healthySamples = 0
+  private var pendingSince: UInt64 = 0
+  private var lastSampleAt: UInt64?
+
+  mutating func update(_ sample: GuestMemory?, hostPressured: Bool, now: UInt64) -> Bool {
+    let previous = target
+    if let sample {
+      lastSampleAt = now
+      if baseline == nil { baseline = sample.total }
+      guard let baseline else { return false }
+      let expected = baseline - min(baseline, WorkerMemoryEnvelope.ceiling - target)
+      if sample.total + Self.tolerance >= expected && sample.total <= expected + Self.tolerance {
+        awaiting = false
+      }
+    }
+    let needsMemory = sample.map {
+      $0.stalled || $0.admissionPressure || $0.available * 100 <= $0.total * 15
+    } ?? false
+    let stale = lastSampleAt.map { now - $0 >= 30_000_000_000 } ?? false
+    let unsettled = awaiting && now - pendingSince >= 30_000_000_000
+    if !hostPressured && (stale || (unsettled && !shrinking)) {
+      // Stop stepping when feedback is lost. The ceiling is the boot allocation.
+      target = WorkerMemoryEnvelope.ceiling
+    } else if awaiting {
+      if shrinking && (unsettled || (needsMemory && !hostPressured)) {
+        target += Self.step
+      }
+    } else if needsMemory && !hostPressured && target < WorkerMemoryEnvelope.ceiling {
+      target += Self.step
+    } else if let sample, !needsMemory, target > WorkerMemoryEnvelope.floor,
+      sample.available >= Self.step + max(512 * 1024 * 1024, sample.total / 4)
+    {
+      healthySamples += 1
+      if healthySamples >= 3 { target -= Self.step }
+    } else {
+      healthySamples = 0
+    }
+    guard previous != target else { return false }
+    awaiting = true
+    pendingSince = now
+    shrinking = target < previous
+    healthySamples = 0
+    return true
+  }
+}
+
 // Only this owner touches VM state. Socket I/O runs off the main queue.
 final class WorkerService: VMOwner {
   let listener: Int32
@@ -763,7 +816,6 @@ final class WorkerService: VMOwner {
   let rootCheck = RootCheckConsole()
   #if MEMBER_WORKER_TEST
   var proofConsole: (@Sendable (Data) -> Void)?
-  var elasticMemoryProof = false
   #endif
   var accepting: DispatchSourceRead?
   var clients = Set<Int32>()
@@ -771,6 +823,13 @@ final class WorkerService: VMOwner {
   var startup = WorkerStartup(now: DispatchTime.now().uptimeNanoseconds)
   var bootConnection: VZVirtioSocketConnection?
   private let maintenanceLog = Logger(subsystem: "ai.grogu.member-worker", category: "guest-disk")
+  private let memoryLog = Logger(subsystem: "ai.grogu.member-worker", category: "guest-memory")
+  private var balloonPolicy: WorkerBalloon?
+  private var balloon: VZVirtioTraditionalMemoryBalloonDevice?
+  private var hostPressure: DispatchSourceMemoryPressure?
+  private var hostPressured = false
+  private var memorySampleFailed = false
+  private var balloonUnsettled = 0
   private var maintenanceConnection: VZVirtioSocketConnection?
   private var maintenanceSequence = 0
   private var lowGuestDisk = false
@@ -788,6 +847,7 @@ final class WorkerService: VMOwner {
     self.disk = disk
     self.peer = peer
     self.console = console
+    if !configuration.memoryBalloonDevices.isEmpty { balloonPolicy = WorkerBalloon() }
     super.init(configuration: configuration)
   }
 
@@ -813,17 +873,22 @@ final class WorkerService: VMOwner {
   }
 
   override func started() {
-    #if MEMBER_WORKER_TEST
-    if elasticMemoryProof {
+    if balloonPolicy != nil {
       guard let balloon = vm.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice
       else {
-        finish(code: 69, message: "The elastic proof balloon is unavailable.", graceful: true)
+        finish(code: 69, message: "The worker memory balloon is unavailable.", graceful: true)
         return
       }
-      // This request is not evidence of reclaimed guest memory.
-      balloon.targetVirtualMachineMemorySize = WorkerMemoryEnvelope.floor
+      self.balloon = balloon
+      let source = DispatchSource.makeMemoryPressureSource(
+        eventMask: [.normal, .warning, .critical], queue: .main)
+      hostPressure = source
+      source.setEventHandler { [weak self] in
+        guard let self, let events = self.hostPressure?.data else { return }
+        self.hostPressured = events.contains(.warning) || events.contains(.critical)
+      }
+      source.resume()
     }
-    #endif
     probeBoot()
   }
 
@@ -848,23 +913,47 @@ final class WorkerService: VMOwner {
   }
 
   func scheduleMaintenanceProbe() {
-    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(300)) { self.probeMaintenance() }
+    let interval = balloonPolicy == nil ? 300 : 5
+    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(interval)) { self.probeMaintenance() }
+  }
+
+  private func recordMemory(_ sample: GuestMemory?) {
+    guard var policy = balloonPolicy, let balloon else { return }
+    if sample == nil && !memorySampleFailed {
+      memoryLog.error("Authenticated guest memory sample is unavailable.")
+    }
+    memorySampleFailed = sample == nil
+    let wasAwaiting = policy.awaiting
+    if policy.update(sample, hostPressured: hostPressured, now: DispatchTime.now().uptimeNanoseconds) {
+      balloon.targetVirtualMachineMemorySize = policy.target
+      memoryLog.notice("Requested guest memory target \(policy.target, privacy: .public) bytes.")
+      balloonUnsettled = 0
+    } else if policy.awaiting {
+      balloonUnsettled += 1
+      if balloonUnsettled == 6 {
+        memoryLog.error("Guest has not confirmed the last memory target.")
+      }
+    } else if wasAwaiting, let sample {
+      memoryLog.notice("Guest confirmed memory target with \(sample.total, privacy: .public) bytes usable.")
+    }
+    balloonPolicy = policy
   }
 
   private func probeMaintenance() {
     guard !finishing && startup.admitted,
       let device = vm.socketDevices.first as? VZVirtioSocketDevice,
-      let exchange = try? startup.exchange()
+      let exchange = try? startup.exchange(sampleMemory: balloonPolicy != nil)
     else { return }
-    func complete(_ status: GuestMaintenance?, reschedule: Bool = true) {
+    func complete(_ proof: BootProof?, reschedule: Bool = true) {
       guard !finishing else { return }
-      if let status {
+      if let status = proof?.maintenance {
         maintenanceProbeFailed = false
         recordMaintenance(status)
       } else if !maintenanceProbeFailed {
         maintenanceProbeFailed = true
         maintenanceLog.error("Authenticated guest disk status is unavailable.")
       }
+      recordMemory(proof?.memory)
       if reschedule { scheduleMaintenanceProbe() }
     }
     var connecting = true
@@ -883,21 +972,20 @@ final class WorkerService: VMOwner {
       guard case .success(let connection) = result else { complete(nil); return }
       self.maintenanceConnection = connection
       DispatchQueue.global().async {
-        let status: GuestMaintenance?
+        let proof: BootProof?
         do {
           let socket = try FramedSocket(connection.fileDescriptor, seconds: 5)
           let sent = try HostClockSample.capture()
           try socket.writeFrame(exchange.request(sent))
           let bytes = try socket.readFrame(maximum: bootFrameLimit)
-          let proof = try exchange.validate(bytes, sent: sent, received: HostClockSample.capture())
-          status = proof.maintenance
+          proof = try exchange.validate(bytes, sent: sent, received: HostClockSample.capture())
         } catch {
-          status = nil
+          proof = nil
         }
         DispatchQueue.main.async {
           connection.close()
           self.maintenanceConnection = nil
-          complete(status)
+          complete(proof)
         }
       }
     }
@@ -1071,6 +1159,8 @@ final class WorkerService: VMOwner {
 
   override func interruptIO() {
     startup.close()
+    hostPressure?.cancel()
+    hostPressure = nil
     if let bootConnection { shutdown(bootConnection.fileDescriptor, SHUT_RDWR) }
     if let maintenanceConnection { shutdown(maintenanceConnection.fileDescriptor, SHUT_RDWR) }
     accepting?.cancel()
@@ -1137,7 +1227,7 @@ final class WorkerService: VMOwner {
         let configuration = try makeConfiguration(
           stage: URL(fileURLWithPath: workerBase + "/payload"),
           disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
-          production: true, nativeNetwork: true)
+          production: true, nativeNetwork: true, memory: .elastic)
         let service = WorkerService(
           configuration: configuration, listener: listener, disk: disk,
           peer: peer, console: console)

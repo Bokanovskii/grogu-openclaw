@@ -135,6 +135,9 @@ class FramingTest(unittest.TestCase):
             completed.retiring_group = True
             self.assertTrue(open_workspace(7)["opened"])
             relay.workspaces.clear()
+            available = 700 * mib
+            self.assertEqual(open_workspace(8)["error"], "capacity")
+            self.assertTrue(policy.growth_requested())
             stalled = True
             self.assertEqual(open_workspace(8)["error"], "capacity")
             stalled = False
@@ -457,6 +460,27 @@ class FramingTest(unittest.TestCase):
         with self.assertRaises(protocol.Refused):
             protocol.validate_boot_response({**request, "control": True},
                                             {**response, "control": True})
+
+    def test_memory_sampling_requires_an_explicit_private_readiness_request(self):
+        request = {"version": protocol.BOOT_VERSION, "op": "ready", "bootId": REQUEST_ID,
+                   "guestBootId": WORKSPACE_ID, "control": False, "sampleMemory": True}
+        self.assertEqual(protocol.validate_boot_request(request), request)
+        for bad in ({"control": True}, {"sampleMemory": 1}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_boot_request({**request, **bad})
+        response = {**request, "ready": True, "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2}
+        sample = {"totalBytes": 2 * 1024**3, "availableBytes": 1024**3, "stalled": False,
+                  "admissionPressure": False}
+        self.assertEqual(protocol.validate_boot_response(request, response), response)
+        with_sample = {**response, "memory": sample}
+        self.assertEqual(protocol.validate_boot_response(request, with_sample), with_sample)
+        for bad in ({"availableBytes": sample["totalBytes"] + 1}, {"stalled": 0}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_boot_response(request, {**response, "memory": {**sample, **bad}})
+        legacy = {key: value for key, value in request.items() if key != "sampleMemory"}
+        with self.assertRaises(protocol.Refused):
+            protocol.validate_boot_response(legacy, {**legacy, "ready": True,
+                "sampledUnixTimeNs": 1, "readbackUnixTimeNs": 2, "memory": sample})
 
     def test_pending_response_data_cannot_cross_the_continuation_boundary(self):
         adapter = sys.modules["member_worker_owner_inference"]

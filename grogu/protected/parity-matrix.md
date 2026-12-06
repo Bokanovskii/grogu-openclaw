@@ -18,7 +18,9 @@ In the disposable same-disk test, the guest coordinated two balloon shrinks and 
 
 All four Chromium and WebKit journey cases passed on this release. The script result persisted, and both versioned deletes returned HTTP 200 with exact reads returning HTTP 404. The automation view used synthetic data, not a live scheduled run.
 
-The cause of the earlier guest death and the exact reason for the fast refusal remain unknown. In the new-chat rerun, the warm request returned HTTP 204. The first Send then failed with `operation_failed` after `nativeHotMissPending`, before workspace or SDK readiness. No warm session claim was confirmed, and there was no p95. The versioned fixture delete returned HTTP 200, and its exact read returned HTTP 404 (receipt `503b33d9`). An earlier launcher failure sent no request.
+The cause of the earlier guest death and the exact reason for the fast refusal remain unknown. In the new-chat rerun, the warm request returned HTTP 204. The first Send then failed with `operation_failed` after `nativeHotMissPending`, before workspace or SDK readiness. During that fallback, worker PID `20649` exited with status `124` at `18:04:27.220997Z`: `Guest connection deadline expired.` This identifies where the fallback failed, not why the guest stopped accepting connections.
+
+No warm session claim was confirmed, and there was no p95. The versioned fixture delete returned HTTP 200, and its exact read returned HTTP 404 (receipt `503b33d9`). An earlier launcher failure sent no request.
 
 On the earlier `14b88356` release with worker `d45dcc00`, one Luna Medium smoke test saved a complete reply. A versioned delete returned HTTP 200, and the exact read returned HTTP 404. First paint was 11,098 ms.
 

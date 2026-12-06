@@ -35,7 +35,8 @@ enum RetainedWorkerProof {
     do {
       umask(0o077)
       let args = CommandLine.arguments
-      try require((args.count == 5 || args.count == 6) && args[1].hasPrefix("/")
+      try require((args.count == 5 || args.count == 6 || args.count == 9 || args.count == 10)
+        && args[1].hasPrefix("/")
         && args[2].hasPrefix("/") && getuid() != 0
         && getuid() == geteuid() && VZVirtualMachine.isSupported,
         "Use an absolute private proof stage on a native unprivileged arm64 host.")
@@ -48,6 +49,12 @@ enum RetainedWorkerProof {
       let previousOwnerMedia = args.count == 6
       try require(!previousOwnerMedia || (phase == "old" && args[5] == "--previous-owner-media"),
         "Unexpected retained proof mode.")
+      let pinnedDisk = args.count >= 9
+      try require(!pinnedDisk || (phase == "next" && args[5] == "--retained-disk"),
+        "Unexpected retained disk mode.")
+      let elastic = args.count == 10
+      try require(!elastic || args[9] == "--elastic-memory-proof", "Unexpected elastic proof mode.")
+      let memory: WorkerMemoryEnvelope = elastic ? .elasticProof : .fixed
       guard let listener = Int32(args[4]), listener > STDERR_FILENO else {
         throw WorkerError.refused("The private diagnostic listener is missing.")
       }
@@ -66,6 +73,12 @@ enum RetainedWorkerProof {
       var volume = statfs()
       try require(fstat(disk, &info) == 0 && fstatfs(disk, &volume) == 0,
         "Cannot inspect the diagnostic disk.")
+      if pinnedDisk {
+        try require(dev_t(args[6]) == info.st_dev && ino_t(args[7]) == info.st_ino
+          && off_t(args[8]) == info.st_size && info.st_uid == getuid()
+          && info.st_mode & 0o177777 == 0o100600 && info.st_nlink == 1,
+          "The locked proof disk does not match its reviewed identity.")
+      }
       try admitDiskReservation(size: Int64(info.st_size), allocated: Int64(info.st_blocks) * 512,
         available: Int64(volume.f_bavail) * Int64(volume.f_bsize))
       try require(fcntl(listener, F_SETFL, O_NONBLOCK) == 0, "The diagnostic listener is invalid.")
@@ -73,7 +86,7 @@ enum RetainedWorkerProof {
       let nativeNetwork = phase == "next"
       let configuration = try makeConfiguration(stage: media,
         disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
-        production: true, nativeNetwork: nativeNetwork)
+        production: true, nativeNetwork: nativeNetwork, memory: memory)
       guard let boot = configuration.bootLoader as? VZLinuxBootLoader else {
         throw WorkerError.refused("The retained boot configuration changed.")
       }
@@ -90,9 +103,10 @@ enum RetainedWorkerProof {
       if phase == "next" || previousOwnerMedia {
         boot.commandLine += " systemd.journald.forward_to_console=1"
       }
-      try validateIsolation(configuration, control: true, nativeNetwork: nativeNetwork)
+      try validateIsolation(configuration, control: true, nativeNetwork: nativeNetwork, memory: memory)
       let service = WorkerService(configuration: configuration, listener: listener, disk: disk,
         peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
+      service.elasticMemoryProof = elastic
       let capture = try ProofConsole(path: stage.appendingPathComponent("\(phase)-console.log").path)
       service.proofConsole = { capture.append($0) }
       signal(SIGTERM, SIG_IGN)

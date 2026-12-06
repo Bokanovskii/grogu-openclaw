@@ -126,7 +126,9 @@ class BootstrapTests(unittest.TestCase):
             owner.assert_called_once_with(web_search=False, member_research=False)
 
         def exchange(op, **fields):
-            if op in ("readiness", "readiness.native"):
+            if op == "readiness.native":
+                return dict(native_readiness)
+            if op == "readiness":
                 return {"ready": True}
             if op == "workspace.open":
                 return {"opened": True}
@@ -146,10 +148,75 @@ class BootstrapTests(unittest.TestCase):
                 return {"admitted": True, "frame": reply}
             self.fail(f"Unexpected proof operation: {op}")
 
-        with patch.object(retained_proof, "exchange", side_effect=exchange) as control:
-            with self.assertRaisesRegex(RuntimeError, "did not request inference"):
-                retained_proof.probe("next", child, "native")
-            self.assertEqual(control.call_args.args[0], "workspace.close")
+        for native_readiness, error, last_operation in (
+                ({"ready": True}, "did not request inference", "workspace.close"),
+                ({"ready": True, "sdkCache": True}, "did not request inference", "workspace.close"),
+                ({"ready": True, "sdkCache": 1}, "did not admit native", "readiness.native")):
+            with self.subTest(native_readiness=native_readiness), \
+                    patch.object(retained_proof, "exchange", side_effect=exchange) as control:
+                with self.assertRaisesRegex(RuntimeError, error):
+                    retained_proof.probe("next", child, "native")
+                self.assertEqual(control.call_args.args[0], last_operation)
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
+    def test_native_measurement_refuses_an_unreviewed_retained_disk_before_boot(self):
+        original = Path.cwd()
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve()
+            run = stage / "run"
+            run.mkdir(mode=0o700)
+            disk = run / "disk.img"
+            disk.touch(mode=0o600)
+            try:
+                with (patch.object(retained_proof, "admit"),
+                      patch.object(retained_proof, "run_boot") as boot):
+                    info = disk.stat()
+                    with self.assertRaisesRegex(RuntimeError, "reviewed identity"):
+                        retained_proof.native_measurement_pair(
+                            stage, stage, "unused", stage, "unused",
+                            (info.st_dev, info.st_ino + 1, info.st_size))
+                boot.assert_not_called()
+                self.assertTrue(disk.is_file())
+            finally:
+                os.chdir(original)
+
+    def test_native_measurement_refuses_missing_or_invalid_console_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            console = Path(directory) / "next-console.log"
+            console.touch(mode=0o600)
+            with self.assertRaisesRegex(RuntimeError, "evidence was incomplete"):
+                retained_proof.read_native_measurements(console)
+            console.write_bytes(
+                b'GROGU_DISPOSABLE_NATIVE_MEASUREMENT {"phase":"sdk-ready","text":"unexpected"}\n')
+            with self.assertRaisesRegex(RuntimeError, "did not match the measured counters"):
+                retained_proof.read_native_measurements(console)
+            with self.assertRaisesRegex(RuntimeError, "baseline emitted instrumented"):
+                retained_proof.read_native_measurements(console, instrumented=False)
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
+    def test_native_measurement_refuses_mismatched_boot_inputs(self):
+        original = Path.cwd()
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory).resolve()
+            run = stage / "run"
+            run.mkdir(mode=0o700)
+            disk = run / "disk.img"
+            disk.touch(mode=0o600)
+            common = {"worker": "launcher", "old": {"seed.iso": "old"}}
+            next_media = dict.fromkeys(retained_proof.MEDIA, "baseline")
+            baseline = {**common, "next": next_media}
+            measured = {**common, "next": {**next_media, "seed.iso": "measured", "kernel": "changed"}}
+            try:
+                with (patch.object(retained_proof, "admit",
+                                   side_effect=[(stage, baseline), (stage, measured)]),
+                      patch.object(retained_proof, "run_boot") as boot):
+                    with self.assertRaisesRegex(RuntimeError, "differ only by its next seed"):
+                        retained_proof.native_measurement_pair(
+                            stage, stage, "baseline", stage, "measured",
+                            retained_proof.disk_identity(disk))
+                boot.assert_not_called()
+            finally:
+                os.chdir(original)
 
     def test_browser_artifact_refuses_wrong_pin_size_links_and_modes_before_fetch(self):
         payload = b"a" * 29905
@@ -655,7 +722,8 @@ class BootstrapTests(unittest.TestCase):
                     self.assertEqual(create_engine.call_args.kwargs["native_network"],
                                      "grogu-native-jobs")
                     relay.assert_called_once_with(engine, copilot_proof=True,
-                                                 **({"owner_turn": True} if seed else {}))
+                                                 **({"owner_turn": True, "sdk_idle": engine.sdk_idle}
+                                                    if seed else {}))
 
     def test_runtime_cache_retirement_preserves_current_and_container_references(self):
         current = "docker.io/library/grogu-runtime@sha256:" + "a" * 64

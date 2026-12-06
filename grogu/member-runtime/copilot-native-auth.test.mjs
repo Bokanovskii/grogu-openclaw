@@ -20,7 +20,7 @@ test("native SDK timing releases only fixed phases and removes its raw export", 
   const start = Date.now();
   const span = {
     type: "span",
-    name: "session.timing.connector_credential_resolution",
+    name: "session.timing.github_mcp_authentication",
     startTime: timestamp(start),
     endTime: timestamp(start + 23),
     traceId: "private-id",
@@ -28,7 +28,11 @@ test("native SDK timing releases only fixed phases and removes its raw export", 
   };
   await writeFile(
     timing.telemetry.filePath,
-    [span, { ...span, name: "private-phase" }, { ...span, endTime: timestamp(start - 1) }]
+    [
+      span,
+      { ...span, name: "session.timing.account_specific_phase" },
+      { ...span, endTime: timestamp(start - 1) },
+    ]
       .map((row) => JSON.stringify(row))
       .join("\n"),
   );
@@ -40,7 +44,7 @@ test("native SDK timing releases only fixed phases and removes its raw export", 
   assert.deepEqual(report, {
     status: "recorded",
     sendMs,
-    spans: [{ phase: "session.timing.connector_credential_resolution", startMs, durationMs: 23 }],
+    spans: [{ phase: "session.timing.github_mcp_authentication", startMs, durationMs: 23 }],
   });
   await writeFile(timing.telemetry.filePath, "malformed private-text");
   assert.deepEqual(await timing.report(sendMs), { status: "unavailable" });
@@ -255,7 +259,7 @@ test("a later native provider refusal cannot switch models without visible outpu
 
 async function nativeSocketFixture(
   t,
-  { moduleUrl = "./copilot-native-session.mjs", onConnect } = {},
+  { moduleUrl = "./copilot-native-session.mjs", onConnect, retainedState } = {},
 ) {
   const { runNativeCopilotSocket } = await import(moduleUrl);
   const server = createSocketServer();
@@ -267,7 +271,7 @@ async function nativeSocketFixture(
   if (onConnect) {
     socket.once("connect", onConnect);
   }
-  const worker = runNativeCopilotSocket(socket);
+  const worker = runNativeCopilotSocket(socket, false, retainedState);
   const [host] = await connected;
   t.after(() => host.destroy());
   const incoming = host.iterator();
@@ -291,6 +295,48 @@ async function nativeSocketFixture(
   };
   return { send, receive, worker, disconnect: () => host.end() };
 }
+
+test("the native socket acknowledges idle retention only for the last completed turn", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const disconnect = t.mock.fn(async () => {});
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on: () => () => {},
+    sendAndWait: async () => ({ data: { content: "Complete." } }),
+    disconnect,
+  }));
+  for (const current of [false, true]) {
+    const { send, receive, worker } = await nativeSocketFixture(t, {
+      retainedState: { directory: "/unused-cache", resume: false },
+    });
+    const outcome = worker.then(
+      () => null,
+      (error) => error,
+    );
+    const model = "claude-haiku-5.5";
+    send({
+      type: "open",
+      sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+      model,
+      github: { kind: "member-oauth", token: "ghu_fixture" },
+      sparky: null,
+    });
+    assert.equal((await receive()).retainedState, true);
+    send({ type: "turn", turnId: "saved-turn", model, prompt: "Answer.", tools: [] });
+    assert.equal((await receive()).type, "complete");
+    send({ type: "park", turnId: current ? "saved-turn" : "stale-turn" });
+    if (!current) {
+      assert.match((await outcome).message, /cannot retain idle state/);
+      assert.equal(disconnect.mock.callCount(), 0);
+      continue;
+    }
+    assert.deepEqual(await receive(), { type: "parked", turnId: "saved-turn" });
+    assert.equal(disconnect.mock.callCount(), 1);
+    send({ type: "close" });
+    assert.equal(await outcome, null);
+  }
+});
 
 test("the native socket stops SDK startup if the host disconnects before admission", async (t) => {
   const started = Promise.withResolvers();
@@ -529,7 +575,7 @@ test("native turns register the whole host catalog and can call its last tool", 
       arguments: {},
     });
     assert.deepEqual(
-      registered.map(({ name }) => name),
+      registered.filter(({ name }) => name !== "open_alcove_browser").map(({ name }) => name),
       tools.map(({ name }) => name),
     );
     send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
@@ -720,7 +766,10 @@ test("native web and Playwright activity crosses the socket without host wrapper
     model,
     { reasoningEffort: "medium", reasoningSummary: "concise" },
   ]);
-  assert.deepEqual(setTools.mock.calls[0].arguments, [[]]);
+  assert.deepEqual(
+    setTools.mock.calls[0].arguments[0].map(({ name }) => name),
+    ["open_alcove_browser"],
+  );
   send({ type: "close" });
   await worker;
 });
@@ -776,16 +825,21 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   const createSession = CopilotClient.prototype.createSession;
   const chromium = process.env.ALCOVE_TEST_CHROMIUM;
   const browserDir = await mkdtemp("/tmp/grogu-pw-");
-  t.after(() => rm(browserDir, { recursive: true, force: true }));
+  t.after(() => rm(browserDir, { recursive: true, force: true, maxRetries: 3 }));
+  let browserStarts = 0;
   t.mock.method(CopilotClient.prototype, "createSession", async function (options) {
-    for (const browser of Object.values(options.mcpServers)) {
+    const session = await createSession.call(this, options);
+    const startServer = session.rpc.mcp.startServer.bind(session.rpc.mcp);
+    t.mock.method(session.rpc.mcp, "startServer", async (request) => {
+      const { config: browser } = request;
+      browserStarts++;
       if (chromium) {
         browser.args[browser.args.indexOf("--executable-path") + 1] = chromium;
       }
       browser.args.push("--output-dir", browserDir);
       browser.env.PWTEST_SOCKETS_DIR = browserDir;
-    }
-    const session = await createSession.call(this, options);
+      return startServer(request);
+    });
     const sendAndWait = session.sendAndWait.bind(session);
     session.sendAndWait = async (...input) => {
       const result = await sendAndWait(...input);
@@ -883,10 +937,10 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
   const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
   assert.ok(search, "The first request must expose SDK tool discovery.");
-  const click = body.tools.find(({ function: tool }) => tool.name.endsWith("browser_click"));
-  assert.ok(click, "The first native request must expose the actual Playwright click tool.");
-  const navigate = body.tools.find(({ function: tool }) => tool.name.endsWith("browser_navigate"));
-  assert.ok(navigate);
+  const openBrowser = body.tools.find(({ function: tool }) => tool.name === "open_alcove_browser");
+  assert.ok(openBrowser, "The first native request must expose the browser entry point.");
+  assert.ok(!body.tools.some(({ function: tool }) => tool.name.endsWith("browser_click")));
+  assert.equal(browserStarts, 0);
   assert.ok(
     body.messages.some(
       ({ role, content }) => role === "user" && content.includes("Click the Fixture link."),
@@ -901,8 +955,20 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     hostTool.body.tools.some(({ function: tool }) => tool.name === "host_fixture_tool"),
     "SDK tool search must also load the turn-bound Grogu tool.",
   );
+  assert.equal(browserStarts, 0, "Non-browser tool use must not start Playwright.");
+  callTool(hostTool.requestId, "start-browser", openBrowser.function.name, {})();
+  const browser = await readRequest();
+  assert.equal(browserStarts, 1);
+  const click = browser.body.tools.find(({ function: tool }) =>
+    tool.name.endsWith("browser_click"),
+  );
+  assert.ok(click, "Starting the browser must expose the actual Playwright click tool.");
+  const navigate = browser.body.tools.find(({ function: tool }) =>
+    tool.name.endsWith("browser_navigate"),
+  );
+  assert.ok(navigate);
   const page = `<a href="#clicked" onclick="document.querySelector('h1').textContent='Reached target';return false">Fixture link</a><h1>Before click</h1>`;
-  callTool(hostTool.requestId, "nav-call", navigate.function.name, {
+  callTool(browser.requestId, "nav-call", navigate.function.name, {
     url: `data:text/html,${encodeURIComponent(page)}`,
   })();
   const navigated = await readRequest();

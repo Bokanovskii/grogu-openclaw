@@ -263,7 +263,7 @@ function observeTools(turnId, nativeBrowserServer, publish) {
   };
 }
 
-export async function runNativeCopilotSocket(socket, traceSdk = false) {
+export async function runNativeCopilotSocket(socket, traceSdk = false, retainedState = undefined) {
   const lifetime = new AbortController();
   const cancel = () => lifetime.abort();
   socket.once("close", cancel);
@@ -277,6 +277,10 @@ export async function runNativeCopilotSocket(socket, traceSdk = false) {
   let githubToken;
   let sdkTiming;
   let tracingSettled = false;
+  let completedTurnId;
+  let usedSdkTools = false;
+  let resumeMiss = false;
+  let parked = false;
   try {
     await once(socket, "connect");
     // The relay authenticates this process before the SDK can delay startup.
@@ -307,6 +311,12 @@ export async function runNativeCopilotSocket(socket, traceSdk = false) {
       if (!frame || typeof frame !== "object") {
         throw new Error("Invalid native session request.");
       }
+      if (frame.type === "close") {
+        break;
+      }
+      if (resumeMiss) {
+        throw new Error("The native session could not resume.");
+      }
       if (!session) {
         if (
           frame.type !== "open" ||
@@ -329,31 +339,65 @@ export async function runNativeCopilotSocket(socket, traceSdk = false) {
             },
           });
         }
-        session = await createNativeCopilotSession({
-          directory,
-          sessionId: frame.sessionId,
-          model: frame.model,
-          github: frame.github,
-          sparky: sparky && {
-            model: frame.sparky.model,
-            baseUrl: sparky.baseUrl,
-            key: sparky.key,
-          },
-          signal: lifetime.signal,
-          runtime,
-          prepareSdk: frame.prepareSdk,
-        });
+        const admit = () =>
+          createNativeCopilotSession({
+            directory,
+            sessionId: frame.sessionId,
+            model: frame.model,
+            github: frame.github,
+            sparky: sparky && {
+              model: frame.sparky.model,
+              baseUrl: sparky.baseUrl,
+              key: sparky.key,
+            },
+            signal: lifetime.signal,
+            runtime,
+            prepareSdk: frame.prepareSdk,
+            retainedState,
+          });
+        try {
+          session = await admit();
+        } catch (error) {
+          if (!retainedState?.resume || lifetime.signal.aborted) {
+            throw error;
+          }
+          writeFrame(socket, { type: "resumeMiss" });
+          resumeMiss = true;
+          continue;
+        }
         writeFrame(socket, {
           type: "ready",
           reasoningSummaries: true,
           streamReasoning: true,
           ...(frame.prepareSdk && { prepareSdk: true }),
           ...(traceSdk && { traceSdk: true }),
+          ...(retainedState && { retainedState: true }),
         });
         continue;
       }
-      if (frame.type === "close") {
-        break;
+      if (parked) {
+        throw new Error("The native session has already parked.");
+      }
+      if (frame.type === "park") {
+        if (
+          !retainedState ||
+          traceSdk ||
+          turn ||
+          pendingImages ||
+          !completedTurnId ||
+          completedTurnId !== frame.turnId
+        ) {
+          throw new Error("The native turn cannot retain idle state.");
+        }
+        if (usedSdkTools) {
+          writeFrame(socket, { type: "parkSkipped", turnId: frame.turnId });
+          continue;
+        }
+        await session.disconnect();
+        lifetime.signal.throwIfAborted();
+        parked = true;
+        writeFrame(socket, { type: "parked", turnId: frame.turnId });
+        continue;
       }
       if (frame.type === "sparkyResponse") {
         if (!sparky || turn?.id !== frame.turnId) {
@@ -429,6 +473,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false) {
         throw new Error("Invalid native session turn.");
       }
       const accepted = { id: frame.turnId, calls: new Map() };
+      completedTurnId = undefined;
       const attachments = pendingImages?.blobs;
       pendingImages = undefined;
       turn = accepted;
@@ -450,6 +495,9 @@ export async function runNativeCopilotSocket(socket, traceSdk = false) {
           report: report ?? { status: "unavailable" },
         });
       };
+      const publishActivity = observeTools(accepted.id, nativeBrowserServer, (event) =>
+        writeFrame(socket, event),
+      );
       active = session
         .send({
           model: frame.model,
@@ -467,9 +515,16 @@ export async function runNativeCopilotSocket(socket, traceSdk = false) {
           onReasoning: (text) =>
             writeFrame(socket, { type: "reasoning", turnId: accepted.id, text }),
           onUsage: (usage) => writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
-          onEvent: observeTools(accepted.id, nativeBrowserServer, (event) =>
-            writeFrame(socket, event),
-          ),
+          onEvent(event) {
+            if (
+              event.type === "tool.execution_start" ||
+              event.type === "assistant.server_tool_progress" ||
+              event.type === "subagent.started"
+            ) {
+              usedSdkTools = true;
+            }
+            publishActivity(event);
+          },
         })
         .then(
           async (text) => {
@@ -480,6 +535,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false) {
             }
             lifetime.signal.throwIfAborted();
             turn = undefined;
+            completedTurnId = accepted.id;
             writeFrame(socket, { type: "complete", turnId: accepted.id, text });
           },
           async (error) => {
@@ -533,9 +589,16 @@ export async function runNativeCopilotSocket(socket, traceSdk = false) {
 
 if (import.meta.main) {
   try {
+    const cacheMode = process.env.GROGU_NATIVE_SDK_CACHE;
+    if (cacheMode !== undefined && cacheMode !== "seed" && cacheMode !== "resume") {
+      throw new Error("Invalid native SDK cache mode.");
+    }
     await runNativeCopilotSocket(
       createConnection("/run/grogu-copilot-session.sock"),
       process.env.GROGU_NATIVE_SDK_TIMING === "1",
+      cacheMode === undefined
+        ? undefined
+        : { directory: "/run/grogu-copilot-state", resume: cacheMode === "resume" },
     );
   } catch {
     process.stderr.write("Native Copilot session did not settle normally.\n");

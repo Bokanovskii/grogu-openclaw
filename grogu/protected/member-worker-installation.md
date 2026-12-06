@@ -16,24 +16,29 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The owner Copilot image, service relay, and native worker use
-`21a9e2854a73ed9e2ac8cb6d39177e5c0e11e579`. The worker can report SDK
-timing for a selected owner test turn without sending trace content to the
-host. The prior installation uses the worker and media pinned at
-`d69ac5069af0ebed9bab0e0538b54eee30c89931`.
+The replacement control uses worker OCI image
+`sha256:dffffa0a702056f7822c75a4d7ea9684b6ec7dd75e9265da29220eed596daac7`.
+Its archive SHA-256 is `557011736ef466aba5f8f997e8f4be6955134e3376fde62a34a21b7b0204948c`.
+The image adds SDK preparation timing phases. The seed and control retain
+the existing cleanup before image import. The signed worker does not change.
+Compose these media from `330b927f6f27edddf1609094f12ec2acd6347a9e`.
+The predecessor uses the worker and media pinned at
+`eca173c622bb3068a885272ee41e7e2d2abd94db`. Use the exact installer from
+that revision for rollback.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
 no distribution certificate identity is claimed.
-`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The exact
-replacement passed one traced and one untraced synthetic turn on the
-retained disposable disk. Only the selected turn returned timing spans.
-This does not qualify live provider traffic. Activation needs separate
+`MEDIA_REPLACEMENT_FROM_PINS` binds the prior installed payload. The earlier
+timing media passed one traced and one untraced synthetic turn. Only the
+selected turn returned timing spans. That proof did not cover low guest disk
+space or qualify live provider traffic. Before activation, qualify the new
+media on a near-full disposable disk. Activation needs separate
 authorization. Verify one native turn, then two overlapping turns for the
 same member. If that fails, restore the prior media before retrying. The
-transition replaces only the worker, seed, and control. The kernel, initrd,
-root image, and installed writable disk stay unchanged.
-Install backend `21a9e2854a73ed9e2ac8cb6d39177e5c0e11e579` or a compatible
+transition replaces only the seed and control. The signed worker, kernel,
+initrd, root image, and installed writable disk stay unchanged.
+Install backend `62b23bf47ed448ec6f3853f102b2b4084e9a8dde` or a compatible
 descendant before starting the replacement guest. The backend must accept
 the selected worker's timing acknowledgment and report. It can still use
 the older worker without tracing. Restore compatible worker media before
@@ -490,6 +495,38 @@ Native installation, account creation, socket activation, and service lifecycle 
 
 ## First qualification and installed acceptance
 
+### Disposable native resource baseline
+
+Run this proof outside the installed service. Use a stopped disposable disk and
+a reviewed proof launcher that checks its device, inode, and size on the open disk.
+Do not reuse an installed disk or run this proof during live qualification.
+
+1. Prepare the unmodified baseline inputs and their proof manifest.
+2. Run `member-worker-native-measurement-seed.py` with a new private output directory and the exact control manifest SHA-256.
+3. Prepare a second proof manifest with that seed in `next`. Never install this seed.
+4. Run the paired proof below with the reviewed manifest hashes and disk identity.
+
+```bash
+python3 -B member-worker-retained-proof.py /private/stage /reviewed/baseline BASELINE_SHA256 \
+  --native-measurement-pair /reviewed/measured MEASURED_SHA256 DEVICE INODE SIZE
+```
+
+The proof checks both manifests before boot. Only the next seed can differ.
+The baseline must not emit measurement samples. The measured run adds numeric
+cgroup counters without changing the worker protocol or resource limits.
+Require exit code `143` on both boot receipts before returning the retained disk.
+If shutdown is uncertain, keep the disk fenced. A confirmed stop needs no restore.
+
+The measured boot starts after the baseline on the same writable disk. It can
+inherit caches and other guest writes. Treat the receipt as two sequential
+observations, not a controlled estimate of measurement overhead.
+
+The receipt separates elapsed time observed by the host control client from
+first-text time reported by the guest SDK. It does not measure the graphical
+client, guest-only workspace admission, or a live provider. The fixed-capacity
+fixture offers five workspaces for one member and one for another. It requires
+two overlapping completions and four explicit capacity refusals.
+
 Installed proof is not a prerequisite for the first artifact pins. Use this order:
 
 1. Review the native candidate source and freeze its fixed `productionDistribution` marker. The current `member-worker-source-qualified-candidate-v1` marker qualifies source only. Exact candidate construction still needs separate approval after source review and publication; no build or signing is authorized by this marker.
@@ -696,19 +733,17 @@ daemon definition, and socket ownership stay unchanged.
 `replace-guest-media` is a separate, stopped replacement. It is disabled until
 the reviewed installer pins both the exact previous installation and its
 replacement. Before the forward swap, the release owner must verify access to
-the predecessor `worker`, `seed.iso`, and `control.iso` in the sealed
-predecessor release inputs. Check them against `MEDIA_REPLACEMENT_FROM_PINS`.
+the predecessor `seed.iso` and `control.iso` in the sealed predecessor
+release inputs. Check them against `MEDIA_REPLACEMENT_FROM_PINS`.
 Fetch the predecessor installer from the exact Git revision below and check
 it against `MEDIA_ROLLBACK_INSTALLER_SHA256`. Do not proceed if any reverse
 input is missing or differs. The installer discards the displaced payload
 after a successful swap; there is no backup disk to fall back to.
 
-Stage only the changed `seed.iso`, `control.iso`, and optional
-`worker` in the same root-owned input directory. The kernel and root image
-pins must stay unchanged. The installer permits an initrd change only for the
-exact directional root-check transition. The production media owner must first prove
-that the new seed takes effect on an already booted disk; a fresh-disk boot is
-not enough.
+For this transition, stage only the new `seed.iso` and `control.iso` in the
+same root-owned input directory. The production media owner must first prove
+that the new seed takes effect on an already booted disk. A fresh-disk boot
+is not enough.
 
 On boot, the guest checks the retained Docker and BuildKit cache against the
 verified read-only archives. It restores changed bytes only in known root-owned
@@ -775,6 +810,19 @@ stream and complete the fixed reply. Require positive `oldOwnerEvents` and
 `nativeSparkyExchange: true` in the same-disk receipt. This proof uses no
 provider credentials. It does not qualify a live provider, browser, or image.
 
+Native media can advertise `sdkCache: true` in `readiness.native`. Only a
+checksum-pinned runtime image with the cache support label enables it. Older
+images stay cold. The host then requests an idle cache for eligible text
+turns. The guest keeps at most four private 16 MiB memory-backed caches. Each
+idle receipt expires after two minutes and can be claimed once by its member.
+
+The host publishes a receipt only after it saves the reply and the worker
+disconnects and exits. The host matches the saved transcript and live model
+authorization before it sends only the new user message. If the cache is
+missing or unreadable before a send, the host builds a fresh turn from the
+saved transcript. Turns with tool execution or images do not leave reusable
+state. The cache is not durable history and does not survive a guest restart.
+
 The disposable launcher retains up to 128 KiB of serial output per boot in its
 private run stage on failure and names the boot handshake phase if it refused.
 Inspect only the synthetic proof logs; the installed worker still discards its
@@ -820,8 +868,8 @@ The administrator must reconcile partial writes under a new fixed, reviewed reco
 
 For the exact relay transition above, `rollback-guest-media` restores the prior
 media and installer on the same disk. Use the fixed `stop` owner to quiesce the
-worker. Stage only the prior pinned `worker`, `seed.iso`, `control.iso`, and
-`member-worker-install.py` from `d69ac5069af0ebed9bab0e0538b54eee30c89931` in
+worker. Stage only the prior pinned `seed.iso` and `control.iso`, plus
+`member-worker-install.py` from `eca173c622bb3068a885272ee41e7e2d2abd94db`, in
 `/private/var/db/ai.grogu.member-worker-payload`. The files must be owned by
 root with mode `0600`. The installer checks the prior source hash before any
 service or payload change.

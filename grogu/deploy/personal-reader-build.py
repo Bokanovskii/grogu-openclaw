@@ -305,14 +305,18 @@ def compile_calendar(app):
     )
 
 
-def sign(path, identifier, identity, timestamp, requirement):
+def sign(path, identifier, identity, timestamp, requirement, *, designated=False):
     entitlements = (
         ["--entitlements", CALENDAR / "CalendarReader.entitlements"]
         if identifier == CALENDAR_ID else []
     )
+    # An ad-hoc signature's implicit designated requirement is its cdhash, and macOS
+    # binds the launcher's Full Disk Access grant to it, so every local rebuild would
+    # silently lose Messages access. The fixed root-owned path carries the identity.
+    stable = [f"-r=designated => {requirement}"] if designated and identity == "-" else []
     subprocess.run(
         ["/usr/bin/codesign", "--force", "--sign", identity, "--identifier", identifier,
-         "--options", "runtime", timestamp, *entitlements, path], check=True,
+         "--options", "runtime", timestamp, *entitlements, *stable, path], check=True,
     )
     path.chmod(0o755)
     if path.is_dir():
@@ -368,7 +372,8 @@ def package(stage, pins, identity=None, team=None, *, signing="developer-id", se
             }), encoding="utf-8")
         compile_launcher(output, work / "ReaderPins.swift", pins, requirement, calendar_digests,
                          seaglass=seaglass, dry=sha256(transport) if dry else None)
-        sign(output / LABEL, LABEL, identity, timestamp, requirement.replace(CALENDAR_ID, LABEL))
+        sign(output / LABEL, LABEL, identity, timestamp, requirement.replace(CALENDAR_ID, LABEL),
+             designated=True)
         (output / "launch.plist").write_bytes(plistlib.dumps({
             "Label": LABEL, "ProgramArguments": [f"/Library/PrivilegedHelperTools/{LABEL}"],
         }))
@@ -411,14 +416,24 @@ def main():
     parser.add_argument("--seaglass-payload", type=Path)
     parser.add_argument("--seaglass-manifest", type=Path)
     parser.add_argument("--seaglass-release-pins", type=Path)
+    parser.add_argument("--calendar-only", action="store_true",
+                        help="Omit the Seaglass seal; the launcher then refuses every Messages launch")
     parser.add_argument("--seaglass-dry-manifest-sha256",
                         help="Separately reviewed post-sign EOF witness inventory; requires --signing local")
     options = parser.parse_args()
     try:
         os.umask(0o077)
         seaglass_inputs = (options.seaglass_payload, options.seaglass_manifest, options.seaglass_release_pins)
-        if any(seaglass_inputs) and not all(seaglass_inputs):
-            raise ValueError("Sealing Seaglass requires the payload, manifest, and reviewed release pins.")
+        # One launcher serves Calendar and Messages; rebuilding it without the seal
+        # silently breaks an installed Messages registration.
+        if options.calendar_only and any(seaglass_inputs):
+            raise ValueError("--calendar-only does not accept Seaglass inputs.")
+        if not options.calendar_only and not all(seaglass_inputs):
+            raise ValueError(
+                "Sealing Seaglass requires the payload, manifest, and reviewed release pins. "
+                "Without them the launcher refuses every Messages launch; "
+                "pass --calendar-only only for a host without Messages."
+            )
         dry = options.seaglass_dry_manifest_sha256
         if dry is not None and (
             not all(seaglass_inputs) or options.signing != "local" or not SHA256.fullmatch(dry)

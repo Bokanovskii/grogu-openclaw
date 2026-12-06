@@ -132,6 +132,12 @@ def validate_request(value):
     optional = {key for key in ("webSearch", "skillsRead") if value.get(key) is True} if op == "owner.start" else set()
     if op == "native.start" and value.get("traceSdk") is True:
         optional.add("traceSdk")
+    if op == "native.start" and "sdkCache" in value:
+        if value.get("traceSdk"):
+            raise Refused("invalid-request")
+        if value["sdkCache"] != "seed":
+            handle(value["sdkCache"])
+        optional.add("sdkCache")
     if op == "owner.start" and "scriptTools" in value:
         optional.add("scriptTools")
         tools = value["scriptTools"]
@@ -221,6 +227,7 @@ def validate_request(value):
                 "imageChunk": {"turnId", "mimeType", "data", "last"},
                 "sparkyResponse": {"turnId", "requestId", "phase"},
                 "toolResult": {"turnId", "callId", "text"},
+                "park": {"turnId"},
                 "close": set(),
             }.get(frame["type"])
             optional = {"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
@@ -248,7 +255,7 @@ def validate_request(value):
             required = {"type"} | (fields or set())
             if fields is None or not required <= set(frame) <= required | optional:
                 raise Refused("invalid-request")
-            if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse"):
+            if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "park"):
                 handle(frame["turnId"])
             if "imageCount" in frame:
                 integer(frame["imageCount"], 1, 10)

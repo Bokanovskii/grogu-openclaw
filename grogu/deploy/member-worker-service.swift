@@ -314,6 +314,11 @@ struct ControlRequest {
         keys.insert("traceSdk")
         try require(try boolean(trace), "Invalid native SDK timing flag.")
       }
+      if op == "native.start", let cache = object["sdkCache"] {
+        keys.insert("sdkCache")
+        try require(object["traceSdk"] == nil
+          && (cache as? String == "seed" || canonicalUUID(cache)), "Invalid native idle cache request.")
+      }
     case "native.exchange":
       keys.formUnion(["jobId", "frame"])
       if !(object["frame"] is NSNull) {
@@ -325,6 +330,7 @@ struct ControlRequest {
             "imageChunk": ["turnId", "mimeType", "data", "last"],
             "sparkyResponse": ["turnId", "requestId", "phase"],
             "toolResult": ["turnId", "callId", "text"],
+            "park": ["turnId"],
             "close": [],
           ][type]
         else { throw WorkerError.refused("Invalid native session frame.") }
@@ -365,6 +371,9 @@ struct ControlRequest {
           }
         }
         try require(Set(frame.keys) == keys, "Unexpected native session frame fields.")
+        if type == "park" {
+          try require(canonicalUUID(frame["turnId"]), "Invalid native idle retention binding.")
+        }
         if type == "imageChunk" {
           try require(try !chunk(frame["data"]).isEmpty, "Empty native image chunk.")
           _ = try boolean(frame["last"])
@@ -496,6 +505,10 @@ struct ControlRequest {
         "readiness.ownerFetch", "readiness.native":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
+        if op == "readiness.native", let sdkCache = result["sdkCache"] {
+          keys.insert("sdkCache")
+          try require(try boolean(sdkCache), "Invalid native SDK cache capability.")
+        }
       case "workspace.open":
         keys.insert("opened")
         try require(try boolean(result["opened"]), "Workspace was not opened.")
@@ -535,8 +548,16 @@ struct ControlRequest {
           guard admitted, let frame = result["frame"] as? [String: Any],
             let type = frame["type"] as? String,
             ["ready", "delta", "reasoning", "usage", "activity", "tool", "complete",
-              "requestFailed", "sparkyRequest", "sdkTiming"].contains(type)
+              "requestFailed", "sparkyRequest", "sdkTiming", "parked", "parkSkipped",
+              "resumeMiss"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
+          if type == "parked" || type == "parkSkipped" {
+            try require(Set(frame.keys) == ["type", "turnId"] && canonicalUUID(frame["turnId"]),
+              "Invalid native idle retention receipt.")
+          }
+          if type == "resumeMiss" {
+            try require(Set(frame.keys) == ["type"], "Invalid native SDK cache miss.")
+          }
         }
       case "orchestration.exchange":
         if let event = result["event"] as? [String: Any] {
@@ -579,6 +600,11 @@ struct ControlRequest {
         let settled = try boolean(result["settled"])
         let executionSettled = try boolean(result["executionSettled"])
         let workspaceClosed = try boolean(result["workspaceClosed"])
+        if let receipt = result["sdkCacheReceipt"] {
+          keys.insert("sdkCacheReceipt")
+          try require(executionSettled && state == "exited" && canonicalUUID(receipt),
+            "Invalid native idle cache status.")
+        }
         try require(state != "running" || !settled, "Running execution cannot claim settlement.")
         try require(
           (!settled || executionSettled) && (!workspaceClosed || (settled && executionSettled))
@@ -718,6 +744,7 @@ final class WorkerService: VMOwner {
   let rootCheck = RootCheckConsole()
   #if MEMBER_WORKER_TEST
   var proofConsole: (@Sendable (Data) -> Void)?
+  var elasticMemoryProof = false
   #endif
   var accepting: DispatchSourceRead?
   var clients = Set<Int32>()
@@ -766,7 +793,20 @@ final class WorkerService: VMOwner {
     startVM()
   }
 
-  override func started() { probeBoot() }
+  override func started() {
+    #if MEMBER_WORKER_TEST
+    if elasticMemoryProof {
+      guard let balloon = vm.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice
+      else {
+        finish(code: 69, message: "The elastic proof balloon is unavailable.", graceful: true)
+        return
+      }
+      // This request is not evidence of reclaimed guest memory.
+      balloon.targetVirtualMachineMemorySize = WorkerMemoryEnvelope.floor
+    }
+    #endif
+    probeBoot()
+  }
 
   func recordMaintenance(_ status: GuestMaintenance) {
     if status.sequence > maintenanceSequence {

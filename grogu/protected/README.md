@@ -2367,6 +2367,8 @@ permission failures from timeouts. It never includes arguments, result content,
 or error text. Existing clients still receive only `"interrupted"` as a failure
 detail, and shared recipients receive no failure detail.
 
+The native runtime starts Playwright only when the model first needs a browser
+action in that session. The first action takes one extra model request.
 Native Playwright steps show the exact tool name in live and saved chats.
 The owner also sees a short, redacted target, such as `browser_click · Log in`.
 Navigation shows only the host. Form steps show only element references, not
@@ -3903,6 +3905,10 @@ host layout rules:
   Full Disk Access. Grant Full Disk Access to
   `/Library/PrivilegedHelperTools/ai.grogu.personal-reader`. Otherwise
   Seaglass is denied access to the Messages database and the read fails.
+  A local build signs the launcher with the designated requirement
+  `identifier "ai.grogu.personal-reader"` instead of its cdhash, so the grant
+  survives later rebuilds. A launcher built before that change is bound to its
+  cdhash: after replacing it, remove and grant Full Disk Access once more.
 
 #### Personal reader release companion
 
@@ -3968,9 +3974,11 @@ the archive, post-sign manifest and release-pins SHA-256 digests, the isolated
 checker result, and the independently reviewed arm64 linkage and designated
 requirements. Keep the receipt and pins out of Git and shared logs.
 
-To seal those verified files and signature requirements into the existing
-launcher, add these three arguments to the private Calendar companion build
-below; do not change its Calendar signing options:
+The same launcher serves Calendar and Messages, so every companion build
+for a host with Messages must seal those verified files and signature requirements. Add these
+three arguments; do not change its Calendar signing options. The build refuses
+to omit them unless `--calendar-only` is given, which produces a launcher that
+refuses every Messages launch (the reader then fails with `reader-not-ready`):
 
 ```sh
 --seaglass-payload "$G_SEAGLASS_PAYLOAD" \
@@ -4026,7 +4034,10 @@ canonical absolute, private `0700` staging directory:
 
 ```sh
 /usr/bin/python3 grogu/deploy/personal-reader-build.py \
-  --signing local --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON"
+  --signing local --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON" \
+  --seaglass-payload "$G_SEAGLASS_PAYLOAD" \
+  --seaglass-manifest "$G_SEAGLASS_POST_SIGN_MANIFEST" \
+  --seaglass-release-pins "$G_REVIEWED_SEAGLASS_RELEASE_PINS"
 (
   cd "$G_PRIVATE_STAGE/personal-reader" &&
   /usr/bin/shasum -a 256 -c SHA256SUMS &&
@@ -4069,7 +4080,8 @@ for G separately:
 ```sh
 /usr/bin/python3 grogu/deploy/personal-reader-build.py \
   --stage "$G_PRIVATE_STAGE" --pins "$G_READER_PINS_JSON" \
-  --identity "$G_DEVELOPER_ID_APPLICATION_SHA1" --team "$G_APPLE_TEAM_ID"
+  --identity "$G_DEVELOPER_ID_APPLICATION_SHA1" --team "$G_APPLE_TEAM_ID" \
+  --calendar-only
 /usr/bin/ditto -c -k --keepParent \
   "$G_PRIVATE_STAGE/personal-reader" "$G_PRIVATE_STAGE/personal-reader.zip"
 /usr/bin/shasum -a 256 "$G_PRIVATE_STAGE/personal-reader.zip"

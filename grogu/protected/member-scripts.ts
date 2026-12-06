@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { setImmediate as yieldControl, setTimeout as pause } from "node:timers/promises";
 import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
@@ -35,6 +35,7 @@ import {
   type WorkspaceRequest,
 } from "./member-worker-contract.js";
 import {
+  NativeSdkCacheMiss,
   openMemberWorkerNativeSession,
   retryNativeWorkerCapacity,
 } from "./member-worker-native-session.js";
@@ -144,7 +145,7 @@ export function createProtectedScriptBroker(options: {
 }) {
   const scopes = new Set<Scope>();
   const pendingNativeOpens: ReturnType<typeof Promise.withResolvers<void>>[] = [];
-  const memberKeys = new Map<string, string>();
+  const memberKeySecret = randomBytes(32);
   const pending: Job[] = [];
   const active = new Set<Job>();
   const revokedTurns = new Set<string>();
@@ -994,9 +995,6 @@ export function createProtectedScriptBroker(options: {
         scope.job.status = { ...emptyStatus("cancelled", true), workspaceClosed: true };
       }
       scopes.delete(scope);
-      if (![...scopes].some((item) => item.memberKey === scope.memberKey)) {
-        memberKeys.delete(scope.invocation.memberId);
-      }
       await dispatch();
     })().catch((error: unknown) => {
       if (!scope.native && !scope.ownerReplySettled) {
@@ -1215,14 +1213,18 @@ export function createProtectedScriptBroker(options: {
         }
         ready = true;
       }
-      await request(
+      const native = await request(
         { version, requestId: randomUUID(), op: "readiness.native" },
-        { ready: Type.Literal(true) },
+        { ready: Type.Literal(true), sdkCache: Type.Optional(Type.Literal(true)) },
         assertCurrent,
         AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       );
       if (testAdmission) {
         unavailable();
+      }
+      const { sdkCache, ...frame } = opening;
+      if (sdkCache && sdkCache !== "seed" && !native.sdkCache) {
+        throw new NativeSdkCacheMiss();
       }
       const scope = openScope({ ...invocation, runId: randomUUID(), inputs: [] }, { native: true });
       try {
@@ -1239,7 +1241,7 @@ export function createProtectedScriptBroker(options: {
         throw error;
       }
       return openMemberWorkerNativeSession({
-        opening,
+        opening: { ...frame, ...(native.sdkCache && { sdkCache }) },
         sparky,
         markSetup,
         workspaceId: scope.workspaceId,
@@ -1580,7 +1582,9 @@ export function createProtectedScriptBroker(options: {
       }
       inputIds.add(input.id);
     }
-    const memberKey = memberKeys.get(invocation.memberId) ?? randomUUID();
+    // A parked receipt must keep its opaque member binding after the last workspace closes.
+    const key = createHmac("sha256", memberKeySecret).update(invocation.memberId).digest("hex");
+    const memberKey = `${key.slice(0, 8)}-${key.slice(8, 12)}-8${key.slice(13, 16)}-8${key.slice(17, 20)}-${key.slice(20, 32)}`;
     const workspaceId = randomUUID();
     const inputReservation = buffers.reserveInputs(totalBytes);
     const inputs = new Map<string, Buffer>();
@@ -1595,7 +1599,6 @@ export function createProtectedScriptBroker(options: {
       inputReservation.release();
       throw error;
     }
-    memberKeys.set(invocation.memberId, memberKey);
     const scope: Scope = {
       invocation: Object.freeze({ ...invocation, inputs: [] }),
       workspaceId,

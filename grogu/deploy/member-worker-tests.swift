@@ -181,6 +181,16 @@ let nativeProduction = try makeConfiguration(
   production: true, nativeNetwork: true)
 try validateIsolation(nativeProduction, control: true, nativeNetwork: true)
 expectRefusal { try validateIsolation(nativeProduction, control: true) }
+expectRefusal { try validateIsolation(nativeProduction, control: true, nativeNetwork: true, memory: .elasticProof) }
+if ProcessInfo.processInfo.physicalMemory >= WorkerMemoryEnvelope.ceiling + WorkerMemoryEnvelope.hostReserve {
+  let elastic = try makeConfiguration(
+    stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,
+    production: true, nativeNetwork: true, memory: .elasticProof)
+  expectRefusal { try validateIsolation(elastic, control: true, nativeNetwork: true) }
+  let balloon = elastic.memoryBalloonDevices[0]
+  elastic.memoryBalloonDevices = [balloon, VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
+  expectRefusal { try validateIsolation(elastic, control: true, nativeNetwork: true, memory: .elasticProof) }
+}
 expectRefusal {
   _ = try makeConfiguration(
     stage: stage, disk: stage.appendingPathComponent("root.img"), console: console, control: true,

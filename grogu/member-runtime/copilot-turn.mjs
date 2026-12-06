@@ -4,29 +4,27 @@ import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
 export const nativeBrowserServer = "alcove_browser";
 
-function nativeBrowserServers(directory) {
+function nativeBrowserServerConfig(directory) {
   return {
-    [nativeBrowserServer]: {
-      type: "stdio",
-      deferTools: "never",
-      command: process.execPath,
-      args: [
-        fileURLToPath(new URL("./node_modules/@playwright/mcp/cli.js", import.meta.url)),
-        "--browser",
-        "chromium",
-        "--headless",
-        "--executable-path",
-        "/opt/chromium/chrome-linux-arm64/chrome",
-        "--isolated",
-        "--sandbox",
-        "--timeout-action",
-        "5000",
-        "--timeout-navigation",
-        "10000",
-      ],
-      env: { HOME: directory, TMPDIR: directory, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
-      workingDirectory: directory,
-    },
+    type: "stdio",
+    deferTools: "never",
+    command: process.execPath,
+    args: [
+      fileURLToPath(new URL("./node_modules/@playwright/mcp/cli.js", import.meta.url)),
+      "--browser",
+      "chromium",
+      "--headless",
+      "--executable-path",
+      "/opt/chromium/chrome-linux-arm64/chrome",
+      "--isolated",
+      "--sandbox",
+      "--timeout-action",
+      "5000",
+      "--timeout-navigation",
+      "10000",
+    ],
+    env: { HOME: directory, TMPDIR: directory, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
+    workingDirectory: directory,
   };
 }
 
@@ -54,6 +52,7 @@ const nativeSystemMessage = {
       action: "replace",
       content: [
         "Use the tools exposed to this session. Use tool search to load a tool that is not already in context.",
+        "If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first.",
         "For a requested browser action, call the matching Playwright tool. A fetched page or an expected result does not confirm a click.",
         "If the browser tool is unavailable, denied, or fails, tell the user that the requested action did not complete. Do not guess or report success.",
         "Follow each tool's schema and honor any approval or denial.",
@@ -330,6 +329,7 @@ export async function createNativeCopilotSession({
   signal: sessionSignal,
   runtime,
   prepareSdk,
+  retainedState,
 }) {
   sessionSignal.throwIfAborted();
   const pattern =
@@ -369,11 +369,14 @@ export async function createNativeCopilotSession({
       await runtime.wait();
       sessionSignal.throwIfAborted();
     }
-    session = await client.createSession({
-      sessionId,
+    const config = {
       workingDirectory: directory,
       model: initialModel,
       systemMessage: nativeSystemMessage,
+      ...(retainedState && {
+        configDirectory: retainedState.directory,
+        enableConfigDiscovery: false,
+      }),
       github: {
         ...(github ? { token, mcp: { additionalToolsets: ["web_search"] } } : {}),
         capi: { enabled: Boolean(github) },
@@ -399,15 +402,24 @@ export async function createNativeCopilotSession({
           models: [{ id: sparky.model, provider: "sparky" }],
         },
       }),
-      state: { enableCrossSessionStore: false },
+      state: {
+        enableCrossSessionStore: false,
+        ...(retainedState && { skipEmbeddingRetrieval: true, embeddingCacheStorage: "in-memory" }),
+      },
       events: { streaming: true },
-      mcpServers: nativeBrowserServers(directory),
       tools: { search: { enabled: true, deferThreshold: 1 } },
       permissions: {
         onRequest: (request) =>
           request.managedApprovalRequired ? { kind: "denied-by-rules" } : { kind: "approve-once" },
       },
-    });
+    };
+    session = retainedState?.resume
+      ? await client.resumeSession(sessionId, {
+          ...config,
+          continuePendingWork: false,
+          allowTranscriptRecovery: false,
+        })
+      : await client.createSession({ ...config, sessionId });
     sessionSignal.throwIfAborted();
     if (prepareSdk) {
       const cancelPreparation = addAbortListener(sessionSignal, () => {
@@ -431,7 +443,39 @@ export async function createNativeCopilotSession({
   const lifetime = new AbortController();
   let closing;
   let active = false;
+  let completed = false;
   let selectedModel = initialModel;
+  let browserStarting;
+  const openBrowser = {
+    name: "open_alcove_browser",
+    description: "Load Playwright tools when a browser action is needed. Does not visit a page.",
+    defer: "never",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+    async handler(_args, { signal }) {
+      browserStarting ??= (async () => {
+        const mcp = session.rpc.mcp;
+        const serverName = nativeBrowserServer;
+        const running = async () => (await mcp.isServerRunning({ serverName })).running;
+        if (await running()) {
+          return;
+        }
+        signal.throwIfAborted();
+        try {
+          await mcp.startServer({ serverName, config: nativeBrowserServerConfig(directory) });
+          if (!(await running())) {
+            throw new Error("The Playwright MCP server did not start.");
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          throw new Error("Alcove could not start Playwright.", { cause: error });
+        }
+      })().finally(() => {
+        browserStarting = undefined;
+      });
+      await browserStarting;
+      return "Playwright is ready. Use the matching browser tool for the requested action.";
+    },
+  };
   const close = () => {
     closing ??= (async () => {
       cancellation[Symbol.dispose]();
@@ -485,33 +529,35 @@ export async function createNativeCopilotSession({
           selectedModel = model;
         }
         signal.throwIfAborted();
-        await session.setTools(
-          tools.map((tool) => {
-            const handler = tool.handler;
-            if (typeof handler !== "function") {
-              throw new Error("Native Copilot host tools require a turn-bound handler.");
-            }
-            return {
-              ...tool,
-              async handler(args, invocation) {
-                signal.throwIfAborted();
-                const invocationSignal = invocation.signal
-                  ? AbortSignal.any([signal, invocation.signal])
-                  : signal;
-                invocationSignal.throwIfAborted();
-                const result = await handler(args, { ...invocation, signal: invocationSignal });
-                invocationSignal.throwIfAborted();
-                return result;
-              },
-            };
-          }),
-        );
-        return await sendTurn(session, {
+        const boundTools = [];
+        for (const tool of [openBrowser, ...tools]) {
+          const handler = tool.handler;
+          if (typeof handler !== "function") {
+            throw new Error("Native Copilot host tools require a turn-bound handler.");
+          }
+          boundTools.push({
+            ...tool,
+            async handler(args, invocation) {
+              signal.throwIfAborted();
+              const invocationSignal = invocation.signal
+                ? AbortSignal.any([signal, invocation.signal])
+                : signal;
+              invocationSignal.throwIfAborted();
+              const result = await handler(args, { ...invocation, signal: invocationSignal });
+              invocationSignal.throwIfAborted();
+              return result;
+            },
+          });
+        }
+        await session.setTools(boundTools);
+        const reply = await sendTurn(session, {
           ...turn,
           onReasoning: reasoningSummary || streamReasoning ? turn.onReasoning : undefined,
           signal,
           native: true,
         });
+        completed = true;
+        return reply;
       } catch (error) {
         const failure =
           error instanceof NativeCopilotRequestFailure || signal.aborted
@@ -525,6 +571,22 @@ export async function createNativeCopilotSession({
         currentTurn.abort();
         active = false;
       }
+    },
+    async disconnect() {
+      sessionSignal.throwIfAborted();
+      if (!retainedState || !completed || active || closing) {
+        throw new Error("Native Copilot state is not eligible for idle retention.");
+      }
+      closing = (async () => {
+        cancellation[Symbol.dispose]();
+        lifetime.abort();
+        try {
+          await session.disconnect();
+        } finally {
+          await stop();
+        }
+      })();
+      await closing;
     },
     close,
   };

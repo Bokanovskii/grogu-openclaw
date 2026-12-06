@@ -67,7 +67,11 @@ with its expiry, replacing any earlier one without a restart. Errors use
 
 Every hour the Gateway checks each approved member's pasted token. It pushes
 "Grogu · Copilot token" to that member 14, 3, and 1 days before expiry and when
-it expires, linking to `/settings/models/github-copilot`. An expired token fails
+it expires, linking to `/settings/models/github-copilot`. The check also runs at
+Gateway startup. Protected shared state records the last alert delivered for
+each token, so an alert that came due while the Gateway was down is sent once,
+only the most urgent one is sent, and a failed push is retried by the next
+check. A token with a new expiry starts its alerts again. An expired token fails
 the member's own turns with `model_account_reconnect_required`. Members using
 it through a grant get `model_account_grant_unavailable` with
 "<grantor>'s GitHub Copilot access expired".

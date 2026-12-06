@@ -106,6 +106,14 @@ export async function clearProtectedMemberPush(params: {
   }
 }
 
+/** Some enabled devices rejected a push; `accepted` others may still have shown it. */
+export class ProtectedPushDeliveryError extends Error {
+  constructor(readonly accepted: number) {
+    super("Owner push delivery failed.");
+    this.name = "ProtectedPushDeliveryError";
+  }
+}
+
 async function notifyProtectedOwner(params: {
   stateDir: string;
   issuer: string;
@@ -233,7 +241,7 @@ async function notifyProtectedOwner(params: {
       };
       outcome = failed > 0 ? "rejected" : accepted > 0 ? "accepted" : "expired";
       if (failed > 0) {
-        throw new Error("Owner push delivery failed.");
+        throw new ProtectedPushDeliveryError(accepted);
       }
     }
   } finally {

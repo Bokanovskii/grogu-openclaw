@@ -19,6 +19,7 @@ import {
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
+  PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
   PROTECTED_SHARED_STATE_SCHEMA_VERSION,
 } from "./openclaw-state-protected-marker.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
@@ -129,7 +130,17 @@ CREATE TABLE IF NOT EXISTS protected_seats_aero_usage (
   PRIMARY KEY (day, profile_id, tool)
 ) STRICT;
 `;
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${chatSharePinsSchema}\n${PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA}`;
+const seatsAeroUsageSchema = `${chatSharePinsSchema}\n${PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA}`;
+// The most urgent expiry alert already pushed for a member's current Copilot token.
+export const PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS protected_copilot_token_alerts (
+  profile_id TEXT NOT NULL PRIMARY KEY,
+  expires_at INTEGER NOT NULL,
+  days_left INTEGER NOT NULL CHECK (days_left IN (14, 3, 1, 0)),
+  sent_at INTEGER NOT NULL
+) STRICT;
+`;
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${seatsAeroUsageSchema}\n${PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA}`;
 
 export function installProtectedScheduledDisclosureInTransaction(db: DatabaseSync): void {
   if (!db.isTransaction) {
@@ -153,6 +164,9 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
   }
+  if (version === PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION) {
+    return seatsAeroUsageSchema;
+  }
   if (version === PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION) {
     return chatSharePinsSchema;
   }
@@ -173,6 +187,7 @@ export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
   return (
     version === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION ||
     version === PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ||
+    version === PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION ||
     version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
   );
 }

@@ -13,6 +13,7 @@ import { measureStorageLimits } from "./capacity.js";
 import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
 import { isNativeSdkTiming } from "./member-worker-contract.js";
 import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
+import { stampReleaseTiming } from "./release-timing.js";
 import { readScriptTurnEvidence } from "./script-turn-evidence.js";
 import {
   parseRuntimeSettings,
@@ -1127,7 +1128,18 @@ async function main() {
   process.stdout.write("Alcove profile revoked.\n");
 }
 
-void main().catch((error: unknown) => {
+async function runMaintenance() {
+  if (process.argv.length !== 3 || process.argv[2] !== "release-check") {
+    return main();
+  }
+  stampReleaseTiming("release-check-body", "start");
+  try {
+    await main();
+  } finally {
+    stampReleaseTiming("release-check-body", "end");
+  }
+}
+void runMaintenance().catch((error: unknown) => {
   if (error instanceof MaintenanceRefused) {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = 1;

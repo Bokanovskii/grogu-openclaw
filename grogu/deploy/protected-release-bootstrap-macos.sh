@@ -147,6 +147,17 @@ prepared() {
   /usr/bin/sudo -n -u groguProtected /usr/bin/env -i HOME="$HOME" PATH="$PATH" \
     "$HOME/runtime/node/bin/node" "$HOME/entry/release.mjs" "$@"
 }
+start_runtime_stamp() {
+  /usr/bin/env -i /usr/bin/perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC_RAW \
+    -e 'printf STDERR "protected.release-timing runtime-start %s %.0f\n", $ARGV[0], clock_gettime(CLOCK_MONOTONIC_RAW) * 1e9' "$1" || :
+}
+start_runtime() {
+  start_runtime_stamp start
+  start_status=0
+  "$HELPERS/$LABEL-control" start runtime || start_status=$?
+  start_runtime_stamp end
+  return "$start_status"
+}
 lock="/var/run/$LABEL.release"
 mkdir "$lock" || { echo "Another release owns deployment. Inspect its owner before recovery." >&2; exit 75; }
 retain_lock=0
@@ -201,7 +212,7 @@ case "${1-}" in
     # From the first quarantine move onward, failure retains exclusive custody, not a retry grant.
     retain_lock=1
     prepared legacy-forward "$legacy_source" "$legacy_archive" "$legacy_previous" "$2" "$3"
-    "$HELPERS/$LABEL-control" start runtime
+    start_runtime
     prepared ready
     retain_lock=0
     ;;
@@ -214,17 +225,17 @@ case "${1-}" in
     "$HELPERS/$LABEL-control" stop runtime
     if ! prepared activate; then
       echo "Candidate activation failed. Checking the unchanged installed runtime." >&2
-      "$HELPERS/$LABEL-control" start runtime
+      start_runtime
       prepared ready
       exit 1
     fi
-    if ! "$HELPERS/$LABEL-control" start runtime || ! prepared ready; then
+    if ! start_runtime || ! prepared ready; then
       echo "Candidate readiness failed. Recovering only a certified compatible predecessor." >&2
       if "$HELPERS/$LABEL-control" status runtime >/dev/null 2>&1; then
         "$HELPERS/$LABEL-control" stop runtime
       fi
       prepared recover
-      "$HELPERS/$LABEL-control" start runtime
+      start_runtime
       prepared ready
       echo "Deployment failed. The compatible previous release recovered." >&2
       exit 1
@@ -236,7 +247,7 @@ case "${1-}" in
       "$HELPERS/$LABEL-control" stop runtime
     fi
     prepared recover
-    "$HELPERS/$LABEL-control" start runtime
+    start_runtime
     prepared ready
     ;;
   resume)
@@ -247,7 +258,7 @@ case "${1-}" in
       0) prepared resume-settle "$2" "$3" ;;
       113)
         prepared resume-check "$2" "$3"
-        "$HELPERS/$LABEL-control" start runtime
+        start_runtime
         prepared resume "$2" "$3"
         ;;
       *)

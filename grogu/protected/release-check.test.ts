@@ -160,6 +160,20 @@ for (const kind of ["recoverable", "unsafe", "parent-placeholder", "newer-schema
     };
     const before = await storedBytes();
     const checked = run(["grogu/protected/maintain.ts", "release-check"]);
+    const timing = Array.from(
+      checked.stderr.matchAll(
+        /^protected\.release-timing release-check-body (start|end) (\d+)$/gmu,
+      ),
+    );
+    const [start, end] = timing;
+    assert.equal(timing.length, 2);
+    assert.ok(start && end);
+    assert.equal(start[1], "start");
+    assert.equal(end[1], "end");
+    const startNs = start[2];
+    const endNs = end[2];
+    assert.ok(startNs && endNs);
+    assert.ok(BigInt(endNs) > BigInt(startNs));
     assert.deepEqual(await storedBytes(), before, `${kind}: preflight changed stored bytes`);
     if (kind === "recoverable") {
       assert.equal(checked.status, 0, checked.stderr);

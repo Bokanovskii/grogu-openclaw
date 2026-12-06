@@ -19,6 +19,7 @@ import { t as listArchive, x as extractArchive } from "tar";
 import { parsePackageMetadata } from "../package-metadata.js";
 import { callProtectedDeploymentControl } from "./deployment-control.js";
 import { createProtectedLegacyRecovery } from "./legacy-release-recovery.js";
+import { stampReleaseTiming, type ReleaseTimingPhase } from "./release-timing.js";
 import {
   parseRollbackPreparation,
   parseRollbackPreparationReceipt,
@@ -190,7 +191,11 @@ export function createProtectedPreparedRelease(home: string) {
     // A candidate that declares rollbackPreparation refuses activation by an entry without this.
     [releaseEntryCapabilitiesVariable]: rollbackPreparation,
   };
-  const check = async (directory: string) => {
+  const check = async (
+    phase: Exclude<ReleaseTimingPhase, "release-check-body">,
+    directory: string,
+  ) => {
+    stampReleaseTiming(phase, "start");
     const result = await execute(
       node,
       [
@@ -200,7 +205,7 @@ export function createProtectedPreparedRelease(home: string) {
         "release-check",
       ],
       { cwd: directory, env: environment, timeout: 10 * 60_000, maxBuffer: 1024 * 1024 },
-    );
+    ).finally(() => stampReleaseTiming(phase, "end"));
     process.stdout.write(result.stdout);
   };
   const metadata = async (directory: string) =>
@@ -459,7 +464,7 @@ export function createProtectedPreparedRelease(home: string) {
       await this.prepare("backend", sourceCommit, sha256, input);
       // The failed installed code cannot admit current state. Only the qualified successor runs
       // release-check, using the existing state/key paths and its migration owner.
-      await check(candidate);
+      await check("legacy-forward", candidate);
       await rename(service, previous);
       try {
         await rename(candidate, service);
@@ -607,8 +612,8 @@ export function createProtectedPreparedRelease(home: string) {
       process.stdout.write(`${JSON.stringify(result)}\n`);
     },
     async activate() {
-      await check(service);
-      await check(candidate);
+      await check("activate-installed", service);
+      await check("activate-candidate", candidate);
       // Only settled code releases rotate. Member state never moves or gets copied.
       try {
         await lstat(previous);
@@ -664,7 +669,7 @@ export function createProtectedPreparedRelease(home: string) {
         }
         await prepareRollback(candidateManifest.sourceCommit, previousManifest.sourceCommit);
       }
-      await check(previous);
+      await check("recover", previous);
       await rename(service, candidate);
       try {
         await rename(previous, service);
@@ -691,7 +696,7 @@ export function createProtectedPreparedRelease(home: string) {
       }
       const { generation, phase } = await verifyGeneration(sourceCommit, transportSha256);
       // release-check also refuses while the listener owns state.
-      await check(service);
+      await check("resume", service);
       const next = phase === "prepared" ? "checked" : phase;
       if (next !== phase) {
         await persistGeneration(generationRecord(generation, next), true);

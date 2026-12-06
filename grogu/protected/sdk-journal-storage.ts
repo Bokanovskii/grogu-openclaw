@@ -126,19 +126,23 @@ export function openCommittedSdkJournal(options: {
   };
 }
 
-export async function* readCommittedSdkJournalEvents(options: {
+export type SdkJournalRecordRange = { offset: number; bytes: number };
+export type SdkJournalRecord = { event: unknown; range?: SdkJournalRecordRange };
+
+export async function* readCommittedSdkJournalRecords(options: {
   chatId: string;
   journal: StoredSdkJournal;
   files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">;
-}): AsyncGenerator<unknown> {
+}): AsyncGenerator<SdkJournalRecord> {
   const file = options.journal.files.find(({ name }) => name === "events.jsonl");
   if (!file) {
     throw new Error("The committed SDK journal has no events file.");
   }
   const read = openCommittedSdkJournal(options);
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const hash = createHash("sha256");
   let pending = "";
+  let recordOffset = 0;
   for (let offset = 0; offset < file.bytes;) {
     const chunk = await read(file.name, offset, MEMBER_WORKER_CHUNK_BYTES);
     hash.update(chunk.data);
@@ -146,15 +150,17 @@ export async function* readCommittedSdkJournalEvents(options: {
     const lines = (pending + decoder.decode(chunk.data, { stream: !chunk.eof })).split("\n");
     pending = lines.pop() ?? "";
     for (const line of lines) {
+      const bytes = Buffer.byteLength(line);
       if (line) {
         const event: unknown = JSON.parse(line);
-        yield event;
+        yield { event, range: { offset: recordOffset, bytes } };
       }
+      recordOffset += bytes + 1;
     }
   }
   if (pending) {
     const event: unknown = JSON.parse(pending);
-    yield event;
+    yield { event, range: { offset: recordOffset, bytes: Buffer.byteLength(pending) } };
   }
   if (hash.digest("hex") !== file.sha256) {
     throw new Error("The committed SDK journal events failed checksum verification.");
@@ -162,40 +168,55 @@ export async function* readCommittedSdkJournalEvents(options: {
 }
 
 export async function readCommittedSdkJournalImage(
-  options: Parameters<typeof readCommittedSdkJournalEvents>[0],
-  image: { assetId: string; metadata: { mimeType: string; size: number } },
+  options: Parameters<typeof readCommittedSdkJournalRecords>[0],
+  image: {
+    assetId: string;
+    metadata: { mimeType: string; size: number };
+    range: SdkJournalRecordRange;
+  },
 ) {
-  const { assetId, metadata } = image;
-  let bytes: Buffer | undefined;
-  for await (const event of readCommittedSdkJournalEvents(options)) {
-    if (
-      bytes ||
-      !isRecord(event) ||
-      event.type !== "session.binary_asset" ||
-      !isRecord(event.data) ||
-      event.data.assetId !== assetId
-    ) {
-      continue;
-    }
-    const { data } = event;
-    if (
-      data.type !== "image" ||
-      data.mimeType !== metadata.mimeType ||
-      data.byteLength !== metadata.size ||
-      typeof data.data !== "string" ||
-      data.data.length !== 4 * Math.ceil(metadata.size / 3)
-    ) {
-      throw new Error("The saved SDK journal image does not match its metadata.");
-    }
-    const candidate = Buffer.from(data.data, "base64");
-    if (
-      candidate.byteLength !== metadata.size ||
-      `sha256:${createHash("sha256").update(candidate).digest("hex")}` !== assetId ||
-      (await detectMime({ buffer: candidate })) !== metadata.mimeType
-    ) {
-      throw new Error("The saved SDK journal image failed integrity verification.");
-    }
-    bytes = candidate;
+  const { assetId, metadata, range } = image;
+  const end = range.offset + range.bytes;
+  const file = options.journal.files.find(({ name }) => name === "events.jsonl");
+  if (!file || range.bytes <= 0 || range.offset < 0 || end > file.bytes) {
+    throw new Error("The saved SDK journal image is outside the committed event file.");
+  }
+  const record = Buffer.alloc(range.bytes);
+  const read = openCommittedSdkJournal(options);
+  let index = 0;
+  for (
+    let offset = range.offset - (range.offset % MEMBER_WORKER_CHUNK_BYTES);
+    offset < end;
+    offset += MEMBER_WORKER_CHUNK_BYTES
+  ) {
+    const { data } = await read("events.jsonl", offset, MEMBER_WORKER_CHUNK_BYTES);
+    const part = data.subarray(Math.max(0, range.offset - offset), end - offset);
+    record.set(part, index);
+    index += part.byteLength;
+  }
+  const event: unknown = JSON.parse(
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(record),
+  );
+  if (
+    !isRecord(event) ||
+    event.type !== "session.binary_asset" ||
+    !isRecord(event.data) ||
+    event.data.assetId !== assetId ||
+    event.data.type !== "image" ||
+    event.data.mimeType !== metadata.mimeType ||
+    event.data.byteLength !== metadata.size ||
+    typeof event.data.data !== "string" ||
+    event.data.data.length !== 4 * Math.ceil(metadata.size / 3)
+  ) {
+    throw new Error("The saved SDK journal image does not match its metadata.");
+  }
+  const bytes = Buffer.from(event.data.data, "base64");
+  if (
+    bytes.byteLength !== metadata.size ||
+    `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== assetId ||
+    (await detectMime({ buffer: bytes })) !== metadata.mimeType
+  ) {
+    throw new Error("The saved SDK journal image failed integrity verification.");
   }
   return bytes;
 }

@@ -48,6 +48,7 @@ import {
   protectedConversationId,
 } from "./chats.js";
 import { ProtectedError } from "./errors.js";
+import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { captureProtectedReportChatReference } from "./report-chat.js";
 import type { SdkJournalGeneration } from "./sdk-journal-snapshot.js";
@@ -130,21 +131,36 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     clientTurnId: "request-1",
     attachments: [{ type: "blob", assetId, mimeType: "image/png", byteLength: png.length }],
   };
-  const events = [
-    {
-      type: "session.binary_asset",
-      id: randomUUID(),
-      data: {
-        type: "image",
-        assetId,
-        mimeType: "image/png",
-        byteLength: png.length,
-        data: png.toString("base64"),
-      },
+  const binaryEvent = {
+    type: "session.binary_asset",
+    id: randomUUID(),
+    data: {
+      type: "image",
+      assetId,
+      mimeType: "image/png",
+      byteLength: png.length,
+      data: png.toString("base64"),
     },
+  };
+  const prelude = {
+    type: "system.message",
+    id: randomUUID(),
+    data: { content: "Synthetic \u00e9" },
+  };
+  prelude.data.content += "x".repeat(
+    MEMBER_WORKER_CHUNK_BYTES - 33 - Buffer.byteLength(JSON.stringify(prelude)),
+  );
+  const events = [
+    prelude,
+    binaryEvent,
     { type: "user.message", agentId: "hidden", id: hiddenEventId, data: userData },
     { type: "user.message", id: systemEventId, data: { ...userData, source: "system" } },
     { type: "user.message", id: eventId, data: userData },
+    {
+      type: "system.message",
+      id: randomUUID(),
+      data: { content: "x".repeat(2 * MEMBER_WORKER_CHUNK_BYTES) },
+    },
   ];
   const snapshots = {
     "events.jsonl": Buffer.from(events.map((event) => JSON.stringify(event)).join("\n") + "\n"),
@@ -223,10 +239,10 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     /not working files/u,
   );
   const read = openCommittedSdkJournal({ chatId: chat.id, journal, files });
-  assert.deepEqual(await read("events.jsonl", 0, snapshots["events.jsonl"].byteLength), {
-    data: snapshots["events.jsonl"],
+  assert.deepEqual(await read("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES), {
+    data: snapshots["events.jsonl"].subarray(0, MEMBER_WORKER_CHUNK_BYTES),
     totalBytes: snapshots["events.jsonl"].byteLength,
-    eof: true,
+    eof: false,
   });
   const projected = await chats.readSdkJournalProjection(authority, chat.id, files);
   assert.deepEqual(projected?.messages, [
@@ -247,9 +263,30 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     },
   ]);
   const revalidate = async () => {};
+  const imageChunks: string[] = [];
+  const imageFiles = {
+    ...files,
+    async read(name: string) {
+      imageChunks.push(name.slice(name.lastIndexOf("/") + 1));
+      return await files.read(name);
+    },
+  };
   assert.deepEqual(
-    await chats.readSdkJournalImage(authority, chat.id, filename, files, revalidate),
+    await chats.readSdkJournalImage(authority, chat.id, filename, imageFiles, revalidate),
     { bytes: png, mimeType: "image/png" },
+  );
+  assert.deepEqual(imageChunks, ["0", "1"]);
+  const encodedPng = png.toString("base64");
+  const damagedImageFiles = {
+    ...files,
+    async read(name: string) {
+      const bytes = await files.read(name);
+      return Buffer.from(bytes.toString().replace(encodedPng, `A${encodedPng.slice(1)}`));
+    },
+  };
+  await assert.rejects(
+    chats.readSdkJournalImage(authority, chat.id, filename, damagedImageFiles, revalidate),
+    /image failed integrity/u,
   );
   for (const internal of [hiddenEventId, systemEventId]) {
     await assert.rejects(
@@ -320,7 +357,7 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   await assert.rejects(custody.read("workspace.yaml", 0, 64), /no longer current/u);
   currentWorker = restartedWorker;
   assert.deepEqual((await custody.read("workspace.yaml", 0, 64)).data, snapshots["workspace.yaml"]);
-  const newEvents = Buffer.from(`${JSON.stringify(events[0])}\n`);
+  const newEvents = Buffer.from(`${JSON.stringify(binaryEvent)}\n`);
   const replace = () =>
     custody.publish(
       {

@@ -3,8 +3,10 @@ import type { ProtectedAttachment } from "../../packages/gateway-protocol/src/pr
 import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
+import type { SdkJournalRecord, SdkJournalRecordRange } from "./sdk-journal-storage.js";
 
-type SdkJournalImage = { assetId: string; metadata: ProtectedAttachment };
+type SdkJournalImageReference = { assetId: string; metadata: ProtectedAttachment };
+type SdkJournalImage = SdkJournalImageReference & { range: SdkJournalRecordRange };
 const imagePolicy = protectedAttachmentPolicy(null);
 export const sdkJournalImageFilename = /^sdk-image-[a-f0-9-]{36}-[0-9]+$/u;
 
@@ -26,7 +28,7 @@ export function createSdkJournalProjectionCache() {
       scope: ProjectionScope,
       generation: string,
       assertCurrent: () => void,
-      events: () => AsyncIterable<unknown> | Iterable<unknown>,
+      events: () => AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
     ): Promise<SdkJournalProjection> {
       assertCurrent();
       const key = JSON.stringify([
@@ -69,14 +71,15 @@ export function createSdkJournalProjectionCache() {
 /** Project visible root conversation events, not wire prompts or internal SDK events. */
 export async function projectSdkJournal(
   chatId: string,
-  events: AsyncIterable<unknown> | Iterable<unknown>,
+  events: AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
 ): Promise<SdkJournalProjection> {
   const messages: ProtectedMessage[] = [];
   const userEventByMessageId = new Map<string, string>();
   const replyByUserId = new Map<string, ProtectedMessage>();
   const reasoning = new Map<string, string[]>();
   const seen = new Set<string>();
-  const images = new Map<string, SdkJournalImage>();
+  const imageReferences = new Map<string, SdkJournalImageReference>();
+  const imageRecords = new Map<string, SdkJournalRecordRange>();
   let currentUserId: string | undefined;
   let activeTurn: { userId: string; turnId: string } | undefined;
   const markOutcome = (userId: string, id: string, status: "failed" | "interrupted") => {
@@ -91,7 +94,18 @@ export async function projectSdkJournal(
       replyByUserId.set(userId, message);
     }
   };
-  for await (const event of events) {
+  for await (const { event, range } of events) {
+    if (
+      range &&
+      isRecord(event) &&
+      event.type === "session.binary_asset" &&
+      isRecord(event.data) &&
+      event.data.type === "image" &&
+      typeof event.data.assetId === "string" &&
+      !imageRecords.has(event.data.assetId)
+    ) {
+      imageRecords.set(event.data.assetId, range);
+    }
     if (
       !isRecord(event) ||
       event.agentId !== undefined ||
@@ -167,7 +181,7 @@ export async function projectSdkJournal(
               mimeType: attachment.mimeType,
               size: attachment.byteLength,
             };
-            images.set(filename, { metadata, assetId: attachment.assetId });
+            imageReferences.set(filename, { metadata, assetId: attachment.assetId });
             return [metadata];
           })
         : [];
@@ -234,6 +248,28 @@ export async function projectSdkJournal(
       userEventByMessageId.has(data.originatingMessageId)
     ) {
       markOutcome(data.originatingMessageId, event.id, "failed");
+    }
+  }
+  const images = new Map<string, SdkJournalImage>();
+  const missingImages = new Set<string>();
+  for (const [filename, image] of imageReferences) {
+    const range = imageRecords.get(image.assetId);
+    if (range) {
+      images.set(filename, { ...image, range });
+    } else {
+      missingImages.add(image.metadata.id);
+    }
+  }
+  if (missingImages.size) {
+    for (const message of messages) {
+      if (message.attachments) {
+        const retained = message.attachments.filter(({ id }) => !missingImages.has(id));
+        if (retained.length) {
+          message.attachments = retained;
+        } else {
+          delete message.attachments;
+        }
+      }
     }
   }
   return { messages, userEventByMessageId, images };

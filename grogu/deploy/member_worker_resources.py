@@ -168,17 +168,20 @@ def docker(*args):
 
 
 def container_args(name, group_name, image, seccomp, scratch=None, network_socket=None,
-                   capacity_trial=False, browser=False):
+                   capacity_trial=False, browser=False, *, elastic_memory=False):
     """Inputs are supervisor-held facts, never fields from a member request."""
     limits, shm_mib = job_policy(group_name, capacity_trial, browser)
     if capacity_trial and not name.startswith("grogu-proof-"):
         raise ValueError("Capacity diagnostics cannot change member container policy.")
+    if elastic_memory and (capacity_trial or not group_name.startswith("grogu-relay-")):
+        raise ValueError("Elastic memory requires an admitted member workspace.")
+    memory = () if elastic_memory else ("--memory=512m", "--memory-swap=512m")
     args = docker(
         "create", "--name", name, "--network=none", "--user=10001:10001",
         "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--security-opt=seccomp=" + str(seccomp),
-        f"--cgroup-parent=/grogu-jobs/{group_name}", "--cpus=1", "--memory=512m",
-        "--memory-swap=512m", "--pids-limit=" + limits["pids.max"], "--log-driver=none",
+        f"--cgroup-parent=/grogu-jobs/{group_name}", "--cpus=1", *memory,
+        "--pids-limit=" + limits["pids.max"], "--log-driver=none",
         f"--shm-size={shm_mib}m", "--env=HOME=/work/home", "--env=TMPDIR=/work",
         "--workdir=/work", "--pull=never",
     )

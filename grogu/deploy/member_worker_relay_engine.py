@@ -28,7 +28,7 @@ from member_worker_relay_protocol import handle, owner_input
 from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES, IDLE_SECONDS, unique_object
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
-    AGGREGATE_LIMITS, CGROUP, GUEST_ROOT, EXECUTION_SECONDS, LEAF_LIMITS,
+    AGGREGATE_LIMITS, CGROUP, GUEST_ROOT, EXECUTION_SECONDS,
     container_args, create_leaf, docker, verify_aggregate,
     TaskBudgetRefused, task_budget_custody, set_browser_task_budget,
 )
@@ -408,6 +408,7 @@ class Job:
         self.copilot_proof = request.get("op") == "orchestration.start"
         self.owner_turn = request.get("op") == "owner.start"
         self.native_session = request.get("op") == "native.start"
+        self.elastic_memory = False
         self.native_channel = None
         self.warm_sdk_timing = False
         self.sdk_state = None
@@ -522,9 +523,13 @@ class Job:
                 if self.network.endpoint is None:
                     raise Refused("not-ready")
                 network_socket = self.network.endpoint.path
+            if self.native_session and self.engine.memory_admission is not None:
+                self.engine.memory_admission.admit_elastic(self.workspace.group)
+                self.elastic_memory = True
             args = container_args(self.name, self.workspace.name, self.engine.image,
                                   seccomp, self.workspace.mount / "work",
-                                  network_socket, browser=self._browser_profile is not None)
+                                  network_socket, browser=self._browser_profile is not None,
+                                  elastic_memory=self.elastic_memory)
             if self.native_session:
                 args[args.index("--network=none")] = f"--network={self.engine.native_network}"
                 args += ["--sysctl=net.ipv6.conf.all.disable_ipv6=1",
@@ -911,6 +916,7 @@ class MemoryAdmission:
         self.reclaiming = False
         self.growth_deadline = 0
         self.high = "max"
+        self.high_workspace = None
         self.high_write = None
         self.high_write_failed = False
         self.high_recovery_since = None
@@ -951,10 +957,25 @@ class MemoryAdmission:
         self.limit = desired
         return True
 
-    def refresh_high(self, now):
+    def admit_elastic(self, group):
+        if group.parent != CGROUP or (CGROUP / "memory.max").read_text().strip() != str(self.limit):
+            raise Refused("not-ready")
+        controller = group / "memory.max"
+        controller.write_text("max")
+        if controller.read_text().strip() != "max":
+            raise Refused("not-ready")
+
+    def refresh_high(self, now, workspaces):
         total, available = self.sample()
         if self.high_write is not None and self.high_write.is_alive():
             return
+        workspace = self.high_workspace
+        if workspace is not None and (workspace.retiring_group or workspace not in workspaces):
+            workspace = self.high_workspace = None
+            self.high = "max"
+            self.high_recovery_since = None
+        elif self.high == "max":
+            workspace = self.high_workspace = None
         if self.high != "max" and available * 100 > 15 * total:
             if self.high_recovery_since is None:
                 self.high_recovery_since = now
@@ -965,32 +986,60 @@ class MemoryAdmission:
         if recovered:
             self.high_psi_cooldown_until = now + 15
         low = available * 100 < 10 * total
-        if self.reclaiming and not recovered and (low or now >= self.high_psi_cooldown_until):
-            if self.high not in (None, "max"):
+        if workspace is not None and (workspace.closing or workspace.job.settled
+                                      or workspace.job.sdk_parked):
+            desired = "max"
+        elif self.reclaiming and not recovered and (low or now >= self.high_psi_cooldown_until):
+            heaviest = self.measured_bytes
+            target = None
+            for candidate in workspaces:
+                job = candidate.job
+                if (candidate.closing or candidate.retiring_group or job is None
+                        or not job.elastic_memory or job.settled or job.sdk_parked):
+                    continue
+                used = cgroup_memory(candidate.group)
+                if used > heaviest or (used == heaviest and candidate is workspace):
+                    target, heaviest = candidate, used
+            if workspace is not None and target is not workspace and (
+                    target is not None or self.high is None):
+                # Clear the old controller before assigning a new pressure target.
+                desired = "max"
+            elif target is None or self.high not in (None, "max"):
                 return
-            budget = cgroup_memory(CGROUP) + available - self.reserve_bytes
-            minimum = int(LEAF_LIMITS["memory.max"])
-            desired = str(min(self.limit - 4096, max(minimum, budget // 4096 * 4096)))
+            else:
+                workspace = target
+                shrink = max(self.measured_bytes, self.reserve_bytes + self.measured_bytes - available)
+                desired = str(max(self.measured_bytes, (heaviest - shrink) // 4096 * 4096))
         else:
             desired = "max"
         if desired == self.high:
             return
+        if workspace is None:
+            return
         # The pinned Linux 6.8 kernel can reclaim synchronously despite O_NONBLOCK.
-        writer = threading.Thread(target=self.set_high, args=(desired,), daemon=True)
-        writer.start()
+        group = os.open(workspace.group, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        writer = threading.Thread(target=self.set_high, args=(group, desired), daemon=True)
+        try:
+            writer.start()
+        except RuntimeError:
+            os.close(group)
+            raise
+        self.high_workspace = workspace
         self.high_write = writer
 
-    def set_high(self, desired):
-        controller = CGROUP / "memory.high"
+    def set_high(self, group, desired):
         try:
-            fd = os.open(controller, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_TRUNC)
+            fd = os.open("memory.high", os.O_WRONLY | os.O_NONBLOCK | os.O_TRUNC,
+                         dir_fd=group)
             try:
                 data = desired.encode()
                 if os.write(fd, data) != len(data):
                     raise ValueError("Guest soft memory limit write was incomplete.")
             finally:
                 os.close(fd)
-            if controller.read_text().strip() != desired:
+            with os.fdopen(os.open("memory.high", os.O_RDONLY, dir_fd=group)) as controller:
+                actual = controller.read().strip()
+            if actual != desired:
                 raise ValueError("Guest soft memory limit did not take effect.")
         except (OSError, ValueError):
             self.high = None
@@ -1000,6 +1049,8 @@ class MemoryAdmission:
         else:
             self.high = desired
             self.high_write_failed = False
+        finally:
+            os.close(group)
 
     def admit(self, workspaces, opening, *, reserve_foreground_disk=False):
         total, available = self.sample()

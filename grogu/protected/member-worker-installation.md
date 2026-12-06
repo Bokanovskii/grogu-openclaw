@@ -756,7 +756,7 @@ it against `MEDIA_ROLLBACK_INSTALLER_SHA256`. Do not proceed if any reverse
 input is missing or differs. The installer discards the displaced payload
 after a successful swap; there is no backup disk to fall back to.
 
-For the GitHub warm-up transition, stage only the new `worker`, `seed.iso`,
+For the Sparky GitHub transition, stage only the new `worker`, `seed.iso`,
 and `control.iso` in the same root-owned input directory. The kernel, initrd,
 and root image pins are unchanged. The production media owner must first
 prove that the new seed takes effect on an already booted disk. A fresh-disk
@@ -883,16 +883,24 @@ An incomplete bootstrap does not produce a completion receipt.
 Do not delete identities or reset the disk to force a retry.
 The administrator must reconcile partial writes under a new fixed, reviewed recovery operation.
 
-For the GitHub warm-up transition, `rollback-guest-media` restores the prior
-media and installer on the same disk. Use the fixed `stop` owner to quiesce the
-worker. Stage only the prior pinned `worker`, `seed.iso`, and `control.iso`, plus
-`member-worker-install.py` from `ff7d384905be027345e4693afbdfddca2854bff3`, in
-`/private/var/db/ai.grogu.member-worker-payload`. The files must be owned by
-root with mode `0600`. The installer checks the prior source hash before any
-service or payload change.
+`rollback-guest-media` restores the prior media and installer on the same disk.
+Use the installer that matches the currently installed media, not the
+installer packaged with the forward host release.
 
-Run the adopted candidate installer to reverse the swap, then use the restored
-installer to start and verify the worker:
+If the GitHub warm-up media is installed, use the installer from
+`546b3a3fc60ba2eab818b10f99caa4e1a194676d`. Stage the retained Sparky GitHub
+media and the installer from `ff7d384905be027345e4693afbdfddca2854bff3`.
+If the Sparky GitHub media is installed, its installer instead expects the
+prior media and the installer from `fb9269791eee8dd7ad4facb54f13a206ea51915f`.
+
+Before stopping the worker, check the retained `worker`, `seed.iso`, and
+`control.iso` against the adopted installer's `MEDIA_REPLACEMENT_FROM_PINS`.
+Check the retained `member-worker-install.py` against its
+`MEDIA_ROLLBACK_INSTALLER_SHA256`. Stage only those four files in
+`/private/var/db/ai.grogu.member-worker-payload`, owned by root with mode `0600`.
+
+Run the adopted installer to reverse the swap. Use the restored installer to
+start and verify the worker:
 
 ```sh
 sudo /usr/bin/python3 -B -I -S /private/var/db/ai.grogu.member-worker-install.py rollback-guest-media

@@ -549,11 +549,16 @@ class BootstrapTests(unittest.TestCase):
         image = "sha256:" + "a" * 64
         image_ref = "docker.io/library/grogu-runtime@" + image
         seccomp = "b" * 64
-        for seed, media_owner, failure in (
+        for seed, media_owner, scenario in (
             (False, False, None), (True, False, "media"), (False, True, "media"),
             (True, True, None), (True, True, "import-error"), (True, True, "space-floor"),
+            (True, True, "import-headroom"), (True, True, "retained-image"),
+            (True, True, "recover-then-import"),
         ):
-            with self.subTest(seed=seed, media_owner=media_owner, failure=failure):
+            with self.subTest(seed=seed, media_owner=media_owner, scenario=scenario), \
+                    tempfile.TemporaryDirectory() as directory:
+                media_dir = Path(directory)
+                (media_dir / "inputs.tar").write_bytes(b"synthetic archive")
                 pins = {"image": image_ref, "seccompSha256": seccomp, "copilotControlProof": True}
                 if seed:
                     pins["ownerCopilot"] = True
@@ -563,30 +568,60 @@ class BootstrapTests(unittest.TestCase):
                 boot.sample = 1796000000000000000
                 relay = MagicMock()
                 engine = MagicMock()
-                create_engine = MagicMock(return_value=engine)
+                retained_container = scenario == "recover-then-import"
+                old_image = b"docker.io/library/grogu-runtime@sha256:" + b"b" * 64
+                refs = {old_image} if retained_container else set()
+                if scenario == "retained-image":
+                    refs.add(image_ref.encode())
+
+                def admit_engine(*_, prepare_image=None, **__):
+                    nonlocal retained_container
+                    retained_container = False
+                    if prepare_image is not None:
+                        prepare_image()
+                    return engine
+
+                create_engine = MagicMock(side_effect=admit_engine)
                 modules = {
                     "member_worker_relay": SimpleNamespace(Relay=relay),
                     "member_worker_relay_engine": SimpleNamespace(Engine=create_engine),
                     "member_worker_relay_protocol": SimpleNamespace(Refused=RuntimeError),
                 }
-                free = 16 * 1024**2 if failure == "space-floor" else 1024**3
+                def disk_usage(_):
+                    if scenario == "space-floor" or old_image in refs:
+                        return SimpleNamespace(free=16 * 1024**2)
+                    if scenario in ("import-headroom", "retained-image"):
+                        return SimpleNamespace(free=256 * 1024**2 + 1)
+                    return SimpleNamespace(free=1024**3)
+
+                def run(args, **_):
+                    if args == control.docker("ps", "--all", "--quiet") and retained_container:
+                        return 0, b"interrupted-container\n"
+                    if args == control.ctr("images", "list", "--quiet"):
+                        return 0, b"\n".join(sorted(refs))
+                    if args == control.ctr("images", "rm", "--sync", old_image.decode()):
+                        refs.remove(old_image)
+                    return 0, b""
+
+                def import_image(*_, **__):
+                    if scenario == "import-error" or old_image in refs:
+                        raise OSError(28, "private path")
+                    return image_ref
+
                 with patch.dict(sys.modules, modules), \
-                        patch.object(control.shutil, "disk_usage", return_value=SimpleNamespace(free=free)), \
-                        patch.multiple(control, execute=MagicMock(return_value=(0, b"")),
+                        patch.object(control.shutil, "disk_usage", side_effect=disk_usage), \
+                        patch.multiple(control, execute=MagicMock(side_effect=run),
                                        bootstrap=MagicMock(), IMAGE_DIGEST=image,
                                        native_network_requested=MagicMock(return_value=True),
                                        install_native_job_network=MagicMock(return_value="grogu-native-jobs"),
                                        COPILOT_CONTROL_PROOF=True, OWNER_COPILOT=media_owner,
-                                       EVIDENCE={"seccompSHA256": seccomp},
+                                       MEDIA=media_dir, EVIDENCE={"seccompSHA256": seccomp},
                                        inspect_service_oci=MagicMock(),
-                                       import_runtime=MagicMock(
-                                           return_value=image_ref,
-                                           side_effect=OSError(28, "private path")
-                                           if failure == "import-error" else None)):
+                                       import_runtime=MagicMock(side_effect=import_image)):
                     boot.initialize()
-                    if failure == "space-floor":
+                    if scenario in ("space-floor", "import-headroom", "retained-image"):
                         control.import_runtime.assert_not_called()
-                if failure:
+                if scenario in ("media", "import-error", "space-floor", "import-headroom"):
                     self.assertEqual(boot.phase, "failed")
                     relay.assert_not_called()
                     ready = {"version": "member-worker-boot-v1", "op": "ready",
@@ -595,16 +630,16 @@ class BootstrapTests(unittest.TestCase):
                         result = boot.reply(ready)
                         self.assertIs(result["ready"], False)
                         self.assertEqual(result["failure"], {
-                            "phase": "media" if failure == "media" else "image-import",
-                            "reason": "refused" if failure == "media" else "no-space",
+                            "phase": "media" if scenario == "media" else "image-import",
+                            "reason": "refused" if scenario == "media" else "no-space",
                         })
                         with self.assertRaisesRegex(ValueError, "custody is unavailable"):
                             boot.reply({**ready, "control": True})
                 else:
                     self.assertEqual(boot.phase, "ready")
-                    create_engine.assert_called_once_with(
-                        image_ref, control.ROOT / "seccomp.json", seccomp,
-                        native_network="grogu-native-jobs")
+                    create_engine.assert_called_once()
+                    self.assertEqual(create_engine.call_args.kwargs["native_network"],
+                                     "grogu-native-jobs")
                     relay.assert_called_once_with(engine, copilot_proof=True,
                                                  **({"owner_turn": True} if seed else {}))
 

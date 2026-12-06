@@ -76,9 +76,11 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def require_service_space():
-    if shutil.disk_usage("/").free < SERVICE_FREE_BYTES:
-        raise OSError(errno.ENOSPC, "Guest runtime disk is below its startup space floor.")
+def require_service_space(import_bytes=0):
+    required = SERVICE_FREE_BYTES + import_bytes
+    free = shutil.disk_usage("/").free
+    if free < required:
+        raise OSError(errno.ENOSPC, f"Guest runtime disk requires {required} free bytes; found {free}.")
 
 
 def execute(args, seconds=120, limit=256 * 1024, check=True):
@@ -1109,22 +1111,31 @@ class GuestBoot:
             require(OWNER_COPILOT == (self.pins.get("ownerCopilot") is True),
                     "The production seed and control media disagree about owner Copilot.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
-            inspect_service_oci(MEDIA / "inputs.tar", IMAGE_DIGEST)
+            archive = MEDIA / "inputs.tar"
+            inspect_service_oci(archive, IMAGE_DIGEST)
             require(self.initializing(), "Guest initialization lost its boot authority.")
-            phase = "image-import"
-            pruned = prune_service_images(self.pins["image"])
-            if pruned:
+            image = self.pins["image"]
+
+            def prepare_image():
+                nonlocal phase
+                phase = "image-import"
+                require(self.initializing(), "Guest initialization lost its boot authority.")
+                prune_service_images(image)
+                _, refs = execute(ctr("images", "list", "--quiet"))
+                if image.encode("ascii") not in refs.splitlines():
+                    # The local importer can stage identical blobs before deduplicating them.
+                    require_service_space(archive.stat().st_size)
+                    require(self.initializing(), "Guest initialization lost its boot authority.")
+                    require(import_runtime(archive, IMAGE_DIGEST, inventory=False) == image,
+                            "Imported image differs from production admission.")
                 require_service_space()
-            image = import_runtime(MEDIA / "inputs.tar", IMAGE_DIGEST, inventory=False)
-            require(image == self.pins["image"], "Imported image differs from production admission.")
-            require(self.initializing(), "Guest initialization lost its boot authority.")
+                phase = "engine"
+
             phase = "engine"
             native_network = install_native_job_network() if native_network_requested() else None
             engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"],
+                            prepare_image=prepare_image,
                             **({"native_network": native_network} if native_network else {}))
-            if not pruned:
-                prune_service_images(image)
-            require_service_space()
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
                 if OWNER_COPILOT:

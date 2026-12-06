@@ -671,15 +671,16 @@ class Job:
 
 
 class Engine:
-    def __init__(self, image, seccomp, seccomp_sha256, *, native_network=None):
+    def __init__(self, image, seccomp, seccomp_sha256, *, native_network=None, prepare_image=None):
         self.control_fd = None
         try:
-            self.admit(image, seccomp, seccomp_sha256, native_network=native_network)
+            self.admit(image, seccomp, seccomp_sha256, native_network=native_network,
+                       prepare_image=prepare_image)
         except (OSError, ValueError, RuntimeError, Refused):
             self.release()
             raise
 
-    def admit(self, image, seccomp, seccomp_sha256, *, native_network=None):
+    def admit(self, image, seccomp, seccomp_sha256, *, native_network=None, prepare_image=None):
         self.image = image
         self.seccomp = Path(seccomp)
         self.available = False
@@ -709,8 +710,6 @@ class Engine:
         socket_info = Path("/run/grogu/docker.sock").lstat()
         if not stat.S_ISSOCK(socket_info.st_mode) or socket_info.st_uid != 0:
             raise Refused("not-ready")
-        # Admission pins come from the trusted boot owner, never from private requests.
-        command(docker("image", "inspect", image))
         private_directory(GUEST_ROOT)
         ROOT.mkdir(mode=0o700, exist_ok=True)
         private_directory(ROOT)
@@ -719,6 +718,10 @@ class Engine:
             path.mkdir(mode=0o700, exist_ok=True)
             private_directory(path)
         self.recover()
+        if prepare_image is not None:
+            prepare_image()
+        # Admission pins come from the trusted boot owner, never from private requests.
+        command(docker("image", "inspect", image))
         self.available = True
 
     def release(self):

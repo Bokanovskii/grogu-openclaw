@@ -660,6 +660,64 @@ deploy this policy or change an existing private service. Install the release
 and run bootstrap on each host, including a new Mac mini. Legacy backups outside
 the profile's recovery directory need a separate, reviewed one-time cleanup.
 
+### GroguBot host scratch cleanup
+
+The host job is separate from the personal Gateway's cleanup job. The job
+checks free space every five minutes and sweeps daily at 03:15 local time.
+If free space drops below 30 GiB, the job can sweep before the daily time.
+It sends one owner push below 30 GiB and another below 20 GiB. Each threshold
+stays claimed until free space returns to 30 GiB. The job does not retry an
+uncertain send. Treat its log as an attempt record, not a delivery receipt.
+
+The job scans only allowlisted top-level names in the operator's home. It
+holds the protected release lock while it checks pins and removes scratch.
+The job requires an explicit, empty `.grogu-scratch-settled` receipt and an idle
+`.grogu-scratch-lease`. The directory and receipt must both be at least 24 hours
+old. The job keeps missing receipts, failed proofs, recovery material, release
+pins, disk images, and lock or socket markers. It does not scan the protected
+service home or the production disk locations. The host job does not adopt
+legacy scratch by name alone. Review those directories separately.
+
+To create disposable scratch for a command, run the installed helper as the
+operator with `stage build` or `stage proof` followed by the command. Use
+`GROGU_STAGE` as its scratch path. If the command fails or leaves a custody
+marker, the helper keeps the stage. If the command succeeds, the helper
+removes its own disposable stage. For output that needs a short retention
+window, put `--keep-completed` before the command. A successful stage in this
+mode becomes eligible for removal after 24 hours. Do not use it for release
+or recovery material. Hold `cache-use` around operator builds that use the
+default package caches. The sweep runs pnpm store and cache pruning and npm
+cache verification as that same operator, with no root access to those caches.
+
+Install only from a verified release revision. Install the protected runtime
+and the compatible Alcove service worker before enabling the host job. The
+job uses the installed GroguBot Node 26.12.1 and pnpm 12.15.0 tools. Preview
+makes sure that the files match their pinned SHA-256 hashes. If a tool upgrade
+changes a path or hash, update the pin before enabling the job. If the
+operator differs from `charlieward`, set the last argument in the plist to the
+approved login.
+
+```sh
+sudo install -o root -g wheel -m 0555 grogu/deploy/host-storage-cleanup.py \
+  /Library/PrivilegedHelperTools/ai.grogu.host-storage.py
+sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
+  preview charlieward
+sudo install -o root -g wheel -m 0644 grogu/deploy/ai.grogu.host-storage.plist \
+  /Library/LaunchDaemons/ai.grogu.host-storage.plist
+sudo plutil -lint /Library/LaunchDaemons/ai.grogu.host-storage.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/ai.grogu.host-storage.plist
+```
+
+Preview does not remove files, prune caches, or send alerts. Use
+`sudo launchctl print system/ai.grogu.host-storage` to check the installation.
+Read `/var/log/ai.grogu.host-storage.log` for cleanup and send failures. To stop
+the job, use `sudo launchctl bootout system/ai.grogu.host-storage`. Keep the
+root-owned alert state so that reinstallation does not repeat a warning.
+If forced termination leaves the protected release lock in place, follow the
+protected release lock recovery procedure. Do not remove the lock while either
+operation is active. If the job reports a `.grogu-scratch-quarantine-*` path,
+review that path manually. The job does not sweep quarantined data.
+
 Worker prompt contracts live under `grogu/templates/workers/`. Private job
 definitions may consume them after review. They keep unchanged polls
 deterministic and model-free, distinguish authorization failures from empty

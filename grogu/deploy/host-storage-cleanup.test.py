@@ -1,0 +1,191 @@
+import errno
+import hashlib
+import importlib.util
+import os
+import plistlib
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("cleanup", HERE / "host-storage-cleanup.py")
+cleanup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cleanup)
+
+
+class HostStorageCleanup(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name).resolve()
+        self.now = int(time.time())
+
+    def stage(self, name, *, age=2 * cleanup.DAY, settled=True):
+        directory = self.home / name
+        directory.mkdir()
+        (directory / cleanup.LEASE).touch()
+        if settled:
+            mark = directory / cleanup.STATE
+            mark.touch()
+            os.utime(mark, (self.now - age, self.now - age))
+        os.utime(directory, (self.now - age, self.now - age))
+        return directory
+
+    def sweep(self, *, apply=True, pins=()):
+        return cleanup.sweep(self.home, os.getuid(), self.now, pins, apply)
+
+    def test_only_old_settled_unleased_unpinned_allowlist_is_removed(self):
+        eligible = self.stage("grogu-build-aaaaaaaa")
+        unknown = self.stage("grogu-build-anything-else")
+        young = self.stage("grogu-stage-bbbbbbbb", age=cleanup.DAY - 1)
+        failed = self.stage("grogu-proof-cccccccc", settled=False)
+        leased = self.stage("grogu-soak-dddddddd")
+        pinned = self.stage("grogu-release-12345678.EFGHIJKL")
+        with cleanup.lease(leased / cleanup.LEASE, os.O_RDONLY):
+            self.assertEqual(self.sweep(apply=False, pins=(pinned / "sub",)), 1)
+            self.assertTrue(eligible.exists())
+            self.assertEqual(self.sweep(pins=(pinned / "sub",)), 1)
+        self.assertFalse(eligible.exists())
+        for path in (unknown, young, failed, leased, pinned):
+            self.assertTrue(path.exists())
+
+    def test_keeps_recovery_and_disks_and_does_not_follow_aliases(self):
+        targets = [self.stage(f"grogu-proof-0000000{i}") for i in range(4)]
+        for path, name in zip(targets, ["retained.json", "root.img", "service.sock", "stage.lock"]):
+            (path / "nested").mkdir()
+            (path / "nested" / name).touch()
+            os.utime(path, (self.now - cleanup.DAY, self.now - cleanup.DAY))
+        outside = self.home / "protected"
+        outside.mkdir()
+        (outside / "proof").touch()
+        alias = self.home / "grogu-proof-12345678"
+        alias.symlink_to(outside)
+        disposable = self.stage("grogu-proof-a1a1a1a1")
+        (disposable / "link").symlink_to(outside)
+        os.utime(disposable, (self.now - cleanup.DAY, self.now - cleanup.DAY))
+        self.assertEqual(self.sweep(), 1)
+        self.assertTrue((outside / "proof").exists())
+        self.assertTrue(alias.is_symlink())
+        self.assertTrue(all(path.exists() for path in targets))
+
+    def test_producer_removes_success_and_retains_failure_or_custody(self):
+        command = [sys.executable, "-c",
+                   "import os; from pathlib import Path; (Path(os.environ['GROGU_STAGE']) / 'proof.txt').touch()"]
+        self.assertEqual(cleanup.run_stage(self.home, "proof", command), 0)
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertEqual(cleanup.run_stage(self.home, "build", [sys.executable, "-c", "raise SystemExit(8)"]), 8)
+        command[2] = command[2].replace("proof.txt", "root.img")
+        self.assertEqual(cleanup.run_stage(self.home, "soak", command), 0)
+        self.assertEqual(len(list(self.home.iterdir())), 2)
+        for stage in self.home.iterdir():
+            self.assertFalse((stage / cleanup.STATE).exists())
+
+    def test_tiers_alert_once_during_one_low_space_episode(self):
+        sent, due = cleanup.tiers(30 * cleanup.GIB, {20, 30})
+        self.assertEqual((sent, due), (set(), []))
+        sent, due = cleanup.tiers(30 * cleanup.GIB - 1, sent)
+        self.assertEqual(due, [30])
+        sent.update(due)
+        self.assertEqual(cleanup.tiers(20 * cleanup.GIB, sent), ({30}, []))
+        sent, due = cleanup.tiers(20 * cleanup.GIB - 1, sent)
+        self.assertEqual(due, [20])
+        sent.update(due)
+        self.assertEqual(cleanup.tiers(19 * cleanup.GIB, sent), ({30, 20}, []))
+        self.assertEqual(cleanup.tiers(19 * cleanup.GIB, set()), (set(), [30, 20]))
+
+    def test_completed_output_can_expire_after_the_retention_window(self):
+        self.assertEqual(cleanup.run_stage(self.home, "build", ["/usr/bin/true"],
+                                           keep_completed=True), 0)
+        stage, = self.home.iterdir()
+        self.assertTrue((stage / cleanup.STATE).exists())
+        self.assertEqual(self.sweep(), 0)
+        for path in (stage, stage / cleanup.STATE):
+            os.utime(path, (self.now - cleanup.DAY, self.now - cleanup.DAY))
+        self.assertEqual(self.sweep(), 1)
+        self.assertFalse(stage.exists())
+
+    def test_launchd_runs_a_fixed_root_driver_with_daily_and_space_checks(self):
+        with (HERE / "ai.grogu.host-storage.plist").open("rb") as source:
+            job = plistlib.load(source)
+        self.assertNotIn("UserName", job)
+        self.assertEqual(job["StartInterval"], 300)
+        self.assertEqual(job["StartCalendarInterval"], {"Hour": 3, "Minute": 15})
+        self.assertEqual(job["ProgramArguments"][:5], [
+            "/usr/bin/python3", "-I", "-S",
+            "/Library/PrivilegedHelperTools/ai.grogu.host-storage.py", "apply",
+        ])
+
+    def test_pin_snapshot_and_sweep_share_release_lock(self):
+        release_lock = self.home / "release.lock"
+
+        def scan_as_user(_user, _args, *, timeout):
+            self.assertTrue(release_lock.is_dir())
+            raise OSError("simulated sweep failure")
+
+        with patch.object(cleanup, "RELEASE_LOCK", release_lock), patch.object(
+            cleanup, "as_user", side_effect=scan_as_user
+        ) as run:
+            release_lock.mkdir()
+            self.assertFalse(cleanup.scan(None, self.now, True))
+            run.assert_not_called()
+            release_lock.rmdir()
+            with self.assertRaisesRegex(OSError, "simulated sweep failure"):
+                cleanup.scan(None, self.now, True)
+            self.assertFalse(release_lock.exists())
+
+    def test_invalid_lease_does_not_block_other_candidates(self):
+        invalid = self.stage("grogu-proof-aaaaaaaa")
+        (invalid / cleanup.LEASE).unlink()
+        (invalid / cleanup.LEASE).symlink_to(self.home / "missing")
+        os.utime(invalid, (self.now - cleanup.DAY, self.now - cleanup.DAY))
+        eligible = self.stage("grogu-proof-bbbbbbbb")
+        self.assertEqual(self.sweep(), 1)
+        self.assertTrue(invalid.exists())
+        self.assertFalse(eligible.exists())
+
+    def test_handoff_does_not_delete_a_replacement_inode(self):
+        original = self.stage("grogu-proof-aaaaaaaa")
+        info = original.lstat()
+        original.rename(self.home / "saved")
+        replacement = self.stage("grogu-proof-aaaaaaaa", settled=False)
+        (replacement / "custody.txt").touch()
+        with self.assertRaisesRegex(ValueError, "Scratch changed"):
+            cleanup.remove_stage(replacement, info)
+        quarantined, = self.home.glob(".grogu-scratch-quarantine-*")
+        self.assertTrue((quarantined / "stage" / "custody.txt").exists())
+        self.assertTrue((self.home / "saved").exists())
+
+    def test_alert_never_dispatches_when_its_claim_cannot_be_saved(self):
+        receipt = {"swept": "", "sent": []}
+        with patch.object(cleanup, "save", side_effect=OSError(errno.ENOSPC, "disk full")), patch.object(
+            cleanup, "as_user"
+        ) as dispatch:
+            with self.assertRaises(OSError):
+                cleanup.alert(receipt, set(), [30, 20])
+            dispatch.assert_not_called()
+        self.assertEqual(receipt["sent"], [])
+
+    def test_cache_tool_requires_a_pinned_file_not_a_symlink(self):
+        tools = self.home / ".local/share/grogu-runtime/tools"
+        tools.mkdir(parents=True)
+        tool = tools / "pnpm"
+        tool.write_bytes(b"approved")
+        tool.chmod(0o700)
+        with patch.object(cleanup, "CACHE_TOOLS", (("pnpm", hashlib.sha256(b"approved").hexdigest()),)):
+            self.assertEqual(list(cleanup.cached_tools(self.home)), [str(tool)])
+            tool.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "hash changed"):
+                list(cleanup.cached_tools(self.home))
+            displaced = tools / "other"
+            tool.rename(displaced)
+            tool.symlink_to(displaced)
+            with self.assertRaisesRegex(ValueError, "Invalid GroguBot cache tool"):
+                list(cleanup.cached_tools(self.home))
+
+
+if __name__ == "__main__":
+    unittest.main()

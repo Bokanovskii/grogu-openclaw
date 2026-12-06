@@ -444,7 +444,7 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   assert.equal(stop.mock.callCount(), 1);
 });
 
-test("only a prepared native open waits for its bound model catalog", async (t) => {
+test("only a prepared Copilot open waits for its model catalog and built-in GitHub tools", async (t) => {
   const opening = {
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -452,13 +452,23 @@ test("only a prepared native open waits for its bound model catalog", async (t) 
     github: { kind: "member-oauth", token: "gho_syntheticfixture" },
     sparky: null,
   };
-  for (const mode of ["cold", "ready", "missing", "cancelled"]) {
+  for (const mode of [
+    "cold",
+    "ready",
+    "missing",
+    "cancelled",
+    "github-cancelled",
+    "github-failed",
+  ]) {
     await t.test(mode, async (subtest) => {
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
+      const githubStarting = Promise.withResolvers();
+      const githubStarted = Promise.withResolvers();
       subtest.mock.method(CopilotClient.prototype, "start", async () => {});
       subtest.mock.method(CopilotClient.prototype, "stop", async () => {
         catalog.resolve({ list: [{ id: opening.model }] });
+        githubStarted.resolve();
       });
       subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
         rpc: {
@@ -467,6 +477,26 @@ test("only a prepared native open waits for its bound model catalog", async (t) 
               assert.notEqual(mode, "cold");
               started.resolve();
               return catalog.promise;
+            },
+          },
+          mcp: {
+            async listConfigured() {
+              assert.notEqual(mode, "cold");
+              return {
+                servers: [
+                  { name: "github", source: "builtin", enabled: true },
+                  { name: "alcove_browser", source: "session", enabled: true },
+                ],
+              };
+            },
+            startServer(request) {
+              assert.deepEqual(request, { serverName: "github" });
+              githubStarting.resolve();
+              return githubStarted.promise;
+            },
+            async isServerRunning(request) {
+              assert.deepEqual(request, { serverName: "github" });
+              return { running: mode !== "github-failed" };
             },
           },
         },
@@ -504,9 +534,26 @@ test("only a prepared native open waits for its bound model catalog", async (t) 
         assert.equal((await observed).frame, undefined);
       } else if (mode === "missing") {
         catalog.resolve({ list: [{ id: "different-model" }] });
-        assert.match((await observed).error.message, /not in the session catalog/);
+        assert.equal((await observed).frame, undefined);
+        await assert.rejects(worker, /not in the session catalog/);
       } else {
         catalog.resolve({ list: [{ id: opening.model }] });
+        assert.equal(
+          await Promise.race([githubStarting.promise.then(() => "github"), observed]),
+          "github",
+        );
+        if (mode === "github-cancelled") {
+          disconnect();
+          assert.equal((await observed).frame, undefined);
+          await assert.rejects(worker, { name: "AbortError" });
+          return;
+        }
+        githubStarted.resolve();
+        if (mode === "github-failed") {
+          assert.equal((await observed).frame, undefined);
+          await assert.rejects(worker, /GitHub MCP server did not start/);
+          return;
+        }
         assert.equal((await observed).frame.prepareSdk, true);
         send({ type: "close" });
         await worker;

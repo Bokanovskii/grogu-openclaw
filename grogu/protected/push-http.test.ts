@@ -139,6 +139,42 @@ void test("members manage their own push devices and only the owner receives req
   await subscribe(ownerSubject, subscription, "admin/push/subscribe");
   assert.equal(await unsubscribe(otherSubject, subscription.endpoint), false);
 
+  const statusCaps = "member-push-v1,push-status-v1";
+  const status = async (subject: string, endpoint: string, route = "push/status") => {
+    const response = await call(`${api}/${route}`, "POST", subject, { endpoint }, statusCaps);
+    assert.equal(response.status, 200);
+    return await response.json();
+  };
+  assert.equal((await me(otherSubject, statusCaps)).pushStatus, true);
+  assert.equal((await me(otherSubject)).pushStatus, undefined);
+  assert.equal(
+    (await call(`${api}/push/status`, "POST", otherSubject, memberSubscription)).status,
+    404,
+  );
+  assert.deepEqual(await status(otherSubject, memberSubscription.endpoint), { registered: true });
+  // Another profile's endpoint and unknown endpoints both read as not registered.
+  assert.deepEqual(await status(otherSubject, subscription.endpoint), { registered: false });
+  assert.deepEqual(await status(otherSubject, "https://push.example.invalid/unknown"), {
+    registered: false,
+  });
+  assert.deepEqual(await status(ownerSubject, subscription.endpoint, "admin/push/status"), {
+    registered: true,
+  });
+  assert.equal(
+    (
+      await call(
+        `${api}/admin/push/status`,
+        "POST",
+        otherSubject,
+        { endpoint: memberSubscription.endpoint },
+        statusCaps,
+      )
+    ).status,
+    403,
+  );
+  // Status is read-only: the member's binding survives repeated checks.
+  assert.deepEqual(await status(otherSubject, memberSubscription.endpoint), { registered: true });
+
   await subscribe(removedSubject, {
     endpoint: "https://push.example.invalid/removed",
     keys: { p256dh: "synthetic-removed-key", auth: "synthetic-removed-auth" },

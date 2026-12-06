@@ -69,11 +69,13 @@ export {
 export * from "./protected-specialists.js";
 export * from "./protected-model-accounts.js";
 export * from "./protected-model-defaults.js";
+export * from "./protected-push.js";
 export {
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_CAPABILITY,
   PROTECTED_PERSONAL_CONNECTIONS_STATUS_V2_CAPABILITY,
   PROTECTED_CHAT_TITLE_WORK_CAPABILITY,
   PROTECTED_MEMBER_PUSH_CAPABILITY,
+  PROTECTED_PUSH_STATUS_CAPABILITY,
   ProtectedPersonalConnectionsStatusSchema,
   isProtectedPersonalConnectionsStatus,
   type ProtectedPersonalConnectionsStatus,
@@ -501,20 +503,6 @@ export const ProtectedAdminUsageResponseSchema = node({
   lastActiveAt: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
   lastChatActivityAt: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
 });
-// Owner `/admin/push/*` and member `/push/*` routes share these shapes.
-export const ProtectedAdminPushKeySchema = node({ publicKey: Type.String() });
-export const ProtectedAdminPushSubscribeSchema = node({
-  endpoint: Type.String({ minLength: 1, maxLength: 2048 }),
-  keys: node({
-    p256dh: Type.String({ minLength: 1, maxLength: 512 }),
-    auth: Type.String({ minLength: 1, maxLength: 512 }),
-  }),
-});
-export const ProtectedAdminPushSubscribeResponseSchema = node({ subscriptionId: id });
-export const ProtectedAdminPushUnsubscribeSchema = node({
-  endpoint: Type.String({ minLength: 1, maxLength: 2048 }),
-});
-export const ProtectedAdminPushUnsubscribeResponseSchema = node({ removed: Type.Boolean() });
 export const ProtectedOwnerActionResponseSchema = node({
   request: ProtectedPublicAccessRequestSchema,
   policy: Type.Optional(Type.Literal("sync_pending")),
@@ -671,15 +659,6 @@ export type ProtectedAdminPerson = Static<typeof ProtectedAdminPersonSchema>;
 export type ProtectedAdminPeopleResponse = Static<typeof ProtectedAdminPeopleResponseSchema>;
 export type ProtectedDailyUsage = Static<typeof ProtectedDailyUsageSchema>;
 export type ProtectedAdminUsageResponse = Static<typeof ProtectedAdminUsageResponseSchema>;
-export type ProtectedAdminPushKey = Static<typeof ProtectedAdminPushKeySchema>;
-export type ProtectedAdminPushSubscribe = Static<typeof ProtectedAdminPushSubscribeSchema>;
-export type ProtectedAdminPushSubscribeResponse = Static<
-  typeof ProtectedAdminPushSubscribeResponseSchema
->;
-export type ProtectedAdminPushUnsubscribe = Static<typeof ProtectedAdminPushUnsubscribeSchema>;
-export type ProtectedAdminPushUnsubscribeResponse = Static<
-  typeof ProtectedAdminPushUnsubscribeResponseSchema
->;
 export type ProtectedOwnerActionResponse = Static<typeof ProtectedOwnerActionResponseSchema>;
 export type ProtectedAdminPersonRemovalResponse = Static<
   typeof ProtectedAdminPersonRemovalResponseSchema

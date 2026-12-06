@@ -59,7 +59,7 @@ type WithoutGeneration<T> = T extends { version: string } ? Omit<T, "generation"
 type ProtectedGmailSnapshot = WithoutGeneration<StoredOnlineSnapshot>;
 type WithoutVersion<T> = T extends { version: string } ? Omit<T, "version"> : never;
 export type ProtectedGmailOfflineState = WithoutVersion<
-  WithoutGeneration<StoredOfflineSnapshot> | Extract<ProtectedGmailSnapshot, { credential: null }>
+  WithoutGeneration<StoredOfflineSnapshot> | ProtectedGmailSnapshot
 >;
 export type ProtectedGmailOfflineOwner = Readonly<{
   profileId: string;
@@ -74,7 +74,7 @@ export type ProtectedGmailWrite = {
   | { state: WithoutVersion<ProtectedGmailSnapshot>; offlineOwner?: never }
   | {
       state: ProtectedGmailOfflineState;
-      offlineOwner: ProtectedGmailOfflineOwner & { continuing: boolean };
+      offlineOwner: ProtectedGmailOfflineOwner;
     }
 );
 export type ProtectedGmailSlot = Readonly<{ profileId: string; connectionId: string }>;
@@ -194,9 +194,6 @@ function readSnapshot(
     if (storedGeneration === generation) {
       return snapshot;
     }
-    if (allowOffline) {
-      throw new Error("Protected owner Gmail offline continuity is unavailable.");
-    }
   }
   return undefined;
 }
@@ -210,6 +207,26 @@ export function readProtectedGmailSnapshot(
   const snapshot = readSnapshot(database.db, slot, authority.generation);
   if (snapshot?.offline) {
     throw new Error("Protected Gmail offline credentials are not available to online readers.");
+  }
+  return snapshot;
+}
+
+/** Only the bound owner writer reads its refresh material, under the same witnessed generation. */
+export function readProtectedGmailOwnerSnapshot(
+  database: StateDatabaseHandle,
+  env: NodeJS.ProcessEnv,
+  {
+    slot,
+    owner,
+  }: { slot: ProtectedGmailSlot; owner: Omit<ProtectedGmailOfflineOwner, "googleAccountId"> },
+) {
+  if (slot.connectionId !== ownerConnectionId || slot.profileId !== owner.profileId) {
+    throw new Error("Protected owner Gmail offline authority does not match the slot.");
+  }
+  const authority = requireCurrentAuthority(database, protectedGmailAuthorityPath(env));
+  const snapshot = readSnapshot(database.db, slot, authority.generation, { allowOffline: true });
+  if (snapshot?.offline && snapshot.offline.clientId !== owner.clientId) {
+    throw new Error("Protected owner Gmail offline continuity is unavailable.");
   }
   return snapshot;
 }
@@ -260,12 +277,7 @@ export function replaceProtectedGmailSnapshot(
   if ((previous?.version ?? null) !== write.expectedVersion) {
     return null;
   }
-  if (
-    owner &&
-    (previousOffline
-      ? !owner.continuing || previousOffline.clientId !== owner.clientId
-      : owner.continuing || Boolean(previous?.credential))
-  ) {
+  if (owner && previousOffline && previousOffline.clientId !== owner.clientId) {
     throw new Error("Protected owner Gmail offline continuity is unavailable.");
   }
   const schema: z.ZodType<StoredSnapshot> = owner ? snapshotSchema : onlineSchema;
@@ -283,11 +295,10 @@ export function replaceProtectedGmailSnapshot(
   }
   const nextState = next.data;
   if (
-    nextState.offline
-      ? !owner ||
-        nextState.offline.clientId !== owner.clientId ||
-        nextState.credential.expiresAt <= Date.now()
-      : owner && (nextState.credential !== null || !previousOffline)
+    nextState.offline &&
+    (!owner ||
+      nextState.offline.clientId !== owner.clientId ||
+      nextState.credential.expiresAt <= Date.now())
   ) {
     throw new Error("Protected owner Gmail offline replacement is invalid.");
   }

@@ -8811,12 +8811,10 @@ export function createProtectedHttp(options: {
         foregroundMessages?.available(profile.id, identity.sessionId)
           ? foregroundMessages
           : undefined;
+      // Status lists every installed connector, including a Main-only Messages reader.
       const observedForegroundConnections =
         isOwner && identity.kind === "human"
-          ? [
-              foregroundCalendar,
-              localForegroundMessagesReader?.mainOnly ? undefined : foregroundMessages,
-            ].flatMap((source) =>
+          ? [foregroundCalendar, foregroundMessages].flatMap((source) =>
               source?.status && source.available(profile.id, identity.sessionId)
                 ? [source.status]
                 : [],

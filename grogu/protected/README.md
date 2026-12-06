@@ -4896,9 +4896,14 @@ The ID token and nonce stay in the sign-in attempt. Do not log callback URLs,
 authorization codes, verifiers, or tokens. Cancellation cannot undo a write
 that already took place.
 
-The installed runtime requests online access and does not request or accept
-refresh tokens. Expiration requires signing in again. Ordinary restarts keep
-valid grants without contacting Google. No scheduled or model access is enabled.
+Sign-in requests offline access (`access_type=offline`, `prompt=consent`), and
+the exchange must return a refresh token bound to the verified grant. The
+refresh token stays in the encrypted owner slot and is never returned by a read.
+When the access token expires, a status check or read renews it through Google's
+token and `tokeninfo` endpoints. Renewal runs once per grant version and commits
+any rotated refresh token with the new access token. Gateway restarts and
+releases keep the grant, so the owner does not sign in again. A rejected refresh,
+such as a revoked grant, reports `reauthorization_required`.
 
 Run the fake-network HTTP boundary proof with
 `bash grogu/protected/test-http-isolated.sh --file owner-gmail.test.ts`. Set
@@ -4916,9 +4921,9 @@ admitted, immutable Google account ID. The exchange supplies the ID token,
 but only the verifier establishes identity. The read adapter receives a bearer
 token only for the admitted operation;
 the custody result contains the read result or an explicit disconnected or
-reauthorization-required outcome. The installed online custody accepts only
-access grants. Its OAuth request remains `access_type=online` and its exchange
-rejects refresh tokens.
+reauthorization-required outcome. Custody renews an expired grant through the
+injected refresh owner. Disconnect revokes the refresh token, which ends the
+whole Google grant.
 
 For a Settings search, HTTP 204 confirms that the listener accepted the
 one-time answer, not that Gmail finished the search. Before replaying an
@@ -4950,52 +4955,30 @@ authority closed pending reconciliation. Member removal replaces each grant
 with a new token-free fence in the same transaction. Re-admission does not
 restore the grant; ordinary restarts and deployments retain valid grants.
 
-The [source-only offline storage contract](https://github.com/Bokanovskii/grogu-openclaw/issues/388#issuecomment-7395880502)
+The [offline storage contract](https://github.com/Bokanovskii/grogu-openclaw/issues/388#issuecomment-7395880502)
 adds an optional `offline` object with `clientId` and `refreshToken` alongside
 the access grant inside the same encrypted, versioned owner Gmail slot. No
-table, migration, or backfill is needed. The installed runtime does not bind
-the offline writer. The private writer requires an explicit owner profile,
-Google subject, OAuth client, continuity assertion, and live operation
-authority. An existing online grant cannot be converted: offline sign-in must
-start from an empty or retired slot. Rotation or disconnect must name the exact
-offline version published under the same writer binding. A new binding cannot
-resume an existing offline record, and a managed recovery generation cannot
-reuse it.
+table, migration, or backfill is needed. The record is valid only under the
+current recovery-authority generation; a managed recovery makes it read as
+absent, so the owner signs in again. Grants stored by releases before offline
+sign-in have no refresh token: after upgrading, the owner signs in once.
 
-Online reads and writes reject offline records without returning the credential;
-native member retirement still replaces them with token-free tombstones even
-when the offline writer is not bound. The immediate predecessor's strict
-online record decoder also refuses this shape, including during member removal.
-That is a denial, not rollback compatibility: do not downgrade to an older
-release against offline records, even with Gmail disabled.
-The uninstalled Google consent adapter can request explicit offline consent for
-an empty owner slot only. It binds the callback to the same owner login, PKCE
-attempt, and nonce. It requires the exact OAuth client, a signed ID token tying
-the configured Google subject to the returned bearer, and exactly `openid`,
-`email`, and `gmail.messages.readonly`. Only the private offline writer receives
-the tokens. The adapter does not replace online or retired records, retry a
-failed exchange, or create a credential reader.
+The immediate predecessor's strict online record decoder refuses offline
+records, including during member removal. Do not downgrade to an older release
+against offline records, even with Gmail disabled.
 
-There is no installed refresh path. The
-[source-only refresh proof](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7397386869)
-starts with a synthetic, already-admitted offline grant. It checks the current
-owner, Google subject, client, and version against live authority, checks
-independent continuity, and listens for revocation. After the fixed Google
-refresh request, it sends the new bearer only in the Authorization header of a
-POST to Google's fixed `tokeninfo` endpoint. Both replies must report the exact
-scopes; the shorter of the refresh lifetime and the attested expiry limits the
-grant. Tokeninfo must also attest the exact client and Google `sub`.
-
+The [refresh adapter](https://github.com/Bokanovskii/grogu-openclaw/issues/541#issuecomment-7397386869)
+checks the current owner, Google subject, client, and version against live
+authority and listens for revocation. After the fixed Google refresh request,
+it sends the new bearer only in the Authorization header of a POST to Google's
+fixed `tokeninfo` endpoint. Both replies must report the exact scopes; the
+shorter of the refresh lifetime and the attested expiry limits the grant.
+Tokeninfo must also attest the exact client and Google `sub`.
 [OpenID Connect §12.2](https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokenResponse)
 allows refresh replies without an ID token. If present, the adapter verifies its
-signature, issuer, client, subject, timing, and bearer hash. It cannot verify a
-refresh nonce and does not change the required nonce for initial consent. Only
-private custody receives verified material, including any verified token
-rotation. A consent challenge or missing proof yields only
-`personal_read_reauthorization_required`; it does not start consent or a Gmail
-read. There is still no offline reader or restart continuity. Real use requires
-explicit operator approval and qualification of the exact release, including
-restore and downgrade.
+signature, issuer, client, subject, timing, and bearer hash. A failed or
+unproven refresh yields only `personal_read_reauthorization_required`; it does
+not start consent.
 
 The [accepted recovery design](https://github.com/Bokanovskii/grogu-openclaw/issues/388#issuecomment-7299187755)
 keeps a private authority next to the protected storage key, outside shared
@@ -5069,7 +5052,8 @@ admission returns `401`, and a reader failure returns a generic `503`.
 The ordinary release launch has no status reader. When owner-only host
 registration is supplied, status is available only to the exact owner profile
 and human login, and reports only current, verified Calendar and recent Messages
-observations. Configuration, another account's health, and a successful tool
+observations. The installed Seaglass reader reports Messages status even though
+its Settings conversation reads stay off. Configuration, another account's health, and a successful tool
 call are not status evidence. If the source revokes the connection before HTTP
 sends the status, the response omits its row.
 

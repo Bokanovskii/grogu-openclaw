@@ -7,7 +7,7 @@ import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import type { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
 import { createForegroundGmailSearch } from "./gmail-foreground-http.js";
 import { prepareGmailForegroundRead, projectGmailSearchPreviews } from "./gmail-foreground-read.js";
-import { createGmailGoogleOAuth } from "./gmail-google-oauth.js";
+import { createGmailGoogleOAuth, createGmailGoogleOfflineRefresh } from "./gmail-google-oauth.js";
 import { executeGmailMcpOperation } from "./gmail-mcp.js";
 import { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 import type { OwnerGmailOperator } from "./gmail-operator.js";
@@ -47,8 +47,47 @@ export function createOwnerGmail({
       ? { expectedGoogleAddress: operator.expectedGoogleAddress }
       : undefined,
     verifyGoogleAccount: google.verifyGoogleAccount,
-    refresh: async () => null,
-    revoke: google.revoke,
+    async refresh({ connection: bound, version, signal, assertCurrent }) {
+      const refreshToken = store.refreshToken(bound, version);
+      if (!refreshToken) {
+        return null;
+      }
+      const owner = {
+        profileId: bound.profileId,
+        googleAccountId: bound.googleAccountId,
+        clientId: operator.clientId,
+      };
+      let verified:
+        | { credential: { accessToken: string; expiresAt: number }; refreshToken?: string }
+        | undefined;
+      const outcome = await createGmailGoogleOfflineRefresh({
+        owner,
+        clientSecret: operator.clientSecret,
+        fetchImpl: fetch,
+      })({
+        grant: { ...owner, connectionId: "owner-gmail", version, refreshToken },
+        revocationSignal: signal,
+        isCurrent: () => assertCurrent() === undefined,
+        hasContinuity: () => true,
+        acceptVerified({ credential, rotatedRefreshToken }) {
+          verified = {
+            credential,
+            ...(rotatedRefreshToken ? { refreshToken: rotatedRefreshToken } : {}),
+          };
+          return true;
+        },
+      });
+      return outcome === "verified" && verified ? verified : null;
+    },
+    // Revoking the refresh token ends the whole grant, even after its access token expired.
+    revoke: ({ credential, ...live }) =>
+      google.revoke({
+        ...live,
+        credential: {
+          ...credential,
+          accessToken: store.refreshToken(live.connection, live.version) ?? credential.accessToken,
+        },
+      }),
     execute: executeGmailMcpOperation,
   });
   const shutdown = new AbortController();
@@ -67,9 +106,6 @@ export function createOwnerGmail({
   };
   let attempt: Attempt | undefined;
   let disconnecting = false;
-  // The stored online grant does not record its OAuth client. Only credit a grant
-  // verified by this instance's configured client and Google account.
-  let mainCredentialVersion: string | undefined;
   const matches = (login: Login, authority: Login) =>
     login.profileId === authority.profileId && login.sessionHash === authority.sessionHash;
   const retire = (flow: Attempt) => {
@@ -101,20 +137,24 @@ export function createOwnerGmail({
     connectionId: connection.connectionId,
     async prepareMainInboxRead(authority: Authority & { runId: string }) {
       const { runId } = authority;
-      const version = mainCredentialVersion;
-      if (!version || disconnecting || !available(authority.profileId)) {
+      if (disconnecting || !available(authority.profileId)) {
         return undefined;
       }
       const login = admit({
         ...authority,
         assertCurrent() {
           authority.assertCurrent();
-          if (disconnecting || mainCredentialVersion !== version) {
+          if (disconnecting) {
             throw unavailable();
           }
         },
       });
       await login.revalidate();
+      // Only offline grants record this operator's OAuth client, so only they are credited.
+      const version = await custody.currentGrant(login);
+      if (!version || !store.refreshToken(connection, version)) {
+        return undefined;
+      }
       const assertCurrent = await custody.pinAccessGrant(login, version);
       if (!assertCurrent) {
         return undefined;
@@ -186,15 +226,11 @@ export function createOwnerGmail({
       };
       try {
         const bound = { ...login, signal, assertCurrent };
-        const acceptCredential = await custody.prepareSignIn(bound, {
-          replaceConnected: false,
-          onCommitted: (version) => {
-            mainCredentialVersion = version;
-          },
-        });
+        const acceptCredential = await custody.prepareSignIn(bound, { replaceConnected: false });
         assertCurrent();
         const admission = createGmailOAuthAdmission({
           operator: { clientId: operator.clientId, redirectUri },
+          offline: true,
           exchange: google.exchange,
           acceptCredential,
         });
@@ -235,7 +271,6 @@ export function createOwnerGmail({
         throw unavailable();
       }
       disconnecting = true;
-      mainCredentialVersion = undefined;
       try {
         search.abort(() => true);
         const flow = attempt;

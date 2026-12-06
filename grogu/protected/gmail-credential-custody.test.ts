@@ -41,6 +41,7 @@ function callback(credential = grant()) {
 
 function fixture(options: Partial<Omit<Deps, "store">> = {}) {
   const rows = new Map<string, Snapshot>();
+  const refreshTokens: Array<string | null | undefined> = [];
   const key = ({ profileId, connectionId }: Parameters<Store["read"]>[0]) =>
     JSON.stringify([profileId, connectionId]);
   let version = 0;
@@ -59,11 +60,12 @@ function fixture(options: Partial<Omit<Deps, "store">> = {}) {
       }
       return undefined;
     },
-    async compareAndSet({ slot, expectedVersion, state, assertCurrent }) {
+    async compareAndSet({ slot, expectedVersion, state, assertCurrent, refreshToken }) {
       if ((rows.get(key(slot))?.version ?? null) !== expectedVersion) {
         return null;
       }
       assertCurrent();
+      refreshTokens.push(refreshToken);
       const committed = String(++version);
       rows.set(key(slot), { ...state, version: committed });
       return committed;
@@ -84,6 +86,7 @@ function fixture(options: Partial<Omit<Deps, "store">> = {}) {
   };
   return {
     store,
+    refreshTokens,
     open: () => createGmailCredentialCustody(deps),
     seedExpired: () => {
       rows.set(key(connection), {
@@ -138,12 +141,14 @@ test("only the admitted member, session and verified Google account can use a gr
 
 test("expired grants require reauthorization unless the bound refresh succeeds", async () => {
   let refreshAvailable = false;
-  const refreshed = { ...grant(nextToken), refreshToken: "synthetic-refresh-not-for-storage" };
   const f = fixture({
-    refresh: async ({ connection: bound, assertCurrent }) => {
+    refresh: async ({ connection: bound, version, assertCurrent }) => {
       assertCurrent();
       assert.deepEqual(bound, connection);
-      return refreshAvailable ? refreshed : null;
+      assert.equal(version, (await f.store.read(connection))?.version);
+      return refreshAvailable
+        ? { credential: grant(nextToken), refreshToken: "synthetic-rotated-refresh" }
+        : null;
     },
     execute: async ({ accessToken }) => {
       assert.ok(accessToken === nextToken);
@@ -156,6 +161,7 @@ test("expired grants require reauthorization unless the bound refresh succeeds",
   });
   refreshAvailable = true;
   assert.equal((await f.open().execute(authority, request)).kind, "completed");
+  assert.deepEqual(f.refreshTokens, ["synthetic-rotated-refresh"]);
   assert.deepEqual(Object.keys((await f.store.read(connection))?.credential ?? {}).toSorted(), [
     "accessToken",
     "expiresAt",
@@ -188,7 +194,7 @@ test("disconnect fences a late refresh", async () => {
   const f = fixture({
     refresh: async () => {
       refreshing.resolve();
-      return await resume.promise;
+      return { credential: await resume.promise };
     },
   });
   f.seedExpired();

@@ -6,13 +6,7 @@ import {
 } from "../../src/infra/http-response-body.js";
 import type { ProtectedGmailOfflineOwner } from "../../src/state/protected-gmail-credentials.js";
 import type { createGmailCredentialCustody } from "./gmail-credential-custody.js";
-import type { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
-import {
-  createGmailOAuthFlow,
-  hasExactGmailScopes,
-  isUsableGmailCodeGrant,
-  type createGmailOAuthAdmission,
-} from "./gmail-oauth-admission.js";
+import { hasExactGmailScopes, type createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 
 type Exchange = Parameters<typeof createGmailOAuthAdmission>[0]["exchange"];
 type VerifyAccount = Parameters<typeof createGmailCredentialCustody>[0]["verifyGoogleAccount"];
@@ -24,10 +18,6 @@ type GoogleTransportOptions = Omit<Client, "redirectUri"> & {
   fetchImpl?: typeof fetch;
 };
 type VerifiedBearer = Parameters<VerifyAccount>[0]["credential"];
-type OfflineStore = Pick<
-  ReturnType<typeof createProtectedGmailCredentialStore>,
-  "read" | "assertCurrent" | "compareAndSetOffline"
->;
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const TOKEN_INFO_URL = "https://oauth2.googleapis.com/tokeninfo";
@@ -166,10 +156,21 @@ function createGoogleTransport(params: GoogleTransportOptions) {
   async function exchange(request: Parameters<Exchange>[0]) {
     try {
       const { grant, payload } = await exchangeCode(request);
-      if (payload.refresh_token !== undefined) {
+      const refreshToken = payload.refresh_token;
+      if (refreshToken === undefined) {
+        return grant;
+      }
+      if (
+        Object.keys(payload).some((field) => !OFFLINE_TOKEN_FIELDS.has(field)) ||
+        typeof refreshToken !== "string" ||
+        !/^[\x21-\x7e]{1,4096}$/u.test(refreshToken) ||
+        refreshToken === grant.accessToken ||
+        refreshToken === grant.idToken ||
+        !hasExactGmailScopes(grant.scope, true)
+      ) {
         throw new Error("Invalid Google OAuth response.");
       }
-      return grant;
+      return { ...grant, refreshToken };
     } catch {
       throw new Error("Gmail Google code exchange failed.");
     }
@@ -291,7 +292,7 @@ function googleEpochMilliseconds(value: unknown): number {
     : 0;
 }
 
-/** Uninstalled: an admitted owner supplies a versioned offline grant, never a store lookup. */
+/** The owner Gmail refresh path supplies a versioned offline grant, never a store lookup. */
 export function createGmailGoogleOfflineRefresh(params: {
   owner: ProtectedGmailOfflineOwner;
   clientSecret: string;
@@ -481,116 +482,5 @@ export function createGmailGoogleOfflineRefresh(params: {
     } finally {
       inFlight = false;
     }
-  };
-}
-
-/** Uninstalled binding: only a fresh slot can receive an explicit offline grant. */
-export function createGmailGoogleOfflineConsent(params: {
-  owner: ProtectedGmailOfflineOwner;
-  clientSecret: string;
-  redirectUri: string;
-  fetchImpl: typeof fetch;
-  store: OfflineStore;
-  // The trusted host must pin independent recovery continuity for this binding.
-  assertContinuity: () => undefined;
-}) {
-  const { profileId, googleAccountId, clientId } = params.owner;
-  const { clientSecret, redirectUri, fetchImpl, store, assertContinuity } = params;
-  if (
-    !profileId ||
-    !/^[\x21-\x7e]{1,255}$/u.test(googleAccountId) ||
-    !/^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$/u.test(clientId)
-  ) {
-    throw new Error("Gmail offline owner configuration is invalid.");
-  }
-  const slot = Object.freeze({ profileId, connectionId: "owner-gmail" });
-  const expectedVersion = null;
-  const unavailable = () => new Error("Gmail offline consent is no longer available.");
-  function assertFreshSlot() {
-    if (
-      assertContinuity() !== undefined ||
-      store.assertCurrent(slot, expectedVersion) !== undefined
-    ) {
-      throw unavailable();
-    }
-    return undefined;
-  }
-  const google = createGoogleTransport({ clientId, clientSecret, redirectUri, fetchImpl });
-  const flow = createGmailOAuthFlow({
-    operator: { clientId, redirectUri },
-    offlineConsent: true,
-    async finish({ nonce, revalidate, owner, ...request }) {
-      const { signal } = request;
-      const assertCurrent = () => {
-        request.assertCurrent();
-        return assertFreshSlot();
-      };
-      if (owner.profileId !== profileId) {
-        throw unavailable();
-      }
-      const { payload, grant } = await google.exchangeCode({ ...request, assertCurrent });
-      const refreshToken = payload.refresh_token;
-      if (
-        Object.keys(payload).some((field) => !OFFLINE_TOKEN_FIELDS.has(field)) ||
-        typeof refreshToken !== "string" ||
-        !/^[\x21-\x7e]{1,4096}$/u.test(refreshToken) ||
-        refreshToken === grant.accessToken ||
-        refreshToken === grant.idToken ||
-        !hasExactGmailScopes(grant.scope, true) ||
-        !isUsableGmailCodeGrant(grant)
-      ) {
-        throw unavailable();
-      }
-      const credential = { accessToken: grant.accessToken, expiresAt: grant.expiresAt };
-      await revalidate();
-      const subject = await google.verifyGoogleAccount({
-        credential,
-        signInProof: { idToken: grant.idToken, nonce },
-        signal,
-        assertCurrent,
-      });
-      if (subject !== googleAccountId) {
-        throw unavailable();
-      }
-      await revalidate();
-      assertCurrent();
-      if (
-        !(await store.compareAndSetOffline({
-          slot,
-          expectedVersion,
-          state: { googleAccountId, credential, offline: { clientId, refreshToken } },
-          signal,
-          assertCurrent,
-        }))
-      ) {
-        throw unavailable();
-      }
-    },
-  });
-  return {
-    ...flow,
-    async start(authority: Parameters<typeof flow.start>[0]) {
-      try {
-        if (authority.profileId !== profileId || assertContinuity() !== undefined) {
-          throw unavailable();
-        }
-        await authority.revalidate();
-        authority.signal.throwIfAborted();
-        if (authority.assertCurrent() !== undefined || (await store.read(slot))) {
-          throw unavailable();
-        }
-        return await flow.start({
-          ...authority,
-          assertCurrent: () => {
-            if (authority.assertCurrent() !== undefined) {
-              throw unavailable();
-            }
-            return assertFreshSlot();
-          },
-        });
-      } catch {
-        throw unavailable();
-      }
-    },
   };
 }

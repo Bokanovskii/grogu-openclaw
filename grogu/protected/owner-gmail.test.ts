@@ -91,6 +91,9 @@ async function exerciseOwnerGmail(
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: "jwk" }), kid: "synthetic-key" };
   const bearer = "synthetic-private-bearer";
+  const refreshToken = "synthetic-private-refresh";
+  let refreshFails = false;
+  let refreshes = 0;
   const scopes = "openid email https://www.googleapis.com/auth/gmail.messages.readonly";
   let googleSub = pinnedSub;
   let email = expectedGoogleAddress;
@@ -106,6 +109,10 @@ async function exerciseOwnerGmail(
   let aborted = Promise.withResolvers<void>();
   const calls: string[] = [];
   const realFetch = globalThis.fetch;
+  const withUrl = (response: Response, url: string) => {
+    Object.defineProperty(response, "url", { value: url });
+    return response;
+  };
   t.mock.method(globalThis, "fetch", async (resource: string, init?: RequestInit) => {
     if (resource.startsWith("http://127.0.0.1:")) {
       return realFetch(resource, init);
@@ -115,6 +122,21 @@ async function exerciseOwnerGmail(
       const form = init?.body;
       assert.ok(form instanceof URLSearchParams);
       assert.equal(form.get("client_secret"), operator.clientSecret);
+      if (form.get("grant_type") === "refresh_token") {
+        assert.equal(form.get("refresh_token"), refreshToken);
+        refreshes += 1;
+        return withUrl(
+          refreshFails
+            ? Response.json({ error: "invalid_grant" }, { status: 400 })
+            : Response.json({
+                access_token: bearer,
+                expires_in: 120,
+                scope: scopes,
+                token_type: "Bearer",
+              }),
+          resource,
+        );
+      }
       assert.equal(form.get("redirect_uri"), callbackUrl);
       const verifier = form.get("code_verifier");
       assert.ok(verifier);
@@ -139,6 +161,7 @@ async function exerciseOwnerGmail(
       })}`;
       return Response.json({
         access_token: bearer,
+        refresh_token: refreshToken,
         expires_in: 60,
         scope: scopes,
         token_type: "Bearer",
@@ -148,10 +171,23 @@ async function exerciseOwnerGmail(
     if (resource === "https://www.googleapis.com/oauth2/v3/certs") {
       return Response.json({ keys: [jwk] });
     }
+    if (resource === "https://oauth2.googleapis.com/tokeninfo") {
+      assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${bearer}`);
+      return withUrl(
+        Response.json({
+          aud: operator.clientId,
+          sub: googleSub,
+          scope: scopes,
+          exp: String(Math.floor(Date.now() / 1000) + 3600),
+        }),
+        resource,
+      );
+    }
     assert.equal(resource, "https://oauth2.googleapis.com/revoke");
     const form = init?.body;
     assert.ok(form instanceof URLSearchParams);
-    assert.equal(form.toString(), `token=${bearer}`);
+    // Revoking the refresh token ends the whole offline grant.
+    assert.equal(form.toString(), `token=${refreshToken}`);
     return new Response(null);
   });
   let oversized = false;
@@ -244,6 +280,9 @@ async function exerciseOwnerGmail(
   const { createOwnerGmail } = await import("./owner-gmail.js");
   const provisioned = await readOwnerGmailOperator(fixture.keyPath);
   assert.ok(provisioned);
+  const offlineOwner = { profileId, clientId: operator.clientId };
+  await fixture.stop();
+  await fixture.start(offlineOwner);
   const sessionExpiresAt = Date.now() + 900_000;
   const options = {
     origin,
@@ -375,7 +414,8 @@ async function exerciseOwnerGmail(
     assert.equal(authorization.origin, "https://accounts.google.com");
     assert.equal(authorization.searchParams.get("redirect_uri"), callbackUrl);
     assert.equal(authorization.searchParams.get("scope"), scopes);
-    assert.equal(authorization.searchParams.get("access_type"), "online");
+    assert.equal(authorization.searchParams.get("access_type"), "offline");
+    assert.equal(authorization.searchParams.get("prompt"), "consent");
     assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
     for (const key of ["state", "nonce", "code_challenge"]) {
       assert.equal(authorization.searchParams.get(key)?.length, 43);
@@ -595,6 +635,7 @@ async function exerciseOwnerGmail(
           slot,
           expectedVersion: retiredVersion,
           state: { googleAccountId: before.googleAccountId, credential: before.credential },
+          refreshToken: fixture.store.refreshToken(slot, before.version),
           assertCurrent: () => undefined,
         });
         assert.ok(restored);
@@ -618,12 +659,19 @@ async function exerciseOwnerGmail(
   );
   await app.shutdown();
   await fixture.stop();
-  await fixture.start();
+  await fixture.start(offlineOwner);
   replaceApp();
   await status("connected");
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  // The stored offline grant renews itself after a Gateway restart.
   t.mock.timers.tick(61_000);
+  await status("connected");
+  assert.equal(refreshes, 1);
+  refreshFails = true;
+  t.mock.timers.tick(121_000);
   await status("reauthorization_required");
+  assert.equal(refreshes, 2);
+  refreshFails = false;
   await start();
   const expiredCallback = callback();
   const beforeExpired = calls.length;
@@ -653,7 +701,7 @@ async function exerciseOwnerGmail(
       }),
       /pin-preserving recovery/u,
     );
-    await fixture.start();
+    await fixture.start(offlineOwner);
     replaceApp();
     await status("disconnected");
     await start();

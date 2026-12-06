@@ -634,6 +634,8 @@ The fixed ID must be unused.
 Changing that reservation requires a source change, not a caller override.
 The installer creates no sudoers entry and reuses no protected-service grant.
 
+Fresh installation requires at least 9 GiB of free space on the worker volume before disk allocation.
+That covers the 8 GiB disk and leaves the existing 1 GiB floor. Allow extra space for the other worker files.
 The installer reserves the whole 8 GiB disk with Darwin `F_PREALLOCATE` and `F_ALLOCATEALL`.
 It refuses a sparse fallback, partial allocation, or existing disk.
 It streams the pinned root image directly into that disk.

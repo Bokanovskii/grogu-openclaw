@@ -31,6 +31,7 @@ SOCKET = SOCKET_DIR + "/control.sock"
 LEGACY_SOCKET = "/private/var/db/" + LABEL + ".sock"
 PROTECTED_ACCOUNT = "groguProtected"
 DISK_BYTES = 8 * 1024**3
+DISK_FREE_FLOOR = 1024**3
 CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
@@ -442,12 +443,26 @@ def installer_source():
             os.close(own)
 
 
+def available_disk_bytes(fd):
+    volume = os.fstatvfs(fd)
+    return volume.f_bavail * volume.f_frsize
+
+
+def require_disk_reservation_space(fd):
+    available = available_disk_bytes(fd)
+    required = DISK_BYTES + DISK_FREE_FLOOR
+    require(available >= required,
+            f"Not enough free host space for a fresh worker disk. "
+            f"The worker volume needs {required:,} free bytes but has {available:,}.")
+
+
 def reserve_disk(state, source, pin):
     root = open_file(source, "root.img", ROOT, 0o600)
     disk = None
     try:
         require(digest(root, LIMITS["root.img"]) == pin, "Root image failed its source pin.")
         os.lseek(root, 0, os.SEEK_SET)
+        require_disk_reservation_space(state)
         disk = os.open("disk.img", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                        0o600, dir_fd=state)
         class Allocation(ctypes.Structure):
@@ -484,14 +499,10 @@ def reserve_disk(state, source, pin):
             os.close(disk)
 
 
-DISK_FREE_FLOOR = 1024**3
-
-
 def verify_disk(fd, headroom=0):
     # Guest discards release host blocks; require host space to back every missing byte.
     info = inspect(fd, IDENTITY, 0o600)
-    volume = os.fstatvfs(fd)
-    available = volume.f_bavail * volume.f_frsize
+    available = available_disk_bytes(fd)
     require(info.st_size == DISK_BYTES
             and available - DISK_FREE_FLOOR - headroom >= max(0, DISK_BYTES - info.st_blocks * 512),
             "The worker disk lost its fixed 8 GiB capacity or host space to back it.")
@@ -535,6 +546,7 @@ def bootstrap():
             for parent, name in ((db, LABEL), (helpers, LABEL + "-control"),
                                  (helpers, LABEL + "-install.py"), (daemons, LABEL + ".plist")):
                 require(name not in os.listdir(parent), "Existing worker custody requires its owner.")
+            require_disk_reservation_space(db)
             # This directory is the one-time ownership claim. Failures retain it for inspection.
             os.mkdir(LABEL, 0o700, dir_fd=db)
             with directory(BASE) as base:

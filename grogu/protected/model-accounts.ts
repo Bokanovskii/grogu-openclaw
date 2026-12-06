@@ -25,9 +25,11 @@ type StoredCredential = NonNullable<
   Awaited<ReturnType<typeof readSelectedUserModelAccountAsync>>
 >["credential"];
 
+export const githubLoginPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/u;
+
 function describeCredential(
   credential: StoredCredential,
-): Pick<ProtectedServerModelAccount, "credential" | "expiresAt" | "tokenLastFour"> {
+): Pick<ProtectedServerModelAccount, "credential" | "expiresAt" | "tokenLastFour" | "githubLogin"> {
   if (credential.type !== "token" || !credential.token) {
     return {};
   }
@@ -42,6 +44,9 @@ function describeCredential(
     credential: pat ? ("personal-access-token" as const) : ("github-sign-in" as const),
     ...(credential.expires === undefined ? {} : { expiresAt: credential.expires }),
     ...(pat ? { tokenLastFour: token.slice(-4) } : {}),
+    ...(credential.displayName && githubLoginPattern.test(credential.displayName)
+      ? { githubLogin: credential.displayName }
+      : {}),
   };
 }
 
@@ -203,7 +208,10 @@ export function createProtectedModelAccounts(
       return result;
     },
     grantStorage: () => readUserModelAccountGrantStorageAsync(options()),
-    async connect(authority: Authority, credential: { accessToken: string; expiresAt?: number }) {
+    async connect(
+      authority: Authority,
+      credential: { accessToken: string; expiresAt?: number; login?: string },
+    ) {
       await authority.revalidate();
       await connectUserModelAccountAsync(
         {
@@ -213,6 +221,7 @@ export function createProtectedModelAccounts(
             provider: "github-copilot",
             token: credential.accessToken,
             ...(credential.expiresAt === undefined ? {} : { expires: credential.expiresAt }),
+            ...(credential.login ? { displayName: credential.login } : {}),
           },
           // Replacing a member's own Copilot token keeps its profile, so grants to others survive.
           matchesCredential: (existing) =>

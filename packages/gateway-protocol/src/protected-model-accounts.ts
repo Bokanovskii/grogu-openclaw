@@ -129,6 +129,7 @@ export const ProtectedServerModelAccountSchema = node({
   ),
   expiresAt: Type.Optional(Type.Integer({ minimum: 0 })),
   tokenLastFour: Type.Optional(Type.String({ minLength: 4, maxLength: 4 })),
+  githubLogin: Type.Optional(Type.String({ minLength: 1, maxLength: 39 })),
 });
 export const ProtectedServerModelAccountsSchema = node({
   accounts: Type.Array(ProtectedServerModelAccountSchema),

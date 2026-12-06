@@ -103,9 +103,10 @@ confirms its claim for the current chat and account. Otherwise it opens normally
 without waiting for warm-up or its cleanup. An uncertain claim stops the turn
 rather than trying a second session.
 The worker prepares at most one speculative session at a time. Cleanup retries
-run outside Send. If the guest supports SDK retention, warm-up prepares the
-same retained state as a normal Send. Only an eligible Send can claim that
-session, and only a completed Send can retain it.
+run outside Send. New drafts warm an ordinary SDK session without retained
+state, which first-turn admission cannot use. Existing chats can warm a
+retention-capable session if the guest supports it. Only an eligible Send can
+claim that session, and only a completed Send can retain it.
 
 An explicit owner-test sample can collect SDK timing in private, memory-backed
 worker storage. Only a matching Send can return the report after promotion.

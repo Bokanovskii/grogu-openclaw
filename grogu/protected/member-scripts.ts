@@ -132,6 +132,7 @@ type NativeInvocation = Pick<
 type NativeOpening = Parameters<typeof openMemberWorkerNativeSession>[0]["opening"];
 type HotLease = {
   key: string;
+  seedSdkCache: boolean;
   retire(): void;
   disarm(): void;
   session?: NativeSession;
@@ -1248,7 +1249,7 @@ export function createProtectedScriptBroker(options: {
       return openSession(invocation);
     },
     requestHot(
-      invocation: Omit<NativeInvocation, "signal">,
+      { sdkCacheSeed, ...invocation }: Omit<NativeInvocation, "signal"> & { sdkCacheSeed?: false },
       binding: string,
       model: string,
       github: NativeOpening["github"],
@@ -1260,10 +1261,12 @@ export function createProtectedScriptBroker(options: {
       }
       const target = JSON.stringify([invocation.memberId, invocation.sessionId]);
       const key = hotLeaseKey(binding, model, github, traceSdk);
-      if (hotLeases.get(target)?.key === key) {
+      const seedSdkCache = !traceSdk && sdkCacheSeed !== false;
+      const existing = hotLeases.get(target);
+      if (existing?.key === key && existing.seedSdkCache === seedSdkCache) {
         return;
       }
-      hotLeases.get(target)?.retire();
+      existing?.retire();
       // The guest admits one speculative workspace. Bound the host work before
       // readiness and keep the reservation through workspace settlement.
       if (warming || hotLeases.size || [...scopes].some((scope) => scope.warm)) {
@@ -1274,6 +1277,7 @@ export function createProtectedScriptBroker(options: {
       timer.unref();
       const lease: HotLease = {
         key,
+        seedSdkCache,
         disarm: () => clearTimeout(timer),
         retire() {
           lease.disarm();
@@ -1296,7 +1300,7 @@ export function createProtectedScriptBroker(options: {
             sparky: sparky ? { model: sparky.model } : null,
             prepareSdk: true,
             traceSdk,
-            ...(!traceSdk && { sdkCache: "seed" }),
+            ...(seedSdkCache && { sdkCache: "seed" }),
           },
           sparky,
           undefined,

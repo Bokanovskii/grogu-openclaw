@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { createConnection } from "node:net";
-import { createNativeCopilotSession } from "./copilot-turn.mjs";
+import { createNativeCopilotSession, NativeCopilotRequestFailure } from "./copilot-turn.mjs";
 
 const maxFrameBytes = 96 * 1024;
 const maxTools = 32;
@@ -186,6 +186,9 @@ async function run(socket) {
         turn ||
         !isId(frame.turnId) ||
         !isModel(frame.model) ||
+        (frame.reasoningEffort !== undefined && !isId(frame.reasoningEffort)) ||
+        (frame.contextSize !== undefined &&
+          (!Number.isSafeInteger(frame.contextSize) || frame.contextSize <= 0)) ||
         typeof frame.prompt !== "string" ||
         !frame.prompt.trim()
       ) {
@@ -196,6 +199,8 @@ async function run(socket) {
       active = session
         .send({
           model: frame.model,
+          reasoningEffort: frame.reasoningEffort,
+          contextSize: frame.contextSize,
           prompt: frame.prompt,
           timeoutMs: 60_000,
           signal: lifetime.signal,
@@ -204,10 +209,25 @@ async function run(socket) {
           onUsage: (usage) => writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
           onEvent: observeTools(accepted.id, (event) => writeFrame(socket, event)),
         })
-        .then((text) => {
-          turn = undefined;
-          writeFrame(socket, { type: "complete", turnId: accepted.id, text });
-        })
+        .then(
+          (text) => {
+            turn = undefined;
+            writeFrame(socket, { type: "complete", turnId: accepted.id, text });
+          },
+          (error) => {
+            if (!(error instanceof NativeCopilotRequestFailure) || lifetime.signal.aborted) {
+              throw error;
+            }
+            turn = undefined;
+            writeFrame(socket, {
+              type: "requestFailed",
+              turnId: accepted.id,
+              reason: error.reason,
+              status: error.status,
+              replaySafe: error.replaySafe,
+            });
+          },
+        )
         .catch(() => {
           socket.destroy();
           process.exitCode = 1;

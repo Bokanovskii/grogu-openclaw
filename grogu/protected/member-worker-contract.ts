@@ -74,6 +74,8 @@ export type NativeSessionFrame =
       turnId: string;
       model: string;
       prompt: string;
+      reasoningEffort?: string;
+      contextSize?: number;
       tools: readonly { name: string; description: string; parameters: object }[];
     }
   | { type: "toolResult"; turnId: string; callId: string; text: string }
@@ -123,6 +125,21 @@ const nativeEvent = Type.Union([
   ),
   Type.Object(
     { type: Type.Literal("complete"), turnId: nativeId, text: nativeText },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("requestFailed"),
+      turnId: nativeId,
+      reason: Type.Union([
+        Type.Literal("rate_limit"),
+        Type.Literal("overloaded"),
+        Type.Literal("server_error"),
+        Type.Literal("timeout"),
+      ]),
+      status: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
+      replaySafe: Type.Boolean(),
+    },
     { additionalProperties: false },
   ),
 ]);

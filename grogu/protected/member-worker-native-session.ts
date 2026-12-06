@@ -21,6 +21,40 @@ type Authority = {
   assertCurrent(): void;
   revalidate(): Promise<void>;
 };
+type RequestFailure = Pick<
+  Extract<NativeSessionEvent, { type: "requestFailed" }>,
+  "reason" | "status"
+>;
+type TurnInput = {
+  turn: Omit<Turn, "type" | "turnId">;
+  authority: Authority;
+  onEvent(event: Output): void | Promise<void>;
+  onTool(
+    event: Tool,
+    signal: AbortSignal,
+    custody: Readonly<{ jobId: string; workspaceId: string }>,
+  ): Promise<{ type: "reply"; text: string } | { type: "retire" }>;
+};
+type TurnResult =
+  | { type: "complete"; text: string }
+  | { type: "retired"; turnId: string; callId: string; jobId: string; workspaceId: string };
+type Fallback = {
+  prepare(): Promise<{ session: NativeSession; input: TurnInput }>;
+  onAttempt(event: RequestFailure & { primaryModel: string; fallbackModel: string }): void;
+};
+type NativeSession = {
+  close(): Promise<void>;
+  send(input: TurnInput, fallback?: Fallback): Promise<TurnResult>;
+};
+
+export class NativeWorkerRequestFailure extends Error {
+  constructor(
+    readonly failure: RequestFailure,
+    readonly replaySafe: boolean,
+  ) {
+    super("Native Copilot provider request failed.");
+  }
+}
 
 const unexpected = () => new MemberWorkerFailure("invalid-request");
 
@@ -30,7 +64,7 @@ export async function openMemberWorkerNativeSession(options: {
   opening: Opening;
   authority: Authority;
   settleWorkspace(): Promise<void>;
-}) {
+}): Promise<NativeSession> {
   const { control, workspaceId, opening, authority, settleWorkspace } = options;
   const jobId = randomUUID();
   const lifetime = new AbortController();
@@ -115,16 +149,7 @@ export async function openMemberWorkerNativeSession(options: {
   }
   return {
     close,
-    async send(input: {
-      turn: Omit<Turn, "type" | "turnId">;
-      authority: Authority;
-      onEvent(event: Output): void | Promise<void>;
-      onTool(
-        event: Tool,
-        signal: AbortSignal,
-        custody: Readonly<{ jobId: string; workspaceId: string }>,
-      ): Promise<{ type: "reply"; text: string } | { type: "retire" }>;
-    }) {
+    async send(input, fallback) {
       const { authority: current, onEvent, onTool } = input;
       const signal = AbortSignal.any([
         authority.signal,
@@ -140,6 +165,7 @@ export async function openMemberWorkerNativeSession(options: {
       const turnId = randomUUID();
       const tools = new Set(input.turn.tools.map(({ name }) => name));
       const handled = new Set<string>();
+      let replaySafe = true;
       let outbound: NativeSessionFrame | null = { ...input.turn, type: "turn", turnId };
       try {
         for (;;) {
@@ -154,12 +180,21 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             case "complete":
               return { type: "complete", text: event.text } as const;
+            case "requestFailed":
+              throw new NativeWorkerRequestFailure(
+                { reason: event.reason, status: event.status },
+                replaySafe && event.replaySafe,
+              );
             case "delta":
-            case "usage":
             case "activity":
+              replaySafe = false;
+              await onEvent(event);
+              break;
+            case "usage":
               await onEvent(event);
               break;
             case "tool": {
+              replaySafe = false;
               if (!tools.has(event.name) || handled.size >= 32 || handled.has(event.callId)) {
                 throw unexpected();
               }
@@ -201,7 +236,51 @@ export async function openMemberWorkerNativeSession(options: {
           }
         }
       } catch (error) {
-        return retireAfterError(error);
+        try {
+          await retireAfterError(error);
+        } catch (settledError) {
+          if (
+            !fallback ||
+            !(settledError instanceof NativeWorkerRequestFailure) ||
+            !settledError.replaySafe
+          ) {
+            throw settledError;
+          }
+          // Closing the old workspace aborts its lifetime, not the logical turn.
+          current.signal.throwIfAborted();
+          await current.revalidate();
+          current.signal.throwIfAborted();
+          current.assertCurrent();
+          const next = await fallback.prepare();
+          try {
+            current.signal.throwIfAborted();
+            current.assertCurrent();
+            const candidate = next.input.authority;
+            const attemptAuthority: Authority = {
+              signal: AbortSignal.any([current.signal, candidate.signal]),
+              assertCurrent() {
+                current.assertCurrent();
+                candidate.assertCurrent();
+              },
+              async revalidate() {
+                await current.revalidate();
+                if (candidate !== current) {
+                  await candidate.revalidate();
+                }
+                current.assertCurrent();
+                candidate.assertCurrent();
+              },
+            };
+            fallback.onAttempt({
+              ...settledError.failure,
+              primaryModel: input.turn.model,
+              fallbackModel: next.input.turn.model,
+            });
+            return await next.session.send({ ...next.input, authority: attemptAuthority });
+          } finally {
+            await next.session.close();
+          }
+        }
       } finally {
         active = false;
       }

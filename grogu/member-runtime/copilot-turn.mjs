@@ -46,6 +46,39 @@ const systemMessage = {
   },
 };
 
+export class NativeCopilotRequestFailure extends Error {
+  constructor(reason, status, replaySafe) {
+    super("Native Copilot provider request failed.");
+    this.reason = reason;
+    this.status = status;
+    this.replaySafe = replaySafe;
+  }
+}
+
+function nativeRequestFailure(error, timeoutMs, replaySafe) {
+  const { dlpBlock, errorType, statusCode, turnId } = error?.data ?? {};
+  const status =
+    Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599 ? statusCode : null;
+  if (errorType === "rate_limit" && (status === null || status === 429)) {
+    return new NativeCopilotRequestFailure("rate_limit", status, replaySafe);
+  }
+  if (errorType === "query" && turnId && !dlpBlock && (status === null || status >= 500)) {
+    return new NativeCopilotRequestFailure(
+      status === 503 ? "overloaded" : "server_error",
+      status,
+      replaySafe,
+    );
+  }
+  if (
+    (errorType === "query" && turnId && status === 408) ||
+    (!error?.data &&
+      error?.message === `Timeout after ${timeoutMs}ms waiting for response completion`)
+  ) {
+    return new NativeCopilotRequestFailure("timeout", status, replaySafe);
+  }
+  return error;
+}
+
 async function withDisposableCopilotSession({ directory, model, baseUrl, tools }, useSession) {
   const toolNames = new Set(tools.map(({ name }) => name));
   const client = new CopilotClient({
@@ -87,10 +120,11 @@ async function withDisposableCopilotSession({ directory, model, baseUrl, tools }
   }
 }
 
-async function sendTurn(session, { prompt, timeoutMs, signal, onDelta, onUsage, onEvent }) {
+async function sendTurn(session, { prompt, timeoutMs, signal, onDelta, onUsage, onEvent, native }) {
   signal.throwIfAborted();
   let deliveryError;
   let abort;
+  let replaySafe = true;
   const stop = () => {
     abort ??= session.abort().then(
       () => ({ ok: true }),
@@ -102,6 +136,14 @@ async function sendTurn(session, { prompt, timeoutMs, signal, onDelta, onUsage, 
       return;
     }
     try {
+      if (
+        event.type === "tool.execution_start" ||
+        event.type === "subagent.started" ||
+        event.type === "assistant.message_delta" ||
+        event.type === "assistant.message"
+      ) {
+        replaySafe = false;
+      }
       onEvent?.(event);
       if (event.agentId) {
         return;
@@ -133,7 +175,7 @@ async function sendTurn(session, { prompt, timeoutMs, signal, onDelta, onUsage, 
   }
   signal.throwIfAborted();
   if (!outcome.ok) {
-    throw outcome.error;
+    throw native ? nativeRequestFailure(outcome.error, timeoutMs, replaySafe) : outcome.error;
   }
   if (!outcome.message) {
     throw new Error("Copilot did not return an assistant response.");
@@ -250,7 +292,7 @@ export async function createNativeCopilotSession({
     void close().catch(() => undefined);
   });
   return {
-    async send({ model, tools = [], ...turn }) {
+    async send({ model, reasoningEffort, contextSize, tools = [], ...turn }) {
       const currentTurn = new AbortController();
       const signal = AbortSignal.any([lifetime.signal, turn.signal, currentTurn.signal]);
       signal.throwIfAborted();
@@ -259,11 +301,19 @@ export async function createNativeCopilotSession({
       }
       active = true;
       try {
-        if (model !== undefined && model !== selectedModel) {
+        if (
+          model !== undefined &&
+          (model !== selectedModel || reasoningEffort !== undefined || contextSize !== undefined)
+        ) {
           if (!github && model !== `sparky/${sparky.model}`) {
             throw new Error("This session cannot select a GitHub Copilot model.");
           }
-          await session.setModel(model);
+          await session.setModel(model, {
+            reasoningEffort,
+            ...(contextSize !== undefined && {
+              modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
+            }),
+          });
           selectedModel = model;
         }
         signal.throwIfAborted();
@@ -288,7 +338,7 @@ export async function createNativeCopilotSession({
             };
           }),
         );
-        return await sendTurn(session, { ...turn, signal });
+        return await sendTurn(session, { ...turn, signal, native: true });
       } catch (error) {
         currentTurn.abort();
         // A send deadline does not stop SDK work. Retire before installing new tools.

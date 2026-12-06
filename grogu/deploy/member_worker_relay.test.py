@@ -84,6 +84,30 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(handoffs, [(connection, peer)])
         connection.close.assert_not_called()
 
+    def test_guest_capacity_tracks_balloon_when_memtotal_does_not(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        mib = 1024**2
+        features = Path("/sys/bus/virtio/drivers/virtio_balloon/virtio0/features")
+        counters = {
+            Path("/proc/meminfo"): "MemTotal: 4194304 kB\nMemAvailable: 1048576 kB\n",
+            Path("/proc/vmstat"): "balloon_inflate 262144\nballoon_deflate 0\n",
+            features: "001" + "0" * 61 + "\n",
+        }
+        with (patch.object(Path, "glob", return_value=[features.parent]),
+              patch.object(Path, "read_text", autospec=True, side_effect=counters.__getitem__),
+              patch.object(engine.os, "sysconf", return_value=4096)):
+            self.addCleanup(engine.balloon_page_size.cache_clear)
+            engine.balloon_page_size.cache_clear()
+            self.assertEqual(engine.guest_memory(), (3072 * mib, 1024 * mib))
+            counters[Path("/proc/vmstat")] = "balloon_inflate 262144\nballoon_deflate 131072\n"
+            self.assertEqual(engine.guest_memory(), (3584 * mib, 1024 * mib))
+            counters[Path("/proc/vmstat")] = "balloon_inflate 262144\n"
+            with self.assertRaises(ValueError):
+                engine.guest_memory()
+            engine.balloon_page_size.cache_clear()
+            counters[features] = "0" * 64 + "\n"
+            self.assertEqual(engine.guest_memory(), (4096 * mib, 1024 * mib))
+
     def test_dynamic_admission_reserves_growth_and_recovers_only_above_high_water(self):
         resources = sys.modules["member_worker_relay_engine"]
         mib = 1024**2

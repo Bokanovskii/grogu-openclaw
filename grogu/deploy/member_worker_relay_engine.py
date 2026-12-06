@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 import hashlib
 import fcntl
+from functools import cache
 import json
 import logging
 import math
@@ -825,6 +826,37 @@ class Job:
                     **({"sdkCacheReceipt": self.sdk_receipt} if self.sdk_receipt else {})}
 
 
+@cache
+def balloon_page_size():
+    devices = list(Path("/sys/bus/virtio/drivers/virtio_balloon").glob("virtio[0-9]*"))
+    if not devices:
+        return 0  # Fixed-memory guests have no balloon device.
+    if len(devices) != 1:
+        raise ValueError("Expected one guest memory balloon.")
+    features = (devices[0] / "features").read_text().strip()
+    if len(features) < 3 or set(features) - {"0", "1"}:
+        raise ValueError("Invalid guest balloon features.")
+    # Linux leaves balloon pages in MemTotal when it negotiates DEFLATE_ON_OOM (bit 2).
+    return os.sysconf("SC_PAGE_SIZE") if features[2] == "1" else 0
+
+
+def balloon_bytes(page_size):
+    counts = {}
+    for line in Path("/proc/vmstat").read_text().splitlines():
+        name, _, value = line.partition(" ")
+        if name not in {"balloon_inflate", "balloon_deflate"}:
+            continue
+        if name in counts or not value.isdecimal():
+            raise ValueError("Invalid guest balloon counter.")
+        counts[name] = int(value)
+    if counts.keys() != {"balloon_inflate", "balloon_deflate"}:
+        raise ValueError("Missing guest balloon counters.")
+    inflated = counts["balloon_inflate"] - counts["balloon_deflate"]
+    if inflated < 0:
+        raise ValueError("Invalid guest balloon occupancy.")
+    return inflated * page_size
+
+
 def guest_memory():
     counts = {}
     for line in Path("/proc/meminfo").read_text().splitlines():
@@ -836,7 +868,10 @@ def guest_memory():
             raise ValueError("Invalid guest memory counter.")
         counts[name] = int(value) * 1024
     total, available = counts.get("MemTotal", 0), counts.get("MemAvailable", -1)
-    if not 0 <= available <= total or not total:
+    page_size = balloon_page_size()
+    if page_size:
+        total -= balloon_bytes(page_size)
+    if not 0 <= available <= total or total <= 0:
         raise ValueError("Invalid guest memory headroom.")
     return total, available
 

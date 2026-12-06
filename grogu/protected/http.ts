@@ -4289,7 +4289,7 @@ export function createProtectedHttp(options: {
                           }),
                         }),
                       assertNativePrimaryAccount: serverAccount?.assertCurrent,
-                      ...(!context.automationRunId && {
+                      ...(context.automationContextAccess !== "isolated" && {
                         prepareNativeGithubTools: () =>
                           prepareOwnNativeGithubTools({ ...runAuthority, revalidate: checkRun }),
                       }),

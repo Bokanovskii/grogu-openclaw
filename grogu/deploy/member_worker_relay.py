@@ -219,7 +219,8 @@ class Relay:
                 for other in self.workspaces.values():
                     if (other.member_key == workspace.member_key and other.job is not None
                             and not other.job.status()["settled"]
-                            and not (independent_inference(request)
+                            and not ((independent_inference(request)
+                                      or op == "workspace.execute")
                                      and independent_inference(other.job.request))
                             and not (op == "workspace.executeLocal" and other.identity == parent)):
                         raise Refused("capacity")

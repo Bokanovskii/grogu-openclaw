@@ -18,6 +18,7 @@ import {
   WORKSPACE_SKILLS_PROMPT_FORMAT_VERSION,
   type SkillSnapshot,
 } from "../../src/skills/types.js";
+import { travelSkill } from "../plugins/travel/index.js";
 import { SCRIPT_TOOL_NAMES, type ScriptBindings } from "./script-tools/contract.js";
 
 /** The shared tool ceiling; skill tools require the current agent's admitted catalog. */
@@ -61,7 +62,7 @@ export type ProtectedAgentExtension = {
   presentation?: Partial<ProtectedAgentPresentation>;
 };
 
-type ProtectedAgentSkillDefinition = ProtectedAgentSkill & { guidance: string };
+type ProtectedAgentSkillDefinition = ProtectedAgentSkill & { guidance: string; directory: URL };
 
 export type ProtectedAgentDefinition = Readonly<{
   id: string;
@@ -87,7 +88,6 @@ const groguAgent: ProtectedAgentExtension = {
     "You are Grogu, the everyday Alcove agent. Help with any question or task the member brings, using the shared tools when they help. You have no specialty of your own. When another agent's intent fits the request much better, route to it.",
   selectable: true,
   examplePrompts: ["What can you help me with?"],
-  skills: ["travel-dashboard"],
   presentation: { icon: "grogu", reasoningIndicator: "grogu-eater" },
 };
 const generalAgent: ProtectedAgentExtension = {
@@ -113,6 +113,7 @@ export const defaultProtectedAgentId = groguAgent.id;
 
 export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentExtension[] = []) {
   const candidates = [groguAgent, generalAgent, ...extensions];
+  const sharedSkills = [loadSkill(travelSkill.id, travelSkill.directory)];
   const ids = new Set<string>();
   const loaded = candidates.map((candidate) => {
     validateExtension(candidate);
@@ -127,7 +128,12 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
       instructions: candidate.instructions,
       selectable: candidate.selectable,
       examplePrompts: Object.freeze([...(candidate.examplePrompts ?? [])]),
-      skills: Object.freeze((candidate.skills ?? []).map(loadSkill)),
+      skills: Object.freeze([
+        ...sharedSkills,
+        ...(candidate.skills ?? [])
+          .filter((id) => !sharedSkills.some((skill) => skill.id === id))
+          .map((id) => loadSkill(id, new URL(`${id}/`, skillsRoot))),
+      ]),
       presentation: Object.freeze({
         icon: candidate.presentation?.icon ?? "spark",
         reasoningIndicator: candidate.presentation?.reasoningIndicator ?? "standard",
@@ -348,8 +354,8 @@ function createSkillSnapshot(
   skills: readonly Readonly<ProtectedAgentSkillDefinition>[],
 ): SkillSnapshot {
   const resolvedSkills: Skill[] = skills.map((skill) => {
-    const filePath = fileURLToPath(new URL(`${skill.id}/SKILL.md`, skillsRoot));
-    const baseDir = fileURLToPath(new URL(`${skill.id}/`, skillsRoot));
+    const filePath = fileURLToPath(new URL("SKILL.md", skill.directory));
+    const baseDir = fileURLToPath(skill.directory);
     return {
       name: skill.name,
       description: skill.description,
@@ -371,8 +377,7 @@ function createSkillSnapshot(
   };
 }
 
-function loadSkill(id: string): Readonly<ProtectedAgentSkillDefinition> {
-  const directory = new URL(`${id}/`, skillsRoot);
+function loadSkill(id: string, directory: URL): Readonly<ProtectedAgentSkillDefinition> {
   const source = readFileSync(new URL("SKILL.md", directory), "utf8");
   const { frontmatter, issues } = parseFrontmatterBlockResult(source);
   const name = frontmatter.name?.trim() ?? "";
@@ -394,7 +399,7 @@ function loadSkill(id: string): Readonly<ProtectedAgentSkillDefinition> {
   ) {
     throw new TypeError(`Protected agent skill ${id} is invalid.`);
   }
-  return Object.freeze({ id, name, description, guidance });
+  return Object.freeze({ id, name, description, guidance, directory });
 }
 
 export type ProtectedAgentCatalog = ReturnType<typeof createProtectedAgentCatalog>;

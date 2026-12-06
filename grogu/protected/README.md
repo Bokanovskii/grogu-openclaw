@@ -5199,9 +5199,8 @@ access and a prompt header. Their available skill reader, intent instructions,
 packaged skills, example prompts, and presentation hints can differ.
 
 - **Grogu** (`grogu`) is the default for new chats. Its prompt lists the other
-  selectable agents and a short description of the `travel-dashboard` skill.
-  For travel requests, Grogu reads the skill with `skills_read` to get planning
-  guidance and the HTML template, without routing to another agent.
+  selectable agents. All agents list Travel and can use `skills_read` to load
+  its planning guidance and HTML template. This does not route to another agent.
 - `general` ("Just chat") and `research` are retired. They are not selectable
   for new chats, mentions, or routing, but saved chats that use them keep
   working. Chats that used Travel, or have no saved agent, now use Grogu.
@@ -5250,12 +5249,13 @@ is reported as `unknown`; writer quiescence is not established, and the command
 does not read transcript contents or delete files. This report does not authorize
 cleanup.
 
-Skills live in `grogu/protected/agent-skills/<id>/SKILL.md`, with frontmatter
-`name` and `description`. A `{{template}}` marker is replaced with that
-directory's `template.html`. The prompt includes only the agent's skill names
+Travel ships with its skill in `grogu/plugins/travel/skills/travel-dashboard/`.
+Agent-specific skills live in `grogu/protected/agent-skills/<id>/SKILL.md`.
+Skill frontmatter supplies `name` and `description`. The catalog replaces a
+`{{template}}` marker with that directory's `template.html`. The prompt lists skill names
 and descriptions; `skills_read` loads the selected skill's complete guidance
-on request without granting general filesystem reads. The runtime archive must include
-`grogu/protected/agent-skills/`; the catalog fails to load without it. The
+on request without granting general filesystem reads. The runtime archive must
+include the declared skill assets. The catalog fails to load without them. The
 service owner can add agents through the `agentExtensions` option to
 `createProtectedHttp`. Extension IDs must be unique.
 

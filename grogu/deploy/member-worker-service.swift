@@ -319,13 +319,36 @@ struct ControlRequest {
             "open": ["sessionId", "model", "github", "sparky"],
             "turn": ["turnId", "model", "prompt", "tools"],
             "imageChunk": ["turnId", "mimeType", "data", "last"],
+            "sparkyResponse": ["turnId", "requestId", "phase"],
             "toolResult": ["turnId", "callId", "text"],
             "close": [],
-          ][type],
-          Set(frame.keys).subtracting(
-            type == "turn" ? ["reasoningEffort", "contextSize", "imageCount"] : [])
-            == Set(fields + ["type"])
+          ][type]
         else { throw WorkerError.refused("Invalid native session frame.") }
+        var keys = Set(fields + ["type"])
+        if type == "turn" {
+          keys.formUnion(["reasoningEffort", "contextSize", "imageCount"].filter { frame[$0] != nil })
+        }
+        if type == "sparkyResponse" {
+          try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["requestId"]),
+            "Invalid native Sparky response binding.")
+          switch frame["phase"] as? String {
+          case "status":
+            keys.formUnion(["status", "contentType"])
+            _ = try boundedInteger(frame["status"], maximum: 599, minimum: 200)
+            try require(["text/event-stream", "application/json"].contains(frame["contentType"] as? String ?? ""),
+              "Invalid native Sparky response type.")
+            if let retry = frame["retryAfter"] {
+              keys.insert("retryAfter")
+              try require(((retry as? String)?.utf8.count ?? 129) <= 128, "Invalid Sparky retry delay.")
+            }
+          case "data":
+            keys.insert("data")
+            try require(try !chunk(frame["data"]).isEmpty, "Empty native Sparky response chunk.")
+          case "end": break
+          default: throw WorkerError.refused("Invalid native Sparky response phase.")
+          }
+        }
+        try require(Set(frame.keys) == keys, "Unexpected native session frame fields.")
         if type == "imageChunk" {
           try require(try !chunk(frame["data"]).isEmpty, "Empty native image chunk.")
           _ = try boolean(frame["last"])
@@ -495,7 +518,7 @@ struct ControlRequest {
         if !(result["frame"] is NSNull) {
           guard admitted, let frame = result["frame"] as? [String: Any],
             let type = frame["type"] as? String,
-            ["ready", "delta", "usage", "activity", "tool", "complete", "requestFailed"].contains(type)
+            ["ready", "delta", "usage", "activity", "tool", "complete", "requestFailed", "sparkyRequest"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
         }
       case "orchestration.exchange":

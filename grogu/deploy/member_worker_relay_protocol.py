@@ -217,14 +217,32 @@ def validate_request(value):
                 "open": {"sessionId", "model", "github", "sparky"},
                 "turn": {"turnId", "model", "prompt", "tools"},
                 "imageChunk": {"turnId", "mimeType", "data", "last"},
+                "sparkyResponse": {"turnId", "requestId", "phase"},
                 "toolResult": {"turnId", "callId", "text"},
                 "close": set(),
             }.get(frame["type"])
             optional = {"reasoningEffort", "contextSize", "imageCount"} if frame["type"] == "turn" else set()
+            if frame["type"] == "sparkyResponse":
+                phase = frame.get("phase")
+                if phase == "status":
+                    fields |= {"status", "contentType"}
+                    optional = {"retryAfter"}
+                    integer(frame.get("status"), 200, 599)
+                    if (frame.get("contentType") not in ("text/event-stream", "application/json")
+                            or ("retryAfter" in frame and (not isinstance(frame["retryAfter"], str)
+                                or len(frame["retryAfter"]) > 128))):
+                        raise Refused("invalid-request")
+                elif phase == "data":
+                    fields |= {"data"}
+                    if not decode_chunk(frame.get("data")):
+                        raise Refused("invalid-request")
+                elif phase != "end":
+                    raise Refused("invalid-request")
+                handle(frame.get("requestId"))
             required = {"type"} | (fields or set())
             if fields is None or not required <= set(frame) <= required | optional:
                 raise Refused("invalid-request")
-            if frame["type"] in ("turn", "toolResult", "imageChunk"):
+            if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse"):
                 handle(frame["turnId"])
             if "imageCount" in frame:
                 integer(frame["imageCount"], 1, 10)

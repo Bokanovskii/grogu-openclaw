@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { createConnection } from "node:net";
+import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
 import { createNativeCopilotSession, NativeCopilotRequestFailure } from "./copilot-turn.mjs";
 
 const maxFrameBytes = 96 * 1024;
@@ -149,6 +150,7 @@ export async function runNativeCopilotSocket(socket) {
   const cancel = () => lifetime.abort();
   socket.once("close", cancel);
   let session;
+  let sparky;
   let turn;
   let active;
   let pendingImages;
@@ -162,12 +164,28 @@ export async function runNativeCopilotSocket(socket) {
         if (frame.type !== "open" || !isId(frame.sessionId) || !isModel(frame.model)) {
           throw new Error("Invalid native session admission.");
         }
+        if (frame.sparky) {
+          sparky = await openNativeSparkyEndpoint({
+            getTurn: () => turn,
+            signal: lifetime.signal,
+            async publish(value, signal) {
+              writeFrame(socket, value);
+              if (socket.writableNeedDrain) {
+                await once(socket, "drain", { signal });
+              }
+            },
+          });
+        }
         session = await createNativeCopilotSession({
-          directory: "/work",
+          directory: process.cwd(),
           sessionId: frame.sessionId,
           model: frame.model,
           github: frame.github,
-          sparky: frame.sparky,
+          sparky: sparky && {
+            model: frame.sparky.model,
+            baseUrl: sparky.baseUrl,
+            key: sparky.key,
+          },
           browser: true,
           signal: lifetime.signal,
         });
@@ -176,6 +194,13 @@ export async function runNativeCopilotSocket(socket) {
       }
       if (frame.type === "close") {
         break;
+      }
+      if (frame.type === "sparkyResponse") {
+        if (!sparky || turn?.id !== frame.turnId) {
+          throw new Error("Unbound native Sparky response.");
+        }
+        await sparky.accept(frame);
+        continue;
       }
       if (frame.type === "imageChunk") {
         if (
@@ -288,7 +313,11 @@ export async function runNativeCopilotSocket(socket) {
       await session?.close();
       await active;
     } finally {
-      socket.destroy();
+      try {
+        await sparky?.close();
+      } finally {
+        socket.destroy();
+      }
     }
   }
 }

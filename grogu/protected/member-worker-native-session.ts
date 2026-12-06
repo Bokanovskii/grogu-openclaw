@@ -13,6 +13,12 @@ import {
   type NativeSessionEvent,
   type NativeSessionFrame,
 } from "./member-worker-contract.js";
+import {
+  appendNativeSparkyRequest,
+  exchangeNativeSparkyResponse,
+  prepareNativeSparkyRelay,
+  type NativeSparkyRoute,
+} from "./member-worker-native-sparky.js";
 
 type Opening = Extract<NativeSessionFrame, { type: "open" }>;
 type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
@@ -45,7 +51,7 @@ type Fallback = {
   prepare(): Promise<{ session: NativeSession; input: TurnInput }>;
   onAttempt(event: RequestFailure & { primaryModel: string; fallbackModel: string }): void;
 };
-type NativeSession = {
+export type NativeSession = {
   close(): Promise<void>;
   send(input: TurnInput, fallback?: Fallback): Promise<TurnResult>;
 };
@@ -65,10 +71,12 @@ export async function openMemberWorkerNativeSession(options: {
   control: MemberWorkerControl;
   workspaceId: string;
   opening: Opening;
+  sparky?: NativeSparkyRoute;
   authority: Authority;
   settleWorkspace(): Promise<void>;
 }): Promise<NativeSession> {
   const { control, workspaceId, opening, authority, settleWorkspace } = options;
+  let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
   const jobId = randomUUID();
   const lifetime = new AbortController();
   const startSignal = AbortSignal.any([
@@ -124,6 +132,10 @@ export async function openMemberWorkerNativeSession(options: {
     return parseNativeSessionExchange(request, response, turnId);
   }
   try {
+    if ((options.sparky?.model ?? null) !== (opening.sparky?.model ?? null)) {
+      throw unexpected();
+    }
+    sparky = options.sparky && prepareNativeSparkyRelay(options.sparky);
     startSignal.throwIfAborted();
     await authority.revalidate();
     const request = { ...envelope(), op: "native.start" as const };
@@ -142,7 +154,14 @@ export async function openMemberWorkerNativeSession(options: {
       }
       await pause(50, undefined, { signal: startSignal });
     }
-    let event = (await exchange(opening, authority, startSignal, null)).frame;
+    let event = (
+      await exchange(
+        { ...opening, sparky: options.sparky ? { model: options.sparky.model } : null },
+        authority,
+        startSignal,
+        null,
+      )
+    ).frame;
     while (!event) {
       await pause(50, undefined, { signal: startSignal });
       event = (await exchange(null, authority, startSignal, null)).frame;
@@ -168,6 +187,9 @@ export async function openMemberWorkerNativeSession(options: {
       const turnId = randomUUID();
       const tools = new Set(input.turn.tools.map(({ name }) => name));
       const handled = new Set<string>();
+      const sparkyRequests = new Set<string>();
+      let sparkyInput: { id: string; chunks: Uint8Array[]; bytes: number } | undefined;
+      let sparkyOutput: ReturnType<typeof exchangeNativeSparkyResponse> | undefined;
       let replaySafe = true;
       let outbound: NativeSessionFrame | null = {
         ...input.turn,
@@ -213,6 +235,17 @@ export async function openMemberWorkerNativeSession(options: {
           }
         }
         for (;;) {
+          if (!outbound && sparkyOutput) {
+            const next = await sparkyOutput.next();
+            if (next.done) {
+              sparkyOutput = undefined;
+            } else {
+              if (next.value.phase === "end") {
+                sparkyOutput = undefined;
+              }
+              outbound = next.value;
+            }
+          }
           const { admitted, frame: event } = await exchange(outbound, current, signal, turnId);
           if (!admitted) {
             throw unexpected();
@@ -223,6 +256,9 @@ export async function openMemberWorkerNativeSession(options: {
               await pause(25, undefined, { signal });
               break;
             case "complete":
+              if (sparkyInput || sparkyOutput) {
+                throw unexpected();
+              }
               return { type: "complete", text: event.text } as const;
             case "requestFailed":
               throw new NativeWorkerRequestFailure(
@@ -237,6 +273,47 @@ export async function openMemberWorkerNativeSession(options: {
             case "usage":
               await onEvent(event);
               break;
+            case "sparkyRequest": {
+              if (
+                !sparky ||
+                !opening.sparky ||
+                input.turn.model !== `sparky/${opening.sparky.model}` ||
+                sparkyOutput ||
+                (sparkyInput && sparkyInput.id !== event.requestId) ||
+                sparkyRequests.has(event.requestId)
+              ) {
+                throw unexpected();
+              }
+              sparkyInput ??= { id: event.requestId, chunks: [], bytes: 0 };
+              appendNativeSparkyRequest(sparkyInput, event.data);
+              if (event.last) {
+                sparkyRequests.add(event.requestId);
+                const body = new TextDecoder("utf-8", { fatal: true }).decode(
+                  Buffer.concat(sparkyInput.chunks, sparkyInput.bytes),
+                );
+                sparkyInput = undefined;
+                sparkyOutput = exchangeNativeSparkyResponse(
+                  sparky,
+                  body,
+                  {
+                    async revalidate() {
+                      await authority.revalidate();
+                      if (current !== authority) {
+                        await current.revalidate();
+                      }
+                    },
+                    assertCurrent() {
+                      authority.assertCurrent();
+                      current.assertCurrent();
+                    },
+                  },
+                  signal,
+                  turnId,
+                  event.requestId,
+                );
+              }
+              break;
+            }
             case "tool": {
               replaySafe = false;
               if (!tools.has(event.name) || handled.size >= 32 || handled.has(event.callId)) {
@@ -281,7 +358,7 @@ export async function openMemberWorkerNativeSession(options: {
         }
       } catch (error) {
         try {
-          await retireAfterError(error);
+          return await retireAfterError(error);
         } catch (settledError) {
           if (
             !fallback ||
@@ -326,6 +403,7 @@ export async function openMemberWorkerNativeSession(options: {
           }
         }
       } finally {
+        await sparkyOutput?.return(undefined);
         active = false;
       }
     },

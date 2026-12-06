@@ -67,7 +67,7 @@ export type NativeSessionFrame =
       sessionId: string;
       model: string;
       github: NativeSessionCredential | null;
-      sparky: { baseUrl: string; model: string; key: string } | null;
+      sparky: { model: string } | null;
     }
   | {
       type: "turn";
@@ -80,6 +80,20 @@ export type NativeSessionFrame =
       tools: readonly { name: string; description: string; parameters: object }[];
     }
   | { type: "imageChunk"; turnId: string; mimeType: string; data: string; last: boolean }
+  | ({
+      type: "sparkyResponse";
+      turnId: string;
+      requestId: string;
+    } & (
+      | {
+          phase: "status";
+          status: number;
+          contentType: "text/event-stream" | "application/json";
+          retryAfter?: string;
+        }
+      | { phase: "data"; data: string }
+      | { phase: "end" }
+    ))
   | { type: "toolResult"; turnId: string; callId: string; text: string }
   | { type: "close" };
 
@@ -122,6 +136,16 @@ const nativeEvent = Type.Union([
       callId: nativeId,
       name: nativeId,
       arguments: Type.Unknown(),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("sparkyRequest"),
+      turnId: nativeId,
+      requestId: nativeId,
+      data: Type.String({ minLength: 1, maxLength: 4 * Math.ceil(MEMBER_WORKER_CHUNK_BYTES / 3) }),
+      last: Type.Boolean(),
     },
     { additionalProperties: false },
   ),

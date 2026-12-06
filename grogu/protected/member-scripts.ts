@@ -1143,6 +1143,7 @@ export function createProtectedScriptBroker(options: {
         "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
       >,
       opening: Parameters<typeof openMemberWorkerNativeSession>[0]["opening"],
+      sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
     ) {
       const control = options.control;
       if (!control || closed || failure || testAdmission) {
@@ -1180,6 +1181,7 @@ export function createProtectedScriptBroker(options: {
       }
       return openMemberWorkerNativeSession({
         opening,
+        sparky,
         workspaceId: scope.workspaceId,
         authority: { ...invocation, signal: scope.lifetime.signal },
         settleWorkspace: () => close(scope),

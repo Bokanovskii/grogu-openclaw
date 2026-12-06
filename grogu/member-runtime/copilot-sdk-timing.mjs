@@ -1,0 +1,155 @@
+import { constants } from "node:fs";
+import { mkdtemp, open, rmdir, unlink } from "node:fs/promises";
+import { join } from "node:path";
+
+export const sdkTimingPhases = Object.freeze(
+  /** @type {const} */ ([
+    "session.first_turn",
+    "session.mcp_startup_wait",
+    "session.provisioning",
+    "session.timing.attempt_pre_request",
+    "session.timing.auth_owner_admission",
+    "session.timing.connector_credential_resolution",
+    "session.timing.context_assembly",
+    "session.timing.context_budget_tool_estimate",
+    "session.timing.context_command_initialization",
+    "session.timing.describe_client_model_catalog",
+    "session.timing.exp_resolve",
+    "session.timing.github_iq_read",
+    "session.timing.http_client_acquisition",
+    "session.timing.http_request_template_initialization",
+    "session.timing.mcp",
+    "session.timing.mcp_cached_token_adoption",
+    "session.timing.mcp_config_preflight",
+    "session.timing.mcp_config_read_attempt",
+    "session.timing.mcp_loki_auth_policy",
+    "session.timing.mcp_registry_policy",
+    "session.timing.mcp_registry_repository",
+    "session.timing.model_catalog",
+    "session.timing.model_http_response_headers_to_first_output",
+    "session.timing.model_http_to_response_headers",
+    "session.timing.model_request_preparation",
+    "session.timing.model_websocket_connect",
+    "session.timing.model_websocket_to_first_output",
+    "session.timing.persistence",
+    "session.timing.policy_auth",
+    "session.timing.pre_request_compaction",
+    "session.timing.prompt_cache_prefix_capture",
+    "session.timing.proxy_resolution",
+    "session.timing.resolve_current_auth_info",
+    "session.timing.session_update_options_auth",
+    "session.timing.skill_catalog_load",
+    "session.timing.skill_catalog_parse",
+    "session.timing.skills",
+    "session.timing.turn_preparation",
+  ]),
+);
+const knownPhases = new Set(sdkTimingPhases);
+export const maxSdkTimingSpans = 96;
+export const maxSdkTimingMs = 120_000;
+const maxTraceBytes = 4 * 1024 * 1024;
+
+function timestamp(value) {
+  if (
+    !Array.isArray(value) ||
+    value.length !== 2 ||
+    !Number.isSafeInteger(value[0]) ||
+    !Number.isSafeInteger(value[1]) ||
+    value[0] < 0 ||
+    value[1] < 0 ||
+    value[1] >= 1e9
+  ) {
+    return Number.NaN;
+  }
+  return value[0] * 1000 + value[1] / 1e6;
+}
+
+function project(input, origin) {
+  const spans = [];
+  for (const line of input.split("\n")) {
+    if (!line) {
+      continue;
+    }
+    const row = JSON.parse(line);
+    if (row?.type !== "span" || !knownPhases.has(row.name)) {
+      continue;
+    }
+    const start = timestamp(row.startTime);
+    const startMs = Math.round(start - origin);
+    const durationMs = Math.round(timestamp(row.endTime) - start);
+    if (
+      !(
+        startMs >= 0 &&
+        startMs <= maxSdkTimingMs &&
+        durationMs >= 0 &&
+        durationMs <= maxSdkTimingMs
+      )
+    ) {
+      continue;
+    }
+    spans.push({ phase: row.name, startMs, durationMs });
+  }
+  spans.sort((a, b) => a.startMs - b.startMs);
+  return spans;
+}
+
+export async function createNativeSdkTiming(scratch) {
+  const origin = Date.now();
+  const directory = await mkdtemp(join(scratch, "alcove-sdk-"));
+  const filePath = join(directory, "trace.jsonl");
+  const unavailable = { status: "unavailable" };
+  return {
+    telemetry: { exporterType: "file", filePath, captureContent: false },
+    startSend() {
+      return Date.now() - origin;
+    },
+    async report(sendMs) {
+      try {
+        if (!(sendMs >= 0 && sendMs <= maxSdkTimingMs)) {
+          return unavailable;
+        }
+        const file = await open(
+          filePath,
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        );
+        let input = "";
+        try {
+          const info = await file.stat();
+          if (!info.isFile() || info.size > maxTraceBytes) {
+            return unavailable;
+          }
+          const stream = file.createReadStream({
+            end: maxTraceBytes,
+            autoClose: false,
+            encoding: "utf8",
+          });
+          for await (const chunk of stream) {
+            input += chunk;
+          }
+        } finally {
+          await file.close();
+        }
+        const spans = project(input, origin);
+        if (!spans.length) {
+          return unavailable;
+        }
+        return {
+          status: spans.length > maxSdkTimingSpans ? "truncated" : "recorded",
+          sendMs,
+          spans: spans.slice(0, maxSdkTimingSpans),
+        };
+      } catch {
+        // The export can contain metadata even with content capture disabled.
+        return unavailable;
+      }
+    },
+    async dispose() {
+      await unlink(filePath).catch((error) => {
+        if (error.code !== "ENOENT") {
+          throw error;
+        }
+      });
+      await rmdir(directory);
+    },
+  };
+}

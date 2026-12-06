@@ -291,16 +291,17 @@ export async function runCopilotTurn({ directory, model, baseUrl, tools = [], ..
   );
 }
 
-function nativeClient(directory) {
+function nativeClient(directory, telemetry) {
   return new CopilotClient({
     mode: "coding-agent",
     runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
     github: { useLoggedInUser: false },
+    ...(telemetry && { observability: { telemetry } }),
   });
 }
 
-export function prepareNativeCopilotRuntime(directory) {
-  const client = nativeClient(directory);
+export function prepareNativeCopilotRuntime(directory, telemetry) {
+  const client = nativeClient(directory, telemetry);
   const readiness = client.start().then(
     () => ({ ready: true }),
     (error) => ({ ready: false, error }),

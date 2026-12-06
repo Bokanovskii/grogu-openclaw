@@ -1,6 +1,11 @@
 import { ProtectedScriptExecutionStatusSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
+import {
+  maxSdkTimingMs,
+  maxSdkTimingSpans,
+  sdkTimingPhases,
+} from "../member-runtime/copilot-sdk-timing.mjs";
 import { ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import { ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
 import { ProtectedError } from "./errors.js";
@@ -101,6 +106,31 @@ export type NativeSessionFrame =
   | { type: "close" };
 
 const nativeId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" });
+const nativeSdkTimingMs = Type.Integer({ minimum: 0, maximum: maxSdkTimingMs });
+const nativeSdkTiming = Type.Union([
+  Type.Object({ status: Type.Literal("unavailable") }, { additionalProperties: false }),
+  Type.Object(
+    {
+      status: Type.Union([Type.Literal("recorded"), Type.Literal("truncated")]),
+      sendMs: nativeSdkTimingMs,
+      spans: Type.Array(
+        Type.Object(
+          {
+            phase: Type.Union(sdkTimingPhases.map((phase) => Type.Literal(phase))),
+            startMs: nativeSdkTimingMs,
+            durationMs: nativeSdkTimingMs,
+          },
+          { additionalProperties: false },
+        ),
+        { minItems: 1, maxItems: maxSdkTimingSpans },
+      ),
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type NativeSdkTiming = Static<typeof nativeSdkTiming>;
+export const isNativeSdkTiming = (value: unknown): value is NativeSdkTiming =>
+  Value.Check(nativeSdkTiming, value);
 const nativeText = Type.String({ maxLength: OWNER_WORKER_INFERENCE_REQUEST_BYTES });
 const nativeTokenCount = Type.Optional(
   Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
@@ -112,6 +142,7 @@ const nativeEvent = Type.Union([
       reasoningSummaries: Type.Optional(Type.Literal(true)),
       streamReasoning: Type.Optional(Type.Literal(true)),
       prepareSdk: Type.Optional(Type.Literal(true)),
+      traceSdk: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: false },
   ),
@@ -154,6 +185,10 @@ const nativeEvent = Type.Union([
       websocketFallbackAfterMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 120_000 })),
     },
     { additionalProperties: true },
+  ),
+  Type.Object(
+    { type: Type.Literal("sdkTiming"), turnId: nativeId, report: nativeSdkTiming },
+    { additionalProperties: false },
   ),
   Type.Object(
     {
@@ -256,7 +291,7 @@ export type WorkspaceRequest =
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
   | { op: "orchestration.start"; jobId: string }
   | { op: "orchestration.exchange"; jobId: string; afterSequence: number }
-  | { op: "native.start"; jobId: string }
+  | { op: "native.start"; jobId: string; traceSdk?: true }
   | { op: "native.exchange"; jobId: string; frame: NativeSessionFrame | null }
   | {
       op: "owner.start";

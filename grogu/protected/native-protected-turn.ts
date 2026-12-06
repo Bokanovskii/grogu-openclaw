@@ -271,7 +271,9 @@ export async function runNativeProtectedTurn(options: {
   };
   const onEvent: Send["onEvent"] = async (event) => {
     turn.assertCurrent();
-    if (event.type === "usage") {
+    if (event.type === "sdkTiming") {
+      turn.noteNativeSdkTiming?.(event.report);
+    } else if (event.type === "usage") {
       if (!metered) {
         firstModelOutputMs = event.outputTtftMs ?? null;
         if (event.requestBodyBytes !== undefined) {
@@ -465,6 +467,10 @@ export async function runNativeProtectedTurn(options: {
       turn.checkDelegatedModel?.(selected.accountGrantId, Math.ceil(input.turn.prompt.length / 4));
     }
     turn.markStep("nativePromptReady");
+    const traceSdk = turn.traceNativeSdk && github && selected === selection ? true : undefined;
+    if (traceSdk) {
+      turn.noteNativeSdkTiming?.({ status: "unavailable" });
+    }
     const session = await scriptBroker.openNativeCopilot(
       { ...attemptAuthority, memberId: turn.profileId, sessionId: turn.target.nativeSessionId },
       {
@@ -473,6 +479,7 @@ export async function runNativeProtectedTurn(options: {
         model,
         github,
         sparky: sparky ? { model: selected.model } : null,
+        traceSdk,
       },
       sparky && options.sparkyBaseUrl
         ? {

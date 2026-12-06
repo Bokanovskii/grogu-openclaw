@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
+import type { NativeSdkTiming } from "./member-worker-contract.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
 type Phase =
@@ -164,6 +165,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let accessValidationMs = 0;
   let toolCalls = 0;
   let toolMs = 0;
+  let nativeSdk: NativeSdkTiming | undefined;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
   const scripts = createScriptTurnEvidence();
@@ -195,6 +197,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     },
     note: (name: ProtectedTurnNote, value: number) => {
       notes[name] = Math.round(value);
+    },
+    nativeSdk(report: NativeSdkTiming) {
+      nativeSdk = report;
     },
     /** One finished tool call. Parallel calls overlap, so their durations add up past wall time. */
     tool: (kind: ProtectedActivity["kind"], durationMs: number) => {
@@ -278,6 +283,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
             ]),
           ),
           ...(scriptReport ? { scripts: scriptReport } : {}),
+          ...(nativeSdk ? { nativeSdk } : {}),
         }),
       );
       return result satisfies ProtectedTurnTiming;

@@ -13,6 +13,7 @@
 !copilot-native-session.mjs
 !copilot-native-sparky.mjs
 !copilot-owner-turn.mjs
+!copilot-sdk-timing.mjs
 !copilot-turn.mjs
 !copilot-turn-proof.mjs
 !artifacts/

@@ -39,10 +39,13 @@ export async function retryNativeWorkerCapacity<T>(
   }
 }
 
-type Opening = Extract<NativeSessionFrame, { type: "open" }>;
+type Opening = Extract<NativeSessionFrame, { type: "open" }> & { traceSdk?: true };
 type Turn = Extract<NativeSessionFrame, { type: "turn" }>;
 type Tool = Extract<NativeSessionEvent, { type: "tool" }>;
-type Output = Extract<NativeSessionEvent, { type: "delta" | "reasoning" | "usage" | "activity" }>;
+type Output = Extract<
+  NativeSessionEvent,
+  { type: "delta" | "reasoning" | "usage" | "activity" | "sdkTiming" }
+>;
 type Authority = {
   signal: AbortSignal;
   assertCurrent(): void;
@@ -102,7 +105,8 @@ export async function openMemberWorkerNativeSession(options: {
   ) => void;
   settleWorkspace(): Promise<void>;
 }): Promise<NativeSession> {
-  const { control, workspaceId, opening, authority, settleWorkspace } = options;
+  const { control, workspaceId, authority, settleWorkspace } = options;
+  const { traceSdk, ...opening } = options.opening;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
   const jobId = randomUUID();
   const lifetime = new AbortController();
@@ -168,7 +172,11 @@ export async function openMemberWorkerNativeSession(options: {
     await retryNativeWorkerCapacity(async () => {
       await authority.revalidate();
       startSignal.throwIfAborted();
-      const request = { ...envelope(), op: "native.start" as const };
+      const request = {
+        ...envelope(),
+        op: "native.start" as const,
+        ...(traceSdk && { traceSdk }),
+      };
       parseMemberWorkerResponse(
         request,
         { accepted: Type.Literal(true) },
@@ -199,7 +207,11 @@ export async function openMemberWorkerNativeSession(options: {
       await pause(50, undefined, { signal: startSignal });
       event = (await exchange(null, authority, startSignal, null)).frame;
     }
-    if (event.type !== "ready" || event.prepareSdk !== opening.prepareSdk) {
+    if (
+      event.type !== "ready" ||
+      event.prepareSdk !== opening.prepareSdk ||
+      event.traceSdk !== traceSdk
+    ) {
       throw unexpected();
     }
     reasoningSummaries = event.reasoningSummaries === true;
@@ -234,6 +246,7 @@ export async function openMemberWorkerNativeSession(options: {
       let sparkyRead: SparkyRead | undefined;
       let sparkyStreaming = false;
       let replaySafe = true;
+      let timingReceived = false;
       const { reasoningSummary, streamReasoning: requestedReasoning, ...turn } = input.turn;
       // Workers that only advertise summaries accept this setting for Luna alone.
       const summary =
@@ -383,6 +396,13 @@ export async function openMemberWorkerNativeSession(options: {
               await onEvent(event);
               break;
             case "usage":
+              await onEvent(event);
+              break;
+            case "sdkTiming":
+              if (!traceSdk || timingReceived) {
+                throw unexpected();
+              }
+              timingReceived = true;
               await onEvent(event);
               break;
             case "sparkyRequest": {

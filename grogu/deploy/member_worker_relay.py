@@ -164,8 +164,10 @@ class Relay:
                 return {"closing": True, "settled": settled}
             if workspace.closing and op not in ("workspace.status", "workspace.cancel"):
                 raise Refused("conflict")
-            workspace.last_used = time.monotonic()
             job = workspace.job
+            if not (self.sdk_idle is not None and job is not None
+                    and job.sdk_park_resident and job.sdk_parked):
+                workspace.last_used = time.monotonic()
             if "jobId" in request and not execution:
                 if job is None or job.identity != request["jobId"]:
                     raise Refused("not-found")
@@ -436,8 +438,8 @@ class Relay:
             held = self.workspaces.keys() | self.opening
             custody = MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2
             if len(held) + int(warm) >= custody:
-                if not warm and self.sdk_idle is not None:
-                    self.reclaim_resident()
+                if not warm and self.memory_admission is not None:
+                    self.reclaim_idle()
                 raise Refused("capacity")
             if parent is not None and (parent in self.paired.values()
                                        or not self.live_parent(parent, request["memberKey"])):
@@ -455,8 +457,8 @@ class Relay:
                     LOG.warning("Workspace admission refused: guest memory measurements unavailable")
                     raise Refused("not-ready") from None
                 if not admitted:
-                    if not warm and self.sdk_idle is not None:
-                        self.reclaim_resident()
+                    if not warm:
+                        self.reclaim_idle()
                     raise Refused("capacity")
             if warm:
                 self.warm_opening = identity
@@ -487,13 +489,23 @@ class Relay:
                     self.warm_opening = None
                     self.preempted_warm_opening = False
 
-    def reclaim_resident(self):
-        candidates = [workspace for workspace in self.workspaces.values()
-                      if workspace.job is not None and workspace.job.sdk_park_resident
-                      and workspace.job.sdk_parked]
-        if any(workspace.closing for workspace in candidates):
+    def reclaim_idle(self):
+        residents = [
+            workspace for workspace in self.workspaces.values()
+            if self.sdk_idle is not None and workspace.job is not None
+            and workspace.job.sdk_park_resident and workspace.job.sdk_parked
+        ]
+        if any(workspace.closing for workspace in residents):
             return
-        oldest = min(candidates, key=lambda workspace: workspace.last_used, default=None)
+        if self.warm_opening is not None:
+            self.preempted_warm_opening = True
+            return
+        if self.warm:
+            # The speculative tier owns at most one workspace, including teardown.
+            self.begin_close(self.workspaces[next(iter(self.warm))])
+            return
+        oldest = min((workspace for workspace in residents if not workspace.file_busy),
+                     key=lambda workspace: workspace.last_used, default=None)
         if oldest is not None:
             self.begin_close(oldest)
 
@@ -540,7 +552,8 @@ class Relay:
         if self.sdk_idle is not None:
             self.sdk_idle.schedule_expiry(now)
         with self.lock:
-            if self.memory_admission is not None and not self.stopping and now >= self.next_memory_sample:
+            if (self.memory_admission is not None and self.engine.available
+                    and not self.stopping and now >= self.next_memory_sample):
                 self.next_memory_sample = now + 1
                 try:
                     self.memory_admission.refresh_high(now)
@@ -550,8 +563,8 @@ class Relay:
                     self.memory_sample_failed = True
                 else:
                     self.memory_sample_failed = False
-                    if self.sdk_idle is not None and self.memory_admission.reclaiming:
-                        self.reclaim_resident()
+                    if self.memory_admission.reclaiming:
+                        self.reclaim_idle()
             for identity, workspace in list(self.workspaces.items()):
                 parent = self.paired.get(identity)
                 if parent is not None and not self.live_parent(parent, workspace.member_key):

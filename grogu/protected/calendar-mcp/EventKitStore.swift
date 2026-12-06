@@ -58,15 +58,24 @@ struct EventKitStore: CalendarStore {
     eventCalendar(id: id).map { CalendarEntry(id: $0.calendarIdentifier, title: $0.title) }
   }
 
+  func allCalendars() -> [CalendarEntry] {
+    store.calendars(for: .event).map { CalendarEntry(id: $0.calendarIdentifier, title: $0.title) }
+  }
+
   func enumerateEvents(
-    calendarId: String, window: DateInterval, includeScheduledFields: Bool,
+    calendarId: String?, window: DateInterval, includeScheduledFields: Bool,
     visit: (CalendarEvent) -> Bool
   ) throws {
-    guard let calendar = eventCalendar(id: calendarId) else {
-      let state = Self.authorization()
-      throw state == .ready ? CalendarState.unavailable : state
+    var calendar: EKCalendar?
+    if let calendarId {
+      guard let selected = eventCalendar(id: calendarId) else {
+        let state = Self.authorization()
+        throw state == .ready ? CalendarState.unavailable : state
+      }
+      calendar = selected
     }
-    let predicate = store.predicateForEvents(withStart: window.start, end: window.end, calendars: [calendar])
+    let predicate = store.predicateForEvents(
+      withStart: window.start, end: window.end, calendars: calendar.map { [$0] })
     // EventKit's Objective-C callback is synchronous.
     var invalidEvent = false
     withoutActuallyEscaping(visit) { visit in
@@ -79,9 +88,10 @@ struct EventKitStore: CalendarStore {
           return
         }
         var row = CalendarEvent(
-          calendarId: id, title: event.title ?? "", start: start, end: end, isAllDay: event.isAllDay
+          calendarId: id, calendarName: event.calendar?.title, title: event.title ?? "", start: start,
+          end: end, isAllDay: event.isAllDay
         )
-        if includeScheduledFields && id.utf8.elementsEqual(calendarId.utf8) {
+        if includeScheduledFields, let calendar, id.utf8.elementsEqual(calendar.calendarIdentifier.utf8) {
           row.scheduledFields = ScheduledCalendarFields(
             location: event.location, calendarName: calendar.title, attendeeCount: event.attendees?.count
           )

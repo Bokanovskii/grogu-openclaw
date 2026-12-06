@@ -461,10 +461,8 @@ export function createForegroundCalendarList(
 ) {
   const { id, profileId, revoked, selectedCalendars } = source;
   const invalidSelection = () => new Error("Invalid reviewed Calendar selection.");
-  if (
-    !selectedCalendars.length ||
-    selectedCalendars.length > PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES
-  ) {
+  // An empty selection is the default: the reader serves every granted calendar.
+  if (selectedCalendars.length > PROTECTED_FOREGROUND_CALENDAR_MAX_CHOICES) {
     throw invalidSelection();
   }
   const selection = selectedCalendars.map(({ calendarId, label }) => ({ calendarId, label }));
@@ -515,7 +513,7 @@ export function createForegroundCalendarList(
   const prepare = (
     authority: RunAuthority,
     sessionHash: string,
-    { calendarId }: (typeof selection)[number],
+    { calendarId }: Partial<(typeof selection)[number]>,
     window: Pick<ProtectedForegroundCalendarListInput, "start" | "end" | "limit">,
   ) => {
     if (!available(authority.profileId, sessionHash) || (admission && !admission.canPrepare())) {
@@ -525,7 +523,7 @@ export function createForegroundCalendarList(
     if (!read) {
       throw unavailable();
     }
-    const args = { calendarId, ...window };
+    const args = { ...(calendarId !== undefined && { calendarId }), ...window };
     const { approval, signal } = read.prepare(
       { connectionId: id, tool: appleCalendarEventListTool, arguments: args },
       (text) => projectAppleCalendarEvents(text, args, ids),
@@ -538,8 +536,7 @@ export function createForegroundCalendarList(
     // Native owner chats read through the reader's pinned registration session, not a browser login.
     prepareOwnerRead(authority: RunAuthority) {
       const sessionHash = admission?.sessionId ?? "";
-      const selected = selection[0];
-      if (!selected || !available(authority.profileId, sessionHash)) {
+      if (!available(authority.profileId, sessionHash)) {
         return undefined;
       }
       return bindMainForegroundRead(
@@ -548,10 +545,11 @@ export function createForegroundCalendarList(
         status ?? syntheticConnectionStatus(revoked),
         (current) => {
           const start = Date.now();
-          return prepare(current, sessionHash, selected, {
+          // A reviewed selection keeps its first calendar; the default reads every calendar.
+          return prepare(current, sessionHash, selection[0] ?? {}, {
             start: new Date(start).toISOString(),
             end: new Date(start + 7 * 86_400_000).toISOString(),
-            limit: 10,
+            limit: 50,
           });
         },
       );

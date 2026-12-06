@@ -4,7 +4,6 @@ import { operatorMcpOAuthIdentity } from "../../src/agents/mcp-oauth-identity.js
 import type { McpOAuthLoginLifecycle } from "../../src/agents/mcp-oauth-provider.js";
 import { readMcpOAuthStoreReadOnly } from "../../src/agents/mcp-oauth-store.js";
 import { MCP_OAUTH_PENDING_STATE_TTL_MS } from "../../src/agents/mcp-oauth-store.kernel.js";
-import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "../../src/agents/mcp-oauth-store.mutations.js";
 import {
   completeOAuthCallback,
   readMcpOAuthCredentialsStatus,
@@ -22,7 +21,6 @@ import { seatsAeroEndpoint } from "../plugins/travel/seats-aero.js";
 import { ProtectedError } from "./errors.js";
 
 const serverName = "alcove-travel-seats-aero";
-const redirectUrl = MCP_OAUTH_DEFAULT_REDIRECT_URL;
 const resourceMetadataUrl = new URL("/.well-known/oauth-protected-resource/mcp", seatsAeroEndpoint);
 const travelScopes = ["seats.reference.read", "seats.awards.read", "seats.awards.live"];
 
@@ -62,37 +60,7 @@ function unavailable() {
   );
 }
 
-function readCallback(value: string, state: string) {
-  const invalid = () =>
-    new ProtectedError(
-      400,
-      "invalid_travel_oauth_callback",
-      "Paste the Seats.aero callback URL or authorization code for this sign-in.",
-    );
-  if (typeof value !== "string" || value.length > 8192) {
-    throw invalid();
-  }
-  const text = value.trim();
-  let code = text;
-  if (text.startsWith(`${redirectUrl}?`) && !/[#\s\p{Cc}]/u.test(text)) {
-    const query = new URLSearchParams(text.slice(redirectUrl.length + 1));
-    if (
-      query.has("error") ||
-      query.getAll("state").length !== 1 ||
-      query.get("state") !== state ||
-      query.getAll("code").length !== 1
-    ) {
-      throw invalid();
-    }
-    code = query.get("code") ?? "";
-  }
-  if (code.length > 4096 || !/^[A-Za-z0-9._~+/=-]+$/u.test(code)) {
-    throw invalid();
-  }
-  return { code, state };
-}
-
-function transport(scope?: string): ResolvedHttpMcpTransportConfig {
+function transport(redirectUrl: string, scope?: string): ResolvedHttpMcpTransportConfig {
   const config = resolveMcpTransportConfig(serverName, {
     url: seatsAeroEndpoint,
     transport: "streamable-http",
@@ -118,8 +86,8 @@ function safeChallenge(
   }
 }
 
-/** One shared operator grant and at most one paste-return attempt per listener. */
-export function createProtectedTravelOAuth(listenerSignal: AbortSignal) {
+/** One shared operator grant and at most one browser authorization attempt per listener. */
+export function createProtectedTravelOAuth(listenerSignal: AbortSignal, redirectUrl: string) {
   const identity = resolveTravelOAuthIdentity();
   let pending: Pending | undefined;
   let busy = false;
@@ -176,7 +144,13 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal) {
       }
       busy = true;
       try {
-        const fetchMetadata = buildMcpOAuthAuthorizationFetch(transport(), op.assertCurrent);
+        if (new URL(redirectUrl).protocol !== "https:") {
+          throw failed();
+        }
+        const fetchMetadata = buildMcpOAuthAuthorizationFetch(
+          transport(redirectUrl),
+          op.assertCurrent,
+        );
         const response = await fetchMetadata(resourceMetadataUrl, { signal: op.signal });
         if (!response.ok) {
           void cancelUnreadResponseBody(response);
@@ -194,7 +168,7 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal) {
         }
         const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
         safeChallenge(store.pendingAuthorizationChallenge, scope);
-        const config = transport(scope);
+        const config = transport(redirectUrl, scope);
         await op.revalidate();
         const expiresAt = Date.now() + MCP_OAUTH_PENDING_STATE_TTL_MS;
         pending = undefined;
@@ -228,7 +202,7 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal) {
           throw failed();
         }
         pending = { sessionHash: authority.sessionHash, state: started.state, expiresAt, config };
-        return { authorizationUrl: started.authorizationUrl, expiresAt };
+        return { authorizationUrl: started.authorizationUrl, expiresAt, completion: "redirect" };
       } catch (error) {
         op.assertCurrent();
         throw error instanceof ProtectedError ? error : failed();
@@ -239,15 +213,19 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal) {
 
     async complete(
       authority: ProtectedTravelOAuthAuthority,
-      input: Readonly<{ callback: string }>,
-    ): Promise<{ state: "connected" }> {
+      input: Readonly<{ state: string; code: string | null; issuer: string | null }>,
+    ): Promise<"connected" | "failed"> {
       const attempt = pending;
       const op = operation(authority, attempt?.expiresAt);
       op.assertCurrent();
-      if (busy || !attempt || attempt.sessionHash !== authority.sessionHash) {
+      if (
+        busy ||
+        !attempt ||
+        attempt.sessionHash !== authority.sessionHash ||
+        attempt.state !== input.state
+      ) {
         throw unavailable();
       }
-      const callback = readCallback(input.callback, attempt.state);
       // Claim before yielding; even a failed exchange cannot replay this attempt.
       pending = undefined;
       busy = true;
@@ -255,13 +233,24 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal) {
         await op.revalidate();
         const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
         safeChallenge(store.pendingAuthorizationChallenge, attempt.config.oauth?.scope);
+        const issuer =
+          store.discoveryState?.authorizationServerMetadata?.issuer ??
+          store.discoveryState?.authorizationServerUrl;
+        if ((input.issuer !== null && input.issuer !== issuer) || !input.code) {
+          return "failed";
+        }
         await op.revalidate();
-        const result = await completeOAuthCallback(identity, attempt.config, callback, op.login);
+        const result = await completeOAuthCallback(
+          identity,
+          attempt.config,
+          { state: input.state, code: input.code },
+          op.login,
+        );
         op.assertCurrent();
         if (result !== "authorized") {
           throw unavailable();
         }
-        return { state: "connected" };
+        return "connected";
       } catch (error) {
         op.assertCurrent();
         throw error instanceof ProtectedError ? error : failed();

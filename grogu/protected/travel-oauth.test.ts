@@ -14,10 +14,14 @@ import { prepareProtectedSharedState } from "./state-worker-context.js";
 void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned PKCE callback", async (t) => {
   const resource = "https://seats.aero/mcp";
   const issuer = "https://oauth.example.test";
-  const redirect = "http://127.0.0.1:8989/oauth/callback";
+  const origin = "https://alcove.example.test";
+  const route = "/personal-connections/seats-aero";
+  const redirect = `${origin}/api/protected/v1${route}/callback`;
+  const legacyRedirect = "http://127.0.0.1:8989/oauth/callback";
   const scope = "seats.reference.read seats.awards.read";
   const bearer = "fixture-access";
   const calls: string[] = [];
+  const registrations: string[][] = [];
   let beforeTokenResponse: () => void | Promise<void> = () => {};
   t.mock.module("../../src/infra/net/fetch-guard.js", {
     exports: {
@@ -52,12 +56,17 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
           case `${issuer}/register`: {
             const metadata = JSON.parse(String(options.init?.body));
             assert.equal(metadata.scope, scope);
-            assert.deepEqual(metadata.redirect_uris, [redirect]);
-            return reply({ ...metadata, client_id: "fixture-client" }, 201);
+            registrations.push(metadata.redirect_uris);
+            return reply({ ...metadata, client_id: `fixture-client-${registrations.length}` }, 201);
           }
           case `${issuer}/token`: {
             const body = new URLSearchParams(String(options.init?.body));
-            assert.equal(body.get("redirect_uri"), redirect);
+            const oldClient = body.get("redirect_uri") === legacyRedirect;
+            assert.equal(body.get("redirect_uri"), oldClient ? legacyRedirect : redirect);
+            assert.equal(
+              body.get("client_id"),
+              oldClient ? "fixture-client-1" : "fixture-client-2",
+            );
             assert.equal(body.get("grant_type"), "authorization_code");
             const challenge = createHash("sha256")
               .update(body.get("code_verifier") ?? "")
@@ -107,7 +116,17 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   await prepareProtectedSharedState(stateDir, owner.assertCurrent);
   const { createProtectedTravelTools } = await import("./travel-tools.js");
   const { createProtectedHttp } = await import("./http.js");
-  const origin = "https://alcove.example.test";
+  const { resolveTravelOAuthIdentity } = await import("./travel-oauth.js");
+  const { startMcpOAuthAuthorization, completeOAuthCallback, recordMcpOAuthAuthorizationRequired } =
+    await import("../../src/agents/mcp-oauth.js");
+  const { resolveMcpTransportConfig } = await import("../../src/agents/mcp-transport-config.js");
+  const legacy = resolveMcpTransportConfig("alcove-travel-seats-aero", {
+    url: resource,
+    auth: "oauth",
+    transport: "streamable-http",
+    oauth: { redirectUrl: legacyRedirect, scope },
+  });
+  assert.ok(legacy?.kind === "http");
   const expiresAt = Date.now() + 120_000;
   const app = createProtectedHttp({
     origin,
@@ -141,7 +160,6 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   });
   t.after(() => app.shutdown());
   const api = `${origin}/api/protected/v1`;
-  const route = "/personal-connections/seats-aero";
   const fetchApp = (routePath: string, init?: RequestInit) =>
     app.fetch(new Request(`${api}${routePath}`, init));
   const profile = async (subject: string) => {
@@ -166,12 +184,26 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   const initialStatus = await fetchApp(route, { headers });
   assert.equal(initialStatus.status, 200);
   assert.deepEqual(await initialStatus.json(), { state: "disconnected" });
+  const identity = resolveTravelOAuthIdentity();
+  const oldStart = await startMcpOAuthAuthorization(identity, legacy, {});
+  assert.equal(oldStart.status, "redirect");
+  const oldCode = new URL(oldStart.authorizationUrl).searchParams.get("code_challenge");
+  assert.ok(oldCode);
+  assert.equal(
+    await completeOAuthCallback(identity, legacy, { code: oldCode, state: oldStart.state }),
+    "authorized",
+  );
+  assert.equal(
+    await recordMcpOAuthAuthorizationRequired({ identity, rejectedAccessToken: bearer }),
+    true,
+  );
   const start = (extra?: Record<string, string>) =>
     fetchApp(route, { method: "POST", headers: { ...headers, ...extra }, body: "{}" });
   assert.equal((await start({ "x-fixture-test-lane": "owner" })).status, 404);
   const started = await start();
   assert.equal(started.status, 200, await started.clone().text());
   const first = await started.json();
+  assert.equal(first.completion, "redirect");
   assert.ok(first.expiresAt > Date.now());
   const authorization = new URL(first.authorizationUrl);
   assert.equal(authorization.searchParams.get("scope"), scope);
@@ -179,24 +211,36 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   const code = authorization.searchParams.get("code_challenge");
   const state = authorization.searchParams.get("state");
   assert.ok(code && state);
-  const callback = `${redirect}?code=${code}&state=${state}`;
-  const finish = (value: string, extra?: Record<string, string>) =>
-    fetchApp(`${route}/complete`, {
-      method: "POST",
-      headers: { ...headers, ...extra },
-      body: JSON.stringify({ callback: value }),
+  assert.deepEqual(registrations, [[legacyRedirect], [redirect]]);
+  const finish = (params: URLSearchParams, extra?: Record<string, string>) =>
+    fetchApp(`${route}/callback?${params}`, {
+      headers: { "sec-fetch-site": "cross-site", ...extra },
     });
-  assert.equal((await finish(callback, { "x-fixture-session": "another-session" })).status, 409);
-  assert.equal((await finish(callback.replace(state, "other-state"))).status, 400);
+  const callback = new URLSearchParams({ code, state, iss: issuer });
+  const assertReturn = (response: Response, outcome: "connected" | "failed") => {
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("location"), `/?seatsAeroSignIn=${outcome}`);
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  };
+  assert.equal((await finish(callback, { "x-fixture-member": "member" })).status, 404);
+  assertReturn(await finish(callback, { "x-fixture-session": "another-session" }), "failed");
+  assertReturn(await finish(new URLSearchParams({ code, state: "other-state" })), "failed");
   assert.equal((await finish(callback, { origin: "https://other.example.test" })).status, 403);
+  const duplicate = new URLSearchParams(callback);
+  duplicate.append("code", "extra");
+  assert.equal((await finish(duplicate)).status, 400);
+  assert.equal(
+    (await fetchApp(`${route}/complete`, { method: "POST", headers, body: "{}" })).status,
+    404,
+  );
   const completed = await finish(callback);
-  assert.equal(completed.status, 200, await completed.clone().text());
-  assert.deepEqual(await completed.json(), { state: "connected" });
-  assert.equal((await finish(callback)).status, 409);
+  assertReturn(completed, "connected");
+  assertReturn(await finish(callback), "failed");
   assert.deepEqual(await (await fetchApp(route, { headers })).json(), {
     state: "connected",
   });
-  assert.equal(calls.filter((url) => url === `${issuer}/token`).length, 1);
+  assert.equal(calls.filter((url) => url === `${issuer}/token`).length, 2);
 
   t.mock.method(globalThis, "fetch", async (url: string | URL, init?: RequestInit) => {
     assert.equal(String(url), resource);
@@ -218,12 +262,29 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   assert.equal(reconnectResponse.status, 200, await reconnectResponse.clone().text());
   const reconnect = new URL((await reconnectResponse.json()).authorizationUrl);
   const raw = reconnect.searchParams.get("code_challenge");
-  assert.ok(raw);
+  const reconnectState = reconnect.searchParams.get("state");
+  assert.ok(raw && reconnectState);
+  assertReturn(
+    await finish(
+      new URLSearchParams({ code: raw, state: reconnectState, iss: "https://wrong.example.test" }),
+    ),
+    "failed",
+  );
+  assert.equal(calls.filter((url) => url === `${issuer}/token`).length, 2);
+  const finalStart = await start();
+  assert.equal(finalStart.status, 200, await finalStart.clone().text());
+  const finalAuthorization = new URL((await finalStart.json()).authorizationUrl);
+  const finalCode = finalAuthorization.searchParams.get("code_challenge");
+  const finalState = finalAuthorization.searchParams.get("state");
+  assert.ok(finalCode && finalState);
   let logoutStatus: number | undefined;
   beforeTokenResponse = async () => {
     logoutStatus = (await fetchApp("/logout", { method: "POST", headers })).status;
   };
-  assert.equal((await finish(raw)).status, 401);
+  assert.equal(
+    (await finish(new URLSearchParams({ code: finalCode, state: finalState }))).status,
+    401,
+  );
   assert.equal(logoutStatus, 204);
   assert.deepEqual(
     await (
@@ -231,5 +292,5 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     ).json(),
     { state: "reauthorize" },
   );
-  assert.equal(calls.filter((url) => url === `${issuer}/token`).length, 2);
+  assert.equal(calls.filter((url) => url === `${issuer}/token`).length, 3);
 });

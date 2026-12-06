@@ -4,9 +4,11 @@ import { createConnection } from "node:net";
 import process from "node:process";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { hasErrnoCode } from "../../src/infra/errno.js";
 import { ProtectedError } from "./errors.js";
 import {
   MEMBER_WORKER_VERSION,
+  MemberWorkerConnectionLost,
   MemberWorkerFailure,
   memberWorkerAdmissionCode,
   parseMemberWorkerResponse,
@@ -259,7 +261,13 @@ export function createMemberWorkerControl(): MemberWorkerControl {
               fail(error);
             }
           }
-          socket.once("error", fail);
+          socket.once("error", (error) => {
+            fail(
+              hasErrnoCode(error, "ECONNRESET") || hasErrnoCode(error, "ECONNREFUSED")
+                ? new MemberWorkerConnectionLost(error.message, { cause: error })
+                : error,
+            );
+          });
           signal?.addEventListener("abort", onAbort, { once: true });
           onAbort();
           socket.once("connect", () => {
@@ -338,7 +346,9 @@ export function createMemberWorkerControl(): MemberWorkerControl {
             try {
               admitted();
               if (!response || responseBytes !== response.length) {
-                throw new Error("The script worker closed before confirming the operation.");
+                throw new MemberWorkerConnectionLost(
+                  "The script worker closed before confirming the operation.",
+                );
               }
               const result = parseFrame(response);
               if (
@@ -369,7 +379,11 @@ export function createMemberWorkerControl(): MemberWorkerControl {
           });
           socket.once("close", () => {
             if (!finished) {
-              fail(new Error("The script worker connection closed without a confirmed result."));
+              fail(
+                new MemberWorkerConnectionLost(
+                  "The script worker connection closed without a confirmed result.",
+                ),
+              );
             }
           });
         });

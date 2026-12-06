@@ -16,16 +16,15 @@ It is not a worker hash, accepted signer, final artifact pin, or installed-accep
 These operations still require a native administrator grant.
 An operator digest, native approval, prototype binary, or installation receipt cannot replace the source pins.
 
-The replacement seed and control use
-`3afad6710b7f44f94563b1fd5f7e4d4fe31962f0`. They clean up interrupted work
-before checking space for image import. They reuse the signed SDK timing worker
-from `21a9e2854a73ed9e2ac8cb6d39177e5c0e11e579`.
-The earlier timing proof used OCI image `sha256:a7990118c8227f2d97f01abb40e2a7ddf6966a00a8eb2cf749a940d6edb150e7`.
-Its archive SHA-256 was `ebc6994d7c3a915d2ecdc132ffe200395692e17572c1e44fa1dd87231bea6065`.
-Use these exact bytes from the composition receipt, not the older pins in the
-timing worker's source revision.
-The installed predecessor uses the worker and media pinned at
-`d69ac5069af0ebed9bab0e0538b54eee30c89931`.
+The replacement control uses worker OCI image
+`sha256:dffffa0a702056f7822c75a4d7ea9684b6ec7dd75e9265da29220eed596daac7`.
+Its archive SHA-256 is `557011736ef466aba5f8f997e8f4be6955134e3376fde62a34a21b7b0204948c`.
+The image adds SDK preparation timing phases. The seed and control retain
+the existing cleanup before image import. The signed worker does not change.
+Compose these media from `330b927f6f27edddf1609094f12ec2acd6347a9e`.
+The predecessor uses the worker and media pinned at
+`eca173c622bb3068a885272ee41e7e2d2abd94db`. Use the exact installer from
+that revision for rollback.
 The pins bind the final worker bytes after maintained ad-hoc signing, not a
 prototype or earlier compile output. The private installation trust model is
 that signature, exact source-owned hashes, and administrator-owned custody;
@@ -37,15 +36,13 @@ space or qualify live provider traffic. Before activation, qualify the new
 media on a near-full disposable disk. Activation needs separate
 authorization. Verify one native turn, then two overlapping turns for the
 same member. If that fails, restore the prior media before retrying. The
-transition replaces only the worker, seed, and control. The kernel, initrd,
-root image, and installed writable disk stay unchanged.
-Install backend `21a9e2854a73ed9e2ac8cb6d39177e5c0e11e579` or a compatible
+transition replaces only the seed and control. The signed worker, kernel,
+initrd, root image, and installed writable disk stay unchanged.
+Install backend `62b23bf47ed448ec6f3853f102b2b4084e9a8dde` or a compatible
 descendant before starting the replacement guest. The backend must accept
 the selected worker's timing acknowledgment and report. It can still use
 the older worker without tracing. Restore compatible worker media before
 rolling back the backend.
-If replacement media reports new SDK timing phases, deploy a backend that
-accepts those phases before starting the replacement guest.
 The guest-media rollback does not certify an older backend that cannot remove
 retained failure diagnostics on deletion or expiry.
 The backend archive must separately include the admitted host browser module at
@@ -736,19 +733,17 @@ daemon definition, and socket ownership stay unchanged.
 `replace-guest-media` is a separate, stopped replacement. It is disabled until
 the reviewed installer pins both the exact previous installation and its
 replacement. Before the forward swap, the release owner must verify access to
-the predecessor `worker`, `seed.iso`, and `control.iso` in the sealed
-predecessor release inputs. Check them against `MEDIA_REPLACEMENT_FROM_PINS`.
+the predecessor `seed.iso` and `control.iso` in the sealed predecessor
+release inputs. Check them against `MEDIA_REPLACEMENT_FROM_PINS`.
 Fetch the predecessor installer from the exact Git revision below and check
 it against `MEDIA_ROLLBACK_INSTALLER_SHA256`. Do not proceed if any reverse
 input is missing or differs. The installer discards the displaced payload
 after a successful swap; there is no backup disk to fall back to.
 
-Stage only the changed `seed.iso`, `control.iso`, and optional
-`worker` in the same root-owned input directory. The kernel and root image
-pins must stay unchanged. The installer permits an initrd change only for the
-exact directional root-check transition. The production media owner must first prove
-that the new seed takes effect on an already booted disk; a fresh-disk boot is
-not enough.
+For this transition, stage only the new `seed.iso` and `control.iso` in the
+same root-owned input directory. The production media owner must first prove
+that the new seed takes effect on an already booted disk. A fresh-disk boot
+is not enough.
 
 On boot, the guest checks the retained Docker and BuildKit cache against the
 verified read-only archives. It restores changed bytes only in known root-owned
@@ -860,8 +855,8 @@ The administrator must reconcile partial writes under a new fixed, reviewed reco
 
 For the exact relay transition above, `rollback-guest-media` restores the prior
 media and installer on the same disk. Use the fixed `stop` owner to quiesce the
-worker. Stage only the prior pinned `worker`, `seed.iso`, `control.iso`, and
-`member-worker-install.py` from `d69ac5069af0ebed9bab0e0538b54eee30c89931` in
+worker. Stage only the prior pinned `seed.iso` and `control.iso`, plus
+`member-worker-install.py` from `eca173c622bb3068a885272ee41e7e2d2abd94db`, in
 `/private/var/db/ai.grogu.member-worker-payload`. The files must be owned by
 root with mode `0600`. The installer checks the prior source hash before any
 service or payload change.

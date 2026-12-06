@@ -23,12 +23,19 @@ record and contains no message or file content.
 ## Server model accounts and automation fallback
 
 `GET /api/protected/v1/model-health` returns `{models: [{provider, id}]}` for
-signed-in members. It lists only server models offered in chat that had at
-least three recorded turns in the last 15 minutes, with a majority affected by
-provider availability or rate limits. A failed model still counts when another
-model answers. Results are cached on the host for 30 seconds; the endpoint
+signed-in members. It lists only server models offered in chat. A model is
+flagged after at least three recorded turns in 15 minutes with a majority
+affected by provider availability or rate limits. A confirmed Sparky refusal
+also flags that model until a newer turn supersedes it or the sample expires.
+A failed model still counts when another model answers. Results are cached on
+the host for 30 seconds; the endpoint
 does not probe providers or disclose usage counts or member IDs. Owner-private
 chats do not contribute to this member-visible signal.
+
+In an ordinary native owner chat, a Sparky rate limit or provider outage can
+switch the turn to GPT-6 Luna on the owner's connected Copilot account. The
+worker closes the original attempt before switching and does not replay a turn
+that has already streamed output or started tool work.
 
 GitHub Copilot accounts can use encrypted server storage with explicit member consent.
 The permission belongs to one member and provider, not to an automation.

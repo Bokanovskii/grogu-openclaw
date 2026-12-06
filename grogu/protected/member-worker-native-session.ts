@@ -48,7 +48,9 @@ type TurnResult =
   | { type: "complete"; text: string }
   | { type: "retired"; turnId: string; callId: string; jobId: string; workspaceId: string };
 type Fallback = {
-  prepare(): Promise<{ session: NativeSession; input: TurnInput }>;
+  prepare(
+    failure: RequestFailure,
+  ): Promise<{ session: NativeSession; input: TurnInput } | undefined>;
   onAttempt(event: RequestFailure & { primaryModel: string; fallbackModel: string }): void;
 };
 export type NativeSession = {
@@ -240,6 +242,27 @@ export async function openMemberWorkerNativeSession(options: {
             if (next.done) {
               sparkyOutput = undefined;
             } else {
+              if (next.value.phase === "status") {
+                const { status } = next.value;
+                const reason =
+                  status === 429
+                    ? "rate_limit"
+                    : status === 503
+                      ? "overloaded"
+                      : status === 530
+                        ? "server_error"
+                        : undefined;
+                if (reason) {
+                  // A refusal is not a completion. Retire before the SDK can retry it.
+                  await sparkyOutput.return(undefined);
+                  sparkyOutput = undefined;
+                  signal.throwIfAborted();
+                  throw new NativeWorkerRequestFailure(
+                    { reason, status },
+                    replaySafe && sparkyRequests.size === 1,
+                  );
+                }
+              }
               if (next.value.phase === "end") {
                 sparkyOutput = undefined;
               }
@@ -372,7 +395,10 @@ export async function openMemberWorkerNativeSession(options: {
           await current.revalidate();
           current.signal.throwIfAborted();
           current.assertCurrent();
-          const next = await fallback.prepare();
+          const next = await fallback.prepare(settledError.failure);
+          if (!next) {
+            throw settledError;
+          }
           try {
             current.signal.throwIfAborted();
             current.assertCurrent();

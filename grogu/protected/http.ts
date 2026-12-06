@@ -1049,6 +1049,7 @@ export function createProtectedHttp(options: {
     request: Request,
     account: Awaited<ReturnType<typeof modelAccounts.prepare>>,
     presentation?: Parameters<typeof fetchProtectedCopilotModels>[2],
+    signal = request.signal,
   ) => {
     const pinned = presentation?.freshPublicAccountEndpoint !== undefined;
     try {
@@ -1056,7 +1057,7 @@ export function createProtectedHttp(options: {
         account.credential,
         {
           profileId: account.requestProfileId,
-          signal: request.signal,
+          signal,
           revalidate: pinned ? account.revalidateOwnSelection : account.revalidate,
           assertCurrent: account.assertCurrent,
           invalidate: account.invalidate,
@@ -4506,6 +4507,57 @@ export function createProtectedHttp(options: {
                         nativeHistory: context.automationRunId ? [] : before.messages,
                         nativeOwner: context.interactiveOwner ?? context.automationOwner,
                         assertNativePrimaryAccount: serverAccount?.assertCurrent,
+                        ...(context.interactiveOwner &&
+                          input.provider === "sparky" && {
+                            prepareNativeFallback: async (fallbackSignal: AbortSignal) => {
+                              const luna = "gpt-6-luna";
+                              let account: Awaited<ReturnType<typeof modelAccounts.prepare>>;
+                              let candidate: ProtectedCopilotModel | undefined;
+                              try {
+                                account = await modelAccounts.prepare(accountAuthority, {
+                                  modelId: luna,
+                                });
+                                candidate = (
+                                  await fetchServerCopilotModels(
+                                    request,
+                                    account,
+                                    undefined,
+                                    fallbackSignal,
+                                  )
+                                ).find(({ model: candidateModel }) => candidateModel.id === luna);
+                              } catch (error) {
+                                if (
+                                  error instanceof ProtectedError &&
+                                  (error.code === "model_account_reconnect_required" ||
+                                    error.code === "provider_auth_failed" ||
+                                    error.code === "provider_credential_expired")
+                                ) {
+                                  return;
+                                }
+                                throw error;
+                              }
+                              if (!candidate) {
+                                return;
+                              }
+                              fallbackSignal.throwIfAborted();
+                              await checkRun();
+                              await account.revalidateOwnSelection();
+                              assertRun();
+                              account.assertCurrent();
+                              const fallback = withThinking(candidate.model);
+                              fallbackServerAccount = account;
+                              input.fallback = {
+                                provider: fallback.provider,
+                                model: fallback.id,
+                                credential: account.credential,
+                                assertCurrent: account.assertCurrent,
+                                copilotModel: candidate,
+                                thinking: fallback.thinking?.default,
+                                contextSize: fallback.contextSizes?.default,
+                              };
+                              return input.fallback;
+                            },
+                          }),
                         revalidateNativeScheduledRead: context.revalidateNativeScheduledRead,
                       }),
                     ...(serverAccount?.grant || fallbackServerAccount?.grant
@@ -5226,6 +5278,15 @@ export function createProtectedHttp(options: {
                 created: storedEntries.length > 0,
                 entries: storedEntries,
               });
+              if (
+                storedEntries.length > 0 &&
+                telemetryRequests.some(
+                  (record) =>
+                    record.provider === "sparky" && record.outcome === "provider_unavailable",
+                )
+              ) {
+                modelHealth = undefined;
+              }
             } catch {
               if (telemetryReservation) {
                 try {

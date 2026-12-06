@@ -44,6 +44,8 @@ descendant before starting the replacement guest. The backend must accept
 the selected worker's timing acknowledgment and report. It can still use
 the older worker without tracing. Restore compatible worker media before
 rolling back the backend.
+If replacement media reports new SDK timing phases, deploy a backend that
+accepts those phases before starting the replacement guest.
 The guest-media rollback does not certify an older backend that cannot remove
 retained failure diagnostics on deletion or expiry.
 The backend archive must separately include the admitted host browser module at

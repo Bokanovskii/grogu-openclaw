@@ -7,6 +7,8 @@ import { test } from "node:test";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
 import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
+  PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
+  PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
@@ -39,6 +41,34 @@ import { createCanonicalProtectedTurns } from "./turns.js";
 import { listProtectedUsage } from "./usage-store.js";
 
 test("native turns preserve chat history and retire before a scheduled private handoff", async (t) => {
+  const copilotModel = "gpt-6-luna";
+  t.mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {
+    namedExports: {
+      ...copilotApi,
+      async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
+        return {
+          apiKey: githubToken,
+          source: "fixture",
+          baseUrl: "https://api.individual.githubcopilot.com",
+        };
+      },
+      async fetchCopilotModelCatalog() {
+        return [
+          {
+            id: copilotModel,
+            name: "Luna",
+            api: "openai-responses",
+            reasoning: true,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 1024,
+          },
+        ];
+      },
+      isCopilotCatalogModelVisible: () => true,
+    },
+  });
   const stateDir = path.resolve(".artifacts", `protected-native-chat-test-${randomUUID()}`);
   await mkdir(path.dirname(stateDir), { recursive: true });
   const cleanup = await useTestStorageKey(t, stateDir);
@@ -74,6 +104,10 @@ test("native turns preserve chat history and retire before a scheduled private h
 
   const prompts: string[] = [];
   const pending = new Map<string, { turnId: string; finished: boolean }>();
+  const copilotPending = new Map<string, string>();
+  let copilotTurns = 0;
+  let copilotOpens = 0;
+  let onCopilotTurn: (() => Promise<void>) | undefined;
   let scheduledWorkspace: string | undefined;
   let scheduledWorkspaceClosed = false;
   let schedulePrivateRead = false;
@@ -110,7 +144,36 @@ test("native turns preserve chat history and retire before a scheduled private h
           case "native.exchange": {
             const frame = request.frame;
             if (frame?.type === "open") {
+              if (frame.model === copilotModel) {
+                copilotOpens++;
+              }
               return { ...base, admitted: true, frame: { type: "ready" } };
+            }
+            if (frame?.type === "turn" && frame.model === copilotModel) {
+              copilotTurns++;
+              await onCopilotTurn?.();
+              onCopilotTurn = undefined;
+              copilotPending.set(request.jobId, frame.turnId);
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "usage",
+                  turnId: frame.turnId,
+                  inputTokens: 100,
+                  cacheReadTokens: 30,
+                  outputTokens: 10,
+                },
+              };
+            }
+            const copilotTurn = copilotPending.get(request.jobId);
+            if (copilotTurn && frame === null) {
+              copilotPending.delete(request.jobId);
+              return {
+                ...base,
+                admitted: true,
+                frame: { type: "complete", turnId: copilotTurn, text: "Synthetic Copilot reply." },
+              };
             }
             if (frame?.type === "turn") {
               const memberTurn = frame.prompt.includes("Synthetic member question.");
@@ -258,7 +321,7 @@ test("native turns preserve chat history and retire before a scheduled private h
     config,
     workspaceDir,
     agentDir,
-    models: [{ ...model, thinking: { levels: ["low"], default: "low" } }],
+    models: [{ ...model, thinking: { levels: ["low", "medium"], default: "low" } }],
     resolveSparkyKey: async () => "synthetic-only",
     scripts,
     bindTravel: createProtectedTravelTools(stateDir),
@@ -356,6 +419,169 @@ test("native turns preserve chat history and retire before a scheduled private h
   });
   assert.match(await memberTurn.text(), /Synthetic member reply/u);
   assert.ifError(failure);
+
+  const delegatedCaps = `${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},${PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY},${PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY}`;
+  const accounts = createProtectedModelAccounts(stateDir, () => {});
+  for (const memberName of ["admin", "recipient"] as const) {
+    await accounts.connect(
+      { profileId: fixture.id(memberName), assertCurrent() {}, async revalidate() {} },
+      { accessToken: memberName === "admin" ? "gho_syntheticOwner" : "gho_syntheticMember" },
+    );
+  }
+  const { grant } = await ok(
+    await call(
+      "admin",
+      "/model-accounts/grants",
+      {
+        method: "POST",
+        body: {
+          recipientPersonId: fixture.id("recipient"),
+          provider: "github-copilot",
+          modelId: copilotModel,
+        },
+      },
+      delegatedCaps,
+    ),
+  );
+  const limitPath = `/model-accounts/grants/${grant.id}/limits`;
+  const groupedPath = "/model-accounts/grants?groupBy=recipient";
+  await fixture.stop();
+  await closeOpenClawStateDatabaseByPathAsync(fixture.databasePath);
+  {
+    using database = new DatabaseSync(fixture.databasePath);
+    database.exec(`
+      ALTER TABLE user_model_account_grants DROP COLUMN uncached_input_limit;
+      ALTER TABLE user_model_account_grants DROP COLUMN output_limit;
+    `);
+  }
+  await fixture.restart();
+  const limitRequest = (limits: { uncachedInput24h: number | null; output24h: number | null }) => ({
+    method: "PUT",
+    body: limits,
+  });
+  const limits = { uncachedInput24h: null, output24h: 10 };
+  assert.equal(
+    (await call("recipient", limitPath, limitRequest(limits), delegatedCaps)).status,
+    403,
+  );
+  assert.equal((await call("recipient", groupedPath, {}, delegatedCaps)).status, 403);
+  await ok(
+    await call(
+      "admin",
+      limitPath,
+      limitRequest({ uncachedInput24h: 1, output24h: null }),
+      delegatedCaps,
+    ),
+  );
+  const copilotTurn = (
+    memberName: "admin" | "recipient",
+    chatId: string,
+    accountGrantId?: string,
+  ) =>
+    call(
+      memberName,
+      `/chats/${chatId}/turns`,
+      {
+        method: "POST",
+        body: {
+          provider: "github-copilot",
+          model: copilotModel,
+          text: "Synthetic quota question.",
+          requestId: randomUUID(),
+          account: "server",
+          ...(accountGrantId && { accountGrantId }),
+        },
+      },
+      delegatedCaps,
+    );
+  const forecast = await copilotTurn("recipient", member.chat.id, grant.id);
+  assert.equal(forecast.status, 200);
+  const forecastEvents = (await forecast.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(forecastEvents.at(-1), {
+    type: "error",
+    code: "delegated_limit_reached",
+    message: "This delegated model reached its usage limit for this turn. Choose another model.",
+    provider: "github-copilot",
+    modelId: copilotModel,
+    limit: "uncachedInput24h",
+    resetsAt: null,
+  });
+  assert.equal(copilotOpens, 0, "forecast rejection does not open the native worker");
+  failure = undefined;
+  await ok(
+    await call("admin", limitPath, limitRequest({ ...limits, output24h: 20 }), delegatedCaps),
+  );
+  onCopilotTurn = async () => {
+    await ok(await call("admin", limitPath, limitRequest(limits), delegatedCaps));
+  };
+  assert.match(
+    await (await copilotTurn("recipient", member.chat.id, grant.id)).text(),
+    /Synthetic Copilot reply/u,
+  );
+  assert.ifError(failure);
+  const blocked = await copilotTurn("recipient", member.chat.id, grant.id);
+  const { error } = await ok(blocked, 429);
+  assert.equal(error.code, "delegated_limit_reached");
+  assert.equal(error.limit, "output24h");
+  assert.ok(error.resetsAt > Date.now());
+  assert.equal(copilotTurns, 1);
+  assert.equal(copilotOpens, 1);
+  assert.match(await (await copilotTurn("admin", chat.id)).text(), /Synthetic Copilot reply/u);
+  assert.match(
+    await (await copilotTurn("recipient", member.chat.id)).text(),
+    /Synthetic Copilot reply/u,
+  );
+  const catalog = await ok(
+    await call(
+      "recipient",
+      "/providers/github-copilot/models",
+      {
+        method: "POST",
+        body: { account: "server" },
+      },
+      delegatedCaps,
+    ),
+  );
+  assert.ok(
+    catalog.models.some(
+      (choice: { accountGrantId?: string; limitReached?: boolean; resetsAt?: number }) =>
+        choice.accountGrantId === grant.id &&
+        choice.limitReached &&
+        choice.resetsAt === error.resetsAt,
+    ),
+  );
+  assert.ok(
+    catalog.models.some(
+      (choice: { accountGrantId?: string; limitReached?: boolean }) =>
+        !choice.accountGrantId && choice.limitReached === undefined,
+    ),
+  );
+  const grouped = await ok(await call("admin", groupedPath, {}, delegatedCaps));
+  assert.deepEqual(grouped, {
+    groups: [
+      {
+        recipient: grant.recipient,
+        grants: [{ ...grant, limits, usage: { uncachedInput: 70, output: 10 } }],
+      },
+    ],
+  });
+  await fixture.restart();
+  assert.deepEqual(await ok(await call("admin", groupedPath, {}, delegatedCaps)), grouped);
+  await ok(
+    await call(
+      "admin",
+      limitPath,
+      limitRequest({ uncachedInput24h: null, output24h: null }),
+      delegatedCaps,
+    ),
+  );
+  assert.match(
+    await (await copilotTurn("recipient", member.chat.id, grant.id)).text(),
+    /Synthetic Copilot reply/u,
+  );
 
   const capabilities =
     "automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";

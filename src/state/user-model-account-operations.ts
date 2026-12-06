@@ -31,14 +31,16 @@ type Mutation =
   | "userProfiles.modelAccount.expire"
   | "userProfiles.modelAccount.grant.create"
   | "userProfiles.modelAccount.grant.revoke"
+  | "userProfiles.modelAccount.grant.setLimits"
   | "userProfiles.modelAccount.unlink";
 
 function mutationAdmission(
   context: OpenClawStateWorkerContext,
   profileId: string,
   assertCurrent: (roles?: readonly ModelAccountRole[]) => void,
-  authorityProfileIds: readonly string[] = [],
+  authorityProfileIds: readonly string[],
   grantId?: string,
+  invalidateAccountAuthority = true,
 ) {
   return {
     createAdmission: ((operation) => {
@@ -64,7 +66,7 @@ function mutationAdmission(
         }
         context.admission.assertCurrent();
         assertCurrent(request.facts.roles);
-        if (request.stage === "commit") {
+        if (request.stage === "commit" && invalidateAccountAuthority) {
           fence ??= grantId
             ? fenceUserModelAccountGrant(context.admission, grantId)
             : fenceUserProfileModelAccountLinks(context.admission, profileId);
@@ -95,8 +97,9 @@ function mutate<Key extends Mutation>(
       context,
       captured.profileId,
       assertCurrent,
-      captured.authorityProfileIds,
+      captured.authorityProfileIds ?? [],
       "grantId" in captured ? captured.grantId : undefined,
+      type !== "userProfiles.modelAccount.grant.setLimits",
     ),
   );
 }
@@ -205,6 +208,7 @@ async function read<
     | "userProfiles.modelAccount.list"
     | "userProfiles.modelAccount.selected"
     | "userProfiles.modelAccount.grant.list"
+    | "userProfiles.modelAccount.grant.outgoing"
     | "userProfiles.modelAccount.grant.selected"
     | "userProfiles.modelAccount.grant.storage",
 >(type: Key, input: OpenClawStateWorkerOperations[Key]["input"], options: AccountOptions) {
@@ -251,6 +255,23 @@ export function listUserModelAccountGrantsAsync(
   options: AccountOptions = {},
 ) {
   return read("userProfiles.modelAccount.grant.list", params, options);
+}
+
+export function listOutgoingUserModelAccountGrantsAsync(
+  params: OpenClawStateWorkerOperations["userProfiles.modelAccount.grant.outgoing"]["input"],
+  options: AccountOptions = {},
+) {
+  return read("userProfiles.modelAccount.grant.outgoing", params, options);
+}
+
+export function setUserModelAccountGrantLimitsAsync(
+  params: OpenClawStateWorkerOperations["userProfiles.modelAccount.grant.setLimits"]["input"] & {
+    assertCurrent: () => void;
+  },
+  options: AccountOptions = {},
+) {
+  const { assertCurrent, ...input } = params;
+  return mutate("userProfiles.modelAccount.grant.setLimits", input, assertCurrent, options);
 }
 
 export async function readSelectedUserModelAccountGrantAsync(

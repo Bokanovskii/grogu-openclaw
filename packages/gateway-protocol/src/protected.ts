@@ -28,11 +28,13 @@ import {
 import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
 import {
   ProtectedAnsweringModelSchema,
+  ProtectedDelegatedModelCatalogFields,
   ProtectedModelFallbackReasonSchema,
   ProtectedModelAccountGrantPartySchema,
 } from "./protected-model-accounts.js";
 import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
 import {
+  ProtectedTurnErrorEventSchema,
   ProtectedTurnProgressEventSchema,
   ProtectedWidgetDraftEventSchema,
 } from "./protected-turn-events.js";
@@ -44,6 +46,7 @@ export * from "./protected-conversations.js";
 export * from "./protected-files.js";
 export * from "./protected-attachments.js";
 export {
+  ProtectedErrorSchema,
   ProtectedTurnProgressEventSchema,
   type ProtectedTurnProgressEvent,
 } from "./protected-turn-events.js";
@@ -222,7 +225,7 @@ export const ProtectedTurnEventSchema = Type.Union([
     answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
     fallbackReason: Type.Optional(ProtectedModelFallbackReasonSchema),
   }),
-  node({ type: Type.Literal("error"), code: Type.String(), message: Type.String() }),
+  ...ProtectedTurnErrorEventSchema.anyOf,
 ]);
 export const ProtectedMessageSchema = node({
   answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
@@ -281,6 +284,7 @@ export const ProtectedChatSchema = node({
 });
 export const ProtectedAgentSelectionResponseSchema = node({ chat: ProtectedChatSchema });
 export const ProtectedModelSchema = node({
+  ...ProtectedDelegatedModelCatalogFields,
   accountGrantId: Type.Optional(id),
   grantor: Type.Optional(ProtectedModelAccountGrantPartySchema),
   provider: ProtectedProviderSchema,
@@ -529,9 +533,6 @@ export const ProtectedDevicePollSchema = Type.Union([
   node({ status: Type.Literal("pending") }),
   node({ status: Type.Literal("authorized"), credential: ProtectedCredentialSchema }),
 ]);
-export const ProtectedErrorSchema = node({
-  error: node({ code: Type.String(), message: Type.String() }),
-});
 export const ProtectedChatsSchema = node({ chats: Type.Array(ProtectedChatSummarySchema) });
 export const ProtectedChatStorageSchema = node({
   limitBytes: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),

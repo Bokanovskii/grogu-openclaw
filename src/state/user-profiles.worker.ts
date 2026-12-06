@@ -30,6 +30,7 @@ import {
   removeProtectedAdmission,
   addProtectedSubject,
 } from "./protected-admission.js";
+import { readProtectedDelegatedModelUsage } from "./protected-delegated-model-usage.js";
 import { expireProtectedReportEvidence } from "./protected-feedback-chat.js";
 import {
   findProtectedFeedbackSubmission,
@@ -70,6 +71,8 @@ import { executeUserChannelIdentityChange } from "./user-channel-identities.work
 import {
   createUserModelAccountGrant,
   listUserModelAccountGrants,
+  listOutgoingUserModelAccountGrants,
+  setUserModelAccountGrantLimits,
   readSelectedUserModelAccountGrant,
   readSelectedUserModelAccountGrantInDatabase,
   readUserModelAccountGrantStorage,
@@ -263,6 +266,17 @@ export const userProfileOperations = {
       assertCurrent,
     ) => revokeUserModelAccountGrant({ ...input, assertCurrent }, options),
   ),
+  "userProfiles.modelAccount.grant.setLimits": accountWrite(
+    (
+      input: Omit<Parameters<typeof setUserModelAccountGrantLimits>[0], "assertCurrent">,
+      options,
+      assertCurrent,
+    ) => setUserModelAccountGrantLimits({ ...input, assertCurrent }, options),
+  ),
+  "userProfiles.modelAccount.grant.outgoing": (
+    input: Parameters<typeof listOutgoingUserModelAccountGrants>[0],
+    { stateOptions },
+  ) => listOutgoingUserModelAccountGrants(input, stateOptions()),
   "userProfiles.modelAccount.grant.list": (
     input: Parameters<typeof listUserModelAccountGrants>[0],
     { stateOptions },
@@ -424,19 +438,10 @@ export const userProfileOperations = {
   ) => setProtectedStorageLimit(open(), input),
   "protectedAccess.retryPolicy": (input: { id: string; issuer: string }, { open }) =>
     retryProtectedPolicy(open(), input),
-  "protectedUsage.record": (
-    input: {
-      runId: string;
-      profileId: string;
-      model: string;
-      messages: number | null;
-      tokens: number | null;
-      failed: boolean;
-      now: number;
-      telemetry?: Parameters<typeof recordProtectedUsage>[1]["telemetry"];
-    },
-    { open },
-  ) => recordProtectedUsage(open(), input),
+  "protectedUsage.record": (input: Parameters<typeof recordProtectedUsage>[1], { open }) =>
+    recordProtectedUsage(open(), input),
+  "protectedUsage.delegated": (input: { resetsAt: number }, { open }) =>
+    readProtectedDelegatedModelUsage(open(), input.resetsAt),
   "protectedUsage.automationPrecheckSkip": (input: { profileId: string; now: number }, { open }) =>
     recordProtectedAutomationPrecheckSkip(open(), input),
   "protectedUsage.list": (input: { profileId: string; now: number }, { open }) =>

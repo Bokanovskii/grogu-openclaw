@@ -195,26 +195,29 @@ export async function runNativeProtectedTurn(options: {
       return;
     }
     recorded = true;
-    turn.modelRequest({
-      requestId: randomUUID(),
-      provider: selection.provider,
-      model: selection.model,
-      workClass: "protected-native",
-      outcome,
-      usageSource: metered ? "sdk" : null,
-      wallDurationMs: Math.round(performance.now() - started),
-      queueWaitMs: null,
-      timeToHeadersMs: null,
-      timeToFirstByteMs: null,
-      timeToFirstOutputMs: null,
-      timeToFirstTextMs: null,
-      timeToFirstReasoningMs: null,
-      inputTokens: metered ? usage.input : null,
-      outputTokens: metered ? usage.output : null,
-      cacheReadTokens: metered ? usage.cacheRead : null,
-      cacheWriteTokens: metered ? usage.cacheWrite : null,
-      reasoningTokens: null,
-    });
+    turn.modelRequest(
+      {
+        requestId: randomUUID(),
+        provider: selection.provider,
+        model: selection.model,
+        workClass: "protected-native",
+        outcome,
+        usageSource: metered ? "sdk" : null,
+        wallDurationMs: Math.round(performance.now() - started),
+        queueWaitMs: null,
+        timeToHeadersMs: null,
+        timeToFirstByteMs: null,
+        timeToFirstOutputMs: null,
+        timeToFirstTextMs: null,
+        timeToFirstReasoningMs: null,
+        inputTokens: metered ? usage.input : null,
+        outputTokens: metered ? usage.output : null,
+        cacheReadTokens: metered ? usage.cacheRead : null,
+        cacheWriteTokens: metered ? usage.cacheWrite : null,
+        reasoningTokens: null,
+      },
+      selection.accountGrantId,
+    );
   };
   const dispatch: Send["onTool"] = async (event, signal, custody) => {
     if (MAIN_CONNECTOR_TOOL_NAMES.some((name) => name === event.name)) {
@@ -425,6 +428,10 @@ export async function runNativeProtectedTurn(options: {
         "This conversation and its tools exceed the native worker request size. Start a new chat or send a shorter message.",
       );
     }
+    if (selected.accountGrantId) {
+      // Use the prompt that fit the worker, not the model's maximum context window.
+      turn.checkDelegatedModel?.(selected.accountGrantId, Math.ceil(input.turn.prompt.length / 4));
+    }
     const session = await scriptBroker.openNativeCopilot(
       { ...attemptAuthority, memberId: turn.profileId, sessionId: turn.target.nativeSessionId },
       {
@@ -451,6 +458,12 @@ export async function runNativeProtectedTurn(options: {
   let result: NativeResult;
   try {
     await turn.saveUserMessage();
+    if (selection.accountGrantId) {
+      turn.checkDelegatedModel?.(
+        selection.accountGrantId,
+        Math.ceil(primary.input.turn.prompt.length / 4),
+      );
+    }
     started = performance.now();
     turn.markTiming("providerRequestStartMs");
     const fallback = turn.input.fallback;

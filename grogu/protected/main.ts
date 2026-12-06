@@ -524,6 +524,7 @@ async function startProtectedRuntimeWithEntries({
       "Child ownership is ambiguous. Inspect the isolated state before starting.",
     );
   }
+  await app.seedDelegatedUsage();
   await app.recoverFirstTurnFiles(stateOwner.assertCurrent);
   startupTrace.mark("protected.recovery");
   const scheduler = startPhaseBreakdown();

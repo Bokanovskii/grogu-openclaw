@@ -118,10 +118,13 @@ import {
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
+  PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
   isProtectedServerModelAccountConnectRequest,
   isProtectedServerModelCatalogRequest,
   isProtectedModelAccountGrantRequest,
+  isProtectedDelegatedModelLimits,
+  type ProtectedModelAccountGrantWithUsage,
   PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
   PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
@@ -148,6 +151,7 @@ import {
   matchesProtectedChatShare,
   type ProtectedChatShareView,
 } from "../../src/state/protected-chat-share-view.js";
+import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-delegated-model-usage.js";
 import { protectedFeedbackRetentionMs, uuidPattern } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
@@ -322,6 +326,11 @@ import {
 } from "./chats.js";
 import { clientCapabilitiesVary, hasClientCapability } from "./client-capabilities.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
+import {
+  createDelegatedModelLimits,
+  DelegatedModelLimitError,
+  hasDelegatedLimits,
+} from "./delegated-model-limits.js";
 import type {
   createProtectedProxyDisclosureRegistrar,
   ExistingChatPrivacyAuthority,
@@ -486,6 +495,7 @@ import type { ProtectedHostToolIntent, ProtectedTurn, ProtectedTurns, TurnInput 
 import {
   listProtectedUsage,
   listProtectedUsageHistory,
+  readProtectedDelegatedModelUsage,
   recordProtectedAutomationPrecheckSkip,
   recordProtectedUsage,
 } from "./usage-store.js";
@@ -1013,6 +1023,28 @@ export function createProtectedHttp(options: {
       );
     }
   });
+  const delegatedLimits = createDelegatedModelLimits();
+  let delegatedUsageReady = false;
+  let delegatedUsageLoad: Promise<void> | undefined;
+  const seedDelegatedUsage = () =>
+    (delegatedUsageLoad ??= readProtectedDelegatedModelUsage(
+      options.stateDir,
+      delegatedLimits.currentWindow(),
+    ).then((rows) => {
+      delegatedLimits.seed(rows);
+      delegatedUsageReady = true;
+    }));
+  const withDelegatedUsage = (
+    grant: Omit<ProtectedModelAccountGrantWithUsage, "usage">,
+  ): ProtectedModelAccountGrantWithUsage => ({
+    ...grant,
+    usage: delegatedLimits.usage({ ...grant, profileId: grant.recipient.personId }),
+  });
+  const delegatedErrorDetails = (request: Request, issue: ProtectedError) =>
+    issue instanceof DelegatedModelLimitError &&
+    hasClientCapability(request.headers, PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY)
+      ? issue.details
+      : undefined;
   const fetchServerCopilotModels = async (
     request: Request,
     account: Awaited<ReturnType<typeof modelAccounts.prepare>>,
@@ -1146,7 +1178,20 @@ export function createProtectedHttp(options: {
       });
       const model = (await lookup(account)).find((candidate) => candidate.id === grant.modelId);
       if (model) {
-        result.push({ ...model, accountGrantId: grant.id, grantor: grant.grantor });
+        const limits = hasClientCapability(
+          request.headers,
+          PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
+        );
+        if (limits && !delegatedUsageReady) {
+          await seedDelegatedUsage();
+        }
+        result.push({
+          ...model,
+          accountGrantId: grant.id,
+          grantor: grant.grantor,
+          ...(limits &&
+            delegatedLimits.status({ ...grant, profileId: authority.profileId }, account.limits)),
+        });
       }
     }
     if (selection?.required && !pinned && !result.length && !grants.length) {
@@ -2768,6 +2813,15 @@ export function createProtectedHttp(options: {
             }),
           )
         : undefined;
+    if (serverAccount?.grant) {
+      if (!delegatedUsageReady) {
+        await seedDelegatedUsage();
+      }
+      delegatedLimits.assertAvailable(
+        { ...serverAccount.grant, profileId: profile.id },
+        serverAccount.limits,
+      );
+    }
     let revalidateTestAccount: (() => Promise<void>) | undefined;
     if (testCopilot) {
       const owner = await readCopilotTestAdmission(options.ownerSubject);
@@ -2905,6 +2959,9 @@ export function createProtectedHttp(options: {
             })
           : undefined;
       fallbackServerAccount = fallbackAccount;
+      if (fallbackAccount?.grant && !delegatedUsageReady) {
+        await seedDelegatedUsage();
+      }
       const fallbackCopilot = fallbackAccount
         ? (
             await fetchServerCopilotModels(request, fallbackAccount, { includeContextSizes: true })
@@ -4038,6 +4095,7 @@ export function createProtectedHttp(options: {
           let producedFiles: ProtectedProducedFile[] = [];
           let reasoningSummaryChars = input.thinking === "off" ? 0 : null;
           const modelRequests: TerminalModelRequestMetadata[] = [];
+          const delegatedUsage: ProtectedDelegatedModelUsage[] = [];
           const timedActivity: { id: string; durationMs: number }[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
           try {
@@ -4450,6 +4508,26 @@ export function createProtectedHttp(options: {
                         assertNativePrimaryAccount: serverAccount?.assertCurrent,
                         revalidateNativeScheduledRead: context.revalidateNativeScheduledRead,
                       }),
+                    ...(serverAccount?.grant || fallbackServerAccount?.grant
+                      ? {
+                          hasCappedDelegatedModel: () =>
+                            hasDelegatedLimits(serverAccount?.limits) ||
+                            hasDelegatedLimits(fallbackServerAccount?.limits),
+                          checkDelegatedModel: (grantId, estimatedInput) => {
+                            const account =
+                              grantId === serverAccount?.grant?.id
+                                ? serverAccount
+                                : fallbackServerAccount;
+                            if (account?.grant?.id === grantId) {
+                              delegatedLimits.assertAvailable(
+                                { ...account.grant, profileId: profile.id },
+                                account.limits,
+                                estimatedInput,
+                              );
+                            }
+                          },
+                        }
+                      : {}),
                     automationContextAccess: context.automationContextAccess,
                     researchPass: context.researchLane,
                     ...(decideNotification
@@ -4662,8 +4740,30 @@ export function createProtectedHttp(options: {
                     contextBudget: (value) => {
                       contextBudget = value;
                     },
-                    modelRequest: (record) => {
+                    modelRequest: (record, grantId) => {
                       modelRequests.push(record);
+                      if (!grantId || record.provider !== "github-copilot" || !record.model) {
+                        return;
+                      }
+                      if (record.inputTokens === null && record.outputTokens === null) {
+                        return;
+                      }
+                      delegatedUsage.push(
+                        delegatedLimits.record(
+                          {
+                            profileId: profile.id,
+                            provider: record.provider,
+                            modelId: record.model,
+                          },
+                          {
+                            uncachedInput: Math.max(
+                              0,
+                              (record.inputTokens ?? 0) - (record.cacheReadTokens ?? 0),
+                            ),
+                            output: record.outputTokens ?? 0,
+                          },
+                        ),
+                      );
                     },
                     answeringModel: (selection, reason) => {
                       answeringModel = selection;
@@ -4981,7 +5081,12 @@ export function createProtectedHttp(options: {
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
               : publicError(failure);
             errorCode = issue.code;
-            send({ type: "error", code: issue.code, message: issue.message });
+            send({
+              type: "error",
+              code: issue.code,
+              message: issue.message,
+              ...delegatedErrorDetails(request, issue),
+            });
           } finally {
             closePrivatePersonalRead();
             for (const task of taskAttempts.filter((attempt) => attempt.state === "running")) {
@@ -5114,6 +5219,7 @@ export function createProtectedHttp(options: {
                     tokens,
                     failed,
                     now: telemetry.createdAt,
+                    ...(delegatedUsage.length ? { delegated: delegatedUsage } : {}),
                     ...(recordTelemetry ? { telemetry } : {}),
                   });
               telemetryReservation?.settle({
@@ -11810,7 +11916,7 @@ export function createProtectedHttp(options: {
       };
       const accountConnection =
         /^\/model-accounts\/github-copilot\/connect(?:\/([a-f0-9-]{36}))?$/u.exec(pathname);
-      const modelGrant = /^\/model-accounts\/grants\/([^/]+)$/u.exec(pathname);
+      const modelGrant = /^\/model-accounts\/grants\/([^/]+)(\/limits)?$/u.exec(pathname);
       if (pathname === "/model-accounts/test-grant-recipient" && method === "GET") {
         requireProfile();
         if (
@@ -11848,11 +11954,63 @@ export function createProtectedHttp(options: {
         }
         const accountAuthority = { profileId: profile.id, assertCurrent, revalidate };
         if (pathname === "/model-accounts/grants" && method === "GET") {
-          const cursor = new URL(request.url).searchParams.get("cursor") ?? undefined;
+          const query = new URL(request.url).searchParams;
+          const cursor = query.get("cursor") ?? undefined;
+          const groupBy = query.get("groupBy");
+          if (groupBy !== null) {
+            if (groupBy !== "recipient" || cursor !== undefined) {
+              return invalid();
+            }
+            if (!isOwner || identity.kind !== "human") {
+              throw new ProtectedError(403, "owner_required", "Owner access is required.");
+            }
+            if (!delegatedUsageReady) {
+              await seedDelegatedUsage();
+            }
+            const grants = await modelAccounts.listOutgoingGrants(accountAuthority);
+            const groups = new Map<
+              string,
+              {
+                recipient: ProtectedModelAccountGrantWithUsage["recipient"];
+                grants: ProtectedModelAccountGrantWithUsage[];
+              }
+            >();
+            for (const grant of grants) {
+              const { recipient } = grant;
+              let group = groups.get(recipient.personId);
+              if (!group) {
+                group = { recipient, grants: [] };
+                groups.set(recipient.personId, group);
+              }
+              group.grants.push(withDelegatedUsage(grant));
+            }
+            return profileJson({ groups: [...groups.values()] });
+          }
           if (cursor !== undefined && (!cursor || cursor.length > 256)) {
             return invalid();
           }
           return profileJson(await modelAccounts.listGrants(accountAuthority, cursor));
+        }
+        if (modelGrant?.[2]) {
+          if (method !== "PUT") {
+            return notFound();
+          }
+          if (!isOwner || identity.kind !== "human") {
+            throw new ProtectedError(403, "owner_required", "Owner access is required.");
+          }
+          const limits = await body(request);
+          if (!isProtectedDelegatedModelLimits(limits)) {
+            return invalid();
+          }
+          if (!delegatedUsageReady) {
+            await seedDelegatedUsage();
+          }
+          const grant = await modelAccounts.setGrantLimits(
+            accountAuthority,
+            modelGrant[1]!,
+            limits,
+          );
+          return grant ? profileJson({ grant: withDelegatedUsage(grant) }) : notFound();
         }
         if (modelGrant && method === "DELETE") {
           const removed = await modelAccounts.revokeGrant(accountAuthority, modelGrant[1]!);
@@ -14004,7 +14162,16 @@ export function createProtectedHttp(options: {
       ) {
         return json({ error: issue.code }, issue.status);
       }
-      return json({ error: { code: issue.code, message: issue.message } }, issue.status);
+      return json(
+        {
+          error: {
+            code: issue.code,
+            message: issue.message,
+            ...delegatedErrorDetails(request, issue),
+          },
+        },
+        issue.status,
+      );
     } finally {
       if (!gmailSearchStarted) {
         gmailSearchDiagnostic?.finish("refused");
@@ -14251,6 +14418,7 @@ export function createProtectedHttp(options: {
   }
   return {
     ...privacy,
+    seedDelegatedUsage,
     chatDisclosures: {
       hasActive: chatDisclosures.hasActive,
       closeTrackedAdmission: (

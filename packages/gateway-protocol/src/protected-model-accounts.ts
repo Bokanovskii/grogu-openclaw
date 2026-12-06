@@ -5,6 +5,7 @@ import { id, node, ProtectedProviderSchema } from "./protected-fields.js";
 export const PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY = "model-accounts-server-v1";
 export const PROTECTED_AUTOMATION_MODELS_CAPABILITY = "automations-models-v1";
 export const PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY = "model-account-delegation-v1";
+export const PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY = "delegated-model-limits-v1";
 export const PROTECTED_MODEL_ACCOUNT_TEST_MODEL = "gpt-6-luna";
 export const ProtectedModelAccountGrantPartySchema = node({
   personId: id,
@@ -37,6 +38,54 @@ export const ProtectedModelAccountGrantRequestSchema = node({
 export const ProtectedModelAccountGrantResponseSchema = node({
   grant: ProtectedModelAccountGrantSchema,
 });
+const limitField = Type.Union([
+  Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  Type.Null(),
+]);
+export const ProtectedDelegatedModelLimitsSchema = node({
+  uncachedInput24h: limitField,
+  output24h: limitField,
+});
+export type ProtectedDelegatedModelLimits = Static<typeof ProtectedDelegatedModelLimitsSchema>;
+export const isProtectedDelegatedModelLimits = (
+  value: unknown,
+): value is ProtectedDelegatedModelLimits =>
+  Value.Check(ProtectedDelegatedModelLimitsSchema, value);
+const resetAt = Type.Integer({ minimum: 0 });
+export const ProtectedDelegatedModelLimitErrorFields = {
+  provider: Type.Literal("github-copilot"),
+  modelId: id,
+  limit: Type.Union([Type.Literal("uncachedInput24h"), Type.Literal("output24h")]),
+  resetsAt: Type.Union([resetAt, Type.Null()]),
+};
+const delegatedModelLimitDetailsSchema = node(ProtectedDelegatedModelLimitErrorFields);
+export type ProtectedDelegatedModelLimitDetails = Static<typeof delegatedModelLimitDetailsSchema>;
+export const ProtectedDelegatedModelCatalogFields = {
+  limitReached: Type.Optional(Type.Boolean()),
+  resetsAt: Type.Optional(Type.Union([resetAt, Type.Null()])),
+};
+export const ProtectedModelAccountGrantWithUsageSchema = node({
+  ...ProtectedModelAccountGrantSchema.properties,
+  limits: ProtectedDelegatedModelLimitsSchema,
+  usage: node({
+    uncachedInput: Type.Integer({ minimum: 0 }),
+    output: Type.Integer({ minimum: 0 }),
+  }),
+});
+export const ProtectedModelAccountGrantLimitsResponseSchema = node({
+  grant: ProtectedModelAccountGrantWithUsageSchema,
+});
+export const ProtectedGroupedModelAccountGrantsSchema = node({
+  groups: Type.Array(
+    node({
+      recipient: ProtectedModelAccountGrantPartySchema,
+      grants: Type.Array(ProtectedModelAccountGrantWithUsageSchema),
+    }),
+  ),
+});
+export type ProtectedModelAccountGrantWithUsage = Static<
+  typeof ProtectedModelAccountGrantWithUsageSchema
+>;
 export type ProtectedModelAccountGrant = Static<typeof ProtectedModelAccountGrantSchema>;
 export type ProtectedModelAccountGrants = Static<typeof ProtectedModelAccountGrantsSchema>;
 export type ProtectedModelAccountGrantRequest = Static<

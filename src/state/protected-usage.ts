@@ -7,12 +7,17 @@ import {
 import { ensureProtectedAdmissionSchema } from "./protected-admission.js";
 import { recordProtectedAutomationUsage } from "./protected-automation-usage.js";
 import {
+  addProtectedDelegatedModelUsage,
+  ensureProtectedDelegatedModelUsageSchema,
+  type ProtectedDelegatedModelUsage,
+} from "./protected-delegated-model-usage.js";
+import {
   ensureProtectedFeedbackSchema,
   insertProtectedTurnTelemetry,
   type ProtectedStoredDataEntry,
   type ProtectedTurnTelemetryInput,
 } from "./protected-feedback.js";
-import { isProtectedChatOwnerPrivate } from "./protected-sharing.js";
+import { isActiveMember, isProtectedChatOwnerPrivate } from "./protected-sharing.js";
 
 type UsageDatabase = {
   protected_usage_daily: {
@@ -61,6 +66,7 @@ export function recordProtectedUsage(
     failed: boolean;
     now: number;
     telemetry?: ProtectedTurnTelemetryInput;
+    delegated?: readonly ProtectedDelegatedModelUsage[];
   },
 ): ProtectedStoredDataEntry[] {
   if (
@@ -74,6 +80,9 @@ export function recordProtectedUsage(
     throw new Error("Protected usage is invalid.");
   }
   ensureProtectedAdmissionSchema(database);
+  if (input.delegated?.length) {
+    ensureProtectedDelegatedModelUsageSchema(database);
+  }
   if (input.telemetry) {
     if (
       input.telemetry.id !== input.runId ||
@@ -101,6 +110,11 @@ export function recordProtectedUsage(
       );
       if (Number(inserted.numAffectedRows ?? 0) === 0) {
         return [];
+      }
+      if (input.delegated?.length && isActiveMember(db, input.profileId)) {
+        for (const usage of input.delegated) {
+          addProtectedDelegatedModelUsage(db, input.profileId, usage);
+        }
       }
       const prior = executeSqliteQuerySync(
         db,

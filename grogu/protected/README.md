@@ -112,6 +112,74 @@ Status is `ready` when both parties and the exact unexpired account remain eligi
 Otherwise status is `unavailable`; provider catalog discovery also determines current model availability.
 Only the grantor can use `DELETE /model-accounts/grants/:id`, which permanently deletes the row.
 
+### Set daily limits on delegated models
+
+The configured owner can list all outgoing grants in one request. Use
+`GET /model-accounts/grants?groupBy=recipient` with `model-account-delegation-v1`.
+The grouped response has no cursor. Without `groupBy`, the existing paginated
+response is unchanged.
+
+```json
+{
+  "groups": [
+    {
+      "recipient": { "personId": "member-id", "displayName": "Member" },
+      "grants": [
+        {
+          "id": "grant-id",
+          "grantor": { "personId": "owner-id", "displayName": "Owner" },
+          "recipient": { "personId": "member-id", "displayName": "Member" },
+          "provider": "github-copilot",
+          "modelId": "gpt-6-luna",
+          "status": "ready",
+          "limits": { "uncachedInput24h": null, "output24h": 10000 },
+          "usage": { "uncachedInput": 123, "output": 456 }
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use `PUT /model-accounts/grants/:id/limits` to replace both limits on an outgoing
+grant. Send `{"uncachedInput24h":null,"output24h":10000}`. Each value must be a
+positive safe integer in tokens or `null` for unlimited. The response is
+`{"grant": ...}` with the same grant shape as the grouped list.
+
+The `24h` field names refer to a calendar day in `America/Los_Angeles`, not a
+rolling window. Usage resets at Pacific midnight, including daylight saving time.
+Usage includes only native turns that used delegated credentials. It is shared
+across grants for the same member, provider, and model. Uncached input is input
+tokens minus cache-read tokens. The service restores recorded totals on startup.
+Usage from before this feature is not included because it does not identify grants.
+
+Negotiate `delegated-model-limits-v1` to receive `limitReached` and `resetsAt` on
+delegated catalog choices. Personal choices omit these fields. A reached limit
+sets `resetsAt` to the next Pacific midnight in Unix milliseconds. Otherwise,
+`resetsAt` is `null`. The current totals determine picker status.
+
+At the start of a native turn, the service checks both totals and estimates the
+uncached input from the assembled prompt. It does not stop an active turn.
+If the limit is reached, the client receives HTTP `429` with an `error` object
+or a stream event with `type: "error"`. Both use these fields:
+
+```json
+{
+  "code": "delegated_limit_reached",
+  "message": "This delegated model reached its usage limit for this turn. Choose another model.",
+  "provider": "github-copilot",
+  "modelId": "gpt-6-luna",
+  "limit": "output24h",
+  "resetsAt": 1796544000000
+}
+```
+
+The `limit` value is `uncachedInput24h` or `output24h`. The reset time is `null`
+if the estimated prompt exceeds the input limit even with no prior usage.
+Without the new capability, the error contains only its code and message.
+
+### Use a delegated model
+
 Catalog choices include `accountGrantId` and `grantor` for delegated models.
 The same provider and model from two sources remain separate choices.
 Send `account: "server"` and the exact `accountGrantId`, without a credential.

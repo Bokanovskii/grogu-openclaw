@@ -329,6 +329,7 @@ export async function createNativeCopilotSession({
   signal: sessionSignal,
   runtime,
   prepareSdk,
+  retainedState,
 }) {
   sessionSignal.throwIfAborted();
   const pattern =
@@ -368,11 +369,14 @@ export async function createNativeCopilotSession({
       await runtime.wait();
       sessionSignal.throwIfAborted();
     }
-    session = await client.createSession({
-      sessionId,
+    const config = {
       workingDirectory: directory,
       model: initialModel,
       systemMessage: nativeSystemMessage,
+      ...(retainedState && {
+        configDirectory: retainedState.directory,
+        enableConfigDiscovery: false,
+      }),
       github: {
         ...(github ? { token, mcp: { additionalToolsets: ["web_search"] } } : {}),
         capi: { enabled: Boolean(github) },
@@ -398,14 +402,24 @@ export async function createNativeCopilotSession({
           models: [{ id: sparky.model, provider: "sparky" }],
         },
       }),
-      state: { enableCrossSessionStore: false },
+      state: {
+        enableCrossSessionStore: false,
+        ...(retainedState && { skipEmbeddingRetrieval: true, embeddingCacheStorage: "in-memory" }),
+      },
       events: { streaming: true },
       tools: { search: { enabled: true, deferThreshold: 1 } },
       permissions: {
         onRequest: (request) =>
           request.managedApprovalRequired ? { kind: "denied-by-rules" } : { kind: "approve-once" },
       },
-    });
+    };
+    session = retainedState?.resume
+      ? await client.resumeSession(sessionId, {
+          ...config,
+          continuePendingWork: false,
+          allowTranscriptRecovery: false,
+        })
+      : await client.createSession({ ...config, sessionId });
     sessionSignal.throwIfAborted();
     if (prepareSdk) {
       const cancelPreparation = addAbortListener(sessionSignal, () => {
@@ -429,6 +443,7 @@ export async function createNativeCopilotSession({
   const lifetime = new AbortController();
   let closing;
   let active = false;
+  let completed = false;
   let selectedModel = initialModel;
   let browserStarting;
   const openBrowser = {
@@ -535,12 +550,14 @@ export async function createNativeCopilotSession({
           });
         }
         await session.setTools(boundTools);
-        return await sendTurn(session, {
+        const reply = await sendTurn(session, {
           ...turn,
           onReasoning: reasoningSummary || streamReasoning ? turn.onReasoning : undefined,
           signal,
           native: true,
         });
+        completed = true;
+        return reply;
       } catch (error) {
         const failure =
           error instanceof NativeCopilotRequestFailure || signal.aborted
@@ -554,6 +571,22 @@ export async function createNativeCopilotSession({
         currentTurn.abort();
         active = false;
       }
+    },
+    async disconnect() {
+      sessionSignal.throwIfAborted();
+      if (!retainedState || !completed || active || closing) {
+        throw new Error("Native Copilot state is not eligible for idle retention.");
+      }
+      closing = (async () => {
+        cancellation[Symbol.dispose]();
+        lifetime.abort();
+        try {
+          await session.disconnect();
+        } finally {
+          await stop();
+        }
+      })();
+      await closing;
     },
     close,
   };

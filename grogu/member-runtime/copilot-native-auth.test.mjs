@@ -259,7 +259,7 @@ test("a later native provider refusal cannot switch models without visible outpu
 
 async function nativeSocketFixture(
   t,
-  { moduleUrl = "./copilot-native-session.mjs", onConnect } = {},
+  { moduleUrl = "./copilot-native-session.mjs", onConnect, retainedState } = {},
 ) {
   const { runNativeCopilotSocket } = await import(moduleUrl);
   const server = createSocketServer();
@@ -271,7 +271,7 @@ async function nativeSocketFixture(
   if (onConnect) {
     socket.once("connect", onConnect);
   }
-  const worker = runNativeCopilotSocket(socket);
+  const worker = runNativeCopilotSocket(socket, false, retainedState);
   const [host] = await connected;
   t.after(() => host.destroy());
   const incoming = host.iterator();
@@ -295,6 +295,48 @@ async function nativeSocketFixture(
   };
   return { send, receive, worker, disconnect: () => host.end() };
 }
+
+test("the native socket acknowledges idle retention only for the last completed turn", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const disconnect = t.mock.fn(async () => {});
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on: () => () => {},
+    sendAndWait: async () => ({ data: { content: "Complete." } }),
+    disconnect,
+  }));
+  for (const current of [false, true]) {
+    const { send, receive, worker } = await nativeSocketFixture(t, {
+      retainedState: { directory: "/unused-cache", resume: false },
+    });
+    const outcome = worker.then(
+      () => null,
+      (error) => error,
+    );
+    const model = "claude-haiku-5.5";
+    send({
+      type: "open",
+      sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+      model,
+      github: { kind: "member-oauth", token: "ghu_fixture" },
+      sparky: null,
+    });
+    assert.equal((await receive()).retainedState, true);
+    send({ type: "turn", turnId: "saved-turn", model, prompt: "Answer.", tools: [] });
+    assert.equal((await receive()).type, "complete");
+    send({ type: "park", turnId: current ? "saved-turn" : "stale-turn" });
+    if (!current) {
+      assert.match((await outcome).message, /cannot retain idle state/);
+      assert.equal(disconnect.mock.callCount(), 0);
+      continue;
+    }
+    assert.deepEqual(await receive(), { type: "parked", turnId: "saved-turn" });
+    assert.equal(disconnect.mock.callCount(), 1);
+    send({ type: "close" });
+    assert.equal(await outcome, null);
+  }
+});
 
 test("the native socket stops SDK startup if the host disconnects before admission", async (t) => {
   const started = Promise.withResolvers();

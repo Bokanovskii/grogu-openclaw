@@ -1139,7 +1139,8 @@ class GuestBoot:
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
                 if OWNER_COPILOT:
-                    self.relay = Relay(engine, copilot_proof=True, owner_turn=True)
+                    self.relay = Relay(engine, copilot_proof=True, owner_turn=True,
+                                       sdk_idle=engine.sdk_idle if engine.native_network else None)
                 elif COPILOT_CONTROL_PROOF:
                     self.relay = Relay(engine, copilot_proof=True)
                 else:

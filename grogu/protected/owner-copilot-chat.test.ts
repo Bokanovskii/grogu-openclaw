@@ -233,7 +233,28 @@ test("native turns preserve chat history and retire before a scheduled private h
   });
   cleanup.defer(() => scripts.shutdown());
   await scripts.start();
-  const turns = createCanonicalProtectedTurns({
+  const runtimeSettings = {
+    stateDir,
+    origin: "https://chat.bokanovski.com",
+    port: 19789,
+    accessIssuer: "https://synthetic.cloudflareaccess.com",
+    accessAudience: "a".repeat(64),
+    allowedSubjects: [],
+    sparkySecret: sparkyRef,
+    storageLimits: {
+      globalBytes: 64 * 1024 * 1024,
+      userBytes: 32 * 1024 * 1024,
+      freeFloorBytes: 1,
+    },
+  };
+  const settings = parseRuntimeSettings(runtimeSettings);
+  assert.equal(settings.nativeDispatcher, true);
+  assert.equal(
+    parseRuntimeSettings({ ...runtimeSettings, nativeDispatcher: false }).nativeDispatcher,
+    false,
+  );
+  assert.throws(() => parseRuntimeSettings({ ...runtimeSettings, nativeDispatcher: "false" }));
+  const turnOptions = {
     config,
     workspaceDir,
     agentDir,
@@ -241,7 +262,10 @@ test("native turns preserve chat history and retire before a scheduled private h
     resolveSparkyKey: async () => "synthetic-only",
     scripts,
     bindTravel: createProtectedTravelTools(stateDir),
-    nativeDispatcher: true,
+  } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
+  let turns = createCanonicalProtectedTurns({
+    ...turnOptions,
+    nativeDispatcher: settings.nativeDispatcher ? "public" : undefined,
   });
   let failure: unknown;
   fixture.useCanonicalTurns({
@@ -295,26 +319,24 @@ test("native turns preserve chat history and retire before a scheduled private h
   assert.ok(secondPrompt);
   assert.match(secondPrompt, /First synthetic question\./u);
   assert.match(secondPrompt, /Synthetic native reply\./u);
-  const rejectedRequestId = randomUUID();
-  const rejected = await call("admin", `/chats/${chat.id}/turns`, {
+  const continued = await call("admin", `/chats/${chat.id}/turns`, {
     method: "POST",
     body: {
       provider: model.provider,
       model: model.id,
-      text: "y".repeat(16_000),
-      requestId: rejectedRequestId,
+      text: `Current question: ${"y".repeat(15_980)}`,
+      requestId: randomUUID(),
     },
   });
-  assert.match(await rejected.text(), /native_turn_size/u);
-  assert.equal(prompts.length, 2);
+  assert.match(await continued.text(), /Synthetic native reply/u);
+  assert.ifError(failure);
+  assert.equal(prompts.length, 3);
+  assert.match(prompts[2]!, /Current question:/u);
+  assert.doesNotMatch(prompts[2]!, /x{100}/u);
   const result = await ok(await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1"));
-  assert.ok(
-    !result.chat.messages.some(
-      ({ requestId }: { requestId?: string }) => requestId === rejectedRequestId,
-    ),
-  );
   const replies = result.chat.messages.filter(({ role }: { role: string }) => role === "assistant");
-  assert.equal(replies.length, 2);
+  assert.equal(replies.length, 3);
+  assert.match(replies[1].text, /x{100}/u);
   for (const reply of replies) {
     assert.deepEqual(
       reply.activity.map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
@@ -400,6 +422,10 @@ test("native turns preserve chat history and retire before a scheduled private h
     ),
   );
   schedulePrivateRead = true;
+  turns = createCanonicalProtectedTurns({
+    ...turnOptions,
+    nativeDispatcher: "public-and-private-handoff",
+  });
   failure = undefined;
   const privateRun = scheduled.get(`protected-automation:${automation.id}`);
   assert.ok(privateRun && "atMs" in privateRun);

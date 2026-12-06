@@ -726,6 +726,14 @@ driver makes one ordinary SDK turn on the old media and one synthetic search
 round on the replacement. Require positive `oldOwnerEvents` and
 `ownerWebSearch: true` in the same-disk receipt before installation.
 
+For native session media, append `--owner-copilot-native` instead. Keep the
+exact installed owner-capable seed and control as `old/`. The old boot still
+runs an ordinary owner SDK turn. The replacement must open a native SDK
+session, send its inference request through the native Sparky relay, and
+stream and complete the fixed reply. Require positive `oldOwnerEvents` and
+`nativeSparkyExchange: true` in the same-disk receipt. This proof uses no
+provider credentials. It does not qualify a live provider, browser, or image.
+
 The disposable launcher retains up to 128 KiB of serial output per boot in its
 private run stage on failure and names the boot handshake phase if it refused.
 Inspect only the synthetic proof logs; the installed worker still discards its

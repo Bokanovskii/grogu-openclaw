@@ -47,6 +47,7 @@ export function parseRuntimeSettings(value: unknown) {
     ownerSubject,
     browser,
     memberScripts,
+    nativeDispatcher,
     ownerCopilotChat,
     ownerCopilotAllChats,
     ownerCopilotScheduled,
@@ -77,6 +78,7 @@ export function parseRuntimeSettings(value: unknown) {
     testClientId === null ||
     (browser !== undefined && browser !== "fresh") ||
     (memberScripts !== undefined && typeof memberScripts !== "boolean") ||
+    (nativeDispatcher !== undefined && typeof nativeDispatcher !== "boolean") ||
     (copilotTestWebSearch !== undefined && typeof copilotTestWebSearch !== "boolean") ||
     (ownerCopilotAllChats !== undefined && typeof ownerCopilotAllChats !== "boolean") ||
     (ownerCopilotAllChats === true && ownerSubject === undefined) ||
@@ -119,6 +121,7 @@ export function parseRuntimeSettings(value: unknown) {
     ...(testClientId === undefined ? {} : { testClientId }),
     ...(browser === "fresh" ? { browser } : {}),
     ...(memberScripts === undefined ? {} : { memberScripts }),
+    nativeDispatcher: nativeDispatcher !== false,
     ...(ownerCopilotChat === undefined ? {} : { ownerCopilotChat }),
     ...(ownerCopilotAllChats === true ? { ownerCopilotAllChats } : {}),
     ...(ownerCopilotScheduled === true ? { ownerCopilotScheduled } : {}),

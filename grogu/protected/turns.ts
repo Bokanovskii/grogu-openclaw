@@ -2136,7 +2136,7 @@ export function createCanonicalProtectedTurns(options: {
   scripts?: ProtectedScriptBroker;
   copilotTestWebSearch?: boolean;
   bindTravel?: ReturnType<typeof createProtectedTravelTools>;
-  nativeDispatcher?: boolean;
+  nativeDispatcher?: "public" | "public-and-private-handoff";
 }) {
   // The runner still owns session ordering and cancellation. An open remote
   // stream must not spend any other chat's local execution capacity.
@@ -2165,7 +2165,13 @@ export function createCanonicalProtectedTurns(options: {
         throw new Error("The private model route requires a marked chat and an exact destination.");
       }
       const native =
-        options.nativeDispatcher && options.scripts && turn.nativeHistory && !turn.privateReplay
+        options.nativeDispatcher &&
+        options.scripts &&
+        turn.nativeHistory &&
+        (provider === "sparky" || provider === "github-copilot") &&
+        !turn.privateReplay &&
+        !turn.mentionedAgents.length &&
+        !turn.specialistRetry
           ? { scripts: options.scripts, history: turn.nativeHistory }
           : undefined;
       if (!native && turn.ownerCopilot && !turn.privateReplay) {
@@ -2449,7 +2455,7 @@ export function createCanonicalProtectedTurns(options: {
           turn.privateReplay && turn.automationContextAccess === undefined
             ? await turn.mainConnectorGrant?.forTurn(turn)
             : undefined;
-        const routing = turn.privateReplay ? undefined : turn.routing;
+        const routing = turn.privateReplay || native ? undefined : turn.routing;
         const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
         const automationTools = turn.privateReplay
           ? undefined
@@ -2639,9 +2645,6 @@ export function createCanonicalProtectedTurns(options: {
           toolNames: automationTools.names,
         };
         if (native) {
-          if (turn.mentionedAgents.length || turn.specialistRetry || routing) {
-            throw new Error("Native specialist execution has not been admitted.");
-          }
           const [
             { acquireAgentRunPreparedModelRuntime },
             { createOpenClawCodingToolsInternalAsync },
@@ -2713,6 +2716,8 @@ export function createCanonicalProtectedTurns(options: {
                       history: native.history,
                       systemPrompt,
                       tools,
+                      allowPrivateHandoff:
+                        options.nativeDispatcher === "public-and-private-handoff",
                       sparkyBaseUrl: config.models?.providers?.sparky?.baseUrl,
                       resolveSparkyKey: options.resolveSparkyKey,
                     });

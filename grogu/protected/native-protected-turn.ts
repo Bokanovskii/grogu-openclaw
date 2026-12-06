@@ -26,6 +26,7 @@ import {
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
+  MEMBER_WORKER_VERSION,
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
 } from "./member-worker-contract.js";
 import { NativeWorkerRequestFailure, type NativeSession } from "./member-worker-native-session.js";
@@ -133,6 +134,7 @@ export async function runNativeProtectedTurn(options: {
   history: readonly ProtectedMessage[];
   systemPrompt: string;
   tools: readonly AnyAgentTool[];
+  allowPrivateHandoff: boolean;
   sparkyBaseUrl?: string;
   resolveSparkyKey(): Promise<string>;
 }) {
@@ -149,9 +151,10 @@ export async function runNativeProtectedTurn(options: {
     parameters,
   }));
   const offerPrivateConnections = turn.nativeOwner && turn.automationContextAccess !== "isolated";
-  const revalidatePrivateRead = offerPrivateConnections
-    ? turn.revalidateNativeScheduledRead
-    : undefined;
+  const revalidatePrivateRead =
+    offerPrivateConnections && options.allowPrivateHandoff
+      ? turn.revalidateNativeScheduledRead
+      : undefined;
   if (offerPrivateConnections) {
     await revalidatePrivateRead?.();
     for (const name of MAIN_CONNECTOR_TOOL_NAMES) {
@@ -361,29 +364,61 @@ export async function runNativeProtectedTurn(options: {
           selected.thinking ?? "off",
         ).effort
       : undefined;
-    const input: Send = {
-      turn: {
+    const starts = messages.flatMap((message, index) =>
+      message.role === "user" || index === 0 ? [index] : [],
+    );
+    const id = randomUUID();
+    let input: Send | undefined;
+    let low = 0;
+    let high = starts.length - 1;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const start = starts[mid];
+      const recent = messages.slice(start);
+      const firstImage =
+        recent.find((message) => message.images?.length)?.images?.[0] ?? images.length;
+      const turnImages = images.slice(firstImage);
+      const context = recent.map(({ role, text, images: indices }) => ({
+        role,
+        text,
+        images: indices?.map((index) => index - firstImage),
+      }));
+      const request: Send["turn"] = {
         model,
         reasoningEffort,
         contextSize: selected.contextSize,
-        prompt: `${options.systemPrompt}\n\nContinue this conversation and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(messages)}`,
+        prompt: `${options.systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}`,
         tools: definitions,
-      },
-      authority: attemptAuthority,
-      images,
-      onEvent,
-      onTool: dispatch,
-    };
-    if (
-      Buffer.byteLength(
+      };
+      const bytes = Buffer.byteLength(
         JSON.stringify({
-          ...input.turn,
-          ...(images.length > 0 && { imageCount: images.length }),
-          type: "turn",
-          turnId: randomUUID(),
+          version: MEMBER_WORKER_VERSION,
+          requestId: id,
+          op: "native.exchange",
+          workspaceId: id,
+          jobId: id,
+          frame: {
+            ...request,
+            ...(turnImages.length > 0 && { imageCount: turnImages.length }),
+            type: "turn",
+            turnId: id,
+          },
         }),
-      ) > OWNER_WORKER_INFERENCE_REQUEST_BYTES
-    ) {
+      );
+      if (bytes <= OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
+        input = {
+          turn: request,
+          images: turnImages,
+          authority: attemptAuthority,
+          onEvent,
+          onTool: dispatch,
+        };
+        high = mid - 1;
+      } else {
+        low = mid + 1;
+      }
+    }
+    if (!input) {
       throw new ProtectedError(
         422,
         "native_turn_size",

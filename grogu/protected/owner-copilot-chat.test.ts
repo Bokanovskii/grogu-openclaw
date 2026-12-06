@@ -782,16 +782,12 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.equal(fallbackReply.fallbackReason, "rate_limit");
   assert.deepEqual(fallbackReply.answeringModel, { provider: "github-copilot", id: copilotModel });
   assert.deepEqual(fallbackReply.requestedModel, { provider: "sparky", id: model.id });
-  const previous = await ok(
-    await call("admin", fallbackPath, {}, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY),
-  );
-  const previousReply = previous.chat.messages.at(-1);
-  assert.equal(previousReply.fallbackReason, fallbackReply.fallbackReason);
-  assert.deepEqual(previousReply.answeringModel, fallbackReply.answeringModel);
-  assert.equal(Object.hasOwn(previousReply, "requestedModel"), false);
-  const legacy = await ok(await call("admin", fallbackPath, {}, ""));
-  for (const field of ["answeringModel", "fallbackReason", "requestedModel"]) {
-    assert.equal(Object.hasOwn(legacy.chat.messages.at(-1), field), false, field);
+  // Every client gets the same details on a saved fallback reply; no capability is needed.
+  for (const caps of [PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY, ""]) {
+    const other = (await ok(await call("admin", fallbackPath, {}, caps))).chat.messages.at(-1);
+    assert.equal(other.fallbackReason, fallbackReply.fallbackReason, caps);
+    assert.deepEqual(other.answeringModel, fallbackReply.answeringModel, caps);
+    assert.deepEqual(other.requestedModel, fallbackReply.requestedModel, caps);
   }
   const catalog = await ok(
     await call(

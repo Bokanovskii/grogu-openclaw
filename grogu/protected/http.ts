@@ -418,6 +418,10 @@ import {
 import type { createOwnerGmail } from "./owner-gmail.js";
 import { createOwnerRouteCounts } from "./owner-route-counts.js";
 import {
+  connectorReadFailure,
+  connectorReadFailureStage,
+} from "./personal-mcp-foreground-admission.js";
+import {
   createScheduledCalendarRead,
   type ScheduledCalendarRead,
 } from "./personal-mcp-scheduled-calendar.js";
@@ -1356,7 +1360,7 @@ export function createProtectedHttp(options: {
           signal: AbortSignal.any([authority.signal, signal]),
         });
         if (!read) {
-          throw new Error("Owner Gmail is unavailable.");
+          throw connectorReadFailure("connection-unavailable", "Owner Gmail is unavailable.");
         }
         return await read.read(signal);
       });
@@ -1375,7 +1379,17 @@ export function createProtectedHttp(options: {
             return { status: "unavailable" };
           }
           return { status: "ok", text: await reader(signal) };
-        } catch {
+        } catch (error) {
+          // Stage and error class only: messages can echo connector or host content.
+          process.stderr.write(
+            `${JSON.stringify({
+              event: "native-connector-read-failed",
+              tool: name,
+              stage: connectorReadFailureStage(error),
+              error: error instanceof Error ? error.name : typeof error,
+              at: Date.now(),
+            })}\n`,
+          );
           signal.throwIfAborted();
           authority.assertCurrent();
           return { status: "unavailable" };

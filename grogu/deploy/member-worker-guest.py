@@ -477,7 +477,7 @@ def install_browser_profile():
     EVIDENCE["browserSeccompSHA256"] = sha(browser_seccomp)
 
 
-def inspect_oci_content(document, size, verified_blobs, expected):
+def inspect_oci_content(document, size, verified_blobs, expected, *, unmeasured=False):
     def blob(descriptor):
         digest = descriptor["digest"]
         require(isinstance(digest, str) and len(digest) == 71 and digest.startswith("sha256:")
@@ -501,12 +501,17 @@ def inspect_oci_content(document, size, verified_blobs, expected):
     manifest = document(blob(descriptor), CHUNK_LIMIT)
     config = document(blob(manifest["config"]), CHUNK_LIMIT)
     require(config["architecture"] == "arm64" and config["os"] == "linux", "OCI architecture differs from the guest.")
+    if unmeasured:
+        labels = config["config"]["Labels"]
+        require(isinstance(labels, dict)
+                and labels.get("ai.grogu.native-workspace-peak-bytes", "") == "",
+                "Runtime build has an unqualified native workspace peak label.")
     for item in manifest["layers"]:
         blob(item)
     return digest
 
 
-def inspect_oci(layout, expected=None):
+def inspect_oci(layout, expected=None, *, unmeasured=False):
     def document(path, limit):
         require((layout / path).stat().st_size <= limit, "OCI metadata exceeds its byte budget.")
         return json.loads((layout / path).read_bytes())
@@ -516,7 +521,8 @@ def inspect_oci(layout, expected=None):
         require(path.is_file() and not path.is_symlink() and sha(path) == path.name,
                 "OCI content digest mismatch.")
         blobs.add(path.relative_to(layout))
-    return inspect_oci_content(document, lambda path: (layout / path).stat().st_size, blobs, expected)
+    return inspect_oci_content(document, lambda path: (layout / path).stat().st_size, blobs,
+                               expected, unmeasured=unmeasured)
 
 
 def inspect_service_oci(archive_path, expected):
@@ -598,7 +604,7 @@ def build():
     require(output.stat().st_size <= ARTIFACT_LIMIT, "Runtime export exceeds 2 GiB.")
     layout = ROOT / "runtime-layout"
     extract(output, layout)
-    image_digest = inspect_oci(layout)
+    image_digest = inspect_oci(layout, unmeasured=True)
     shutil.rmtree(layout)
     EVIDENCE["imageDigest"] = image_digest
     EVIDENCE["artifactSHA256"] = sha(output)

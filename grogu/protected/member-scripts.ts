@@ -101,7 +101,7 @@ type Scope = {
   parent?: Scope;
   native?: true;
   memoryAdmission?: true;
-  warm?: true;
+  warm?: string;
   nativeResidentIdle?: true;
   inputs: Map<string, Buffer>;
   inputReservation: ScriptBufferReservation;
@@ -269,7 +269,7 @@ export function createProtectedScriptBroker(options: {
     assertCurrent: () => void,
     signal?: AbortSignal,
     onDispatch?: () => void,
-    background?: true,
+    warm?: string,
   ): Promise<Static<TObject<T>>> {
     if (!options.control) {
       unavailable();
@@ -280,7 +280,7 @@ export function createProtectedScriptBroker(options: {
       assertCurrent,
       signal,
       onDispatch,
-      background,
+      warm ? { id: warm, background: true } : undefined,
     );
     assertCurrent();
     return parseMemberWorkerResponse(operation, fields, value);
@@ -1328,7 +1328,7 @@ export function createProtectedScriptBroker(options: {
           },
           sparky,
           undefined,
-          true,
+          randomUUID(),
         )
         .then((session) => {
           if (!lifetime.signal.aborted) {
@@ -1393,7 +1393,7 @@ export function createProtectedScriptBroker(options: {
       opening: NativeOpening,
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
       markSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["markSetup"],
-      warm?: true,
+      warm?: string,
     ): Promise<NativeSession> {
       const control = options.control;
       if (!control || closed || failure || testAdmission) {
@@ -1451,7 +1451,7 @@ export function createProtectedScriptBroker(options: {
       }
       const session = await openMemberWorkerNativeSession({
         opening: { ...frame, ...(native.sdkCache && { sdkCache }) },
-        warm,
+        warm: warm ? true : undefined,
         residentAdmission: native.residentAdmission,
         sparky,
         markSetup,
@@ -1473,7 +1473,9 @@ export function createProtectedScriptBroker(options: {
                 assertOwned,
                 operationSignal,
                 undefined,
-                operation.op === "native.claim" ? undefined : scope.warm,
+                scope.warm
+                  ? { id: scope.warm, background: operation.op !== "native.claim" }
+                  : undefined,
               ),
             );
           },

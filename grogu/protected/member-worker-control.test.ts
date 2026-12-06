@@ -31,6 +31,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   let inodeOffset = 0;
   let reply: ((request: MemberWorkerRequest) => object) | undefined;
   const requests: MemberWorkerRequest[] = [];
+  const diagnostics: string[] = [];
   let databaseMode = 0o40755;
   let socketDirectoryMode = 0o40731;
   const server = net.createServer((socket) => {
@@ -141,6 +142,24 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
     }
   };
   assert.deepEqual(await control.exchange(warmRequest, assertCurrent), { ready: true });
+  const leaseId = "00000000-0000-4000-8000-000000000002";
+  const refusal = { ...warmRequest, error: "capacity" };
+  reply = () => refusal;
+  const stderr = t.mock.method(process.stderr, "write", (line: string) => {
+    diagnostics.push(line);
+    return true;
+  });
+  assert.deepEqual(
+    await control.exchange(warmRequest, assertCurrent, undefined, undefined, {
+      id: leaseId,
+      background: true,
+    }),
+    refusal,
+  );
+  stderr.mock.restore();
+  assert.deepEqual(diagnostics.splice(0), [
+    `[protected-worker-refusal] {"op":"readiness","requestId":"${warmRequest.requestId}","owner":"warm","leaseId":"${leaseId}","reason":"capacity"}\n`,
+  ]);
   const probe = control.supportsNetworklessExecution;
   assert.ok(probe);
   const probeSignal = new AbortController().signal;
@@ -202,7 +221,10 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   );
   try {
     await assert.rejects(
-      control.exchange(warmRequest, assertCurrent, undefined, undefined, true),
+      control.exchange(warmRequest, assertCurrent, undefined, undefined, {
+        id: leaseId,
+        background: true,
+      }),
       (error) => error instanceof MemberWorkerFailure && error.reason === "capacity",
     );
     holdReply = false;

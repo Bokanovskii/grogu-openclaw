@@ -115,17 +115,19 @@ when one is available. The worker prepares at most one speculative session at a
 time. Warm and cold work use the same measured workspace footprint for memory
 admission. Foreground work can still preempt an idle warm workspace. Cleanup retries
 run outside Send. New drafts warm an ordinary SDK session without retained
-state, which first-turn admission cannot use. Existing chats can warm a
-retention-capable session if the guest supports it. Only an eligible Send can
-claim that session, and only a completed Send can retain it.
+state. Existing chats can warm a retention-capable session if the guest
+supports it. Only an eligible Send can claim that session, and only a completed
+Send can retain it.
 
 With resident-capable worker media, an eligible saved reply can leave its SDK
-session connected for a follow-up. The next Send must match the saved transcript
-and the current account, model settings, prompt, and tool catalog. Idle sessions
-cannot run tools, do not depend on disk-cache slots, still count against worker
-memory, and yield to memory pressure. The private timing report marks confirmed reuse as
-`nativeResidentClaimed`. Workers without resident support keep the existing
-disk-retention behavior.
+session connected for a follow-up. An attachment-free first turn can do this
+only when its saved reply directly follows the exact admitted user message;
+it does not seed or write the disk SDK cache. The next Send must match the saved
+transcript and the current account, model settings, prompt, and tool catalog.
+Idle sessions cannot run tools, do not depend on disk-cache slots, still count
+against worker memory, and yield to memory pressure. The private timing report
+marks confirmed reuse as `nativeResidentClaimed`. Workers without resident
+support keep the existing disk-retention behavior.
 
 The worker frees speculative warm sessions before it frees hot sessions left
 idle by a saved reply. It frees the least recently used hot session first.

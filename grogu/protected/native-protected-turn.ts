@@ -165,6 +165,17 @@ export async function runNativeProtectedTurn(options: {
 }) {
   const { turn, scriptBroker } = options;
   const { images, messages } = await collectInput(turn, options.history);
+  const recorder = turn.userTurnTranscriptRecorder;
+  const admitted = recorder?.getAdmissionReceipt();
+  const firstAdmission =
+    admitted &&
+    options.history.length === 0 &&
+    !turn.input.attachments?.length &&
+    admitted.sessionId === turn.target.nativeSessionId &&
+    admitted.sessionKey === turn.target.sessionKey &&
+    admitted.storePath === turn.target.storePath
+      ? admitted
+      : undefined;
   const cacheKey = JSON.stringify([turn.profileId, turn.id, turn.target]);
   let cache = idleSessions.get(scriptBroker);
   if (!cache) {
@@ -533,7 +544,7 @@ export async function runNativeProtectedTurn(options: {
       allowCache &&
       !traceSdk &&
       !turn.automationContextAccess &&
-      !turn.userTurnTranscriptRecorder &&
+      (!recorder || firstAdmission) &&
       !turn.replyContextText &&
       images.length === 0 &&
       selectedStart === 0 &&
@@ -651,7 +662,7 @@ export async function runNativeProtectedTurn(options: {
             model,
             github,
             traceSdk,
-            Boolean(binding),
+            Boolean(binding && !recorder),
           )
         : undefined;
     if (hot?.outcome === "ready") {
@@ -686,7 +697,7 @@ export async function runNativeProtectedTurn(options: {
       }
     }
     const sessionId = randomUUID();
-    const session = await openSession(sessionId, binding ? "seed" : undefined);
+    const session = await openSession(sessionId, binding && !recorder ? "seed" : undefined);
     return { session, input, binding, sessionId };
   };
   await turn.revalidate();
@@ -757,7 +768,7 @@ export async function runNativeProtectedTurn(options: {
     parkPrimary =
       result.type === "complete" &&
       !reason &&
-      Boolean(primary.session.holdResident || primary.session.park);
+      Boolean(primary.session.holdResident || (!recorder && primary.session.park));
   } catch (error) {
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
@@ -935,10 +946,23 @@ export async function runNativeProtectedTurn(options: {
     turn.usage(metered ? usage.totalTokens : null);
     turn.answeringModel?.(message.protectedAnsweringModel, reason);
     const anchor = exactSave?.ok ? exactSave.anchor : undefined;
-    if (parkPrimary && anchor && primary.binding && !retainedActivity.size) {
+    // The first input was committed by admission, not by the native turn.
+    // Retain only if the saved reply directly follows that exact input.
+    const firstBoundaryMatches =
+      !recorder ||
+      (firstAdmission &&
+        anchor?.generation === firstAdmission.generation &&
+        anchor.effectiveParentId === firstAdmission.entryId);
+    if (
+      parkPrimary &&
+      anchor &&
+      firstBoundaryMatches &&
+      primary.binding &&
+      !retainedActivity.size
+    ) {
       try {
         const resident = await primary.session.holdResident?.();
-        const receipt = !resident ? await primary.session.park?.() : undefined;
+        const receipt = !resident && !recorder ? await primary.session.park?.() : undefined;
         await authority.revalidate();
         const entry = {
           sessionId: primary.sessionId,

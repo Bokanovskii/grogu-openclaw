@@ -8,6 +8,7 @@ import { ProtectedError } from "./errors.js";
 import {
   MEMBER_WORKER_VERSION,
   MemberWorkerFailure,
+  memberWorkerAdmissionCode,
   parseMemberWorkerResponse,
   type MemberWorkerControl,
 } from "./member-worker-contract.js";
@@ -177,7 +178,22 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       supports("readiness.ownerWeb", assertCurrent, signal),
     supportsOwnerFetch: (assertCurrent, signal) =>
       supports("readiness.ownerFetch", assertCurrent, signal),
-    async exchange(request, assertCurrent, signal, onDispatch, background) {
+    async exchange(request, assertCurrent, signal, onDispatch, warmLease) {
+      const reportFailure = (error: unknown) => {
+        const reason = memberWorkerAdmissionCode(error);
+        if (request.op === "readiness" && reason === "not-ready") {
+          return;
+        }
+        process.stderr.write(
+          `[protected-worker-refusal] ${JSON.stringify({
+            op: request.op,
+            requestId: request.requestId,
+            owner: warmLease?.background ? "warm" : "foreground",
+            leaseId: warmLease?.id,
+            reason,
+          })}\n`,
+        );
+      };
       const admitted = () => {
         signal?.throwIfAborted();
         assertCurrent();
@@ -192,8 +208,10 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       ) {
         unavailable("The script worker requires the existing protected service identity.");
       }
-      if (background && active >= 3) {
-        throw new MemberWorkerFailure("capacity");
+      if (warmLease?.background && active >= 3) {
+        const error = new MemberWorkerFailure("capacity");
+        reportFailure(error);
+        throw error;
       }
       if (active >= 4) {
         unavailable("The script worker control budget is full.");
@@ -209,7 +227,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
         const frame = Buffer.allocUnsafe(4 + body.length);
         frame.writeUInt32BE(body.length);
         body.copy(frame, 4);
-        return await new Promise<unknown>((resolve, reject) => {
+        const reply = await new Promise<unknown>((resolve, reject) => {
           const socket = createConnection({ path: endpoint });
           let timer = setTimeout(
             () => fail(new Error("The script worker connection timed out.")),
@@ -355,6 +373,17 @@ export function createMemberWorkerControl(): MemberWorkerControl {
             }
           });
         });
+        if (typeof reply === "object" && reply !== null && Object.hasOwn(reply, "error")) {
+          try {
+            parseMemberWorkerResponse(request, {}, reply);
+          } catch (error) {
+            reportFailure(error);
+          }
+        }
+        return reply;
+      } catch (error) {
+        reportFailure(error);
+        throw error;
       } finally {
         active--;
       }

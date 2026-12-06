@@ -716,6 +716,11 @@ The receipt is mode `0600` under a root-owned directory that the worker cannot m
 The native administrator grant must bind the source revision and source SHA-256 separately.
 The receipt cannot authorize new payloads or replace live authority.
 
+Guest connection timeouts include the validated operation and opaque control request ID.
+Match that request ID to the protected runtime's `protected-worker-refusal` log
+for the warm or foreground owner and, when present, its ephemeral warm lease ID.
+These records do not contain chat IDs, request contents, or credentials.
+
 After a future successful installation, these are the only lifecycle commands:
 
 ```sh

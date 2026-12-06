@@ -110,7 +110,7 @@ export type ProtectedAutomationLifecycleCommand = {
     }
   | { kind: "start"; runId: string; chatId: string; now: number }
   | {
-      kind: "reserve-private" | "claim-private";
+      kind: "reserve-private" | "claim-private" | "confirm-private-running";
       runId: string;
       definitionRevision: number;
       scheduledAtMs: number;

@@ -109,11 +109,14 @@ and version markers change in one transaction. Schema 27 Main Messages consent
 stays intact. The ordinary Gateway schema does not change.
 
 The scheduled runner records the exact private target before native chat
-creation. It records an interrupted handoff after it confirms the chat.
+creation. The current runner still ends this handoff as interrupted. An internal
+confirmation can instead keep an exact non-isolated occurrence running after
+the Research drain and native chat settlement. The private result writer can
+then copy the disclosure class from that occurrence. No connector dispatch uses
+this confirmation yet.
+
 Recovery leaves an unconfirmed target pending and does not retry the run.
-The result writer copies the disclosure class from the exact scheduled run.
-No connector dispatch is enabled. Ordinary result, inbox, and recovery paths
-reject private results. Do not
+Ordinary result, inbox, and recovery paths reject private results. Do not
 release this layout on its own. Complete and verify the private write and read
 boundaries before freezing schema 28.
 

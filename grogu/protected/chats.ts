@@ -97,6 +97,7 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
+import type { ProtectedAutomationLifecycleWrite } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedChatSharePin } from "../../src/state/protected-chat-share-view.js";
 import { PROTECTED_STORAGE_KEY_FILE_ENV } from "../../src/storage/sqlite-encryption.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
@@ -146,6 +147,36 @@ import {
 } from "./transcript-prefix.js";
 
 export type ProtectedChatAuthority = { profileId: string; assertCurrent: () => void };
+
+type PrivateScheduledOccurrence = NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
+type PrivateScheduledTarget = { chatId: string; sessionKey: string; lifecycleRevision: string };
+const settledPrivateScheduledTargets = new WeakMap<
+  () => void,
+  {
+    stateDir: string;
+    occurrence: PrivateScheduledOccurrence;
+    target: PrivateScheduledTarget;
+    assertResearchCurrent: () => void;
+  }
+>();
+
+export function requirePrivateScheduledNativeHandoff(
+  stateDir: string,
+  occurrence: PrivateScheduledOccurrence,
+  target: PrivateScheduledTarget,
+  assertNativeCurrent: () => void,
+) {
+  const handoff = settledPrivateScheduledTargets.get(assertNativeCurrent);
+  if (
+    !handoff ||
+    handoff.stateDir !== stateDir ||
+    !isDeepStrictEqual(handoff.occurrence, occurrence) ||
+    !isDeepStrictEqual(handoff.target, target)
+  ) {
+    throw new Error("Private scheduled custody requires the exact settled native target.");
+  }
+  return handoff.assertResearchCurrent;
+}
 
 function missing(): never {
   throw new ProtectedError(404, "not_found", "Chat not found.");
@@ -2257,25 +2288,13 @@ export function createProtectedChats(options: {
     withTrackedChatWrite,
     async withPrivateScheduledTarget(
       authority: ProtectedChatAuthority,
-      occurrence: {
-        profileId: string;
-        automationId: string;
-        runId: string;
-        definitionRevision: number;
-        scheduledAtMs: number;
-      },
+      originalOccurrence: PrivateScheduledOccurrence,
       signal: AbortSignal,
-      reserveTarget: (target: {
-        chatId: string;
-        sessionKey: string;
-        lifecycleRevision: string;
-      }) => Promise<void>,
+      reserveTarget: (target: PrivateScheduledTarget) => Promise<void>,
       recordCreated: (target: { chatId: string; sessionKey: string }) => void,
-      use: (
-        target: { chatId: string; sessionKey: string; lifecycleRevision: string },
-        assertNativeCurrent: () => void,
-      ) => Promise<void>,
+      use: (target: PrivateScheduledTarget, assertNativeCurrent: () => void) => Promise<void>,
     ) {
+      const occurrence = { ...originalOccurrence };
       const assertCurrent = () => {
         signal.throwIfAborted();
         authority.assertCurrent();
@@ -2364,14 +2383,22 @@ export function createProtectedChats(options: {
                 assertNativeCurrent();
               };
               assert();
-              await use(
-                {
-                  chatId,
-                  sessionKey: target.sessionKey,
-                  lifecycleRevision: native.lifecycleRevision,
-                },
-                assert,
-              );
+              const settledTarget = {
+                chatId,
+                sessionKey: target.sessionKey,
+                lifecycleRevision: native.lifecycleRevision,
+              };
+              settledPrivateScheduledTargets.set(assert, {
+                stateDir: options.stateDir,
+                occurrence,
+                target: { ...settledTarget },
+                assertResearchCurrent: authority.assertCurrent,
+              });
+              try {
+                await use(settledTarget, assert);
+              } finally {
+                settledPrivateScheduledTargets.delete(assert);
+              }
             },
           );
         },

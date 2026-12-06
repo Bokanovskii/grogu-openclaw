@@ -17,7 +17,10 @@ import {
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
 import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
-import { selectCurrentProtectedAdmission } from "./protected-admission-current.js";
+import {
+  isProtectedAdmissionActive,
+  selectCurrentProtectedAdmission,
+} from "./protected-admission-current.js";
 import {
   readProtectedAutomationLifecycleAuthority,
   isProtectedAutomationLifecycleMemberActive,
@@ -356,7 +359,11 @@ export function prepareProtectedAutomationLifecycle(
     if (!row || row.profile_id !== command.profileId) {
       return { status: "conflict" };
     }
-    if (command.kind === "reserve-private" || command.kind === "claim-private") {
+    if (
+      command.kind === "reserve-private" ||
+      command.kind === "claim-private" ||
+      command.kind === "confirm-private-running"
+    ) {
       boundedId(command.target.chatId);
       if (!command.target.sessionKey || Buffer.byteLength(command.target.sessionKey) > 512) {
         return { status: "conflict" };
@@ -378,6 +385,8 @@ export function prepareProtectedAutomationLifecycle(
         row.scheduled_at_ms !== command.scheduledAtMs ||
         automation.definitionRevision !== command.definitionRevision ||
         !automation.enabled ||
+        (command.kind === "confirm-private-running" &&
+          (!automation.definition || automation.definition.contextAccess === "isolated")) ||
         !chat?.chat_id ||
         chat.chat_id === command.target.chatId ||
         !isProtectedChatOwnerPrivate(database.db, {
@@ -385,10 +394,12 @@ export function prepareProtectedAutomationLifecycle(
           chatId: command.target.chatId,
           requireUnshared: true,
         }) ||
-        !executeSqliteQuerySync(
-          database.db,
-          selectCurrentProtectedAdmission(database, command.member),
-        ).rows[0]
+        !(command.kind === "confirm-private-running"
+          ? isProtectedAdmissionActive(database, command.member)
+          : executeSqliteQuerySync(
+              database.db,
+              selectCurrentProtectedAdmission(database, command.member),
+            ).rows[0])
       ) {
         return { status: "conflict" };
       }
@@ -736,14 +747,17 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
         .set({ status: "running", started_at_ms: command.now })
         .where("id", "=", command.runId),
     );
-  } else if (command.kind === "reserve-private") {
+  } else if (command.kind === "reserve-private" || command.kind === "confirm-private-running") {
     executeSqliteQuerySync(
       db,
       k
         .updateTable("protected_automation_run_lifecycle")
         .set({
           disclosure_class: "owner-private",
-          private_target_json: encodePrivateScheduledTarget(command.target, "pending"),
+          private_target_json: encodePrivateScheduledTarget(
+            command.target,
+            command.kind === "reserve-private" ? "pending" : "confirmed",
+          ),
         })
         .where("id", "=", command.runId),
     );

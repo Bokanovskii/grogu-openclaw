@@ -46,6 +46,28 @@ import {
 } from "./topic-outcomes-store.js";
 
 type Authority = { profileId: string; assertCurrent(): void; revalidate(): Promise<void> };
+const privateScheduledDrains = new WeakMap<
+  () => void,
+  { stateDir: string; profileId: string; automationId: string; runId: string }
+>();
+
+export function requirePrivateScheduledResearchDrain(
+  stateDir: string,
+  occurrence: { profileId: string; automationId: string; runId: string },
+  assertCurrent: () => void,
+) {
+  const drain = privateScheduledDrains.get(assertCurrent);
+  if (
+    !drain ||
+    drain.stateDir !== stateDir ||
+    drain.profileId !== occurrence.profileId ||
+    drain.automationId !== occurrence.automationId ||
+    drain.runId !== occurrence.runId
+  ) {
+    throw new Error("Private scheduled custody requires a live Research drain.");
+  }
+}
+
 type ReplyTopicReference = {
   automationId: string;
   resultId: string;
@@ -789,7 +811,17 @@ export function createProtectedResearchStorage(input: {
           }
           await authority.revalidate();
           assertCustodyCurrent();
-          await custody.commit(assertCustodyCurrent, retain);
+          privateScheduledDrains.set(assertCustodyCurrent, {
+            stateDir: input.stateDir,
+            profileId: authority.profileId,
+            automationId: result.automationId,
+            runId: result.runId,
+          });
+          try {
+            await custody.commit(assertCustodyCurrent, retain);
+          } finally {
+            privateScheduledDrains.delete(assertCustodyCurrent);
+          }
         }
       } finally {
         release();

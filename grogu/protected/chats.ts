@@ -132,6 +132,7 @@ import {
   publishSdkJournalSnapshot,
   readCommittedSdkJournalImage,
   readCommittedSdkJournalRecords,
+  retireSdkJournalGeneration,
 } from "./sdk-journal-storage.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
@@ -1758,6 +1759,70 @@ export function createProtectedChats(options: {
     readWithUsage,
     commitSdkJournal,
     prepareSdkJournal,
+    // Run under the same exclusive chat admission as publication, with fresh file authority.
+    async reconcileSdkJournal(input: {
+      authority: ProtectedChatAuthority;
+      chatId: string;
+      lifecycleRevision: string;
+      previous: SdkJournalGeneration | null;
+      staged: SdkJournalGeneration;
+      files: Pick<AuthorizedUserFiles, "assertCurrent" | "remove">;
+      assertWriterSettled(): void;
+    }) {
+      const { authority, chatId, lifecycleRevision, previous, staged, files } = input;
+      const assertCurrent = () => {
+        authority.assertCurrent();
+        files.assertCurrent();
+        input.assertWriterSettled();
+      };
+      assertCurrent();
+      if (
+        !validId(chatId) ||
+        !validId(staged.generation) ||
+        !validId(staged.sdkSessionId) ||
+        (previous &&
+          (!validId(previous.generation) ||
+            previous.generation === staged.generation ||
+            previous.sdkSessionId !== staged.sdkSessionId))
+      ) {
+        throw new Error("Invalid SDK journal recovery candidates.");
+      }
+      let winner: SdkJournalGeneration | null | undefined;
+      // A read-only worker could return the old pointer while a retained writer is settling.
+      await patchSessionEntryCore(
+        scope(authority, chatId),
+        (candidate) => {
+          const entry = check(authority, chatId, candidate);
+          const current = entry.protectedSdkJournal;
+          if (
+            entry.lifecycleRevision !== lifecycleRevision ||
+            (current && current.lifecycleRevision !== lifecycleRevision)
+          ) {
+            throw new Error("The SDK journal recovery belongs to a different chat lifecycle.");
+          }
+          winner = current ?? null;
+          return null;
+        },
+        { workerGuard: { assertCurrent } },
+      );
+      assertCurrent();
+      if (winner === undefined) {
+        return missing();
+      }
+      const matches = (expected: SdkJournalGeneration | null) =>
+        winner?.generation === expected?.generation &&
+        winner?.sdkSessionId === expected?.sdkSessionId;
+      const obsolete = matches(staged) ? previous : matches(previous) ? staged : undefined;
+      if (obsolete === undefined) {
+        throw new Error("The committed SDK journal matches neither recovery candidate.");
+      }
+      if (obsolete !== null) {
+        assertCurrent();
+        await retireSdkJournalGeneration(files, chatId, obsolete);
+      }
+      assertCurrent();
+      return winner;
+    },
     async readSdkJournalProjection(
       authority: ProtectedChatAuthority,
       id: string,

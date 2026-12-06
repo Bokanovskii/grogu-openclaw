@@ -327,6 +327,35 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   assert.ok(acknowledged);
   assert.notEqual(acknowledged.generation, next.generation);
   assert.deepEqual(await files.list(`chats/${chat.id}/sdk-journal`), [acknowledged.generation]);
+  const staged = { generation: randomUUID(), sdkSessionId: acknowledged.sdkSessionId };
+  const generationDirectory = `chats/${chat.id}/sdk-journal`;
+  await files.create(
+    `${generationDirectory}/${staged.generation}/workspace.yaml/0`,
+    Buffer.from("staged"),
+  );
+  const recovery = {
+    authority,
+    chatId: chat.id,
+    lifecycleRevision: entry.lifecycleRevision,
+    previous: acknowledged,
+    staged,
+    files,
+    assertWriterSettled() {},
+  };
+  await assert.rejects(
+    chats.reconcileSdkJournal({
+      ...recovery,
+      assertWriterSettled: () => assert.fail("Writer is still settling."),
+    }),
+    /still settling/u,
+  );
+  await assert.rejects(
+    chats.reconcileSdkJournal({ ...recovery, lifecycleRevision: randomUUID() }),
+    /different chat lifecycle/u,
+  );
+  assert.ok((await files.list(generationDirectory)).includes(staged.generation));
+  assert.equal((await chats.reconcileSdkJournal(recovery))?.generation, acknowledged.generation);
+  assert.deepEqual(await files.list(generationDirectory), [acknowledged.generation]);
   assert.deepEqual(
     await openCommittedSdkJournal({ chatId: chat.id, journal: acknowledged, files })(
       "workspace.yaml",
@@ -389,6 +418,15 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   assert.ok(replacement);
   assert.notEqual(replacement.generation, acknowledged.generation);
   assert.deepEqual(await files.list(`chats/${chat.id}/sdk-journal`), [replacement.generation]);
+  await files.create(
+    `${generationDirectory}/${acknowledged.generation}/workspace.yaml/0`,
+    snapshots["workspace.yaml"],
+  );
+  assert.equal(
+    (await chats.reconcileSdkJournal({ ...recovery, staged: replacement }))?.generation,
+    replacement.generation,
+  );
+  assert.deepEqual(await files.list(generationDirectory), [replacement.generation]);
   await assert.rejects(chats.readSdkJournalImage(authority, chat.id, filename, files, revalidate), {
     code: "not_found",
   });

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { detectMime } from "@openclaw/media-core/mime";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { chatSdkJournalDirectory } from "./chat-files.js";
 import { validProtectedChatId } from "./chat-session-store.js";
@@ -23,6 +24,20 @@ function journalDirectory(chatId: string, generation: string) {
     throw new Error("The SDK journal requires a valid protected chat and generation.");
   }
   return `${chatSdkJournalDirectory(chatId)}/${generation}`;
+}
+
+export async function retireSdkJournalGeneration(
+  files: Pick<AuthorizedUserFiles, "remove">,
+  chatId: string,
+  generation: SdkJournalGeneration,
+) {
+  try {
+    await files.remove(journalDirectory(chatId, generation.generation));
+  } catch (error) {
+    if (!(error instanceof FsSafeError && error.code === "not-found")) {
+      throw error;
+    }
+  }
 }
 
 /** Install through the caller's charged member files while it holds chat write admission. */
@@ -83,7 +98,7 @@ export async function publishSdkJournalSnapshot(options: {
     // A lost reply does not undo an acknowledged pointer change.
     if (committed && lease.expected) {
       try {
-        await files.remove(journalDirectory(lease.chatId, lease.expected.generation));
+        await retireSdkJournalGeneration(files, lease.chatId, lease.expected);
       } catch (error) {
         options.retainForRecovery(lease.expected, error);
       }

@@ -973,10 +973,12 @@ Retain one previous code release for recovery, not a copy of member data.
 
 The publisher writes `protected.release-timing <phase> <start|end> <ns>` to
 standard error. The markers time the installed and candidate checks, any
-recovery checks, and the native start request. `release-check-body` times the
-maintenance command that native control runs before launchd starts the runtime.
-It is part of `runtime-start`, not additional time, and excludes Node startup
-and module loading before the command starts. Compare timestamps only within
+recovery checks, and the native start request. After successful activation,
+`activate-installed-body` and `activate-candidate-body` report the inner
+timestamps from each check that emits a valid pair. `release-check-body`
+reports the inner timestamps for the check run by native control. Each body
+interval is part of its enclosing phase, not additional time, and excludes
+Node startup and module loading before the command starts. Compare timestamps only within
 the same macOS boot. An end marker records settlement, not success. The markers
 contain no member data. The publisher, entry bundle, and backend must each
 contain the instrumentation for a complete receipt.

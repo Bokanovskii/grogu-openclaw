@@ -19,7 +19,7 @@ import { t as listArchive, x as extractArchive } from "tar";
 import { parsePackageMetadata } from "../package-metadata.js";
 import { callProtectedDeploymentControl } from "./deployment-control.js";
 import { createProtectedLegacyRecovery } from "./legacy-release-recovery.js";
-import { stampReleaseTiming, type ReleaseTimingPhase } from "./release-timing.js";
+import { forwardReleaseCheckTiming, stampReleaseTiming } from "./release-timing.js";
 import {
   parseRollbackPreparation,
   parseRollbackPreparationReceipt,
@@ -192,7 +192,7 @@ export function createProtectedPreparedRelease(home: string) {
     [releaseEntryCapabilitiesVariable]: rollbackPreparation,
   };
   const check = async (
-    phase: Exclude<ReleaseTimingPhase, "release-check-body">,
+    phase: "activate-installed" | "activate-candidate" | "legacy-forward" | "recover" | "resume",
     directory: string,
   ) => {
     stampReleaseTiming(phase, "start");
@@ -207,6 +207,7 @@ export function createProtectedPreparedRelease(home: string) {
       { cwd: directory, env: environment, timeout: 10 * 60_000, maxBuffer: 1024 * 1024 },
     ).finally(() => stampReleaseTiming(phase, "end"));
     process.stdout.write(result.stdout);
+    return result.stderr;
   };
   const metadata = async (directory: string) =>
     parsePackageMetadata(JSON.parse(await readFile(path.join(directory, "package.json"), "utf8")));
@@ -612,8 +613,8 @@ export function createProtectedPreparedRelease(home: string) {
       process.stdout.write(`${JSON.stringify(result)}\n`);
     },
     async activate() {
-      await check("activate-installed", service);
-      await check("activate-candidate", candidate);
+      const installedTiming = await check("activate-installed", service);
+      const candidateTiming = await check("activate-candidate", candidate);
       // Only settled code releases rotate. Member state never moves or gets copied.
       try {
         await lstat(previous);
@@ -630,6 +631,8 @@ export function createProtectedPreparedRelease(home: string) {
         await rename(previous, service);
         throw error;
       }
+      forwardReleaseCheckTiming("activate-installed-body", installedTiming);
+      forwardReleaseCheckTiming("activate-candidate-body", candidateTiming);
     },
     async recover() {
       const installed = await metadata(service);

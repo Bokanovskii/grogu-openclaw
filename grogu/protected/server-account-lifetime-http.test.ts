@@ -4,6 +4,7 @@ import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
@@ -49,6 +50,26 @@ test("native send diagnostics retain useful metadata without copying input or st
   assert.equal(
     nativeSendErrorDiagnostic(failure, "tool", "travel_awards"),
     "Native send: TypeError: HTTP 502: event=tool: tool=travel_awards: Exception message withheld.",
+  );
+});
+
+test("native send diagnostics include only fixed trusted sessions_send input errors", () => {
+  const known = new ToolInputError("sessionKey required");
+  assert.equal(
+    nativeSendErrorDiagnostic(known, "tool", "sessions_send"),
+    "Native send: ToolInputError: HTTP 400: event=tool: tool=sessions_send: sessionKey required",
+  );
+  assert.match(
+    nativeSendErrorDiagnostic(new ToolInputError("Private argument"), "tool", "sessions_send"),
+    /: Exception message withheld\.$/u,
+  );
+  assert.match(
+    nativeSendErrorDiagnostic(
+      Object.assign(new Error(known.message), { status: 400 }),
+      "tool",
+      "sessions_send",
+    ),
+    /: Exception message withheld\.$/u,
   );
 });
 

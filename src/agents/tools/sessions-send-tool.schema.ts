@@ -39,7 +39,7 @@ export const SessionsSendResultPostProperties = {
     Type.String({
       minLength: 1,
       maxLength: 128,
-      description: "Required for post. Reuse this identity when reconciling the same result.",
+      description: "Optional for post. If omitted, the host uses the tool call ID.",
     }),
   ),
   contextId: Type.Optional(

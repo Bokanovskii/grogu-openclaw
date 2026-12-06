@@ -5,6 +5,7 @@ import {
   chargeTranscriptWrite,
   hasTranscriptWriteBudget,
 } from "../../src/agents/sessions/transcript-write-budget.js";
+import { isTrustedToolInputError } from "../../src/agents/tool-input-error.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
 import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
@@ -74,11 +75,24 @@ const idleSessions = new WeakMap<ProtectedScriptBroker, Map<string, IdleSession>
 const idleSessionSlots = 4;
 const idleSessionMaxAgeMs = 120_000;
 
+const safeSessionSendValidation = new Set([
+  "message required",
+  "sessionKey required",
+  "operationId required",
+  "mode must be notify, steer, followup, resume, or post",
+  "post uses only a host-authorized sessionKey reference; omit label, agentId, watch, and timeoutSeconds.",
+  "Post references must contain at most 512 characters.",
+  "Post operationId is limited to 128 characters and contextId to 512.",
+  "mode=resume returns admission only; omit watch and timeoutSeconds or set timeoutSeconds=0. The task owner delivers completion.",
+  "Task resume requires an admitted parent tool caller.",
+]);
+
 export function nativeSendErrorDiagnostic(
   error: unknown,
   event?: NativeSendEvent,
   tool?: string,
 ): string {
+  const inputError = error instanceof Error && isTrustedToolInputError(error) ? error : undefined;
   const errorClass =
     error instanceof MemberWorkerFailure
       ? "MemberWorkerFailure"
@@ -86,11 +100,13 @@ export function nativeSendErrorDiagnostic(
         ? "ProtectedError"
         : error instanceof TypeError
           ? "TypeError"
-          : error instanceof RangeError
-            ? "RangeError"
-            : error instanceof Error
-              ? "Error"
-              : "non-Error";
+          : inputError
+            ? "ToolInputError"
+            : error instanceof RangeError
+              ? "RangeError"
+              : error instanceof Error
+                ? "Error"
+                : "non-Error";
   const status: unknown =
     error instanceof ProtectedError
       ? error.status
@@ -103,7 +119,11 @@ export function nativeSendErrorDiagnostic(
       ? `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`
       : error instanceof ProtectedError
         ? redactSensitiveText(error.message, { mode: "tools" })
-        : "Exception message withheld.";
+        : tool === "sessions_send" &&
+            inputError &&
+            safeSessionSendValidation.has(inputError.message)
+          ? inputError.message
+          : "Exception message withheld.";
   let frames: string[] = [];
   if (error instanceof Error) {
     try {

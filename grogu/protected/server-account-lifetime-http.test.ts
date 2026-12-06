@@ -226,8 +226,10 @@ void test("server-account first turns preserve warm routing and account lifetime
   let nativeDraftProof = true;
   const warmStarted = createDeferred<void>();
   const firstSendStarted = createDeferred<void>();
-  const failWarmStart = createDeferred<void>();
-  const ready = createDeferred<void>();
+  const finishWarmStart = createDeferred<void>();
+  const discardedWarmClosed = createDeferred<void>();
+  let discardedWorkspace: string | undefined;
+  let ready = createDeferred<void>();
   const claims: string[] = [];
   const automationToolAccess = {
     member: createDeferred<boolean>(),
@@ -235,11 +237,11 @@ void test("server-account first turns preserve warm routing and account lifetime
   };
   const starts = new Map<string, string | undefined>();
   const sends: string[] = [];
+  let lastPrompt: string | undefined;
   const parked = new Set<string>();
+  let evictResident = false;
   let warmWorkspace: string | undefined;
   let holdWarm = true;
-  let warmLost = false;
-  let replacementReadiness = 0;
   const warmErrors: unknown[] = [];
   const broker = createProtectedScriptBroker({
     enabled: true,
@@ -248,7 +250,7 @@ void test("server-account first turns preserve warm routing and account lifetime
       warmErrors.push(error);
     },
     control: {
-      async exchange(request, assertCurrent, _signal, _onDispatch, lease) {
+      async exchange(request, assertCurrent, signal, _onDispatch, lease) {
         assertCurrent();
         const base = {
           version: request.version,
@@ -259,14 +261,8 @@ void test("server-account first turns preserve warm routing and account lifetime
         };
         switch (request.op) {
           case "readiness":
-            if (warmLost) {
-              replacementReadiness++;
-            }
             return { ...base, ready: true };
           case "readiness.native":
-            if (holdWarm && !lease?.background) {
-              assert.equal(replacementReadiness, 1, "Send must confirm replacement readiness.");
-            }
             return {
               ...base,
               ready: true,
@@ -281,27 +277,37 @@ void test("server-account first turns preserve warm routing and account lifetime
             }
             return { ...base, opened: true };
           case "workspace.close":
+            if (request.workspaceId === discardedWorkspace) {
+              discardedWarmClosed.resolve();
+            }
             return { ...base, closing: true, settled: true };
           case "native.start":
             assert.equal(request.traceSdk, undefined);
             starts.set(request.workspaceId, request.sdkCache);
             if (holdWarm && request.workspaceId === warmWorkspace) {
+              discardedWorkspace = request.workspaceId;
               warmStarted.resolve();
-              await failWarmStart.promise;
-              warmLost = true;
-              throw new MemberWorkerConnectionLost(
-                "Warm worker died before confirming native start.",
+              await finishWarmStart.promise;
+              assert.equal(
+                signal?.aborted,
+                false,
+                "Send must not abort a dispatched warm exchange.",
               );
             }
+            if (!lease?.background) {
+              firstSendStarted.resolve();
+            }
             return { ...base, accepted: true };
-          case "native.claim":
-            assert.ok(parked.delete(request.workspaceId) || request.workspaceId === warmWorkspace);
+          case "native.claim": {
+            const resident = parked.delete(request.workspaceId);
+            assert.ok(resident || request.workspaceId === warmWorkspace);
             claims.push(request.workspaceId);
-            return { ...base, claimed: true };
+            return { ...base, claimed: !(resident && evictResident) };
+          }
           case "native.exchange": {
             const frame = request.frame;
             if (frame?.type === "open") {
-              if (frame.prepareSdk === true) {
+              if (frame.prepareSdk === true && request.workspaceId !== discardedWorkspace) {
                 ready.resolve();
               }
               return {
@@ -316,6 +322,7 @@ void test("server-account first turns preserve warm routing and account lifetime
             }
             if (frame?.type === "turn") {
               sends.push(request.workspaceId);
+              lastPrompt = frame.prompt;
               return {
                 ...base,
                 admitted: true,
@@ -336,7 +343,7 @@ void test("server-account first turns preserve warm routing and account lifetime
     },
   });
   t.after(() => {
-    failWarmStart.resolve();
+    finishWarmStart.resolve();
     return broker.shutdown();
   });
   const fixture = await serverAccountFixture(t, {
@@ -365,7 +372,6 @@ void test("server-account first turns preserve warm routing and account lifetime
       }
       if (nativeDraftProof) {
         assert.ok(turn.nativeHistory);
-        firstSendStarted.resolve();
         return await runNativeProtectedTurn({
           turn,
           scriptBroker: broker,
@@ -410,12 +416,13 @@ void test("server-account first turns preserve warm routing and account lifetime
     },
   });
   await t.test(
-    "a first turn recovers a lost warm worker and keeps the saved chat resident",
+    "a first turn bypasses pending preparation and keeps the saved chat resident",
     async () => {
       assert.equal(fixture.capabilities.chatWarm, true);
       for (const run of ["pending", "ready"]) {
         const draftRequestId = randomUUID();
         holdWarm = run === "pending";
+        ready = createDeferred<void>();
         const warm = await fixture.memberRequest("/chat-warm", {
           method: "POST",
           body: JSON.stringify({ draftRequestId, provider: "github-copilot", model: modelId }),
@@ -424,6 +431,7 @@ void test("server-account first turns preserve warm routing and account lifetime
         assert.equal((await fixture.memberRequest(`/first-turns/${draftRequestId}`)).status, 404);
         await withinTest(holdWarm ? warmStarted.promise : ready.promise, t.signal);
         await setImmediate();
+        const offeredWorkspace = warmWorkspace;
         const responsePromise = fixture.memberRequest("/first-turns", {
           method: "POST",
           body: JSON.stringify({
@@ -437,7 +445,8 @@ void test("server-account first turns preserve warm routing and account lifetime
         });
         if (holdWarm) {
           await withinTest(firstSendStarted.promise, t.signal);
-          failWarmStart.resolve();
+          finishWarmStart.resolve();
+          await withinTest(discardedWarmClosed.promise, t.signal);
         }
         const response = await responsePromise;
         const stream = await response.text();
@@ -446,7 +455,7 @@ void test("server-account first turns preserve warm routing and account lifetime
         assert.doesNotMatch(stream, /"type":"error"/u);
         assert.match(stream, /Exact local reply\./u);
         assert.equal(
-          sends.at(-1) === warmWorkspace,
+          sends.at(-1) === offeredWorkspace,
           run === "ready",
           `Expected ${run} lease routing`,
         );
@@ -466,6 +475,9 @@ void test("server-account first turns preserve warm routing and account lifetime
           ],
         );
         const workspace = sends.at(-1);
+        if (run === "ready") {
+          assert.equal(claims.at(-1), offeredWorkspace);
+        }
         const followUp = await fixture.memberRequest(`/chats/${chatId}/turns`, {
           method: "POST",
           body: JSON.stringify({
@@ -491,11 +503,37 @@ void test("server-account first turns preserve warm routing and account lifetime
             ["assistant", "Exact local reply."],
           ],
         );
+        if (run === "ready") {
+          const refilledWorkspace = warmWorkspace;
+          assert.ok(refilledWorkspace && refilledWorkspace !== workspace);
+          evictResident = true;
+          const returning = await fixture.memberRequest(`/chats/${chatId}/turns`, {
+            method: "POST",
+            body: JSON.stringify({
+              provider: "github-copilot",
+              model: modelId,
+              account: "server",
+              thinking: "medium",
+              text: "Return after resident eviction.",
+            }),
+          });
+          const returningStream = await returning.text();
+          assert.equal(returning.status, 200, returningStream);
+          assert.match(returningStream, /"type":"done"/u);
+          assert.doesNotMatch(returningStream, /"type":"error"/u);
+          assert.equal(sends.at(-1), refilledWorkspace);
+          assert.deepEqual(claims.slice(-2), [workspace, refilledWorkspace]);
+          assert.deepEqual(JSON.parse(lastPrompt!.split("\n").at(-1)!), [
+            { role: "user", text: "Local warm first turn (ready)." },
+            { role: "assistant", text: "Exact local reply." },
+            { role: "user", text: "Continue the saved chat." },
+            { role: "assistant", text: "Exact local reply." },
+            { role: "user", text: "Return after resident eviction." },
+          ]);
+        }
       }
-      assert.equal(starts.size, 3);
-      assert.equal(sends.length, 4);
-      assert.equal(warmErrors.length, 1);
-      assert.deepEqual(claims, [sends[0], warmWorkspace, sends[2]]);
+      assert.equal(sends.length, 5);
+      assert.deepEqual(warmErrors, []);
     },
   );
   nativeDraftProof = false;

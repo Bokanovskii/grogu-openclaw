@@ -541,12 +541,8 @@ const automationDeleteRunChatsCapability = "automation-delete-run-chats-v1";
 const sideChatsCapability = "side-chats-v1";
 const firstTurnCapability = "first-turn-v1";
 const chatWarmPath = "/chat-warm";
-const chatWarmBinding = (
-  sessionHash: string,
-  accountId: string | null,
-  revision: string | null,
-  grantId?: string,
-) => JSON.stringify([sessionHash, accountId, revision, grantId]);
+const chatWarmBinding = (sessionHash: string, accountId: string | null, grantId?: string) =>
+  JSON.stringify([sessionHash, accountId, grantId]);
 const ownerUsageCapability = "owner-usage-v2";
 const ownerUsageCoverageCapability = "owner-usage-coverage-v1";
 
@@ -4305,7 +4301,6 @@ export function createProtectedHttp(options: {
                         nativeHotBinding: chatWarmBinding(
                           run.sessionHash,
                           serverAccount?.authProfileId ?? null,
-                          context.first ? null : parentLifecycleRevision,
                           serverAccount?.grant?.id,
                         ),
                       }),
@@ -12470,8 +12465,6 @@ export function createProtectedHttp(options: {
             {
               memberId: profile.id,
               sessionId: id,
-              // First-turn admission owns the user transcript and cannot reuse SDK state.
-              sdkCacheSeed: "draftRequestId" in input ? false : undefined,
               assertCurrent: assertWarmCurrent,
               revalidate: async () => {
                 if (account?.grant) {
@@ -12490,7 +12483,6 @@ export function createProtectedHttp(options: {
             chatWarmBinding(
               session.sessionHash,
               account?.authProfileId ?? null,
-              entry?.lifecycleRevision ?? null,
               account?.grant?.id,
             ),
             model,

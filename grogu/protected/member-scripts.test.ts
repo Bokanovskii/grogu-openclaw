@@ -266,6 +266,7 @@ test("a new focus hint prepares a lease after the worker recovers without a fore
   });
   t.after(() => broker.shutdown());
   broker.requestHot(scope, binding, model, github);
+  await setImmediate();
   assert.deepEqual(await broker.takeReadyHot(scope, binding, model, github), {
     outcome: "no-lease",
     reason: "start-failed",
@@ -273,6 +274,7 @@ test("a new focus hint prepares a lease after the worker recovers without a fore
 
   workerAvailable = true;
   broker.requestHot(scope, binding, model, github);
+  await setImmediate();
   const replacement = await broker.takeReadyHot(scope, binding, model, github);
   assert.equal(replacement.outcome, "ready");
   await replacement.session.close();
@@ -281,7 +283,7 @@ test("a new focus hint prepares a lease after the worker recovers without a fore
   assert.notEqual(starts[0], starts[1]);
 });
 
-test("Send waits for a matching preparation, and ready sessions need a guest claim", async (t) => {
+test("interactive spare claims never wait for preparation and refill after a guest claim", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { scope } = invocation();
   const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
@@ -365,7 +367,7 @@ test("Send waits for a matching preparation, and ready sessions need a guest cla
   };
   broker.requestHot(scope, "binding", opening.model, github);
   await warmStarted.promise;
-  const secondScope = { ...scope, sessionId: randomUUID() };
+  const secondScope = { ...scope, memberId: randomUUID(), sessionId: randomUUID() };
   broker.requestHot(secondScope, "binding", opening.model, github);
   assert.deepEqual(await broker.takeReadyHot(secondScope, "binding", opening.model, github), {
     outcome: "no-lease",
@@ -377,12 +379,14 @@ test("Send waits for a matching preparation, and ready sessions need a guest cla
   broker.requestHot(scope, "other-binding", opening.model, github);
   await setImmediate();
   assert.equal(calls.filter(({ op }) => op === "readiness.native").length, 1);
-  const taking = broker.takeReadyHot(scope, "binding", opening.model, github);
+  assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
+    outcome: "pending",
+  });
+  const coldBeforeWarmSettles = await broker.openNativeCopilot(scope, opening);
+  await coldBeforeWarmSettles.close();
   holdWarmOpen = false;
   finishWarmOpen.resolve();
-  const prepared = await taking;
-  assert.equal(prepared.outcome, "ready");
-  await prepared.session.close();
+  await setImmediate();
   assert.deepEqual(await broker.takeReadyHot(scope, "other-binding", opening.model, github), {
     outcome: "no-lease",
     reason: "host-busy",
@@ -437,7 +441,8 @@ test("Send waits for a matching preparation, and ready sessions need a guest cla
 
   broker.requestHot(scope, "binding", opening.model, github);
   await setImmediate();
-  const claimed = await broker.takeReadyHot(scope, "binding", opening.model, github);
+  const returning = { ...scope, sessionId: randomUUID() };
+  const claimed = await broker.takeReadyHot(returning, "binding", "another-copilot-model", github);
   assert.equal(claimed.outcome, "ready");
   const hot = claimed.session;
   assert.equal(
@@ -445,9 +450,14 @@ test("Send waits for a matching preparation, and ready sessions need a guest cla
     "no-lease",
   );
   await assert.rejects(hot.send(send), /conflict/u);
-  assert.equal(await hot.claim(scope), true);
+  assert.equal(await hot.claim(returning), true);
   assert.deepEqual(await hot.send(send), { type: "complete", text: "Ready." });
   await hot.close();
+  await setImmediate();
+  const refilled = await broker.takeReadyHot(scope, "binding", opening.model, github);
+  assert.equal(refilled.outcome, "ready");
+  assert.notEqual(refilled.session.sessionId, hot.sessionId);
+  await refilled.session.close();
   const claim = calls.find((request) => request.op === "native.claim");
   assert.ok(claim);
   const frames = calls.filter(
@@ -486,7 +496,7 @@ test("Send waits for a matching preparation, and ready sessions need a guest cla
   }
 });
 
-test("a promoted native chat preserves cache retention after the completed turn exits", async (t) => {
+test("a foreground native chat preserves cache retention after the completed turn exits", async (t) => {
   const { scope } = invocation();
   const receipt = randomUUID();
   let completedTurn: string | undefined;
@@ -506,7 +516,7 @@ test("a promoted native chat preserves cache retention after the completed turn 
           case "open":
             return {
               admitted: true,
-              frame: { type: "ready", retainedState: true, prepareSdk: true },
+              frame: { type: "ready", retainedState: true },
             };
           case "turn":
             completedTurn = frame.turnId;
@@ -544,19 +554,14 @@ test("a promoted native chat preserves cache retention after the completed turn 
   });
   t.after(() => broker.shutdown());
   const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
-  broker.requestHot(scope, "binding", "fixture", github);
-  await setImmediate();
-  assert.equal(
-    (await broker.takeReadyHot(scope, "binding", "fixture", github)).outcome,
-    "binding-mismatch",
-  );
-  await setImmediate();
-  broker.requestHot(scope, "binding", "fixture", github);
-  await setImmediate();
-  const ready = await broker.takeReadyHot(scope, "binding", "fixture", github, undefined, true);
-  assert.equal(ready.outcome, "ready");
-  const { session } = ready;
-  assert.equal(await session.claim(scope), true);
+  const session = await broker.openNativeCopilot(scope, {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github,
+    sparky: null,
+    sdkCache: "seed",
+  });
   assert.ok(session.park);
   await assert.rejects(session.park(), /invalid-request/u);
   assert.deepEqual(

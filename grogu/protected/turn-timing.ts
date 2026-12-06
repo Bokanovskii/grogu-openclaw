@@ -57,6 +57,7 @@ export const protectedTurnMarks = [
   "nativeHotMissNoLeaseStartFailed",
   "nativeHotMissPending",
   "nativeHotMissBindingMismatch",
+  "nativeHotMissPending",
   "nativeHotMissGuestRefused",
   "executionQueued",
   "executionAdmitted",

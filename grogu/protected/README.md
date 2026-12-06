@@ -102,16 +102,18 @@ account, GitHub tools are unavailable, but Sparky can still answer. If the SDK
 cannot initialize the GitHub identity, Send retries the open once without those
 tools. No prompt goes to the failed session. Ordinary Sparky automations use
 the same account for GitHub tools. Isolated automations do not use this account.
-The server applies the same account and grant checks as Send. It does not create
-a chat, load its transcript, send a provider turn, or start Playwright.
-A Send takes an already-ready session only after the guest
-confirms its claim for the current chat and account. If preparation is still
-running, Send waits for that attempt to finish before it claims a matching
-session or opens a fresh workspace. Once the failed warm workspace has
-settled, the next focus or typing hint can check worker readiness and prepare
-a fresh workspace. If no hint does that, Send checks readiness before opening
-a foreground workspace. An uncertain claim stops the turn rather than trying
-a second session.
+The server applies the same account and grant checks as Send. It prepares one
+speculative workspace and SDK session globally for a recently active member.
+It does not create a chat, load its transcript, send a provider turn, or start
+Playwright. Only interactive Send may claim it. A compatible new or returning
+chat can claim the ready session after the guest confirms custody. A returning
+chat without resident state uses the same authorized history and attachments as
+a cold Send. The first real turn sets the selected model and binds its tools.
+A pending spare does not block a foreground open. It becomes unclaimable and
+retires after its worker request settles. A successful claim requests a
+replacement in the background. Unused spares expire; automations and Research
+do not create or claim them. An uncertain claim stops the turn rather than
+trying a second session.
 The broker does not start new speculative preparation while a foreground
 native workspace is starting.
 The private `turn-timings` report distinguishes cold fallbacks due to a missing
@@ -120,10 +122,9 @@ For a missing lease, it records a matching recent admission or startup failure
 when one is available. The worker prepares at most one speculative session at a
 time. Warm and cold work use the same measured workspace footprint for memory
 admission. Foreground work can still preempt an idle warm workspace. Cleanup retries
-run outside Send. New drafts warm an ordinary SDK session without retained
-state. Existing chats can warm a retention-capable session if the guest
-supports it. Only an eligible Send can claim that session, and only a completed
-Send can retain it.
+run outside Send. The spare starts without retained state. Where the worker
+supports resident sessions, a completed Send can keep the claimed session for
+a follow-up.
 
 With resident-capable worker media, an eligible saved reply can leave its SDK
 session connected for a follow-up. An attachment-free first turn can do this

@@ -708,7 +708,6 @@ export async function runNativeProtectedTurn(options: {
             model,
             github,
             traceSdk,
-            Boolean(binding && !recorder),
           )
         : undefined;
     if (hot?.outcome === "ready") {
@@ -724,6 +723,7 @@ export async function runNativeProtectedTurn(options: {
           {
             "no-lease": "nativeHotMissNoLease",
             "binding-mismatch": "nativeHotMissBindingMismatch",
+            pending: "nativeHotMissPending",
           } as const
         )[hot.outcome],
       );

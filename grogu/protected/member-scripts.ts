@@ -140,7 +140,7 @@ const HOT_LEASE_MS = 30_000;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
-  seedSdkCache: boolean;
+  refill(): void;
   retire(): void;
   disarm(): void;
   session?: NativeSession;
@@ -153,7 +153,9 @@ function hotLeaseKey(
   traceSdk?: true,
 ) {
   return createHash("sha256")
-    .update(JSON.stringify([binding, model, github, traceSdk]))
+    .update(
+      JSON.stringify([binding, model.startsWith("sparky/") ? model : "copilot", github, traceSdk]),
+    )
     .digest("hex");
 }
 function invalid(): never {
@@ -1324,14 +1326,14 @@ export function createProtectedScriptBroker(options: {
       return openSession(invocation);
     },
     requestHot(
-      { sdkCacheSeed, ...invocation }: Omit<NativeInvocation, "signal"> & { sdkCacheSeed?: false },
+      invocation: Omit<NativeInvocation, "signal">,
       binding: string,
       model: string,
       github: NativeOpening["github"],
       traceSdk?: true,
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
     ): void {
-      const target = JSON.stringify([invocation.memberId, invocation.sessionId]);
+      const target = invocation.memberId;
       const key = hotLeaseKey(binding, model, github, traceSdk);
       const missKey = JSON.stringify([target, key]);
       const noteMiss = (reason: HotMissReason) => {
@@ -1344,9 +1346,8 @@ export function createProtectedScriptBroker(options: {
         noteMiss("unavailable");
         return;
       }
-      const seedSdkCache = !traceSdk && sdkCacheSeed !== false;
       const existing = hotLeases.get(target);
-      if (existing?.key === key && existing.seedSdkCache === seedSdkCache) {
+      if (existing?.key === key) {
         return;
       }
       // The guest admits one speculative workspace. Bound the host work before
@@ -1365,14 +1366,17 @@ export function createProtectedScriptBroker(options: {
       timer.unref();
       const lease: HotLease = {
         key,
-        seedSdkCache,
+        refill: () => broker.requestHot(invocation, binding, model, github, traceSdk, sparky),
         disarm: () => clearTimeout(timer),
         retire() {
           lease.disarm();
           if (hotLeases.get(target) === lease) {
             hotLeases.delete(target);
           }
-          lifetime.abort();
+          // A dispatched warm request must receive its reply before we close its workspace.
+          if (lease.session) {
+            lifetime.abort();
+          }
         },
       };
       hotLeases.set(target, lease);
@@ -1387,19 +1391,20 @@ export function createProtectedScriptBroker(options: {
             sparky: sparky ? { model: sparky.model } : null,
             prepareSdk: true,
             traceSdk,
-            ...(seedSdkCache && { sdkCache: "seed" }),
           },
           sparky,
           undefined,
           randomUUID(),
         )
-        .then((session) => {
-          if (!lifetime.signal.aborted) {
+        .then(async (session) => {
+          if (hotLeases.get(target) === lease) {
             lease.session = session;
+          } else {
+            await session.close();
           }
         })
         .catch((error) => {
-          if (!lifetime.signal.aborted) {
+          if (hotLeases.get(target) === lease) {
             if (
               error instanceof MemberWorkerFailure &&
               (error.reason === "not-ready" || error.reason === "capacity")
@@ -1412,6 +1417,8 @@ export function createProtectedScriptBroker(options: {
               noteMiss("start-failed");
               options.onCleanupError(error);
             }
+          } else if (!(error instanceof MemberWorkerFailure && error.reason === "capacity")) {
+            options.onCleanupError(error);
           }
           lease.retire();
         })
@@ -1425,21 +1432,15 @@ export function createProtectedScriptBroker(options: {
       model: string,
       github: NativeOpening["github"],
       traceSdk?: true,
-      allowCacheSeed = false,
     ): Promise<
       | { outcome: "no-lease"; reason?: HotMissReason }
+      | { outcome: "pending" }
       | { outcome: "binding-mismatch" }
       | { outcome: "ready"; session: NativeSession }
     > {
-      const target = JSON.stringify([invocation.memberId, invocation.sessionId]);
+      const target = invocation.memberId;
       const key = hotLeaseKey(binding, model, github, traceSdk);
       const lease = hotLeases.get(target);
-      if (lease && !lease.session && warming) {
-        await racePromiseWithAbortSignal(warming, invocation.signal);
-        await invocation.revalidate();
-        invocation.signal.throwIfAborted();
-        invocation.assertCurrent();
-      }
       if (!lease || hotLeases.get(target) !== lease) {
         const missKey = JSON.stringify([target, key]);
         const miss = hotMisses.peek(missKey);
@@ -1449,17 +1450,29 @@ export function createProtectedScriptBroker(options: {
         }
         return { outcome: "no-lease" };
       }
-      if (lease.key !== key || (lease.session?.park && !allowCacheSeed)) {
-        lease.retire();
+      if (lease.key !== key) {
         return { outcome: "binding-mismatch" };
       }
       if (!lease.session) {
         lease.retire();
-        return { outcome: "no-lease" };
+        return { outcome: "pending" };
       }
       hotLeases.delete(target);
       lease.disarm();
-      return { outcome: "ready", session: lease.session };
+      const session = lease.session;
+      return {
+        outcome: "ready",
+        session: {
+          ...session,
+          async claim(current, resolveSparkyCredential) {
+            const claimed = await session.claim(current, resolveSparkyCredential);
+            if (claimed) {
+              lease.refill();
+            }
+            return claimed;
+          },
+        },
+      };
     },
     async openNativeCopilot(
       invocation: NativeInvocation,
@@ -1478,12 +1491,6 @@ export function createProtectedScriptBroker(options: {
       try {
         const { assertCurrent, signal } = invocation;
         if (!warm) {
-          if (warming) {
-            await racePromiseWithAbortSignal(warming, signal);
-            if (closed || failure || testAdmission) {
-              unavailable();
-            }
-          }
           markSetup?.("nativeReadinessStarted");
           const readinessFailure = warmReadinessFailure;
           if (!ready || readinessFailure) {
@@ -1632,7 +1639,17 @@ export function createProtectedScriptBroker(options: {
             }
             const claimed = await session.claim(current, resolveSparkyCredential);
             if (claimed) {
-              scope.warm = undefined;
+              if (scope.warm) {
+                scope.warm = undefined;
+                scope.removeAbort();
+                scope.invocation = { ...scope.invocation, ...current };
+                const abort = () => void close(scope).catch(options.onCleanupError);
+                current.signal.addEventListener("abort", abort, { once: true });
+                scope.removeAbort = () => current.signal.removeEventListener("abort", abort);
+                if (current.signal.aborted) {
+                  abort();
+                }
+              }
             }
             return claimed;
           },

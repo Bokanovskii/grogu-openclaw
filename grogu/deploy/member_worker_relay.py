@@ -16,7 +16,7 @@ if __name__ == "__main__":
         sys.exit("Private member relay unavailable. Source custody is not admitted.")
     sys.path.insert(0, str(library))
 
-from member_worker_relay_engine import Job, Workspace
+from member_worker_relay_engine import MAX_WORKSPACE_CUSTODY, Job, Workspace
 from member_worker_relay_protocol import (
     BOOT_FRAME_BYTES, ERROR_CODES, FRAME_SECONDS, IDLE_SECONDS, PORT, Refused,
     receive, response, send, validate_boot_request, validate_boot_response, validate_request,
@@ -47,11 +47,13 @@ def external_error(error):
 
 
 class Relay:
-    def __init__(self, engine, *, copilot_proof=False, owner_turn=False, sdk_idle=None):
+    def __init__(self, engine, *, copilot_proof=False, owner_turn=False, sdk_idle=None,
+                 memory_admission=None):
         self.engine = engine
         self.copilot_proof = copilot_proof
         self.owner_turn = owner_turn
         self.sdk_idle = sdk_idle
+        self.memory_admission = memory_admission
         self.workspaces = {}
         self.paired = {}
         self.closed = OrderedDict()
@@ -331,8 +333,17 @@ class Relay:
                 raise Refused("capacity")
             if identity in self.workspaces or identity in self.closed or identity in self.opening:
                 raise Refused("conflict")
-            if len(self.workspaces) + len(self.opening) >= 2:
+            held = self.workspaces.keys() | self.opening
+            if len(held) >= (MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2):
                 raise Refused("capacity")
+            if self.memory_admission is not None:
+                try:
+                    admitted = self.memory_admission.admit(self.workspaces.values(), self.opening)
+                except (OSError, ValueError):
+                    LOG.warning("Workspace admission refused: guest memory measurements unavailable")
+                    raise Refused("not-ready") from None
+                if not admitted:
+                    raise Refused("capacity")
             if parent is not None and (parent in self.paired.values()
                                        or not self.live_parent(parent, request["memberKey"])):
                 raise Refused("not-ready")

@@ -5,9 +5,11 @@ import hashlib
 import fcntl
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import selectors
+import shutil
 import signal
 import socket
 import stat
@@ -25,7 +27,8 @@ from member_worker_relay_protocol import handle, owner_input
 from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES, IDLE_SECONDS, unique_object
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
-    CGROUP, GUEST_ROOT, EXECUTION_SECONDS, container_args, create_leaf, docker, verify_aggregate,
+    AGGREGATE_LIMITS, CGROUP, GUEST_ROOT, EXECUTION_SECONDS,
+    container_args, create_leaf, docker, verify_aggregate,
     TaskBudgetRefused, task_budget_custody, set_browser_task_budget,
 )
 
@@ -35,6 +38,7 @@ LABEL = "ai.grogu.member-relay=v1"
 WORKSPACE_UNMOUNT_SECONDS = 30
 SDK_IDLE_TTL = 120
 SDK_IDLE_SLOTS = 4
+MAX_WORKSPACE_CUSTODY = 16
 LANGUAGES = {
     "bash": ("/bin/bash", "--noprofile", "--norc", "--"),
     "python": ("/usr/bin/python3", "-B"),
@@ -339,6 +343,7 @@ class Workspace:
         self.last_used = time.monotonic()
         self.closing = False
         self.settled = False
+        self.retiring_group = False
         self.scratch_released = False
         self.lock = threading.RLock()
         # Custody is retained on any failure until the recovery owner can settle it.
@@ -386,6 +391,7 @@ class Workspace:
             command(["losetup", "--detach", self.loop])
             self.image_path.unlink()
             self.mount.rmdir()
+            self.retiring_group = True
             self.group.rmdir()
             self.scratch_released = True
 
@@ -818,17 +824,105 @@ class Job:
                     **({"sdkCacheReceipt": self.sdk_receipt} if self.sdk_receipt else {})}
 
 
+def guest_memory():
+    counts = {}
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        name, _, rest = line.partition(":")
+        if name not in {"MemTotal", "MemAvailable"}:
+            continue
+        value, unit = rest.split()
+        if unit != "kB" or name in counts:
+            raise ValueError("Invalid guest memory counter.")
+        counts[name] = int(value) * 1024
+    total, available = counts.get("MemTotal", 0), counts.get("MemAvailable", -1)
+    if not 0 <= available <= total or not total:
+        raise ValueError("Invalid guest memory headroom.")
+    return total, available
+
+
+def memory_stalled():
+    averages = {}
+    for line in Path("/proc/pressure/memory").read_text().splitlines():
+        fields = line.split()
+        if len(fields) < 2 or not fields[1].startswith("avg10="):
+            raise ValueError("Invalid guest memory pressure.")
+        kind = fields[0]
+        average = float(fields[1].removeprefix("avg10="))
+        if kind in averages or not math.isfinite(average) or not 0 <= average <= 100:
+            raise ValueError("Invalid guest memory pressure.")
+        averages[kind] = average
+    if averages.keys() != {"some", "full"}:
+        raise ValueError("Missing guest memory pressure.")
+    return averages["some"] >= 10 or averages["full"] >= 1
+
+
+def cgroup_memory(group):
+    value = int((group / "memory.current").read_text())
+    if value < 0:
+        raise ValueError("Invalid cgroup memory counter.")
+    return value
+
+
+class MemoryAdmission:
+    reserve_bytes = 384 * 1024**2
+
+    def __init__(self, measured_bytes, disk_reserve):
+        if not 64 * 1024**2 <= measured_bytes <= 1024**3:
+            raise ValueError("Invalid qualified workspace footprint.")
+        self.measured_bytes = measured_bytes
+        self.disk_reserve = disk_reserve
+        self.reclaiming = False
+        total, _ = guest_memory()
+        memory_stalled()
+        self.limit = (total - self.reserve_bytes) // 4096 * 4096
+        if self.limit < int(AGGREGATE_LIMITS["memory.max"]):
+            raise ValueError("Guest has no memory for dynamic admission.")
+        controller = CGROUP / "memory.max"
+        controller.write_text(str(self.limit))
+        if controller.read_text().strip() != str(self.limit):
+            raise ValueError("Guest aggregate memory safeguard did not take effect.")
+
+    def admit(self, workspaces, opening):
+        total, available = guest_memory()
+        if memory_stalled() or available * 100 < 10 * total:
+            self.reclaiming = True
+        elif available * 100 > 15 * total:
+            self.reclaiming = False
+        if self.reclaiming or available * 100 <= 15 * total:
+            return False
+        if shutil.disk_usage(GUEST_ROOT).free < self.disk_reserve + (len(opening) + 1) * SCRATCH_BYTES:
+            return False
+        used = cgroup_memory(CGROUP)
+        # Charge growth that is not yet visible in the kernel's counters.
+        pending = len(opening) * self.measured_bytes
+        for workspace in workspaces:
+            if workspace.identity in opening:
+                continue
+            try:
+                current = cgroup_memory(workspace.group)
+            except FileNotFoundError:
+                if not workspace.retiring_group:
+                    raise
+                continue
+            pending += max(0, self.measured_bytes - current)
+        required = pending + self.measured_bytes
+        return (available >= self.reserve_bytes + required
+                and self.limit - used >= required)
+
+
 class Engine:
-    def __init__(self, image, seccomp, seccomp_sha256, *, native_network=None, prepare_image=None):
+    def __init__(self, image, seccomp, seccomp_sha256, *, native_network=None, prepare_image=None,
+                 disk_reserve=None):
         self.control_fd = None
         try:
             self.admit(image, seccomp, seccomp_sha256, native_network=native_network,
-                       prepare_image=prepare_image)
+                       prepare_image=prepare_image, disk_reserve=disk_reserve)
         except (OSError, ValueError, RuntimeError, Refused):
             self.release()
             raise
 
-    def admit(self, image, seccomp, seccomp_sha256, *, native_network=None, prepare_image=None):
+    def admit(self, image, seccomp, seccomp_sha256, *, native_network=None, prepare_image=None,
+              disk_reserve=None):
         self.image = image
         self.seccomp = Path(seccomp)
         self.available = False
@@ -867,6 +961,7 @@ class Engine:
             private_directory(path)
         self.recover()
         self.sdk_idle = None
+        self.memory_admission = None
         if prepare_image is not None:
             prepare_image()
         # Admission pins come from the trusted boot owner, never from private requests.
@@ -877,6 +972,11 @@ class Engine:
             idle.recover()
             if image_label.strip() == b"1":
                 self.sdk_idle = idle
+            measured = command(docker("image", "inspect", "--format",
+                                      '{{with index .Config.Labels "ai.grogu.native-workspace-peak-bytes"}}{{.}}{{end}}',
+                                      image)).strip()
+            if measured and disk_reserve is not None:
+                self.memory_admission = MemoryAdmission(int(measured), disk_reserve)
         self.available = True
 
     def release(self):
@@ -894,7 +994,7 @@ class Engine:
             handle(name[12:])
             command(docker("rm", "--force", name))
         channels = list((ROOT / "channels").iterdir())
-        if len(channels) > 2:
+        if len(channels) > MAX_WORKSPACE_CUSTODY:
             raise Refused("not-ready")
         for directory in channels:
             handle(directory.name)
@@ -909,7 +1009,7 @@ class Engine:
             directory.rmdir()
         images = list((ROOT / "images").iterdir())
         mounts = list((ROOT / "mounts").iterdir())
-        if len(images) > 2 or len(mounts) > 2:
+        if len(images) > MAX_WORKSPACE_CUSTODY or len(mounts) > MAX_WORKSPACE_CUSTODY:
             raise Refused("not-ready")
         loops = json.loads(command(["losetup", "--json", "--list", "--output", "NAME,BACK-FILE"]))
         for image in images:

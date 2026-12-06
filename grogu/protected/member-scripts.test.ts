@@ -770,6 +770,7 @@ test("native chat waits for confirmed workspace and start capacity without repla
   assert.equal(await Promise.race([deniedStart.promise, result]), undefined);
   assert.deepEqual(setupStages, [
     ...workspaceStages,
+    "nativeWorkspaceOpenExchangeStarted",
     "nativeWorkspaceOpenDispatched",
     "nativeWorkspaceReady",
   ]);
@@ -779,6 +780,7 @@ test("native chat waits for confirmed workspace and start capacity without repla
   const session = await opening;
   assert.deepEqual(setupStages, [
     ...workspaceStages,
+    "nativeWorkspaceOpenExchangeStarted",
     "nativeWorkspaceOpenDispatched",
     "nativeWorkspaceReady",
     "nativeStartAccepted",

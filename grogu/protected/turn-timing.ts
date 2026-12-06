@@ -41,6 +41,7 @@ export const protectedTurnMarks = [
   "nativeWorkspaceQueued",
   "nativeWorkspaceDequeued",
   "nativeWorkspaceCapacityRefused",
+  "nativeWorkspaceOpenExchangeStarted",
   "nativeWorkspaceOpenDispatched",
   "nativeWorkspaceReady",
   "nativeStartAccepted",

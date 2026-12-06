@@ -133,6 +133,10 @@ once in the background if the spare is still pending and no foreground open
 is active.
 The broker does not start new speculative preparation while a foreground
 native workspace is starting.
+For a cold workspace, `nativeWorkspaceOpenExchangeStarted` marks entry into
+the successful control exchange after local admission and cleanup. The next
+mark, `nativeWorkspaceOpenDispatched`, marks the socket write. Their difference
+measures local control setup, not guest workspace creation.
 The private `turn-timings` report distinguishes cold fallbacks due to a missing
 lease, failed preparation, a binding mismatch, or a confirmed guest refusal.
 For a missing lease, it records a matching recent admission or startup failure

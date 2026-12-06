@@ -106,9 +106,11 @@ When Linux includes balloon pages in `MemTotal`, the guest subtracts the pages
 the balloon driver has taken and not yet returned.
 The host needs at least 16 GiB of physical memory for this ceiling and reserve.
 Deploy the matching worker, seed, and control together.
-Qualified guests set a soft workspace memory limit only during contention.
-The guest clears it after pressure recovers, even if no new workspace opens.
-The hard workspace limit stays in force throughout.
+Qualified native SDK workspaces use the aggregate hard memory ceiling rather
+than a fixed 512 MiB memory limit per workspace and container. Other jobs keep
+their fixed memory limits. During contention the guest can apply a soft limit
+to the heaviest eligible workspace and clears it after pressure recovers, even
+if no new workspace opens.
 
 The launcher logs the previous guest's death receipt at its next boot. The guest
 keeps one root-owned record with the service exit status, the last sampled

@@ -556,7 +556,7 @@ class Relay:
                     and not self.stopping and now >= self.next_memory_sample):
                 self.next_memory_sample = now + 1
                 try:
-                    self.memory_admission.refresh_high(now)
+                    self.memory_admission.refresh_high(now, self.workspaces.values())
                 except (OSError, ValueError, RuntimeError):
                     if not self.memory_sample_failed:
                         LOG.warning("Guest soft memory limit could not be refreshed")

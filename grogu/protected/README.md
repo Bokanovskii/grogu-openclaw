@@ -140,6 +140,14 @@ settles. A cold chat has no live workspace and takes the normal Send path.
 The worker uses its existing guest pressure and available-memory thresholds.
 Admission counts measured use and expected growth against a shared ceiling.
 
+An elastic worker uses one hard ceiling for all native SDK workspaces. The
+ceiling leaves memory for the guest outside those workspaces. An admitted native
+workspace has no fixed memory limit of its own. Under pressure, the worker
+sets a soft limit on the heaviest eligible workspace, not on its peers. It
+removes the limit after pressure clears. The soft limit slows allocation. It
+cannot guarantee that a sudden allocation will not hit the shared hard ceiling.
+Nonelastic workers and other job types keep their existing hard limits.
+
 An explicit owner-test sample can collect SDK timing in private, memory-backed
 worker storage. Only a matching Send can return the report after promotion.
 The report labels spans that started before Send as `warm` and later spans as

@@ -3,10 +3,9 @@ import { Value } from "typebox/value";
 import { id, node } from "./protected-fields.js";
 
 export const PROTECTED_PERSONAL_CONNECTIONS_SETTINGS_CAPABILITY =
-  "personal-connections-settings-v1";
+  "personal-connections-settings-v2";
 export const ProtectedPersonalConnectionsSettingsSchema = node({
   enabled: Type.Boolean(),
-  mainPrivacyConfirmationRequired: Type.Boolean(),
 });
 export type ProtectedPersonalConnectionsSettings = Static<
   typeof ProtectedPersonalConnectionsSettingsSchema
@@ -16,11 +15,8 @@ export const isProtectedPersonalConnectionsSettings = (
 ): value is ProtectedPersonalConnectionsSettings =>
   Value.Check(ProtectedPersonalConnectionsSettingsSchema, value);
 
-export const ProtectedPersonalConnectionsSettingsUpdateSchema = Type.Union([
-  node({ enabled: Type.Literal(false) }),
-  node({ enabled: Type.Literal(true), confirmMainPrivate: Type.Literal(true) }),
-  node({ enabled: Type.Literal(true) }),
-]);
+export const ProtectedPersonalConnectionsSettingsUpdateSchema =
+  ProtectedPersonalConnectionsSettingsSchema;
 export type ProtectedPersonalConnectionsSettingsUpdate = Static<
   typeof ProtectedPersonalConnectionsSettingsUpdateSchema
 >;

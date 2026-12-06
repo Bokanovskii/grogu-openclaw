@@ -13481,8 +13481,8 @@ export function createProtectedHttp(options: {
       }
       if (rest === "share" || rest?.startsWith("share/")) {
         requireSharing();
-        if (isProtectedMainChat(chatEntry) && method === "POST") {
-          throw new ProtectedError(403, "main_private", "Main is private and cannot be shared.");
+        if (isProtectedMainChat(chatEntry) && method === "POST" && !isOwner) {
+          throw new ProtectedError(403, "owner_required", "Only the owner can share Main.");
         }
         const ref = { ownerProfileId: profile.id, chatId: id };
         const storageOverheadBytes = storageEntryOverheadBytes;
@@ -14355,7 +14355,7 @@ export function createProtectedHttp(options: {
       mainMessagesConsent.change(owner.profileId, settings !== undefined, async () => {
         if (settings) {
           await enableMainMessages(authority, lifetime, withClosedAdmission, register, settings);
-          return { enabled: true, mainPrivacyConfirmationRequired: false };
+          return { enabled: true };
         }
         const release = releaseMaintenance.trackUser();
         try {

@@ -214,7 +214,6 @@ export function readProtectedMainMessagesSettings(
   }
   return {
     enabled: Boolean(readMainMessagesConsentGeneration(db, input)),
-    mainPrivacyConfirmationRequired: false,
   };
 }
 
@@ -233,7 +232,7 @@ export function disableProtectedMainMessagesConsent(
       }
       writeMainMessagesConsent(db, input);
       admit("commit");
-      return { enabled: false as const, mainPrivacyConfirmationRequired: false };
+      return { enabled: false as const };
     },
     { path: database.path },
     { operationLabel: "protected.sharing.disableMainMessagesConsent" },

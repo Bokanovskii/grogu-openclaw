@@ -1367,7 +1367,31 @@ void test("protected Research pages encrypted member lanes with quota and retire
   }
 });
 
-void test("protected conversations negotiate private Main and recover one creation through activation", async (t) => {
+void test("the configured owner can explicitly share Main without enabling Main sharing for members", async (t) => {
+  const { call, id, ok } = await createSharingFixture(t);
+  const caps = "profile-v1, sharing-v1, automation-conversations-v1";
+  const owner = await ok(await call("admin", "/conversations/main", {}, caps));
+  const recipient = await ok(await call("recipient", "/conversations/main", {}, caps));
+  const path = `/chats/${owner.chatId}/share`;
+  assert.deepEqual(await ok(await call("admin", path, {}, caps)), { share: null });
+  assert.equal((await call("recipient", path, { method: "POST" }, caps)).status, 404);
+  assert.equal(
+    (await call("recipient", `/chats/${recipient.chatId}/share`, { method: "POST" }, caps)).status,
+    403,
+  );
+  const { share } = await ok(await call("admin", path, { method: "POST" }, caps));
+  const shared = `/shared/chats/${id("admin")}/${owner.chatId}`;
+  assert.equal((await call("recipient", shared, {}, caps)).status, 404);
+  const claim = await ok(
+    await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }, caps),
+  );
+  assert.equal(claim.access, "recipient");
+  assert.equal((await ok(await call("recipient", shared, {}, caps))).chat.id, owner.chatId);
+  assert.equal((await call("admin", path, { method: "DELETE" }, caps)).status, 204);
+  assert.equal((await call("recipient", shared, {}, caps)).status, 404);
+});
+
+void test("protected conversations negotiate Main and recover one creation through activation", async (t) => {
   const entered = createDeferredCore<void>();
   const turnStart = createDeferredCore<ProtectedAutomationStartRequest>();
   const { app, call, ok, id, chats } = await createSharingFixture(t, async (turn) => {
@@ -4901,6 +4925,28 @@ void test("explicit reshare fences the old projection and keeps a split pin deni
   assert.notEqual(await epoch(), firstEpoch);
   assert.deepEqual(await texts(await read()), ["First published message", "Next message"]);
   assert.equal((await remote("recipient", `${shared}/artifacts`)).status, 404);
+
+  const main = await ok(
+    await call("admin", "/conversations/main", {}, "profile-v1, automation-conversations-v1"),
+  );
+  const mainOwner = { profileId: id("admin"), assertCurrent() {} };
+  const mainScope = { ...chats.scope(mainOwner, main.chatId), sessionId: main.chatId };
+  const mainRoute = `/chats/${main.chatId}/share`;
+  const sharedMain = `/shared/chats/${mainOwner.profileId}/${main.chatId}`;
+  await appendTranscriptMessages(mainScope, {
+    messages: [{ message: { role: "user", content: "Main message at the cutoff" } }],
+  });
+  const initialMainShare = (await ok(await remote("admin", mainRoute, "POST"))).share;
+  await ok(await remote("recipient", `/shares/${initialMainShare.id}/claim`, "POST"));
+  const mainAtCutoff = await texts(await remote("recipient", sharedMain));
+  assert.ok(mainAtCutoff.includes("Main message at the cutoff"));
+  assert.equal((await ok(await remote("admin", mainRoute, "POST"))).share.id, initialMainShare.id);
+  await appendTranscriptMessages(mainScope, {
+    messages: [{ message: { role: "user", content: "Later Main message" } }],
+  });
+  assert.deepEqual(await texts(await remote("recipient", sharedMain)), mainAtCutoff);
+  await ok(await remote("admin", mainRoute, "DELETE"), 204);
+  assert.equal((await remote("recipient", sharedMain)).status, 404);
 
   const goodEpoch = await epoch();
   await append("Visible only after explicit recovery");

@@ -1,6 +1,7 @@
 import { ProtectedScriptExecutionStatusSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
+import { ProtectedProviderFailureReasonSchema } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import {
   DEFAULT_GITHUB_COPILOT_DOMAIN,
   parseGithubCopilotBoundToken,
@@ -249,14 +250,7 @@ const nativeEvent = Type.Union([
     {
       type: Type.Literal("requestFailed"),
       turnId: nativeId,
-      reason: Type.Union([
-        Type.Literal("rate_limit"),
-        Type.Literal("overloaded"),
-        Type.Literal("server_error"),
-        Type.Literal("timeout"),
-        Type.Literal("model_unavailable"),
-        Type.Literal("unclassified"),
-      ]),
+      reason: ProtectedProviderFailureReasonSchema,
       status: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
       replaySafe: Type.Boolean(),
       diagnostic: Type.Optional(

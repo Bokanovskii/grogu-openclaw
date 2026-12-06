@@ -110,6 +110,7 @@ import {
   PROTECTED_AUTOMATION_INBOX_READ_CAPABILITY,
   PROTECTED_SCHEDULED_PERSONAL_READ_FAILURES_CAPABILITY,
   type ProtectedAutomationRunError,
+  type ProtectedProviderFailure,
   type ProtectedScheduledPersonalReadFailure,
 } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import {
@@ -582,6 +583,7 @@ type ProtectedTurnCompletion = {
   runId: string;
   outcome: "complete" | "failed" | "interrupted";
   errorCode: string | null;
+  providerFailure?: ProtectedProviderFailure;
   responseId: string | null;
   hostToolIntent?: ProtectedHostToolIntent;
   nativeWriteUncertain?: true;
@@ -4106,6 +4108,7 @@ export function createProtectedHttp(options: {
           let failed = true;
           let errorCode: string | null = null;
           let errorDiagnostic: string | undefined;
+          let providerFailure: ProtectedTurnCompletion["providerFailure"];
           const unavailableModels = new Set<string>();
           let responseId: string | null = null;
           let producedFiles: ProtectedProducedFile[] = [];
@@ -4636,6 +4639,9 @@ export function createProtectedHttp(options: {
                     nativeErrorDiagnostic: (diagnostic) => {
                       errorDiagnostic = diagnostic;
                     },
+                    nativeProviderFailure: (diagnostic) => {
+                      providerFailure = diagnostic;
+                    },
                     answeringModel: (selection, reason) => {
                       answeringModel = selection;
                       if (
@@ -5150,7 +5156,13 @@ export function createProtectedHttp(options: {
               controller.close();
             }
           }
-          return { runId: run.id, outcome, errorCode, responseId };
+          return {
+            runId: run.id,
+            outcome,
+            errorCode,
+            responseId,
+            ...(outcome === "failed" && providerFailure && { providerFailure }),
+          };
         };
         completion = track(complete());
         settled = track(
@@ -6407,6 +6419,7 @@ export function createProtectedHttp(options: {
       (async () => {
         let started = false;
         let completedTurn = false;
+        let providerFailure: ProtectedTurnCompletion["providerFailure"];
         let attemptedPrivateHandoff = false;
         let scheduledReadFailure:
           | { code: ProtectedScheduledPersonalReadFailure; assertCurrent(): void }
@@ -6700,6 +6713,7 @@ export function createProtectedHttp(options: {
             return undefined;
           }
           if (turn.outcome !== "complete" || !turn.responseId) {
+            providerFailure = turn.providerFailure;
             throw new ProtectedError(500, turn.errorCode ?? "turn_failed", "The run failed.");
           }
           completedTurn = true;
@@ -6874,7 +6888,15 @@ export function createProtectedHttp(options: {
             automationId: automation.id,
             runId,
             now: Date.now(),
-            outcome: { status: skipped ? ("skipped" as const) : ("failed" as const), errorCode },
+            outcome: {
+              status: skipped ? ("skipped" as const) : ("failed" as const),
+              errorCode,
+              ...(!skipped &&
+                started &&
+                !completedTurn &&
+                !scheduledReadFailure &&
+                providerFailure && { providerFailure }),
+            },
           };
           if (errorCode === "member_inactive") {
             activeAutomations.delete(automation.id);

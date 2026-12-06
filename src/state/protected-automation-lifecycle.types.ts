@@ -1,5 +1,8 @@
 import type { Generated } from "kysely";
-import type { ProtectedAutomationRunError } from "../../packages/gateway-protocol/src/protected-automation-results.js";
+import type {
+  ProtectedAutomationRunError,
+  ProtectedProviderFailure,
+} from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import type { SqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import type { KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
@@ -35,6 +38,8 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
       started_at_ms: number | null;
       finished_at_ms: number | null;
       error_code: ProtectedAutomationRunError | null;
+      provider_failure_reason: Generated<ProtectedProviderFailure["reason"] | null>;
+      provider_http_status: Generated<number | null>;
       result_id: string | null;
       delivered_at_ms: number | null;
       charged_bytes: number;
@@ -72,6 +77,7 @@ export type ProtectedAutomationLifecycleRun = {
   startedAtMs: number | null;
   finishedAtMs: number | null;
   errorCode: ProtectedAutomationRunError | null;
+  providerFailure?: ProtectedProviderFailure;
   resultId: string | null;
   delivery: "pending" | "delivered" | null;
 };
@@ -131,7 +137,11 @@ export type ProtectedAutomationLifecycleCommand = {
       now: number;
       outcome:
         | { status: "succeeded"; resultId: string; proposedDelayMs?: number }
-        | { status: "failed" | "skipped"; errorCode: ProtectedAutomationRunError };
+        | {
+            status: "failed" | "skipped";
+            errorCode: ProtectedAutomationRunError;
+            providerFailure?: ProtectedProviderFailure;
+          };
     }
   | {
       kind: "deliver";

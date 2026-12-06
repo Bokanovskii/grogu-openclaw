@@ -138,7 +138,11 @@ export function prepareProtectedSharedStateInWorker(params: {
       });
     }
     assertSupportedStateSchemaVersion(db, pathname);
-    const automationTables = ["protected_automations", "protected_automation_run_chats"];
+    const automationTables = [
+      "protected_automations",
+      "protected_automation_run_chats",
+      "protected_automation_run_lifecycle",
+    ];
     const needsAutomationColumns = missingFirstUseStateColumns(db, automationTables).length > 0;
     const needsErrorDiagnostic = missingFirstUseStateColumns(db, ["protected_feedback_runs"]).some(
       ({ columnName }) => columnName === "error_diagnostic",

@@ -203,6 +203,7 @@ async function startProtectedRuntimeWithEntries({
   const turnsImport = await traceProtectedStartupImport(serviceRoot, () => import("./turns.js"));
   const turnsEnd = startupHostSample("end");
   const { createCanonicalProtectedTurns } = turnsImport.module;
+  const { createProtectedTravelTools } = await import("./travel-tools.js");
   imports.record("turnsMs");
   const { withThinking } = await import("./models.js");
   imports.record("modelsMs");
@@ -511,6 +512,7 @@ async function startProtectedRuntimeWithEntries({
       models,
       sharedTurnRuntime,
       copilotTestWebSearch: settings.copilotTestWebSearch,
+      bindTravel: createProtectedTravelTools(stateDir),
       resolveSparkyKey: () => resolveSecretRefString(sparkySecret, { config }),
     }),
   });

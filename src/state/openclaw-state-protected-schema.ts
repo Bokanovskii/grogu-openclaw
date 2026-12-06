@@ -14,6 +14,7 @@ import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
 import {
   PROTECTED_SHARED_STATE_ENCRYPTION_TABLE,
+  PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
@@ -118,7 +119,17 @@ CREATE TABLE IF NOT EXISTS protected_chat_share_pins (
     REFERENCES protected_chat_shares(owner_profile_id, chat_id) ON DELETE CASCADE
 ) STRICT;
 `;
-export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${scheduledDisclosureSchema}\n${PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA}`;
+const chatSharePinsSchema = `${scheduledDisclosureSchema}\n${PROTECTED_CHAT_SHARE_PINS_TABLE_SCHEMA}`;
+export const PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS protected_seats_aero_usage (
+  day INTEGER NOT NULL,
+  profile_id TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  request_count INTEGER NOT NULL CHECK (request_count > 0),
+  PRIMARY KEY (day, profile_id, tool)
+) STRICT;
+`;
+export const PROTECTED_SHARED_STATE_SCHEMA_SQL = `${chatSharePinsSchema}\n${PROTECTED_SEATS_AERO_USAGE_TABLE_SCHEMA}`;
 
 export function installProtectedScheduledDisclosureInTransaction(db: DatabaseSync): void {
   if (!db.isTransaction) {
@@ -142,6 +153,9 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
   }
+  if (version === PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION) {
+    return chatSharePinsSchema;
+  }
   if (version === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION) {
     return scheduledDisclosureSchema;
   }
@@ -158,6 +172,7 @@ export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
   const version = getAdmittedStateSchemaVersion(db);
   return (
     version === PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION ||
+    version === PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ||
     version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
   );
 }

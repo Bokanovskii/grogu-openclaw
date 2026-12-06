@@ -4374,6 +4374,7 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
+                    ...(context.personalMcpEligible ? { travelEligible: true as const } : {}),
                     ...(countOwnerRoute
                       ? {
                           countOwnerRoute: ownerRouteCounts.record,
@@ -13566,6 +13567,7 @@ export function createProtectedHttp(options: {
           files,
           timing,
           specialistRetry: { taskId: specialistRetry[1]!, data },
+          personalMcpEligible: identity.kind === "human",
           countOwnerRoute:
             isOwner &&
             identity.kind === "human" &&

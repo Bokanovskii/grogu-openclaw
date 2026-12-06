@@ -110,6 +110,7 @@ import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import { hostResultPostMessageSchema } from "../plugins/research-topics/member-publication.schema.js";
 import { nonblank } from "../plugins/research-topics/schema-fields.js";
+import { travelPluginId } from "../plugins/travel/index.js";
 import { protectedScriptGuidance, type ProtectedAgentDefinition } from "./agents.js";
 import { ALCOVE_BROWSER_PLUGIN_ID, ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import {
@@ -191,6 +192,7 @@ import {
   type Widget,
   withActivityFile,
 } from "./tool-events.js";
+import type { createProtectedTravelTools } from "./travel-tools.js";
 import { createTurnProgress } from "./turn-progress.js";
 import {
   protectedTurnRuntimeInput,
@@ -252,6 +254,8 @@ export type ProtectedTurn = {
   id: string;
   runId: string;
   profileId: string;
+  /** Set by authenticated member-chat admission, never by model arguments. */
+  travelEligible?: true;
   countOwnerRoute?: (rule: OwnerRouteRule) => void;
   ownerEmbeddedRule?: OwnerRouteRule;
   ownerCopilot?: {
@@ -469,6 +473,7 @@ async function runMentionedAgent(
   recordUsage: (usage: NormalizedUsage | undefined) => void,
   memberMemory: ProtectedMemberMemoryLease | undefined,
   scripts: ProtectedScriptBroker | undefined,
+  bindTravel: ReturnType<typeof createProtectedTravelTools> | undefined,
   task = turn.input.text ||
     JSON.stringify({ attachments: turn.input.attachments?.map(({ metadata }) => metadata) }),
 ) {
@@ -566,6 +571,7 @@ async function runMentionedAgent(
           }
         : undefined;
       const bindChildFiles = turn.privateReplay ? undefined : turn.fileActions?.bindChild;
+      const travel = bindTravel?.({ ...turn, assertCurrent: assertChildCurrent });
       const attachmentTools = turn.availableAttachments?.some((item) => item.kind === "document")
         ? [ATTACHMENT_TOOL_NAME]
         : [];
@@ -574,6 +580,7 @@ async function runMentionedAgent(
         : [
             ...turnAgentTools(turn, agent),
             ...attachmentTools,
+            ...(travel ? [travel.name] : []),
             ...(child.memoryGrant ? memberMemoryToolNames : []),
             ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
             ...automationNames,
@@ -615,6 +622,7 @@ async function runMentionedAgent(
               }
             : {}),
           ...(child.scripts ? { [SCRIPT_PLUGIN_ID]: child.scripts.bindings } : {}),
+          ...(travel ? { [travelPluginId]: travel } : {}),
           ...(automationChat ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationChat } : {}),
           ...(researchTopics ? { "research-topics": researchTopics } : {}),
         },
@@ -2113,6 +2121,7 @@ export function createCanonicalProtectedTurns(options: {
   browser?: ProtectedBrowserBroker;
   scripts?: ProtectedScriptBroker;
   copilotTestWebSearch?: boolean;
+  bindTravel?: ReturnType<typeof createProtectedTravelTools>;
 }) {
   // The runner still owns session ordering and cancellation. An open remote
   // stream must not spend any other chat's local execution capacity.
@@ -2508,6 +2517,7 @@ export function createCanonicalProtectedTurns(options: {
                             recordUsage,
                             memberMemory,
                             options.scripts,
+                            options.bindTravel,
                             task,
                           );
                           await turn.specialistTask?.finish("complete");
@@ -2554,6 +2564,7 @@ export function createCanonicalProtectedTurns(options: {
             ? createAttachmentBindings(runChatFiles, turn.availableAttachments, turn.revalidate)
             : undefined;
         const attachmentTools = attachmentBindings ? [ATTACHMENT_TOOL_NAME] : [];
+        const travel = options.bindTravel?.(turn);
         const executionTools = turn.privateReplay
           ? [
               ...(mainConnectors?.names ?? attachmentTools),
@@ -2567,6 +2578,7 @@ export function createCanonicalProtectedTurns(options: {
               ...(browserSession ? ALCOVE_BROWSER_TOOL_NAMES : []),
               ...(scriptSession ? SCRIPT_TOOL_NAMES : []),
               ...attachmentTools,
+              ...(travel ? [travel.name] : []),
             ];
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
@@ -2932,6 +2944,7 @@ export function createCanonicalProtectedTurns(options: {
                     researchTopics ||
                     fileActions ||
                     scriptSession ||
+                    travel ||
                     mainConnectors
                       ? {
                           toolRuntimeBindings: {
@@ -2950,6 +2963,7 @@ export function createCanonicalProtectedTurns(options: {
                               ? { [ALCOVE_BROWSER_PLUGIN_ID]: browserSession.bindings }
                               : {}),
                             ...(fileActions ? { [ALCOVE_FILES_PLUGIN_ID]: fileActions } : {}),
+                            ...(travel ? { [travelPluginId]: travel } : {}),
                             ...(scriptSession
                               ? { [SCRIPT_PLUGIN_ID]: scriptSession.bindings }
                               : {}),

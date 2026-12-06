@@ -255,6 +255,11 @@ def driver(operator, apply):
             print("Host storage alert state could not be saved; no unclaimed alert sent.",
                   file=sys.stderr, flush=True)
             problems = True
+        try:
+            problems |= not worker_alerts(receipt)
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+            print("Worker disk warning check did not finish.", file=sys.stderr, flush=True)
+            problems = True
         if (receipt["swept"] == day or receipt.get("early") == day) and receipt.get("pruned") != day:
             try:
                 as_user(user, [sys.executable, "-I", "-S", script, "prune"], timeout=1800)
@@ -267,22 +272,38 @@ def driver(operator, apply):
             raise SystemExit(1)
 
 
-def alert(receipt, sent, due):
+def worker_alerts(receipt):
+    service = pwd.getpwnam("groguProtected")
+    sample = as_user(service, ["/Library/PrivilegedHelperTools/ai.grogu.protected-maintain",
+                               "run", "worker-storage-sample"], timeout=20).strip()
+    if sample == b"unavailable":
+        return True
+    levels = {b"normal": [], b"warning": ["warning"], b"critical": ["warning", "critical"]}
+    if sample not in levels:
+        raise ValueError("Invalid worker disk pressure sample.")
+    sent = set(receipt.get("workerSent", [])) if sample != b"normal" else set()
+    return alert(receipt, sent, [level for level in levels[sample] if level not in sent], worker=True)
+
+
+def alert(receipt, sent, due, *, worker=False):
+    key = "workerSent" if worker else "sent"
+    action = "worker-storage-alert" if worker else "host-storage-alert"
     ok = True
-    if receipt["sent"] != sorted(sent):
-        save({**receipt, "sent": sorted(sent)})
-        receipt["sent"] = sorted(sent)
+    if receipt.get(key, []) != sorted(sent):
+        save({**receipt, key: sorted(sent)})
+        receipt[key] = sorted(sent)
     for threshold in due:
         # Claim the threshold durably before dispatch. The transport result may be uncertain.
         sent.add(threshold)
-        save({**receipt, "sent": sorted(sent)})
-        receipt["sent"] = sorted(sent)
+        save({**receipt, key: sorted(sent)})
+        receipt[key] = sorted(sent)
         try:
             service = pwd.getpwnam("groguProtected")
             as_user(service, ["/Library/PrivilegedHelperTools/ai.grogu.protected-maintain",
-                              "run", "host-storage-alert", str(threshold)], timeout=45)
+                              "run", action, str(threshold)], timeout=45)
         except (subprocess.SubprocessError, OSError, KeyError):
-            print(f"Host storage push failed for {threshold} GiB; not retried.",
+            label = f"Worker disk {threshold}" if worker else f"Host storage {threshold} GiB"
+            print(f"{label} push failed; not retried.",
                   file=sys.stderr, flush=True)
             ok = False
     return ok

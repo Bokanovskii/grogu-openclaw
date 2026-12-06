@@ -138,21 +138,34 @@ async function main() {
       },
       run,
     );
-  if (action === "host-storage-alert" && (arg === "20" || arg === "30") && !rest.length) {
+  if (action === "worker-storage-sample" && arg === undefined && rest.length === 0) {
+    const { readMemberWorkerDiskPressure } = await import("./member-worker-control.js");
+    process.stdout.write(`${await readMemberWorkerDiskPressure(AbortSignal.timeout(10_000))}\n`);
+    return;
+  }
+  const hostStorageAlert = action === "host-storage-alert" && (arg === "20" || arg === "30");
+  const workerStorageAlert =
+    action === "worker-storage-alert" && (arg === "warning" || arg === "critical");
+  if ((hostStorageAlert || workerStorageAlert) && rest.length === 0) {
     await withSettingsLock(async () => {
       const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
       if (settings.stateDir !== stateDir || !settings.ownerSubject) {
-        throw new MaintenanceRefused("The protected owner is not configured for host alerts.");
+        throw new MaintenanceRefused("The protected owner is not configured for storage alerts.");
       }
-      const { notifyProtectedHostStorage } = await import("./push.js");
+      const { notifyProtectedHostStorage, notifyProtectedWorkerStorage } =
+        await import("./push.js");
       const encryption = requireProtectedStorageEncryption();
       try {
-        await notifyProtectedHostStorage({
+        const owner = {
           stateDir,
           issuer: settings.accessIssuer,
           ownerSubject: settings.ownerSubject,
-          thresholdGiB: arg === "20" ? 20 : 30,
-        });
+        };
+        if (workerStorageAlert) {
+          await notifyProtectedWorkerStorage({ ...owner, pressure: arg });
+        } else {
+          await notifyProtectedHostStorage({ ...owner, thresholdGiB: arg === "20" ? 20 : 30 });
+        }
       } finally {
         encryption.dispose();
       }

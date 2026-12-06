@@ -28,6 +28,39 @@ const legacyControlRefusal = Type.Object(
   { additionalProperties: false },
 );
 
+export async function readMemberWorkerDiskPressure(
+  signal: AbortSignal,
+  control = createMemberWorkerControl(),
+) {
+  const request = {
+    version: MEMBER_WORKER_VERSION,
+    requestId: randomUUID(),
+    op: "readiness.disk",
+  } as const;
+  const reply = await control.exchange(request, () => signal.throwIfAborted(), signal);
+  if (Value.Check(legacyControlRefusal, reply)) {
+    return "unavailable";
+  }
+  try {
+    return parseMemberWorkerResponse(
+      request,
+      {
+        pressure: Type.Union([
+          Type.Literal("normal"),
+          Type.Literal("warning"),
+          Type.Literal("critical"),
+        ]),
+      },
+      reply,
+    ).pressure;
+  } catch (error) {
+    if (error instanceof MemberWorkerFailure && error.reason === "not-ready") {
+      return "unavailable";
+    }
+    throw error;
+  }
+}
+
 function unavailable(message: string): never {
   throw new ProtectedError(503, "script_transport_unavailable", message);
 }

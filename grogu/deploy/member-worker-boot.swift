@@ -184,6 +184,20 @@ struct GuestDiskWarnings {
     var bytes: Int { rawValue * 1024 * 1024 }
   }
 
+  enum Pressure: String {
+    case normal, warning, critical
+
+    init(freeBytes: Int) {
+      if freeBytes < Tier.critical.bytes {
+        self = .critical
+      } else if freeBytes < Tier.warning.bytes {
+        self = .warning
+      } else {
+        self = .normal
+      }
+    }
+  }
+
   private var sent: Set<Tier> = []
 
   mutating func sample(freeBytes: Int) -> (due: [Tier], recovered: Bool) {

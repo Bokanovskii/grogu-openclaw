@@ -307,7 +307,7 @@ test("native turns register the whole host catalog and can call its last tool", 
   await worker;
 });
 
-test("native web activity crosses the socket without registering a host web tool", async (t) => {
+test("native web and Playwright activity crosses the socket without host wrappers", async (t) => {
   let emit;
   const setTools = t.mock.fn(async () => {});
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
@@ -330,6 +330,18 @@ test("native web activity crosses the socket without registering a host web tool
       emit({
         type: "tool.execution_complete",
         data: { toolCallId: "fetch-call", success: true },
+      });
+      emit({
+        type: "tool.execution_start",
+        data: {
+          toolCallId: "browser-call",
+          toolName: "alcove_browser-browser_click",
+          mcpToolName: "browser_click",
+        },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: { toolCallId: "browser-call", success: true },
       });
       return { data: { content: "Public sources read." } };
     },
@@ -363,6 +375,9 @@ test("native web activity crosses the socket without registering a host web tool
   const fetch = { type: "activity", turnId, callId: "fetch-call", name: "web_fetch" };
   assert.deepEqual(await receive(), { ...fetch, status: "running" });
   assert.deepEqual(await receive(), { ...fetch, status: "done" });
+  const browser = { type: "activity", turnId, callId: "browser-call", name: "browser_click" };
+  assert.deepEqual(await receive(), { ...browser, status: "running" });
+  assert.deepEqual(await receive(), { ...browser, status: "done" });
   assert.deepEqual(await receive(), { type: "complete", turnId, text: "Public sources read." });
   assert.deepEqual(setTools.mock.calls[0].arguments, [[]]);
   send({ type: "close" });
@@ -441,6 +456,7 @@ test("a Sparky-only SDK turn makes its provider request through the native socke
   const body = JSON.parse(Buffer.concat(parts));
   assert.equal(body.model, model);
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
+  assert.ok(body.tools.some(({ function: tool }) => tool.name.endsWith("browser_click")));
   assert.ok(
     body.messages.some(
       ({ role, content }) => role === "user" && content.includes("Reply in one line."),

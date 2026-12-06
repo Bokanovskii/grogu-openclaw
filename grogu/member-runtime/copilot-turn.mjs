@@ -25,8 +25,6 @@ function nativeBrowserServers(directory) {
       ],
       env: { HOME: directory, TMPDIR: directory, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
       workingDirectory: directory,
-      tools: ["*"],
-      deferTools: "never",
     },
   };
 }
@@ -35,6 +33,7 @@ const alcoveIdentity = [
   "You are Alcove, an assistant for everyday work and research.",
   "Answer directly in plain language. Use the tools available in this session when they help.",
   "Load task-specific guidance when needed. Do not claim an action succeeded unless a tool confirms it.",
+  "Use native web search and fetch when available. Use the Playwright browser for navigation and interaction, or to search public pages when native search is unavailable.",
 ].join("\n");
 
 const systemMessage = {
@@ -209,7 +208,6 @@ export async function createNativeCopilotSession({
   model: initialModel,
   github,
   sparky,
-  browser = false,
   signal: sessionSignal,
 }) {
   sessionSignal.throwIfAborted();
@@ -249,18 +247,7 @@ export async function createNativeCopilotSession({
       sessionId,
       workingDirectory: directory,
       model: initialModel,
-      systemMessage: browser
-        ? {
-            ...systemMessage,
-            sections: {
-              ...systemMessage.sections,
-              identity: {
-                action: "replace",
-                content: `${alcoveIdentity}\nUse native web search and fetch when available. If native search is unavailable, use the browser to search public pages.`,
-              },
-            },
-          }
-        : systemMessage,
+      systemMessage,
       github: {
         ...(github ? { token, mcp: { additionalToolsets: ["web_search"] } } : {}),
         capi: { enabled: Boolean(github) },
@@ -288,7 +275,7 @@ export async function createNativeCopilotSession({
       }),
       state: { enableCrossSessionStore: false },
       events: { streaming: true },
-      ...(browser ? { mcpServers: nativeBrowserServers(directory) } : {}),
+      mcpServers: nativeBrowserServers(directory),
       permissions: {
         onRequest: (request) =>
           request.managedApprovalRequired ? { kind: "denied-by-rules" } : { kind: "approve-once" },

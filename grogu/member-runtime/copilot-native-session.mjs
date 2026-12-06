@@ -220,7 +220,6 @@ export async function runNativeCopilotSocket(socket) {
             baseUrl: sparky.baseUrl,
             key: sparky.key,
           },
-          browser: true,
           signal: lifetime.signal,
         });
         writeFrame(socket, { type: "ready" });

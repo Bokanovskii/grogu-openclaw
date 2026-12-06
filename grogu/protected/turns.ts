@@ -2477,6 +2477,7 @@ export function createCanonicalProtectedTurns(options: {
         const researchTopics = turn.privateReplay ? undefined : turn.researchTopics;
         const fileActions = turn.privateReplay ? undefined : turn.fileActions;
         browserSession =
+          !native &&
           !turn.privateReplay &&
           turn.browserAccess === "fresh" &&
           options.browser &&

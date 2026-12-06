@@ -210,6 +210,13 @@ function dto(
     startedAtMs: row.started_at_ms,
     finishedAtMs: row.finished_at_ms,
     errorCode: row.error_code,
+    ...(row.status === "failed" &&
+      row.provider_failure_reason && {
+        providerFailure: {
+          reason: row.provider_failure_reason,
+          httpStatus: row.provider_http_status,
+        },
+      }),
     resultId: row.result_id,
     delivery:
       row.status === "succeeded" && (row.disclosure_class ?? "normal") === "normal"

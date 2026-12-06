@@ -1,4 +1,5 @@
 import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
 
 const id = Type.String({ minLength: 1 });
 const timestamp = Type.Integer({ minimum: 0 });
@@ -42,6 +43,25 @@ export type ProtectedAutomationRunError = (typeof lifecycleRunErrorCodes)[number
 export function isProtectedAutomationRunError(code: unknown): code is ProtectedAutomationRunError {
   return lifecycleRunErrorCodes.some((schema) => schema.const === code);
 }
+
+export const ProtectedProviderFailureReasonSchema = Type.Union([
+  Type.Literal("rate_limit"),
+  Type.Literal("overloaded"),
+  Type.Literal("server_error"),
+  Type.Literal("timeout"),
+  Type.Literal("model_unavailable"),
+  Type.Literal("unclassified"),
+]);
+const providerFailureSchema = Type.Object(
+  {
+    reason: ProtectedProviderFailureReasonSchema,
+    httpStatus: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+export type ProtectedProviderFailure = Static<typeof providerFailureSchema>;
+export const isProtectedProviderFailure = (value: unknown): value is ProtectedProviderFailure =>
+  Value.Check(providerFailureSchema, value);
 
 /** One finished run kept for its owner. `text` is the private final text, never a published message. */
 export const ProtectedAutomationFinishedRunSchema = Type.Object(
@@ -109,6 +129,7 @@ export const ProtectedAutomationLifecycleRunSchema = Type.Object(
     startedAtMs: Type.Union([timestamp, Type.Null()]),
     finishedAtMs: Type.Union([timestamp, Type.Null()]),
     errorCode: Type.Union([...lifecycleRunErrorCodes, Type.Null()]),
+    providerFailure: Type.Optional(providerFailureSchema),
     resultId: Type.Union([id, Type.Null()]),
     delivery: Type.Union([Type.Literal("pending"), Type.Literal("delivered"), Type.Null()]),
   },

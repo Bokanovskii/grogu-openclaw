@@ -2982,6 +2982,11 @@ backoff, within the same bounds. Restart restores the accepted time for the
 current revision. Run now does not change it. A negotiated owner record returns
 `nextCheckReason` (`model`, `fallback`, or `backoff`) alongside an armed `nextCheckAt`.
 Run history, results, and public records do not expose pacing decisions.
+An automation's private run history can include `providerFailure` on a failed
+native turn. It contains a fixed `reason` and the recorded `httpStatus`, or
+`null` if the provider supplied no status. It contains no SDK error text.
+Protected startup adds two nullable columns to the existing run lifecycle
+table. Existing runs have no provider failure detail.
 
 A host may inject an optional source precheck (`readAutomationSourceCursor`); none is
 installed by default. Before a scheduled run, it reads a content-free connector

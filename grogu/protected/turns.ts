@@ -16,6 +16,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import type { ProtectedProviderFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
@@ -380,6 +381,7 @@ export type ProtectedTurn = {
   contextBudget: (tokens: number) => void;
   modelRequest: (record: TerminalModelRequestMetadata, accountGrantId?: string) => void;
   nativeErrorDiagnostic?: (message: string) => void;
+  nativeProviderFailure?: (failure: ProtectedProviderFailure) => void;
   hasCappedDelegatedModel?: () => boolean;
   checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;
   reasoningLength: (length: number) => void;

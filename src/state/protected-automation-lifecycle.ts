@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Selectable } from "kysely";
 import {
   isProtectedAutomationRunError,
+  isProtectedProviderFailure,
   isProtectedScheduledPersonalReadFailure,
 } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
@@ -88,7 +89,7 @@ export function readPrivateScheduledTarget(value: string | null) {
 
 const ensureSchema = createOpenClawStateSchemaEnsurer({
   table: "protected_automation_run_chats",
-  migrateExistingTables: ["protected_automation_run_chats"],
+  migrateExistingTables: ["protected_automation_run_chats", "protected_automation_run_lifecycle"],
   additionalTables: ["protected_automation_run_lifecycle", "protected_automation_owner_inbox"],
   indexes: [
     "idx_protected_automation_lifecycle_history",
@@ -481,13 +482,22 @@ export function prepareProtectedAutomationLifecycle(
       } else if (!isProtectedAutomationRunError(outcome.errorCode)) {
         throw new Error("Protected automation error code is invalid.");
       }
+      const failure = outcome.status === "succeeded" ? undefined : outcome.providerFailure;
+      if (
+        failure !== undefined &&
+        (outcome.status !== "failed" || !isProtectedProviderFailure(failure))
+      ) {
+        throw new Error("Protected automation provider failure is invalid.");
+      }
       if (row.status !== "queued" && row.status !== "running") {
         return {
           status:
             row.status === outcome.status &&
             row.finished_at_ms === command.now &&
             row.result_id === (outcome.status === "succeeded" ? outcome.resultId : null) &&
-            row.error_code === (outcome.status === "succeeded" ? null : outcome.errorCode)
+            row.error_code === (outcome.status === "succeeded" ? null : outcome.errorCode) &&
+            (row.provider_failure_reason ?? null) === (failure?.reason ?? null) &&
+            (row.provider_http_status ?? null) === (failure?.httpStatus ?? null)
               ? "unchanged"
               : "conflict",
         };
@@ -811,6 +821,11 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
           finished_at_ms: command.now,
           result_id: command.outcome.status === "succeeded" ? command.outcome.resultId : null,
           error_code: command.outcome.status === "succeeded" ? null : command.outcome.errorCode,
+          ...(command.outcome.status === "failed" &&
+            command.outcome.providerFailure && {
+              provider_failure_reason: command.outcome.providerFailure.reason,
+              provider_http_status: command.outcome.providerFailure.httpStatus,
+            }),
         })
         .where("id", "=", command.runId),
     );

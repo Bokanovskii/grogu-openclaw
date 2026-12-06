@@ -2042,6 +2042,106 @@ void test("pause and resume during an active isolated run keep its revision and 
   );
 });
 
+void test("failed automation history retains only the closed provider reason and observed status", async (t) => {
+  const f = await fixture(t, { contextAccess: "isolated" });
+  const owner = authority(f.ownerId).admission;
+  const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: f.stateDir });
+  const simulateSchema = async (sql: string) => {
+    await closeOpenClawStateDatabaseByPathAsync(databasePath);
+    using db = new DatabaseSync(databasePath);
+    db.exec(sql);
+  };
+  await simulateSchema("DROP TABLE protected_automation_run_lifecycle");
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId: f.automationId },
+      owner,
+    );
+  assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
+  const cases = [
+    { reason: "rate_limit", httpStatus: 429 },
+    { reason: "unclassified", httpStatus: null },
+  ] as const;
+  const chatId = randomUUID();
+  const historicalId = randomUUID();
+  assert.deepEqual(
+    await write({
+      kind: "queue",
+      runId: historicalId,
+      definitionRevision: f.revision,
+      contextAccess: "isolated",
+      trigger: "manual",
+      scheduledAtMs: 1,
+      now: 1,
+    }),
+    queuedAdmission(f.revision, "isolated"),
+  );
+  assert.deepEqual(await write({ kind: "start", runId: historicalId, chatId, now: 2 }), {
+    status: "committed",
+  });
+  assert.deepEqual(
+    await write({
+      kind: "finish",
+      runId: historicalId,
+      now: 3,
+      outcome: { status: "failed", errorCode: "provider_failed", providerFailure: cases[0] },
+    }),
+    { status: "committed" },
+  );
+  assert.deepEqual(
+    (await listProtectedAutomationLifecycleRuns(f.stateDir, f.automationId, owner))?.[0]
+      ?.providerFailure,
+    cases[0],
+  );
+  await simulateSchema(`
+    ALTER TABLE protected_automation_run_lifecycle DROP COLUMN provider_failure_reason;
+    ALTER TABLE protected_automation_run_lifecycle DROP COLUMN provider_http_status;
+  `);
+  await prepareProtectedSharedState(f.stateDir, () => {});
+  for (const [index, providerFailure] of cases.entries()) {
+    const runId = randomUUID();
+    const now = 10 + index * 10;
+    assert.deepEqual(
+      await write({
+        kind: "queue",
+        runId,
+        definitionRevision: f.revision,
+        contextAccess: "isolated",
+        trigger: "manual",
+        scheduledAtMs: now,
+        now,
+      }),
+      queuedAdmission(f.revision, "isolated"),
+    );
+    assert.deepEqual(await write({ kind: "start", runId, chatId, now: now + 1 }), {
+      status: "committed",
+    });
+    const finish = {
+      kind: "finish",
+      runId,
+      now: now + 2,
+      outcome: { status: "failed", errorCode: "provider_failed", providerFailure },
+    } as const;
+    const invalid = { ...providerFailure, message: "Synthetic raw SDK text" };
+    await assert.rejects(
+      write({ ...finish, outcome: { ...finish.outcome, providerFailure: invalid } }),
+      /provider failure is invalid/u,
+    );
+    assert.deepEqual(await write(finish), { status: "committed" });
+    assert.deepEqual(await write(finish), { status: "unchanged" });
+  }
+  const runs = await listProtectedAutomationLifecycleRuns(f.stateDir, f.automationId, owner);
+  assert.deepEqual(
+    runs?.map(({ status, providerFailure }) => [status, providerFailure]),
+    [
+      ["failed", cases[1]],
+      ["failed", cases[0]],
+      ["failed", undefined],
+    ],
+  );
+});
+
 void test("a pause during the first manual run still supersedes an unsettled start", async (t) => {
   const f = await fixture(t, { contextAccess: "isolated" });
   const owner = authority(f.ownerId).admission;

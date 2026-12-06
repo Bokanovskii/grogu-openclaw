@@ -818,6 +818,10 @@ export async function runNativeProtectedTurn(options: {
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
         recordFailure(error.failure);
+        turn.nativeProviderFailure?.({
+          reason: error.failure.reason,
+          httpStatus: error.failure.status,
+        });
         if (error.failure.reason === "model_unavailable") {
           throw new ProtectedError(
             422,

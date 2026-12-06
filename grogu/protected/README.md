@@ -3903,6 +3903,10 @@ host layout rules:
   Full Disk Access. Grant Full Disk Access to
   `/Library/PrivilegedHelperTools/ai.grogu.personal-reader`. Otherwise
   Seaglass is denied access to the Messages database and the read fails.
+  A local build signs the launcher with the designated requirement
+  `identifier "ai.grogu.personal-reader"` instead of its cdhash, so the grant
+  survives later rebuilds. A launcher built before that change is bound to its
+  cdhash: after replacing it, remove and grant Full Disk Access once more.
 
 #### Personal reader release companion
 

@@ -27,13 +27,14 @@ import type { ProtectedTurnTimer } from "./turn-timing.js";
 export async function retryNativeWorkerCapacity<T>(
   operation: () => Promise<T>,
   signal: AbortSignal,
+  matches = (error: unknown) => error instanceof MemberWorkerFailure && error.reason === "capacity",
 ): Promise<T> {
   for (;;) {
     signal.throwIfAborted();
     try {
       return await operation();
     } catch (error) {
-      if (!(error instanceof MemberWorkerFailure) || error.reason !== "capacity") {
+      if (!matches(error)) {
         throw error;
       }
       await sleepWithAbort(250, signal);

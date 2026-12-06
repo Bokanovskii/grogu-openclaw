@@ -59,6 +59,7 @@ import {
   isTemporaryWrite,
   ownerScriptTools,
   SCRIPT_BROWSER_SOURCE_UNREADABLE,
+  SCRIPT_WORKSPACE_BUSY,
   type OwnerScriptToolName,
   type ScriptBindings,
   type ScriptStatus,
@@ -389,8 +390,18 @@ export function createProtectedScriptBroker(options: {
     return track(scope, operationPromise);
   }
 
-  async function open(scope: Scope, onOpenDispatch?: () => void) {
+  function workspaceCapacity(error: unknown): error is MemberWorkerFailure {
+    return (
+      error instanceof MemberWorkerFailure &&
+      error.operation === "workspace.open" &&
+      error.reason === "capacity"
+    );
+  }
+
+  async function open(scope: Scope, onOpenDispatch?: () => void, scriptDeadline?: AbortSignal) {
     await check(scope);
+    // Script tools defer admission to the worker, including its legacy limits.
+    const useHostLimit = !scriptDeadline && !scope.memoryAdmission;
     if (!scope.warm && !scope.opened && !scope.opening) {
       // Retry the bound close, not the uncertain open or native start.
       for (const item of scopes) {
@@ -402,10 +413,7 @@ export function createProtectedScriptBroker(options: {
       const pendingCleanup = [...scopes]
         .filter((item) => item.closed && item.opened && item.ownerReplySettled)
         .map((item) => close(item).catch(options.onCleanupError));
-      if (
-        !scope.memoryAdmission &&
-        [...scopes].filter((item) => item.opened || item.opening).length >= 2
-      ) {
+      if (useHostLimit && [...scopes].filter((item) => item.opened || item.opening).length >= 2) {
         if (pendingCleanup.length) {
           await Promise.all(pendingCleanup);
           await check(scope);
@@ -425,10 +433,7 @@ export function createProtectedScriptBroker(options: {
     }
     if (!scope.opened) {
       if (!scope.opening) {
-        if (
-          !scope.memoryAdmission &&
-          [...scopes].filter((item) => item.opened || item.opening).length >= 2
-        ) {
+        if (useHostLimit && [...scopes].filter((item) => item.opened || item.opening).length >= 2) {
           if (scope.native) {
             throw new MemberWorkerFailure("capacity");
           }
@@ -452,6 +457,7 @@ export function createProtectedScriptBroker(options: {
               false,
               undefined,
               () => {
+                scriptDeadline?.throwIfAborted();
                 dispatched = true;
                 onOpenDispatch?.();
               },
@@ -459,11 +465,11 @@ export function createProtectedScriptBroker(options: {
             scope.opened = true;
           } catch (error) {
             // A dispatched open may own a workspace unless allocation was explicitly refused.
-            scope.opened =
-              !scope.native ||
-              (dispatched &&
-                !(error instanceof MemberWorkerFailure && error.reason === "capacity"));
-            if (!scope.native && (!scope.parent || !scope.closed)) {
+            const notAllocated =
+              workspaceCapacity(error) ||
+              (!dispatched && scriptDeadline?.aborted && error === scriptDeadline.reason);
+            scope.opened = !notAllocated && (!scope.native || dispatched);
+            if (!notAllocated && !scope.native && (!scope.parent || !scope.closed)) {
               failure = error;
             }
             throw error;
@@ -529,6 +535,29 @@ export function createProtectedScriptBroker(options: {
     }
   }
 
+  async function openScriptWorkspace(scope: Scope) {
+    const deadline = AbortSignal.timeout(6_000);
+    const signal = AbortSignal.any([scope.lifetime.signal, deadline]);
+    try {
+      await retryNativeWorkerCapacity(
+        () => open(scope, undefined, deadline),
+        signal,
+        workspaceCapacity,
+      );
+      deadline.throwIfAborted();
+    } catch (error) {
+      scope.lifetime.signal.throwIfAborted();
+      if (
+        deadline.aborted &&
+        (error === deadline.reason || (error instanceof Error && error.cause === deadline.reason))
+      ) {
+        await check(scope);
+        throw new ProtectedError(503, SCRIPT_WORKSPACE_BUSY, "The script workspace is busy.");
+      }
+      throw error;
+    }
+  }
+
   function fileOperation<T>(scope: Scope, run: () => Promise<T>) {
     return track(
       scope,
@@ -539,7 +568,7 @@ export function createProtectedScriptBroker(options: {
         }
         scope.busy = true;
         try {
-          await open(scope);
+          await openScriptWorkspace(scope);
           await check(scope);
           const result = await run();
           await check(scope);
@@ -2126,7 +2155,7 @@ export function createProtectedScriptBroker(options: {
         }
         scope.busy = true;
         try {
-          await open(scope);
+          await openScriptWorkspace(scope);
           await check(scope);
           const jobId = randomUUID();
           let jobRequest: Job["request"];

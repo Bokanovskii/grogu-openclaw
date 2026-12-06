@@ -672,12 +672,14 @@ test("an idle native chat can send only under the next turn's current authority"
     sessionId: randomUUID(),
   });
   const script = broker.openSession(invocation().scope);
+  const closesBeforeScript = calls.filter(({ op }) => op === "workspace.close").length;
   await script.bindings.write({ path: "script.js", text: "1" });
+  assert.equal(calls.filter(({ op }) => op === "workspace.close").length, closesBeforeScript);
   assert.deepEqual(
-    calls.slice(-3).map(({ op }) => op),
-    ["workspace.close", "workspace.open", "workspace.write"],
+    calls.slice(-2).map(({ op }) => op),
+    ["workspace.open", "workspace.write"],
   );
-  await Promise.all([script.close(), active.close()]);
+  await Promise.all([script.close(), active.close(), resident.close()]);
 });
 
 test("native chat waits for confirmed workspace and start capacity without replaying the model", async (t) => {
@@ -775,7 +777,7 @@ test("native chat waits for confirmed workspace and start capacity without repla
   await session.close();
 });
 
-test("guest memory admission replaces only the advertised native workspace limit", async (t) => {
+test("advertised guest memory admission governs both native and script workspaces", async (t) => {
   let memoryAdmission = true;
   const { broker, calls } = fixture(async (request) => {
     switch (request.op) {
@@ -801,7 +803,7 @@ test("guest memory admission replaces only the advertised native workspace limit
     });
   const sessions = [await open(), await open(), await open()];
   const script = broker.openSession(invocation().scope);
-  await assert.rejects(script.bindings.write({ path: "script.js", text: "1" }), /resident/u);
+  await script.bindings.write({ path: "script.js", text: "1" });
 
   memoryAdmission = false;
   const cancel = new AbortController();
@@ -814,7 +816,7 @@ test("guest memory admission replaces only the advertised native workspace limit
   assert.equal(calls.filter((request) => request.op === "readiness.native").length, 4);
   cancel.abort();
   await refused;
-  assert.equal(calls.filter((request) => request.op === "workspace.open").length, 3);
+  assert.equal(calls.filter((request) => request.op === "workspace.open").length, 4);
   await Promise.all([...sessions.map((session) => session.close()), script.close()]);
 });
 
@@ -2478,7 +2480,89 @@ test("a native downgrade refuses a previously admitted private script without fa
   assert.deepEqual(f.errors, []);
 });
 
-test("a worker capacity refusal fails one script without disabling the broker", async (t) => {
+test("script staging recovers from a confirmed workspace capacity refusal", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let opened = false;
+  const f = fixture(async (request) => {
+    if (request.op === "workspace.open" && !opened) {
+      opened = true;
+      return { error: "capacity" };
+    }
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  const staging = session.bindings.write({ path: "script.js", text: "1" });
+  await setImmediate();
+  assert.equal(f.broker.availability().available, true);
+  assert.deepEqual(
+    f.calls.map((call) => call.op),
+    ["readiness", "workspace.open"],
+  );
+  t.mock.timers.tick(250);
+  assert.deepEqual(await staging, { writtenBytes: 1 });
+  await session.close();
+  assert.deepEqual(
+    f.calls.map((call) => call.op),
+    ["readiness", "workspace.open", "workspace.open", "workspace.write", "workspace.close"],
+  );
+});
+
+test("a script tool stops waiting at the admission deadline without cleaning up an unallocated workspace", async (t) => {
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms: number) =>
+    ms === 6_000 ? deadline.signal : timeout(ms),
+  );
+  const f = fixture(async (request) =>
+    request.op === "workspace.open" ? { error: "capacity" } : undefined,
+  );
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  const registered = tools(session.bindings);
+  assert.ok(Array.isArray(registered));
+  const write = registered.find((tool) => tool.name === "temporary_file_write");
+  assert.ok(write);
+  const staging = write.execute("stage", { path: "script.js", text: "1" });
+  await setImmediate();
+  deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
+  assert.deepEqual((await staging).details, { error: "script_workspace_busy" });
+  await session.close();
+  assert.equal(f.broker.availability().available, true);
+  assert.deepEqual(
+    f.calls.map((call) => call.op),
+    ["readiness", "workspace.open"],
+  );
+  assert.deepEqual(f.errors, []);
+});
+
+test("script admission does not send an open when the deadline elapses before dispatch", async (t) => {
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms: number) =>
+    ms === 6_000 ? deadline.signal : timeout(ms),
+  );
+  const f = fixture(undefined, undefined, undefined, undefined, async (request) => {
+    if (request.op === "workspace.open") {
+      deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
+    }
+  });
+  t.after(() => f.broker.shutdown());
+  await f.broker.start();
+  const session = f.broker.openSession(invocation().scope);
+  await assert.rejects(session.bindings.write({ path: "script.js", text: "1" }), {
+    code: "script_workspace_busy",
+  });
+  await session.close();
+  assert.deepEqual(
+    f.calls.map((call) => call.op),
+    ["readiness"],
+  );
+  assert.equal(f.broker.availability().available, true);
+});
+
+test("a worker execution capacity refusal fails one script without disabling the broker", async (t) => {
   let refused: string | undefined;
   const f = fixture(async (request) => {
     if (request.op === "workspace.execute" && !refused) {
@@ -2673,22 +2757,23 @@ test("a parent and specialist keep separate scratch and share one member executi
   assert.equal(f.calls.filter((request) => request.op === "workspace.close").length, 2);
 });
 
-test("only two resident workspaces fit and independent members can both execute", async (t) => {
+test("script workspace admission leaves the count to the worker", async (t) => {
   const f = fixture();
   t.after(() => f.broker.shutdown());
   await f.broker.start();
   const a = f.broker.openSession(invocation("member-a").scope);
   const b = f.broker.openSession(invocation("member-b").scope);
-  const c = f.broker.openSession(invocation("member-c").scope);
+  const c = f.broker.openSession(invocation("member-a").scope);
   await a.bindings.write({ path: "a.js", text: "console.log(1)" });
   await b.bindings.write({ path: "b.js", text: "console.log(2)" });
-  await assert.rejects(c.bindings.write({ path: "c.js", text: "console.log(3)" }), /resident/u);
+  await c.bindings.write({ path: "c.js", text: "console.log(3)" });
   await a.bindings.execute({ language: "node", path: "a.js" });
   await b.bindings.execute({ language: "node", path: "b.js" });
   assert.equal(f.calls.filter((request) => request.op === "workspace.execute").length, 2);
   const opened = f.calls.filter((request) => request.op === "workspace.open");
-  assert.ok(opened[0]?.op === "workspace.open" && opened[1]?.op === "workspace.open");
+  assert.ok(opened[0] && opened[1] && opened[2]);
   assert.notEqual(opened[0].memberKey, opened[1].memberKey);
+  assert.equal(opened[0].memberKey, opened[2].memberKey);
   await Promise.all([a.close(), b.close(), c.close()]);
 });
 

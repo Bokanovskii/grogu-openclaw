@@ -566,6 +566,9 @@ function and fixed Node launcher. The host never imports or executes guest code.
 Use `temporary_file_write` to save the browser function in the current run.
 Pass the same relative path to `script_execute`. If the worker refuses to read
 the file, the tool reports that no script ran and prompts for a new staged file.
+When the worker refuses scratch space because it is busy, the host waits briefly
+and tries again. If scratch space is still busy, the tool reports that it did
+not run. The turn can continue. The host does not retry file writes or jobs.
 Only one controlled browser execution can run at a time.
 Its public browser grant is issued after native execution acceptance and before
 the initial empty network exchange; ordinary Bash, Python, and Node executions

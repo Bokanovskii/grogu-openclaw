@@ -8,6 +8,7 @@ import {
   SCRIPT_BROWSER_SOURCE_UNREADABLE,
   SCRIPT_PLUGIN_ID,
   SCRIPT_TOOL_NAMES,
+  SCRIPT_WORKSPACE_BUSY,
   ScriptEmptySchema,
   ScriptExecuteSchema,
   ScriptBrowserExecuteSchema,
@@ -36,7 +37,22 @@ function createTools(context: OpenClawPluginToolContext<2>) {
   const publish = bindings.publish;
   const invoke = async <T>(run: () => Promise<T>) => {
     context.assertInvocationCurrent();
-    const result = await run();
+    let result: T;
+    try {
+      result = await run();
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (code !== SCRIPT_WORKSPACE_BUSY && code !== SCRIPT_BROWSER_SOURCE_UNREADABLE) {
+        throw error;
+      }
+      context.assertInvocationCurrent();
+      return textResult(
+        code === SCRIPT_WORKSPACE_BUSY
+          ? "The script workspace is busy. This tool did not run. Wait and try again, or use another tool."
+          : "No script ran. Use temporary_file_write with a fresh relative path in this run, then call script_execute with that exact path.",
+        { error: code },
+      );
+    }
     context.assertInvocationCurrent();
     const text =
       typeof result === "object" &&
@@ -111,26 +127,7 @@ function createTools(context: OpenClawPluginToolContext<2>) {
       parameters: bindings.browserAvailable ? ScriptBrowserExecuteSchema : ScriptExecuteSchema,
       async execute(_id: string, input: unknown) {
         context.assertInvocationCurrent();
-        if (!isScriptExecute(input)) {
-          return invalid();
-        }
-        try {
-          return await invoke(() => bindings.execute(input));
-        } catch (error) {
-          if (
-            input.language !== "browser" ||
-            !(error instanceof Error) ||
-            !("code" in error) ||
-            error.code !== SCRIPT_BROWSER_SOURCE_UNREADABLE
-          ) {
-            throw error;
-          }
-          context.assertInvocationCurrent();
-          return textResult(
-            "No script ran. Use temporary_file_write with a fresh relative path in this run, then call script_execute with that exact path.",
-            { error: SCRIPT_BROWSER_SOURCE_UNREADABLE },
-          );
-        }
+        return isScriptExecute(input) ? invoke(() => bindings.execute(input)) : invalid();
       },
     },
     {

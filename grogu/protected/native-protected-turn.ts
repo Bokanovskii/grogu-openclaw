@@ -656,7 +656,7 @@ export async function runNativeProtectedTurn(options: {
     retirePrevious();
     const hot =
       useGithubTools && selected === selection && turn.nativeHotBinding
-        ? scriptBroker.takeReadyHot(
+        ? await scriptBroker.takeReadyHot(
             invocation,
             turn.nativeHotBinding,
             model,
@@ -677,7 +677,6 @@ export async function runNativeProtectedTurn(options: {
         (
           {
             "no-lease": "nativeHotMissNoLease",
-            pending: "nativeHotMissPending",
             "binding-mismatch": "nativeHotMissBindingMismatch",
           } as const
         )[hot.outcome],

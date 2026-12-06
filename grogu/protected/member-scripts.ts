@@ -25,6 +25,7 @@ import {
   OWNER_WEB_FETCH_TOOL,
   isOwnerPublicWebTool,
   OWNER_WORKER_EXTENDED_PROMPT,
+  MemberWorkerConnectionLost,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
   decodeMemberWorkerChunk,
@@ -180,7 +181,9 @@ export function createProtectedScriptBroker(options: {
   const memberKeySecret = randomBytes(32);
   const hotLeases = new Map<string, HotLease>();
   const hotMisses = new LruCache<{ reason: HotMissReason; expires: number }>(HOT_MISS_LIMIT);
-  let warming = false;
+  let warming: Promise<void> | undefined;
+  let warmReadinessFailure: MemberWorkerConnectionLost | MemberWorkerFailure | undefined;
+  let foregroundNativeOpens = 0;
   const pending: Job[] = [];
   const active = new Set<Job>();
   const revokedTurns = new Set<string>();
@@ -197,12 +200,17 @@ export function createProtectedScriptBroker(options: {
   let testAdmission: object | undefined;
   let networklessReady = false;
 
-  async function waitForNativeReadiness(assertCurrent: () => void, signal?: AbortSignal) {
+  async function waitForNativeReadiness(
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+    recoveringWarmConnection = false,
+  ) {
     const boot = new AbortController();
     const deadline = setTimeout(() => boot.abort(new MemberWorkerFailure("not-ready")), 120_000);
     const readinessSignal = signal ? AbortSignal.any([signal, boot.signal]) : boot.signal;
     try {
-      // Only a bound readiness refusal is replayable. Never replay a Job or uncertain transport.
+      // Only this read-only probe retries a disconnected worker during warm recovery.
+      // An uncertain workspace or Job request is never replayed.
       for (;;) {
         readinessSignal.throwIfAborted();
         try {
@@ -215,7 +223,10 @@ export function createProtectedScriptBroker(options: {
           readinessSignal.throwIfAborted();
           return;
         } catch (error) {
-          if (!(error instanceof MemberWorkerFailure) || error.reason !== "not-ready") {
+          if (
+            !(error instanceof MemberWorkerFailure && error.reason === "not-ready") &&
+            !(recoveringWarmConnection && error instanceof MemberWorkerConnectionLost)
+          ) {
             throw error;
           }
           await pause(250, undefined, { signal: readinessSignal });
@@ -224,6 +235,32 @@ export function createProtectedScriptBroker(options: {
       }
     } finally {
       clearTimeout(deadline);
+    }
+  }
+
+  async function exchange(
+    operation: MemberWorkerRequest,
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+    onDispatch?: () => void,
+    warmLease?: { id: string; background: boolean },
+  ) {
+    if (!options.control) {
+      unavailable();
+    }
+    try {
+      return await options.control.exchange(
+        operation,
+        assertCurrent,
+        signal,
+        onDispatch,
+        warmLease,
+      );
+    } catch (error) {
+      if (warmLease?.background && error instanceof MemberWorkerConnectionLost) {
+        warmReadinessFailure = error;
+      }
+      throw error;
     }
   }
 
@@ -271,11 +308,8 @@ export function createProtectedScriptBroker(options: {
     onDispatch?: () => void,
     warm?: string,
   ): Promise<Static<TObject<T>>> {
-    if (!options.control) {
-      unavailable();
-    }
     assertCurrent();
-    const value = await options.control.exchange(
+    const value = await exchange(
       operation,
       assertCurrent,
       signal,
@@ -1289,10 +1323,14 @@ export function createProtectedScriptBroker(options: {
       if (existing?.key === key && existing.seedSdkCache === seedSdkCache) {
         return;
       }
-      existing?.retire();
       // The guest admits one speculative workspace. Bound the host work before
-      // readiness and keep the reservation through workspace settlement.
-      if (warming || hotLeases.size || [...scopes].some((scope) => scope.warm)) {
+      // readiness and don't abandon an in-flight control request for a new hint.
+      if (warming || warmReadinessFailure || foregroundNativeOpens) {
+        noteMiss("host-busy");
+        return;
+      }
+      existing?.retire();
+      if (hotLeases.size || [...scopes].some((scope) => scope.warm)) {
         noteMiss("host-busy");
         return;
       }
@@ -1312,8 +1350,7 @@ export function createProtectedScriptBroker(options: {
         },
       };
       hotLeases.set(target, lease);
-      warming = true;
-      void broker
+      warming = broker
         .openNativeCopilot(
           { ...invocation, signal: lifetime.signal },
           {
@@ -1341,6 +1378,9 @@ export function createProtectedScriptBroker(options: {
               error instanceof MemberWorkerFailure &&
               (error.reason === "not-ready" || error.reason === "capacity")
             ) {
+              if (error.reason === "not-ready" && error.operation === "readiness.native") {
+                warmReadinessFailure = error;
+              }
               noteMiss(error.reason);
             } else {
               noteMiss("start-failed");
@@ -1350,24 +1390,31 @@ export function createProtectedScriptBroker(options: {
           lease.retire();
         })
         .finally(() => {
-          warming = false;
+          warming = undefined;
         });
     },
-    takeReadyHot(
-      invocation: Pick<NativeInvocation, "memberId" | "sessionId">,
+    async takeReadyHot(
+      invocation: NativeInvocation,
       binding: string,
       model: string,
       github: NativeOpening["github"],
       traceSdk?: true,
       allowCacheSeed = false,
-    ):
+    ): Promise<
       | { outcome: "no-lease"; reason?: HotMissReason }
-      | { outcome: "pending" | "binding-mismatch" }
-      | { outcome: "ready"; session: NativeSession } {
+      | { outcome: "binding-mismatch" }
+      | { outcome: "ready"; session: NativeSession }
+    > {
       const target = JSON.stringify([invocation.memberId, invocation.sessionId]);
       const key = hotLeaseKey(binding, model, github, traceSdk);
       const lease = hotLeases.get(target);
-      if (!lease) {
+      if (lease && !lease.session && warming) {
+        await racePromiseWithAbortSignal(warming, invocation.signal);
+        await invocation.revalidate();
+        invocation.signal.throwIfAborted();
+        invocation.assertCurrent();
+      }
+      if (!lease || hotLeases.get(target) !== lease) {
         const missKey = JSON.stringify([target, key]);
         const miss = hotMisses.peek(missKey);
         hotMisses.delete(missKey);
@@ -1382,7 +1429,7 @@ export function createProtectedScriptBroker(options: {
       }
       if (!lease.session) {
         lease.retire();
-        return { outcome: "pending" };
+        return { outcome: "no-lease" };
       }
       hotLeases.delete(target);
       lease.disarm();
@@ -1399,141 +1446,166 @@ export function createProtectedScriptBroker(options: {
       if (!control || closed || failure || testAdmission) {
         unavailable();
       }
-      const { assertCurrent, signal } = invocation;
-      if (!ready && !warm) {
-        await waitForNativeReadiness(assertCurrent, signal);
-        if (closed || failure || testAdmission) {
+      if (!warm) {
+        foregroundNativeOpens++;
+      }
+      try {
+        const { assertCurrent, signal } = invocation;
+        if (!warm) {
+          if (warming) {
+            await racePromiseWithAbortSignal(warming, signal);
+            if (closed || failure || testAdmission) {
+              unavailable();
+            }
+          }
+          const readinessFailure = warmReadinessFailure;
+          if (!ready || readinessFailure) {
+            await waitForNativeReadiness(
+              assertCurrent,
+              signal,
+              readinessFailure instanceof MemberWorkerConnectionLost,
+            );
+            if (closed || failure || testAdmission) {
+              unavailable();
+            }
+            ready = true;
+            if (warmReadinessFailure === readinessFailure) {
+              warmReadinessFailure = undefined;
+            }
+          }
+        }
+        const native = await request(
+          { version, requestId: randomUUID(), op: "readiness.native" },
+          {
+            ready: Type.Literal(true),
+            sdkCache: Type.Optional(Type.Literal(true)),
+            memoryAdmission: Type.Optional(Type.Literal(true)),
+            warmAdmission: Type.Optional(Type.Literal(true)),
+            residentAdmission: Type.Optional(Type.Literal(true)),
+          },
+          assertCurrent,
+          AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+          undefined,
+          warm,
+        );
+        if (testAdmission) {
           unavailable();
         }
-        ready = true;
-      }
-      const native = await request(
-        { version, requestId: randomUUID(), op: "readiness.native" },
-        {
-          ready: Type.Literal(true),
-          sdkCache: Type.Optional(Type.Literal(true)),
-          memoryAdmission: Type.Optional(Type.Literal(true)),
-          warmAdmission: Type.Optional(Type.Literal(true)),
-          residentAdmission: Type.Optional(Type.Literal(true)),
-        },
-        assertCurrent,
-        AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-        undefined,
-        warm,
-      );
-      if (testAdmission) {
-        unavailable();
-      }
-      const { sdkCache, ...frame } = opening;
-      if (sdkCache && sdkCache !== "seed" && !native.sdkCache) {
-        throw new NativeSdkCacheMiss();
-      }
-      if (warm && !native.warmAdmission) {
-        throw new MemberWorkerFailure("not-ready");
-      }
-      ready = true;
-      const scope = openScope(
-        { ...invocation, runId: randomUUID(), inputs: [] },
-        { native: true, memoryAdmission: native.memoryAdmission, warm },
-      );
-      try {
-        await (warm ? open(scope) : openNativeWorkspace(scope));
-        markSetup?.("nativeWorkspaceReady");
-      } catch (error) {
-        try {
-          await close(scope);
-        } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
-            cause: cleanupError,
-          });
+        const { sdkCache, ...frame } = opening;
+        if (sdkCache && sdkCache !== "seed" && !native.sdkCache) {
+          throw new NativeSdkCacheMiss();
         }
-        throw error;
-      }
-      const session = await openMemberWorkerNativeSession({
-        opening: { ...frame, ...(native.sdkCache && { sdkCache }) },
-        warm: warm ? true : undefined,
-        residentAdmission: native.residentAdmission,
-        sparky,
-        markSetup,
-        workspaceId: scope.workspaceId,
-        authority: { ...invocation, signal: scope.lifetime.signal },
-        settleWorkspace: () => close(scope),
-        onCleanupError: options.onCleanupError,
-        control: {
-          exchange(operation, assertOperationCurrent, operationSignal) {
-            const assertOwned = () => {
-              owned(scope);
-              assertOperationCurrent();
-            };
-            assertOwned();
-            return track(
-              scope,
-              control.exchange(
-                operation,
-                assertOwned,
-                operationSignal,
-                undefined,
-                scope.warm
-                  ? { id: scope.warm, background: operation.op !== "native.claim" }
-                  : undefined,
-              ),
-            );
-          },
-        },
-      });
-      if (!warm && !session.holdResident) {
-        return session;
-      }
-      const holdResident = session.holdResident;
-      return {
-        ...session,
-        ...(holdResident && {
-          async holdResident() {
-            const held = await holdResident();
-            if (held) {
-              owned(scope);
-              scope.removeAbort();
-              scope.nativeResidentIdle = true;
-              scope.invocation = {
-                memberId: scope.invocation.memberId,
-                sessionId: scope.invocation.sessionId,
-                runId: scope.invocation.runId,
-                inputs: [],
-                // An idle workspace holds custody but no current turn authority.
-                assertCurrent: unavailable,
-                revalidate: async () => unavailable(),
-                signal: scope.lifetime.signal,
+        if (warm && !native.warmAdmission) {
+          throw new MemberWorkerFailure("not-ready");
+        }
+        ready = true;
+        const scope = openScope(
+          { ...invocation, runId: randomUUID(), inputs: [] },
+          { native: true, memoryAdmission: native.memoryAdmission, warm },
+        );
+        try {
+          await (warm ? open(scope) : openNativeWorkspace(scope));
+          markSetup?.("nativeWorkspaceReady");
+        } catch (error) {
+          try {
+            await close(scope);
+          } catch (cleanupError) {
+            throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
+              cause: cleanupError,
+            });
+          }
+          throw error;
+        }
+        const session = await openMemberWorkerNativeSession({
+          opening: { ...frame, ...(native.sdkCache && { sdkCache }) },
+          warm: warm ? true : undefined,
+          residentAdmission: native.residentAdmission,
+          sparky,
+          markSetup,
+          workspaceId: scope.workspaceId,
+          authority: { ...invocation, signal: scope.lifetime.signal },
+          settleWorkspace: () => close(scope),
+          onCleanupError: options.onCleanupError,
+          control: {
+            exchange(operation, assertOperationCurrent, operationSignal) {
+              const assertOwned = () => {
+                owned(scope);
+                assertOperationCurrent();
               };
-            }
-            return held;
+              assertOwned();
+              return track(
+                scope,
+                exchange(
+                  operation,
+                  assertOwned,
+                  operationSignal,
+                  undefined,
+                  scope.warm
+                    ? { id: scope.warm, background: operation.op !== "native.claim" }
+                    : undefined,
+                ),
+              );
+            },
           },
-        }),
-        async claim(current, resolveSparkyCredential) {
-          if (scope.nativeResidentIdle) {
-            if (scope.closed) {
-              await close(scope);
-              return false;
+        });
+        if (!warm && !session.holdResident) {
+          return session;
+        }
+        const holdResident = session.holdResident;
+        return {
+          ...session,
+          ...(holdResident && {
+            async holdResident() {
+              const held = await holdResident();
+              if (held) {
+                owned(scope);
+                scope.removeAbort();
+                scope.nativeResidentIdle = true;
+                scope.invocation = {
+                  memberId: scope.invocation.memberId,
+                  sessionId: scope.invocation.sessionId,
+                  runId: scope.invocation.runId,
+                  inputs: [],
+                  // An idle workspace holds custody but no current turn authority.
+                  assertCurrent: unavailable,
+                  revalidate: async () => unavailable(),
+                  signal: scope.lifetime.signal,
+                };
+              }
+              return held;
+            },
+          }),
+          async claim(current, resolveSparkyCredential) {
+            if (scope.nativeResidentIdle) {
+              if (scope.closed) {
+                await close(scope);
+                return false;
+              }
+              current.signal.throwIfAborted();
+              current.assertCurrent();
+              scope.invocation = {
+                ...scope.invocation,
+                signal: current.signal,
+                assertCurrent: current.assertCurrent,
+                revalidate: current.revalidate,
+              };
+              const abort = () => void close(scope).catch(options.onCleanupError);
+              current.signal.addEventListener("abort", abort, { once: true });
+              scope.removeAbort = () => current.signal.removeEventListener("abort", abort);
+              scope.nativeResidentIdle = undefined;
             }
-            current.signal.throwIfAborted();
-            current.assertCurrent();
-            scope.invocation = {
-              ...scope.invocation,
-              signal: current.signal,
-              assertCurrent: current.assertCurrent,
-              revalidate: current.revalidate,
-            };
-            const abort = () => void close(scope).catch(options.onCleanupError);
-            current.signal.addEventListener("abort", abort, { once: true });
-            scope.removeAbort = () => current.signal.removeEventListener("abort", abort);
-            scope.nativeResidentIdle = undefined;
-          }
-          const claimed = await session.claim(current, resolveSparkyCredential);
-          if (claimed) {
-            scope.warm = undefined;
-          }
-          return claimed;
-        },
-      };
+            const claimed = await session.claim(current, resolveSparkyCredential);
+            if (claimed) {
+              scope.warm = undefined;
+            }
+            return claimed;
+          },
+        };
+      } finally {
+        if (!warm) {
+          foregroundNativeOpens--;
+        }
+      }
     },
     async supportsOwnerScheduled(
       assertCurrent: () => void,

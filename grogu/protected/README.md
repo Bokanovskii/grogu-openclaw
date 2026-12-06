@@ -105,11 +105,15 @@ the same account for GitHub tools. Isolated automations do not use this account.
 The server applies the same account and grant checks as Send. It does not create
 a chat, load its transcript, send a provider turn, or start Playwright.
 A Send takes an already-ready session only after the guest
-confirms its claim for the current chat and account. Otherwise it opens normally
-without waiting for warm-up or its cleanup. An uncertain claim stops the turn
-rather than trying a second session.
+confirms its claim for the current chat and account. If preparation is still
+running, Send waits for that attempt to finish before it claims a matching
+session or opens a fresh workspace. A lost warm connection requires a new
+readiness check before the foreground workspace opens. An uncertain claim
+stops the turn rather than trying a second session.
+The broker does not start new speculative preparation while a foreground
+native workspace is starting.
 The private `turn-timings` report distinguishes cold fallbacks due to a missing
-lease, pending preparation, a binding mismatch, or a confirmed guest refusal.
+lease, failed preparation, a binding mismatch, or a confirmed guest refusal.
 For a missing lease, it records a matching recent admission or startup failure
 when one is available. The worker prepares at most one speculative session at a
 time. Warm and cold work use the same measured workspace footprint for memory

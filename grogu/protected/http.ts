@@ -118,6 +118,7 @@ import {
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
+  PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY,
   PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
   isProtectedServerModelAccountConnectRequest,
@@ -9423,6 +9424,9 @@ export function createProtectedHttp(options: {
             if (message.answeringModel) {
               delete message.answeringModel.accountGrantId;
             }
+            if (message.requestedModel) {
+              delete message.requestedModel.accountGrantId;
+            }
             if (message.specialistTask) {
               delete message.specialistTask.accountGrantId;
             }
@@ -9431,11 +9435,18 @@ export function createProtectedHttp(options: {
             delete task.accountGrantId;
           }
         }
-        if (
-          !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) &&
-          !hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY)
-        ) {
-          for (const message of chat.messages) {
+        const showRequestedModel = hasClientCapability(
+          request.headers,
+          PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY,
+        );
+        const showLegacyModel =
+          hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) ||
+          hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY);
+        for (const message of chat.messages) {
+          if (!showRequestedModel) {
+            delete message.requestedModel;
+          }
+          if (showRequestedModel ? !message.fallbackReason : !showLegacyModel) {
             delete message.answeringModel;
             delete message.fallbackReason;
           }

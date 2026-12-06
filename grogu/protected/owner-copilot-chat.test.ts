@@ -7,6 +7,7 @@ import { test } from "node:test";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
 import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
+  PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY,
   PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
   PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
@@ -188,6 +189,7 @@ test("native turns preserve chat history and retire before a scheduled private h
   let schedulePrivateRead = false;
   let refusedInteractiveRead = false;
   let sawIsolatedTurn = false;
+  const fallbackPrompt = "Synthetic native fallback question.";
   const connectionTools = ["calendar_list_events", "gmail_search_threads", "recent_messages"];
   const scripts = createProtectedScriptBroker({
     enabled: true,
@@ -251,6 +253,19 @@ test("native turns preserve chat history and retire before a scheduled private h
               };
             }
             if (frame?.type === "turn") {
+              if (frame.prompt.includes(fallbackPrompt)) {
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "requestFailed",
+                    turnId: frame.turnId,
+                    reason: "rate_limit",
+                    status: 429,
+                    replaySafe: true,
+                  },
+                };
+              }
               const memberTurn = frame.prompt.includes("Synthetic member question.");
               const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
               assert.deepEqual(
@@ -494,11 +509,17 @@ test("native turns preserve chat history and retire before a scheduled private h
   assert.equal(prompts.length, 3);
   assert.match(prompts[2]!, /Current question:/u);
   assert.doesNotMatch(prompts[2]!, /x{100}/u);
-  const result = await ok(await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1"));
+  const fallbackCapabilities = `${PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY},${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY}`;
+  const result = await ok(
+    await call("admin", `/chats/${chat.id}`, {}, `activity-details-v1,${fallbackCapabilities}`),
+  );
   const replies = result.chat.messages.filter(({ role }: { role: string }) => role === "assistant");
   assert.equal(replies.length, 3);
   assert.match(replies[1].text, /x{100}/u);
   for (const reply of replies) {
+    for (const field of ["answeringModel", "fallbackReason", "requestedModel"]) {
+      assert.equal(Object.hasOwn(reply, field), false, field);
+    }
     assert.deepEqual(
       reply.activity.map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
       [
@@ -507,6 +528,13 @@ test("native turns preserve chat history and retire before a scheduled private h
       ],
     );
   }
+  const previousNormal = await ok(
+    await call("admin", `/chats/${chat.id}`, {}, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY),
+  );
+  assert.deepEqual(previousNormal.chat.messages.at(-1).answeringModel, {
+    provider: model.provider,
+    id: model.id,
+  });
   const { share } = await ok(await call("admin", `/chats/${chat.id}/share`, { method: "POST" }));
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));
   const shared = await ok(
@@ -647,6 +675,46 @@ test("native turns preserve chat history and retire before a scheduled private h
     await (await copilotTurn("recipient", member.chat.id)).text(),
     /Synthetic Copilot reply/u,
   );
+  const { chat: fallbackChat } = await ok(
+    await call("admin", "/chats", { method: "POST", body: {} }),
+  );
+  const fallbackPath = `/chats/${fallbackChat.id}`;
+  const fallbackTurn = await call(
+    "admin",
+    `${fallbackPath}/turns`,
+    {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: fallbackPrompt,
+        requestId: randomUUID(),
+      },
+    },
+    fallbackCapabilities,
+  );
+  const fallbackTrace = await fallbackTurn.text();
+  assert.ifError(failure);
+  assert.match(fallbackTrace, /"type":"done"/u);
+  const reloaded = await ok(
+    await call("admin", fallbackPath, {}, PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY),
+  );
+  const fallbackReply = reloaded.chat.messages.at(-1);
+  assert.equal(fallbackReply.text, "Synthetic Copilot reply.");
+  assert.equal(fallbackReply.fallbackReason, "rate_limit");
+  assert.deepEqual(fallbackReply.answeringModel, { provider: "github-copilot", id: copilotModel });
+  assert.deepEqual(fallbackReply.requestedModel, { provider: "sparky", id: model.id });
+  const previous = await ok(
+    await call("admin", fallbackPath, {}, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY),
+  );
+  const previousReply = previous.chat.messages.at(-1);
+  assert.equal(previousReply.fallbackReason, fallbackReply.fallbackReason);
+  assert.deepEqual(previousReply.answeringModel, fallbackReply.answeringModel);
+  assert.equal(Object.hasOwn(previousReply, "requestedModel"), false);
+  const legacy = await ok(await call("admin", fallbackPath, {}, ""));
+  for (const field of ["answeringModel", "fallbackReason", "requestedModel"]) {
+    assert.equal(Object.hasOwn(legacy.chat.messages.at(-1), field), false, field);
+  }
   const catalog = await ok(
     await call(
       "recipient",

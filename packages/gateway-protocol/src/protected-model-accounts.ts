@@ -4,6 +4,7 @@ import { id, node, ProtectedProviderSchema } from "./protected-fields.js";
 
 export const PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY = "model-accounts-server-v1";
 export const PROTECTED_AUTOMATION_MODELS_CAPABILITY = "automations-models-v1";
+export const PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY = "chat-fallback-model-v1";
 export const PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY = "model-account-delegation-v1";
 export const PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY = "delegated-model-limits-v1";
 export const PROTECTED_MODEL_ACCOUNT_TEST_MODEL = "gpt-6-luna";

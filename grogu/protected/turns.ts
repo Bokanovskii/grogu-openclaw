@@ -3326,7 +3326,14 @@ export function createCanonicalProtectedTurns(options: {
             stopReason: "stop",
             timestamp: Date.now(),
             protectedAnsweringModel: answeringModel,
-            ...(fallbackReason ? { protectedFallbackReason: fallbackReason } : {}),
+            ...(fallbackReason && {
+              protectedFallbackReason: fallbackReason,
+              protectedRequestedModel: {
+                provider: turn.input.provider,
+                id: turn.input.model,
+                ...(turn.input.accountGrantId && { accountGrantId: turn.input.accountGrantId }),
+              },
+            }),
           } satisfies SessionTranscriptAssistantMessage & {
             protectedAnsweringModel: {
               provider: ProtectedModel["provider"];
@@ -3334,6 +3341,7 @@ export function createCanonicalProtectedTurns(options: {
               accountGrantId?: string;
             };
             protectedFallbackReason?: string;
+            protectedRequestedModel?: ProtectedMessage["requestedModel"];
           };
           const saved = await appendExactAssistantMessageToSessionTranscript({
             ...turn.target,

@@ -609,10 +609,18 @@ export async function runNativeProtectedTurn(options: {
       id: selection.model,
       accountGrantId: selection.accountGrantId,
     },
-    ...(reason && { protectedFallbackReason: reason }),
+    ...(reason && {
+      protectedFallbackReason: reason,
+      protectedRequestedModel: {
+        provider: turn.input.provider,
+        id: turn.input.model,
+        ...(turn.input.accountGrantId && { accountGrantId: turn.input.accountGrantId }),
+      },
+    }),
   } satisfies SessionTranscriptAssistantMessage & {
     protectedAnsweringModel: unknown;
     protectedFallbackReason?: string;
+    protectedRequestedModel?: unknown;
   };
   const guards = {
     expectedLifecycleRevision: turn.target.lifecycleRevision,

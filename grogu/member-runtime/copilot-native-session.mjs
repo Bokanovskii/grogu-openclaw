@@ -317,7 +317,10 @@ export async function runNativeCopilotSocket(socket) {
           onEvent: observeTools(accepted.id, (event) => writeFrame(socket, event)),
         })
         .then(
-          (text) => {
+          async (text) => {
+            // The SDK can finish at [DONE] before the host ends its bound response.
+            await sparky?.waitForEnd(accepted.id);
+            lifetime.signal.throwIfAborted();
             turn = undefined;
             writeFrame(socket, { type: "complete", turnId: accepted.id, text });
           },

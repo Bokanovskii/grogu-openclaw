@@ -430,6 +430,18 @@ test("native image chunks reach the SDK as one attachment on only their bound tu
 });
 
 test("a Sparky-only SDK turn makes its provider request through the native socket without a key", async (t) => {
+  const sdkFinished = Promise.withResolvers();
+  const createSession = CopilotClient.prototype.createSession;
+  t.mock.method(CopilotClient.prototype, "createSession", async function (...args) {
+    const session = await createSession.apply(this, args);
+    const sendAndWait = session.sendAndWait.bind(session);
+    session.sendAndWait = async (...input) => {
+      const result = await sendAndWait(...input);
+      sdkFinished.resolve();
+      return result;
+    };
+    return session;
+  });
   const { send, receive, worker } = await nativeSocketFixture(t);
   const model = "sparky-fixture";
   send({
@@ -484,6 +496,12 @@ test("a Sparky-only SDK turn makes its provider request through the native socke
     phase: "data",
     data: Buffer.from(chunks.join("") + "data: [DONE]\n\n").toString("base64"),
   });
+  assert.deepEqual(await receive(), {
+    type: "delta",
+    turnId,
+    text: "Sparky replied.",
+  });
+  await sdkFinished.promise;
   send({ ...frame, phase: "end" });
   for (;;) {
     const response = await receive();

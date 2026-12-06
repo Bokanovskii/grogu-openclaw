@@ -8968,6 +8968,7 @@ export function createProtectedHttp(options: {
         retiringAdmissions.add(admission.id);
         if (targetProfileId) {
           retiringProfiles.add(targetProfileId);
+          chats.clearSdkJournalProjection({ profileId: targetProfileId });
           abortMemberWork((work) => work.profileId === targetProfileId);
         }
         let uncertain = false;

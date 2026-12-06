@@ -1,0 +1,175 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
+import { LruCache } from "../../src/infra/lru-cache.js";
+
+export type SdkJournalProjection = {
+  messages: ProtectedMessage[];
+  userEventByMessageId: ReadonlyMap<string, string>;
+};
+
+type ProjectionScope = { profileId: string; chatId: string; lifecycleRevision: string };
+
+export function createSdkJournalProjectionCache() {
+  const cache = new LruCache<{ projection: SdkJournalProjection; bytes: number }>(32, {
+    maxBytes: 16 * 1024 * 1024,
+    sizeOf: (entry) => entry.bytes,
+  });
+  return {
+    async read(
+      scope: ProjectionScope,
+      generation: string,
+      assertCurrent: () => void,
+      events: () => AsyncIterable<unknown> | Iterable<unknown>,
+    ): Promise<SdkJournalProjection> {
+      assertCurrent();
+      const key = JSON.stringify([
+        scope.profileId,
+        scope.chatId,
+        scope.lifecycleRevision,
+        generation,
+      ]);
+      let entry = cache.get(key);
+      if (!entry) {
+        const projection = await projectSdkJournal(events());
+        assertCurrent();
+        entry = {
+          projection,
+          bytes: Buffer.byteLength(
+            JSON.stringify({
+              messages: projection.messages,
+              anchors: [...projection.userEventByMessageId],
+            }),
+          ),
+        };
+        cache.set(key, entry);
+      }
+      return structuredClone(entry.projection);
+    },
+    clear(scope: Pick<ProjectionScope, "profileId"> & { chatId?: string }) {
+      const parts =
+        scope.chatId === undefined ? [scope.profileId] : [scope.profileId, scope.chatId];
+      const prefix = `${JSON.stringify(parts).slice(0, -1)},`;
+      for (const key of cache.keys()) {
+        if (key.startsWith(prefix)) {
+          cache.delete(key);
+        }
+      }
+    },
+  };
+}
+
+/** Project visible root conversation events, not wire prompts or internal SDK events. */
+export async function projectSdkJournal(
+  events: AsyncIterable<unknown> | Iterable<unknown>,
+): Promise<SdkJournalProjection> {
+  const messages: ProtectedMessage[] = [];
+  const userEventByMessageId = new Map<string, string>();
+  const replyByUserId = new Map<string, ProtectedMessage>();
+  const reasoning = new Map<string, string[]>();
+  const seen = new Set<string>();
+  for await (const event of events) {
+    if (
+      !isRecord(event) ||
+      event.agentId !== undefined ||
+      event.checkpoint === true ||
+      event.ephemeral === true ||
+      typeof event.id !== "string" ||
+      seen.has(event.id) ||
+      !isRecord(event.data)
+    ) {
+      continue;
+    }
+    seen.add(event.id);
+    const { data } = event;
+    if (isRecord(data.fusion)) {
+      continue;
+    }
+    if (
+      event.type === "user.message" &&
+      typeof data.content === "string" &&
+      typeof data.clientTurnId === "string" &&
+      data.clientTurnId
+    ) {
+      if (
+        data.isAutopilotContinuation === true ||
+        (typeof data.source === "string" &&
+          (data.source.startsWith("skill-") || data.source.startsWith("agent-")))
+      ) {
+        continue;
+      }
+      const id = typeof data.messageId === "string" ? data.messageId : event.id;
+      if (userEventByMessageId.has(id)) {
+        continue;
+      }
+      userEventByMessageId.set(id, event.id);
+      reasoning.clear();
+      messages.push({
+        id,
+        role: "user",
+        text: data.content,
+        requestId: data.clientTurnId,
+      });
+    } else if (
+      event.type === "assistant.reasoning" &&
+      typeof data.turnId === "string" &&
+      typeof data.content === "string"
+    ) {
+      const blocks = reasoning.get(data.turnId) ?? [];
+      blocks.push(data.content);
+      reasoning.set(data.turnId, blocks);
+    } else if (
+      event.type === "assistant.message" &&
+      typeof data.content === "string" &&
+      typeof data.originatingMessageId === "string" &&
+      userEventByMessageId.has(data.originatingMessageId)
+    ) {
+      const userId = data.originatingMessageId;
+      const turnId = typeof data.turnId === "string" ? data.turnId : undefined;
+      if (!data.content.trim()) {
+        continue;
+      }
+      const prior = replyByUserId.get(userId);
+      const thought = turnId ? reasoning.get(turnId)?.join("\n") : undefined;
+      if (prior) {
+        prior.text = prior.text ? `${prior.text}\n\n${data.content}` : data.content;
+        if (thought) {
+          prior.reasoning = [prior.reasoning, thought].filter(Boolean).join("\n");
+        }
+      } else {
+        const reply: ProtectedMessage = {
+          id: event.id,
+          role: "assistant",
+          text: data.content,
+          ...(thought ? { reasoning: thought } : {}),
+        };
+        messages.push(reply);
+        replyByUserId.set(userId, reply);
+      }
+      if (turnId) {
+        reasoning.delete(turnId);
+      }
+    } else if (event.type === "assistant.turn_end" && typeof data.turnId === "string") {
+      // This ends one model iteration, not the request; failures and aborts emit it too.
+      reasoning.delete(data.turnId);
+    } else if (
+      event.type === "session.error" &&
+      typeof data.originatingMessageId === "string" &&
+      userEventByMessageId.has(data.originatingMessageId)
+    ) {
+      const reply = replyByUserId.get(data.originatingMessageId);
+      if (reply) {
+        reply.status = "failed";
+      } else {
+        const failed: ProtectedMessage = {
+          id: event.id,
+          role: "assistant",
+          text: "",
+          status: "failed",
+        };
+        messages.push(failed);
+        replyByUserId.set(data.originatingMessageId, failed);
+      }
+    }
+  }
+  return { messages, userEventByMessageId };
+}

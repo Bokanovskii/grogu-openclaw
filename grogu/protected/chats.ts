@@ -82,7 +82,10 @@ import {
   createSessionTranscriptUsageAccumulator,
   type SessionTranscriptUsageSnapshot,
 } from "../../src/gateway/session-transcript-derived-readers.js";
-import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import {
+  createAuthorizedUserFiles,
+  type AuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
 import {
   runExclusiveSessionLifecycle,
   runExclusiveSessionLifecycleMutation,
@@ -116,11 +119,13 @@ import {
   validProtectedChatId as validId,
 } from "./chat-session-store.js";
 import { ProtectedError, publicError, unavailable } from "./errors.js";
+import { createSdkJournalProjectionCache } from "./sdk-journal-projection.js";
 import {
   assertSdkJournalPublication,
   type SdkJournalLease,
   type StoredSdkJournal,
 } from "./sdk-journal-snapshot.js";
+import { readCommittedSdkJournalEvents } from "./sdk-journal-storage.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
 import {
@@ -540,6 +545,7 @@ export function createProtectedChats(options: {
     prefix,
     ownsTransient,
   } = protectedChatSessionStore(options.stateDir);
+  const sdkProjection = createSdkJournalProjectionCache();
   const isOwnerPrivate = (
     authority: ProtectedChatAuthority,
     chatId: string,
@@ -667,6 +673,7 @@ export function createProtectedChats(options: {
         onCommitted: (entry) => {
           committed = entry.protectedSdkJournal?.generation === next.generation;
           if (committed) {
+            sdkProjection.clear({ profileId: authority.profileId, chatId: lease.chatId });
             acknowledge();
           }
         },
@@ -675,6 +682,39 @@ export function createProtectedChats(options: {
     if (!committed) {
       throw new Error("The SDK journal generation was not committed.");
     }
+  };
+  const readSdkJournalProjection = async (
+    authority: ProtectedChatAuthority,
+    id: string,
+    files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
+  ) => {
+    const entry = await readEntry(authority, id);
+    const journal = entry.protectedSdkJournal;
+    if (!journal) {
+      return undefined;
+    }
+    if (journal.lifecycleRevision !== entry.lifecycleRevision) {
+      throw new Error("The stored SDK journal does not match this chat lifecycle.");
+    }
+    const assertCurrent = () => {
+      authority.assertCurrent();
+      files.assertCurrent();
+    };
+    return sdkProjection.read(
+      { profileId: authority.profileId, chatId: id, lifecycleRevision: journal.lifecycleRevision },
+      journal.generation,
+      assertCurrent,
+      async function* () {
+        yield* readCommittedSdkJournalEvents({ chatId: id, journal, files });
+        const current = await readEntry(authority, id);
+        if (
+          current.protectedSdkJournal?.generation !== journal.generation ||
+          current.lifecycleRevision !== journal.lifecycleRevision
+        ) {
+          throw new Error("The SDK journal changed during projection.");
+        }
+      },
+    );
   };
   const updateMetadata = async (
     authority: ProtectedChatAuthority,
@@ -1610,6 +1650,8 @@ export function createProtectedChats(options: {
     },
     readWithUsage,
     commitSdkJournal,
+    readSdkJournalProjection,
+    clearSdkJournalProjection: sdkProjection.clear,
     async readOwnerReportChat(authority: ProtectedChatAuthority, id: string, responseId?: string) {
       const { entry, events } = await readTranscriptSource(authority, id);
       const runIds = new Set<string>();
@@ -3053,6 +3095,7 @@ export function createProtectedChats(options: {
             if (!result.deletedEntry) {
               throw conflict();
             }
+            sdkProjection.clear({ profileId: authority.profileId, chatId: selected.id });
           }
         },
       });

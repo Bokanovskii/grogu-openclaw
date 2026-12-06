@@ -319,7 +319,7 @@ test("owner Copilot keeps provider backpressure authoritative and closes the wor
   assert.equal(calls.at(-1)?.op, "workspace.close");
 });
 
-test("owner Copilot streams split UTF-8 frames and waits for terminal settlement", async (t) => {
+test("settled owner replies survive cleanup refusal without releasing the workspace", async (t) => {
   const model = "sparky/example";
   const request = Buffer.from(
     JSON.stringify({ model, stream: true, messages: [{ role: "user", content: "Owner turn" }] }),
@@ -341,11 +341,15 @@ test("owner Copilot streams split UTF-8 frames and waits for terminal settlement
   );
   const split = output.indexOf(0xc3) + 1;
   let finished = false;
-  const { broker, calls } = fixture(
+  let recoverCleanup = false;
+  const { broker, calls, errors } = fixture(
     async (call) => {
       switch (call.op) {
         case "owner.start":
+          finished = false;
           return { accepted: true };
+        case "workspace.close":
+          return recoverCleanup ? undefined : { error: "internal-error" };
         case "owner.inference":
           switch (call.action.phase) {
             case "poll":
@@ -386,8 +390,8 @@ test("owner Copilot streams split UTF-8 frames and waits for terminal settlement
   );
   const { scope } = invocation();
   const events: unknown[] = [];
-  assert.equal(
-    await broker.runOwnerCopilotTurn(scope, {
+  const run = (actor: typeof scope) =>
+    broker.runOwnerCopilotTurn(actor, {
       model,
       prompt: "Owner turn",
       baseUrl: "https://provider.test/v1",
@@ -395,17 +399,23 @@ test("owner Copilot streams split UTF-8 frames and waits for terminal settlement
       onEvent: (event) => {
         events.push(event);
       },
-    }),
-    text,
-  );
+    });
+  assert.equal(await run(scope), text);
   assert.deepEqual(events, [
     { type: "delta", text },
     { type: "usage", outputTokens: 2 },
   ]);
   assert.deepEqual(
-    calls.slice(-2).map(({ op }) => op),
-    ["workspace.status", "workspace.close"],
+    calls.slice(-4).map(({ op }) => op),
+    ["workspace.status", "workspace.close", "workspace.close", "workspace.close"],
   );
+  assert.ok(
+    errors.some((error) => error instanceof Error && /internal-error/u.test(error.message)),
+  );
+  assert.equal(await run(invocation().scope), text);
+  recoverCleanup = true;
+  assert.equal(await run(invocation().scope), text);
+  await broker.shutdown();
 });
 
 async function provePairedSdkScript(

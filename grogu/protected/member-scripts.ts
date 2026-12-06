@@ -95,6 +95,7 @@ type Scope = {
   inputReservation: ScriptBufferReservation;
   opened: boolean;
   opening?: Promise<void>;
+  ownerReplySettled?: boolean;
   closed: boolean;
   closing?: Promise<void>;
   busy: boolean;
@@ -297,6 +298,18 @@ export function createProtectedScriptBroker(options: {
 
   async function open(scope: Scope) {
     await check(scope);
+    if (!scope.opened && !scope.opening) {
+      const pendingCleanup = [...scopes]
+        .filter((item) => item.closed && item.opened && item.ownerReplySettled)
+        .map((item) => close(item).catch(options.onCleanupError));
+      if (
+        pendingCleanup.length &&
+        [...scopes].filter((item) => item.opened || item.opening).length >= 2
+      ) {
+        await Promise.all(pendingCleanup);
+        await check(scope);
+      }
+    }
     if (!ready || failure) {
       unavailable();
     }
@@ -883,18 +896,26 @@ export function createProtectedScriptBroker(options: {
         }
         let settled = false;
         for (let attempt = 0; attempt < 3; attempt++) {
-          const result = await command(
-            scope,
-            { op: "workspace.close" },
-            {
-              closing: Type.Literal(true),
-              settled: Type.Boolean(),
-            },
-            true,
-          );
-          if (result.settled) {
-            settled = true;
-            break;
+          try {
+            const result = await command(
+              scope,
+              { op: "workspace.close" },
+              {
+                closing: Type.Literal(true),
+                settled: Type.Boolean(),
+              },
+              true,
+            );
+            if (result.settled) {
+              settled = true;
+              break;
+            }
+          } catch (error) {
+            if (attempt === 2 || !(error instanceof MemberWorkerFailure)) {
+              throw error;
+            }
+            options.onCleanupError(error);
+            continue;
           }
           await pause(250);
         }
@@ -920,7 +941,9 @@ export function createProtectedScriptBroker(options: {
       }
       await dispatch();
     })().catch((error: unknown) => {
-      failure = error;
+      if (!scope.ownerReplySettled) {
+        failure = error;
+      }
       throw error;
     });
     scope.closing = closing;
@@ -1370,7 +1393,7 @@ export function createProtectedScriptBroker(options: {
           })),
           ...ownerSdkConnectorDefinitions(mainConnectors),
         ];
-        return await exchangeOwnerWorkerTurn({
+        const reply = await exchangeOwnerWorkerTurn({
           ...turnInput,
           ...(extendedContext && { prompt: OWNER_WORKER_EXTENDED_PROMPT }),
           ...(webSearch && { webSearch: true }),
@@ -1383,11 +1406,18 @@ export function createProtectedScriptBroker(options: {
           command: (operation, fields, assertReleaseCurrent) =>
             command(scope, operation, fields, false, assertReleaseCurrent),
         });
+        scope.ownerReplySettled = !paired;
+        return reply;
       } finally {
         try {
           await paired?.close();
         } finally {
-          await close(scope);
+          if (scope.ownerReplySettled) {
+            // The validated reply is independent of deletion; the broker still owns the workspace.
+            await close(scope).catch(options.onCleanupError);
+          } else {
+            await close(scope);
+          }
         }
       }
     },

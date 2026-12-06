@@ -21,6 +21,7 @@ import { publicError } from "./errors.js";
 import { loadGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
+import { MemberWorkerFailure } from "./member-worker-contract.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
 import {
   prepareProtectedRuntimeDistribution,
@@ -395,7 +396,10 @@ async function startProtectedRuntimeWithEntries({
     control: createMemberWorkerControl(),
     loadBrowserModule: loadGuestBrowserModule,
     onCleanupError: (error) => {
-      process.stderr.write(`Protected script cleanup failed (${publicError(error).code}).\n`);
+      const reason = error instanceof MemberWorkerFailure ? `: ${error.reason}` : "";
+      process.stderr.write(
+        `Protected script cleanup failed (${publicError(error).code}${reason}).\n`,
+      );
     },
   });
   await scripts.start().catch((error: unknown) => {

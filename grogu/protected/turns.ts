@@ -2195,6 +2195,7 @@ export function createCanonicalProtectedTurns(options: {
         turn.countOwnerRoute?.(embeddedRule);
       }
       let replaySafe = true;
+      let modelRequestStarted = false;
       const accessToken =
         provider === "sparky"
           ? await options.resolveSparkyKey()
@@ -2887,6 +2888,11 @@ export function createCanonicalProtectedTurns(options: {
                         replaySafe = false;
                       }
                       if (phase === "model_call_started") {
+                        // Transport retries stay inside one model call.
+                        if (modelRequestStarted) {
+                          replaySafe = false;
+                        }
+                        modelRequestStarted = true;
                         turn.markTiming("providerRequestStartMs");
                         progress?.modelCallStarted();
                         return;

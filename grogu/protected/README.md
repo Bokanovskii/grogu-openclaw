@@ -65,8 +65,9 @@ Replacing a fallback without `thinking` or `contextSize` restores that model's d
 Shared automations execute once with their central owner's permission.
 Followers do not supply credentials. Copies use the copying member's eligibility.
 
-The canonical logical-turn owner admits fallback only for rate limits,
-server errors, overload, or provider timeouts before tool work or visible output.
+The canonical logical-turn owner admits fallback only when the first model
+request fails with a rate limit, server error, overload, or provider timeout
+before tool work or visible output.
 Authorization failure, cancellation, invalid input, compaction, or uncertain work never starts a second model.
 Completed tools and automation checks are not replayed.
 Protected chats and automation runs retry an individual HTTP 429 or 503 inference

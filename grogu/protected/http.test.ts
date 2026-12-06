@@ -5090,8 +5090,8 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   const secondChat = (await second.json()).chat;
   assert.equal(secondChat.side.parentId, parent.id);
   const full = await startSide("alice", aliceId, parent.id, { requestId: randomUUID() });
-  assert.equal(full.status, 413);
-  assert.equal((await full.json()).error.code, "quota_exceeded");
+  assert.equal(full.status, 422);
+  assert.equal((await full.json()).error.code, "chat_limit_reached");
 
   // Deleting the parent waits while any of its side chats is running.
   const running = await call("alice", `/chats/${secondChat.id}/turns`, {

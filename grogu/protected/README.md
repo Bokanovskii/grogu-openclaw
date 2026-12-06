@@ -2212,7 +2212,9 @@ same parent returns the same chat; on another parent it returns 409
 `request_conflict`. Run chats, authoring chats, and parents with no completed
 reply return 422 `side_unavailable`. Creating a side chat from a side chat
 branches from the same parent, so depth stays one. A side chat counts as a
-normal chat for the member's chat quota (413 `quota_exceeded`) and storage.
+normal chat for the member's chat limit and storage. The configured owner can
+start chats without a count limit. Other members receive 422 `chat_limit_reached`
+if they reach the count limit, distinct from 413 `quota_exceeded` for storage.
 `selectedAgentId` defaults to the parent's agent.
 
 The side chat is a fork of the parent: its transcript starts with the parent's

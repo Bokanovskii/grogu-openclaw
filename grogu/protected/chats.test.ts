@@ -1904,8 +1904,8 @@ void test("side chat creation is idempotent, one level deep and limited to eligi
   });
   assert.equal(sibling.side?.parentId, parent.id);
   await assert.rejects(chats.createSide(authority, parent.id, { requestId: randomUUID() }), {
-    status: 413,
-    code: "quota_exceeded",
+    status: 422,
+    code: "chat_limit_reached",
   });
   assert.equal((await chats.createSide(authority, parent.id, { requestId })).created, false);
 

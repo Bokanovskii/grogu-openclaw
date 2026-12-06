@@ -202,6 +202,43 @@ after(async () => {
   }
 });
 
+void test("the service owner can start chats above the member count limit", async (t) => {
+  const { call, ok, stateDir } = await createSharingFixture(t, undefined, undefined, {
+    maxChatsPerUser: 1,
+  });
+  const previousState = process.env.OPENCLAW_STATE_DIR;
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  t.after(() => {
+    if (previousState === undefined) {
+      delete process.env.OPENCLAW_STATE_DIR;
+    } else {
+      process.env.OPENCLAW_STATE_DIR = previousState;
+    }
+  });
+  const create = (member: "admin" | "owner") =>
+    call(member, "/chats", { method: "POST", body: { title: "Existing chat" } });
+  const { chat: existing } = await ok(await create("admin"));
+  const first = await call(
+    "admin",
+    "/first-turns",
+    { method: "POST", body: { provider: "sparky", text: "New chat", requestId: randomUUID() } },
+    "first-turn-v1",
+  );
+  assert.equal(first.status, 200, await first.clone().text());
+  await first.text();
+  const { chat: another } = await ok(await create("admin"));
+  const { chats } = await ok(await call("admin", "/chats"));
+  assert.ok(chats.some(({ id }: { id: string }) => id === existing.id));
+  assert.ok(chats.some(({ id }: { id: string }) => id === another.id));
+
+  await ok(await create("owner"));
+  const limited = await create("owner");
+  assert.equal(limited.status, 422);
+  const { error } = await limited.json();
+  assert.equal(error.code, "chat_limit_reached");
+  assert.match(error.message, /maximum of 1 chat\b/u);
+});
+
 void test("a settled scheduled personal read failure is visible only in its owner's run history", async (t) => {
   let modelTurns = 0;
   const { call, ok, restart, stateDir, id } = await createSharingFixture(t, async () => {

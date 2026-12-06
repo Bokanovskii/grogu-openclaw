@@ -173,6 +173,36 @@ test("native Claude bootstraps through GitHub sign-in without a custom provider"
   }
 });
 
+test("native sends forward the logical journal turn ID separately from the prompt", async (t) => {
+  const sendAndWait = t.mock.fn(async () => ({ data: { content: "Synthetic answer." } }));
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on: () => () => {},
+    sendAndWait,
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const { signal } = new AbortController();
+  const session = await createNativeCopilotSession({
+    directory: process.cwd(),
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: "claude-haiku-5.5",
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    signal,
+  });
+  try {
+    const prompt = "Synthetic user text.";
+    await session.send({ prompt, clientTurnId: "logical-turn", signal });
+    await session.send({ prompt, signal });
+    assert.deepEqual(
+      sendAndWait.mock.calls.map(({ arguments: [message] }) => message),
+      [{ prompt, clientTurnId: "logical-turn" }, { prompt }],
+    );
+  } finally {
+    await session.close();
+  }
+});
+
 test("a timed-out native send retires the session before a second turn can install tools", async (t) => {
   const timeout = new Error("Timeout after 8000ms waiting for response completion");
   const setTools = t.mock.fn(async () => {});

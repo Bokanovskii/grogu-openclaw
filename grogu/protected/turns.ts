@@ -380,7 +380,9 @@ export type ProtectedTurn = {
   ) => void;
   modelSelected?: (provider: string, model: string) => void;
   contextBudget: (tokens: number) => void;
-  modelRequest: (record: TerminalModelRequestMetadata) => void;
+  modelRequest: (record: TerminalModelRequestMetadata, accountGrantId?: string) => void;
+  hasCappedDelegatedModel?: () => boolean;
+  checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;
   reasoningLength: (length: number) => void;
   delta: (text: string) => Promise<void>;
   reasoning: (text: string) => Promise<void>;
@@ -2174,6 +2176,13 @@ export function createCanonicalProtectedTurns(options: {
         !turn.specialistRetry
           ? { scripts: options.scripts, history: turn.nativeHistory }
           : undefined;
+      if (!native && turn.hasCappedDelegatedModel?.()) {
+        throw new ProtectedError(
+          422,
+          "model_unavailable",
+          "This delegated model requires a native chat turn to track its usage. Choose another model.",
+        );
+      }
       if (!native && turn.ownerCopilot && !turn.privateReplay) {
         let declined: Awaited<ReturnType<typeof runOwnerCopilotChat>>;
         try {

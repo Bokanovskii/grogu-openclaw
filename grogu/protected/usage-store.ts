@@ -9,6 +9,13 @@ export function recordProtectedUsage(stateDir: string, input: Parameters<typeof 
   });
 }
 
+export function readProtectedDelegatedModelUsage(stateDir: string, resetsAt: number) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedUsage.delegated",
+    input: { resetsAt },
+  });
+}
+
 export function recordProtectedAutomationPrecheckSkip(
   stateDir: string,
   input: { profileId: string; now: number },

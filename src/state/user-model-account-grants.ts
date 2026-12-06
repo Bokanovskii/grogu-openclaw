@@ -13,6 +13,7 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import { removeProtectedDelegatedModelUsage } from "./protected-delegated-model-usage.js";
 import type { ProtectedStoredDataEntry } from "./protected-feedback.js";
 import { isActiveMember, readDisplayName } from "./protected-sharing.js";
 import { readSelectedUserModelAccountInDatabase } from "./user-model-accounts.js";
@@ -28,7 +29,17 @@ type GrantRow = {
   auth_profile_id: string;
   created_at: number;
   storage_bytes: number;
+  uncached_input_limit: number | null;
+  output_limit: number | null;
 };
+export type UserModelAccountGrantLimits = {
+  uncachedInput24h: number | null;
+  output24h: number | null;
+};
+const grantLimits = (row: GrantRow): UserModelAccountGrantLimits => ({
+  uncachedInput24h: row.uncached_input_limit ?? null,
+  output24h: row.output_limit ?? null,
+});
 type GrantsDatabase = { user_model_account_grants: GrantRow };
 export type UserModelAccountGrant = {
   id: string;
@@ -64,6 +75,7 @@ export function userModelAccountGrantStorageBytes(input: GrantInput) {
 const queries = (db: DatabaseSync) => getNodeSqliteKysely<GrantsDatabase>(db);
 const ensureSchema = createOpenClawStateSchemaEnsurer({
   table: "user_model_account_grants",
+  migrateExistingTables: ["user_model_account_grants"],
   indexes: ["idx_user_model_account_grants_grantor", "idx_user_model_account_grants_recipient"],
   endMarker: "ON user_model_account_grants(recipient_profile_id, id);\n",
   operationLabel: "users.model-accounts.grants.schema",
@@ -87,37 +99,36 @@ function requireMember(db: DatabaseSync, profileId: string) {
     throw new Error("Model grant member is unavailable.");
   }
 }
-function selectedAccount(db: DatabaseSync, row: GrantRow) {
-  if (!activeProfile(db, row.grantor_profile_id) || !activeProfile(db, row.recipient_profile_id)) {
-    return undefined;
-  }
-  const account = readSelectedUserModelAccountInDatabase(
-    db,
-    row.grantor_profile_id,
-    row.provider,
-    true,
-  );
-  return account?.id === row.auth_profile_id &&
-    account.credential.type === "token" &&
+function eligibleAccount(db: DatabaseSync, profileId: string, provider: GrantRow["provider"]) {
+  const account = readSelectedUserModelAccountInDatabase(db, profileId, provider, true);
+  return account?.credential.type === "token" &&
     account.credential.token &&
     (account.credential.expires === undefined || account.credential.expires > Date.now())
     ? account
     : undefined;
 }
+function selectedAccount(db: DatabaseSync, row: GrantRow) {
+  if (!activeProfile(db, row.grantor_profile_id) || !activeProfile(db, row.recipient_profile_id)) {
+    return undefined;
+  }
+  const account = eligibleAccount(db, row.grantor_profile_id, row.provider);
+  return account?.id === row.auth_profile_id ? account : undefined;
+}
 function project(
   db: DatabaseSync,
   row: GrantRow,
   ready = Boolean(selectedAccount(db, row)),
+  displayName = (id: string) => readDisplayName(db, id),
 ): UserModelAccountGrant {
   return {
     id: row.id,
     grantor: {
       personId: row.grantor_profile_id,
-      displayName: readDisplayName(db, row.grantor_profile_id),
+      displayName: displayName(row.grantor_profile_id),
     },
     recipient: {
       personId: row.recipient_profile_id,
-      displayName: readDisplayName(db, row.recipient_profile_id),
+      displayName: displayName(row.recipient_profile_id),
     },
     provider: row.provider,
     modelId: row.model_id,
@@ -166,6 +177,94 @@ export function listUserModelAccountGrants(
   );
 }
 
+export function listOutgoingUserModelAccountGrants(
+  input: { profileId: string },
+  options: OpenClawStateDatabaseOptions = {},
+) {
+  return (
+    withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
+      requireMember(db, input.profileId);
+      if (!hasGrants(db)) {
+        return [];
+      }
+      return runSqliteDeferredTransactionSync(db, () => {
+        const rows = executeSqliteQuerySync(
+          db,
+          queries(db)
+            .selectFrom("user_model_account_grants")
+            .selectAll()
+            .where("grantor_profile_id", "=", input.profileId)
+            .orderBy(["recipient_profile_id", "model_id", "id"]),
+        ).rows;
+        const account = eligibleAccount(db, input.profileId, "github-copilot");
+        const people = new Map<string, { name: string; active: boolean }>();
+        const person = (id: string) => {
+          let result = people.get(id);
+          if (!result) {
+            result = { name: readDisplayName(db, id), active: activeProfile(db, id) };
+            people.set(id, result);
+          }
+          return result;
+        };
+        return rows.map((row) =>
+          Object.assign(
+            project(
+              db,
+              row,
+              account?.id === row.auth_profile_id && person(row.recipient_profile_id).active,
+              (id) => person(id).name,
+            ),
+            { limits: grantLimits(row) },
+          ),
+        );
+      });
+    }, options) ?? []
+  );
+}
+
+export function setUserModelAccountGrantLimits(
+  input: {
+    profileId: string;
+    grantId: string;
+    limits: UserModelAccountGrantLimits;
+    assertCurrent: (stage: "transaction" | "commit") => void;
+  },
+  options: OpenClawStateDatabaseOptions = {},
+) {
+  const { uncachedInput24h, output24h } = input.limits;
+  if (
+    [uncachedInput24h, output24h].some(
+      (limit) => limit !== null && (!Number.isSafeInteger(limit) || limit < 1),
+    )
+  ) {
+    throw new Error("Model grant limits are invalid.");
+  }
+  ensureSchema(options);
+  return runOpenClawStateWriteTransaction(
+    ({ db }) => {
+      requireMember(db, input.profileId);
+      input.assertCurrent("transaction");
+      const row = executeSqliteQueryTakeFirstSync(
+        db,
+        queries(db)
+          .updateTable("user_model_account_grants")
+          .set({ uncached_input_limit: uncachedInput24h, output_limit: output24h })
+          .where("id", "=", input.grantId)
+          .where("grantor_profile_id", "=", input.profileId)
+          .returningAll(),
+      );
+      if (!row) {
+        return undefined;
+      }
+      const grant = { ...project(db, row), limits: grantLimits(row) };
+      input.assertCurrent("commit");
+      return grant;
+    },
+    options,
+    { operationLabel: "users.model-accounts.grants.limits" },
+  );
+}
+
 export function readSelectedUserModelAccountGrantInDatabase(
   db: DatabaseSync,
   input: { profileId: string; grantId: string; modelId: string },
@@ -184,7 +283,9 @@ export function readSelectedUserModelAccountGrantInDatabase(
       .where("model_id", "=", input.modelId),
   );
   const account = row && selectedAccount(db, row);
-  return row && account ? { grant: project(db, row, true), account } : undefined;
+  return row && account
+    ? { grant: project(db, row, true), account, limits: grantLimits(row) }
+    : undefined;
 }
 
 export function readSelectedUserModelAccountGrant(
@@ -253,6 +354,8 @@ export function createUserModelAccountGrant(
       const row: GrantRow = {
         ...grantFields(input),
         storage_bytes: userModelAccountGrantStorageBytes(input),
+        uncached_input_limit: null,
+        output_limit: null,
       };
       input.assertCurrent("transaction");
       executeSqliteQuerySync(db, queries(db).insertInto("user_model_account_grants").values(row));
@@ -304,6 +407,7 @@ export function removeUserModelAccountGrantsForProfile(
   db: DatabaseSync,
   profileId: string,
 ): ProtectedStoredDataEntry[] {
+  removeProtectedDelegatedModelUsage(db, profileId);
   if (!hasGrants(db)) {
     return [];
   }

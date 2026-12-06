@@ -3091,6 +3091,8 @@ CREATE TABLE IF NOT EXISTS user_model_account_grants (
   auth_profile_id TEXT NOT NULL,
   created_at INTEGER NOT NULL CHECK (created_at >= 0),
   storage_bytes INTEGER NOT NULL CHECK (storage_bytes >= 0),
+  uncached_input_limit INTEGER,
+  output_limit INTEGER,
   CHECK (grantor_profile_id <> recipient_profile_id),
   UNIQUE (grantor_profile_id, recipient_profile_id, provider, model_id, auth_profile_id)
 ) STRICT;
@@ -3098,6 +3100,16 @@ CREATE INDEX IF NOT EXISTS idx_user_model_account_grants_grantor
   ON user_model_account_grants(grantor_profile_id, id);
 CREATE INDEX IF NOT EXISTS idx_user_model_account_grants_recipient
   ON user_model_account_grants(recipient_profile_id, id);
+
+CREATE TABLE IF NOT EXISTS protected_delegated_model_usage (
+  profile_id TEXT NOT NULL REFERENCES user_profiles(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL CHECK (provider = 'github-copilot'),
+  model_id TEXT NOT NULL,
+  resets_at INTEGER NOT NULL,
+  uncached_input INTEGER NOT NULL CHECK (uncached_input >= 0),
+  output INTEGER NOT NULL CHECK (output >= 0),
+  PRIMARY KEY (profile_id, provider, model_id)
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS protected_chat_shares (
   owner_profile_id TEXT NOT NULL REFERENCES user_profiles(id),

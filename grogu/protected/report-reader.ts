@@ -57,7 +57,7 @@ export function createProtectedReportReader(options: {
       }
       return used++ < limit ? "allowed" : "rate-limited";
     },
-    audit(outcome: "listed" | "read" | "not-found" | "failed" | "rate-limited") {
+    audit(outcome: "listed" | "read" | "status-updated" | "not-found" | "failed" | "rate-limited") {
       if (logged++ <= limit) {
         process.stderr.write(`${JSON.stringify({ event: "protected-report-reader", outcome })}\n`);
       }

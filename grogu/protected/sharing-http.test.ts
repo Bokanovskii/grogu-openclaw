@@ -10709,11 +10709,6 @@ void test("the revocable reports grant reads all members' reports and the owner'
     404,
   );
   assert.equal(
-    (await call("development", `${route}/${seeded.report.id}`, { method: "PATCH", headers }))
-      .status,
-    404,
-  );
-  assert.equal(
     (await call("development", "/admin/reports", { headers }, "feedback-v1")).status,
     403,
   );
@@ -10810,6 +10805,59 @@ void test("the revocable reports grant reads all members' reports and the owner'
   );
   await restart({ reportReader: reportReader() });
   assert.equal((await call("development", route, { headers })).status, 404);
+});
+
+void test("the reports grant can review and reopen a member report without returning evidence", async (t) => {
+  const testClientId = "d".repeat(32) + ".access";
+  const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
+  const { call, ok, stateDir, id } = await createSharingFixture(t, undefined, undefined, {
+    reportReader: createProtectedReportReader({
+      digest,
+      ownerSubject: subjects.admin,
+      testClientId,
+    }),
+  });
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const submitted = await submitProtectedFeedbackReport(stateDir, {
+    profileId: id("owner"),
+    memberLabel: "Synthetic member",
+    chatId: chat.id,
+    responseId: randomUUID(),
+    submissionId: randomUUID(),
+    category: "other",
+    description: "Synthetic report",
+    now: Date.now(),
+    storageOverheadBytes: 1024,
+  });
+  assert.equal(submitted.kind, "created");
+  const reportId = submitted.report.id;
+  const route = "/report-reader/reports";
+  const headers = { Authorization: `Bearer ${token}` };
+  const patch = (status: string) =>
+    call("development", `${route}/${reportId}`, {
+      method: "PATCH",
+      body: { status },
+      headers,
+    });
+  assert.equal(
+    (
+      await call("development", `${route}/${reportId}`, {
+        method: "PATCH",
+        body: { status: "reviewed" },
+      })
+    ).status,
+    404,
+  );
+  assert.equal((await patch("resolved")).status, 400);
+  assert.deepEqual(await ok(await patch("reviewed")), {
+    report: { id: reportId, status: "reviewed" },
+  });
+  const list = await ok(await call("development", route, { headers }));
+  assert.equal(list.openCount, 0);
+  assert.deepEqual(await ok(await patch("open")), { report: { id: reportId, status: "open" } });
+  const reopened = await ok(await call("development", route, { headers }));
+  assert.equal(reopened.openCount, 1);
+  assert.equal(reopened.reports[0].id, reportId);
 });
 
 void test("the reports grant returns only the member chat prefix they attached", async (t) => {

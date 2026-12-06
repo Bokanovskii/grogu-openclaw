@@ -7320,6 +7320,7 @@ export function createProtectedHttp(options: {
         const reports = options.reportReader;
         const reportId = /^\/report-reader\/reports\/([^/]+)$/u.exec(pathname)?.[1];
         const listing = pathname === "/report-reader/reports";
+        const updating = method === "PATCH" && reportId !== undefined;
         const query = new URL(request.url).searchParams;
         const readCursor = query.get("cursor");
         const cursor = readCursor === null ? undefined : parseProtectedUsageCursor(readCursor);
@@ -7335,7 +7336,7 @@ export function createProtectedHttp(options: {
         const windowRequested = from !== undefined || to !== undefined;
         if (
           !reports ||
-          method !== "GET" ||
+          (method !== "GET" && !updating) ||
           (!listing && !reportTelemetryRoute && (!reportId || !uuidPattern.test(reportId))) ||
           [...query.keys()].some((key) => !allowed.includes(key) || query.getAll(key).length > 1) ||
           (readCursor !== null && !cursor) ||
@@ -7414,6 +7415,31 @@ export function createProtectedHttp(options: {
               ...report,
               description: maskProtectedReportReaderTokens(report.description),
             });
+          if (updating) {
+            const input = await body(request);
+            if (
+              Object.keys(input).length !== 1 ||
+              (input.status !== "open" && input.status !== "reviewed")
+            ) {
+              return invalid();
+            }
+            if (!(await readReportForDisclosure(reportId, revalidateReport, ownerProfileId))) {
+              return notFound();
+            }
+            assertReportOwner();
+            const updated = await setProtectedFeedbackReportStatus(
+              options.stateDir,
+              reportId,
+              input.status,
+              Date.now(),
+            );
+            await revalidateReport();
+            if (!updated) {
+              return notFound();
+            }
+            reports.audit("status-updated");
+            return reply({ report: { id: updated.id, status: updated.status } });
+          }
           if (listing) {
             const result = await listReportsForDisclosure(
               {
@@ -7701,7 +7727,13 @@ export function createProtectedHttp(options: {
           reports.audit(failure?.status === 404 ? "not-found" : "failed");
           throw (
             failure ??
-            new ProtectedError(500, "report_unavailable", "The report could not be read.")
+            new ProtectedError(
+              500,
+              "report_unavailable",
+              updating
+                ? "The report status could not be updated."
+                : "The report could not be read.",
+            )
           );
         }
       }

@@ -135,7 +135,7 @@ async function startProtectedRuntimeWithEntries({
   } else {
     process.env.BRAVE_API_KEY = braveSearchKey;
   }
-  const searchProvider = braveSearchKey === undefined ? "duckduckgo" : "brave";
+  const searchProvider = braveSearchKey === undefined ? undefined : "brave";
   const { acquireProtectedStateOwner } = await import("./state-owner.js");
   const stateOwner = await acquireProtectedStateOwner(stateDir);
   if (!stateOwner) {

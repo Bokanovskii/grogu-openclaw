@@ -7,24 +7,24 @@ import { fileURLToPath } from "node:url";
 import type { AssistantMessage, AssistantMessageEvent } from "openclaw/plugin-sdk/llm";
 import { processCompletionsStream } from "../../packages/ai/src/transports/openai-completions-stream.js";
 import { resolveModelAsync } from "../../src/agents/embedded-agent-runner/model.js";
+import { createWebSearchTool } from "../../src/agents/tools/web-search.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { parseRuntimeSettings, protectedOpenClawConfig, sparky, sparkyRef } from "./settings.js";
 
 const serviceRoot = fileURLToPath(new URL("../..", import.meta.url));
 
-void test("protected web search loads only the selected provider and disables shared caching", () => {
-  for (const provider of ["duckduckgo", "brave"] as const) {
-    const config = protectedOpenClawConfig("/private/isolated/state", serviceRoot, false, provider);
-    const other = provider === "brave" ? "duckduckgo" : "brave";
-    assert.deepEqual(config.tools?.web?.search, { enabled: true, provider, cacheTtlMinutes: 0 });
-    assert.ok(config.plugins?.allow?.includes(provider));
-    assert.ok(
-      config.plugins?.load?.paths?.includes(path.join(serviceRoot, "extensions", provider)),
-    );
-    assert.equal(config.plugins?.entries?.[provider]?.enabled, true);
-    assert.equal(config.plugins?.allow?.includes(other), false);
-  }
+void test("protected web search is absent by default and configured Brave disables shared caching", () => {
+  const stateDir = "/private/isolated/state";
+  const disabled = protectedOpenClawConfig(stateDir, serviceRoot);
+  assert.equal(createWebSearchTool({ config: disabled, sandboxed: true }), null);
+  const config = protectedOpenClawConfig(stateDir, serviceRoot, false, "brave");
+  assert.equal(createWebSearchTool({ config, sandboxed: true })?.name, "web_search");
+  assert.deepEqual(config.tools?.web?.search, {
+    enabled: true,
+    provider: "brave",
+    cacheTtlMinutes: 0,
+  });
 });
 
 void test("member scripts require an explicit boolean startup setting and native readiness", async () => {

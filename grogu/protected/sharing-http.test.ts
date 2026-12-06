@@ -8230,7 +8230,7 @@ async function proveExistingChatPrivacy(
   hostCalls.length = 0;
   await expectTurn(await sendProbe(otherMain, "owner"));
   await expectTurn(await sendProbe(otherMain, "owner", true));
-  assert.ok(egressSurfaces[0]?.includes("web_search"));
+  assert.ok(!egressSurfaces[0]?.includes("web_search"));
   assert.ok(egressSurfaces[0]?.includes("web_fetch"));
   assert.ok(egressSurfaces[0]?.includes("browser_open"));
   assert.ok(egressSurfaces[1]?.includes("script_execute"));

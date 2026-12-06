@@ -170,6 +170,11 @@ export async function createNativeCopilotSession({
     void close().catch(() => undefined);
   });
   return {
+    async inspectTools() {
+      lifetime.signal.throwIfAborted();
+      await session.rpc.tools.initializeAndValidate();
+      return (await session.rpc.tools.getCurrentMetadata()).tools;
+    },
     async send({ model, tools = [], ...turn }) {
       const currentTurn = new AbortController();
       const signal = AbortSignal.any([lifetime.signal, turn.signal, currentTurn.signal]);

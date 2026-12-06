@@ -111,9 +111,12 @@ The guest's bounded `control-report.json` records catalog membership for those
 three models and separate results for both hosted search attempts, native fetch,
 browser navigation, Haiku inference, and bash. It reports known SDK event
 statuses and numeric HTTP errors, not raw provider text, URLs, or credentials.
-`not-observed` means no call was seen; it does not prove the tool was unavailable.
-The run retains all results even on failure. To pass, it needs hosted search on
-at least one model and successful fetch, browser, Haiku, and bash checks.
+The search rows distinguish the initialized client-side `web_search` tool
+from provider-hosted search events. `not-observed` means no call was seen;
+it does not prove the provider-hosted tool was unavailable.
+The run retains all results even on failure. To pass, at least one model must
+return a search-backed link through either search path. Fetch, browser, Haiku,
+and bash must also pass.
 
 ## Updating pins
 

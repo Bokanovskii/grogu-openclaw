@@ -51,10 +51,14 @@ class BootstrapTests(unittest.TestCase):
                             "primary": True, "luna": True, "haiku": True},
                 "primarySearch": {**passed, "status": "request-error", "httpStatus": 403,
                                   "failure": "api", "progress": "not-observed",
-                                  "hostedResult": "not-observed", "source": False},
+                                  "hostedResult": "not-observed", "source": False,
+                                  "builtinOffered": None, "builtinResult": "not-observed",
+                                  "toolHttpStatus": None},
                 "lunaSearch": {**passed, "status": "passed" if search_ok else "no-usable-result",
                                "progress": "completed", "hostedResult": "completed",
-                               "source": search_ok},
+                               "source": search_ok, "builtinOffered": True,
+                               "builtinResult": "passed" if search_ok else "no-usable-result",
+                               "toolHttpStatus": None},
                 "nativeFetch": passed,
                 "browser": passed if browser_ok else {**passed, "status": "timeout"},
                 "haiku": passed,
@@ -74,7 +78,7 @@ class BootstrapTests(unittest.TestCase):
                     control.prove_native_copilot("fixture-image", guest, health)
                 else:
                     with self.assertRaisesRegex(
-                        ValueError, "native hosted search" if browser_ok else "non-search check",
+                        ValueError, "native web search" if browser_ok else "non-search check",
                     ):
                         control.prove_native_copilot("fixture-image", guest, health)
                 control.job.assert_called_once_with(

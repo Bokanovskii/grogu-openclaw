@@ -53,6 +53,7 @@ function observeTool(prompt, matches, resultMatches, replyMatches = () => true) 
   const calls = new Set();
   let invoked = false;
   let completed = false;
+  let failed = false;
   return {
     prompt,
     onEvent({ type, data }) {
@@ -60,11 +61,19 @@ function observeTool(prompt, matches, resultMatches, replyMatches = () => true) 
         invoked = true;
         calls.add(data.toolCallId);
       } else if (type === "tool.execution_complete" && calls.delete(data.toolCallId)) {
-        completed ||= data.success === true && resultMatches(data.result?.content ?? "");
+        completed ||=
+          data.success === true && resultMatches(data.result?.content ?? "", data.result);
+        failed ||= data.success === false;
       }
     },
     result: (reply) =>
-      completed && replyMatches(reply) ? "passed" : invoked ? "no-usable-result" : "not-observed",
+      completed && replyMatches(reply)
+        ? "passed"
+        : failed
+          ? "tool-error"
+          : invoked
+            ? "no-usable-result"
+            : "not-observed",
   };
 }
 
@@ -72,10 +81,43 @@ function observeSearch() {
   let progress = "not-observed";
   let hostedResult = "not-observed";
   let source = false;
+  let builtinOffered = null;
+  let toolHttpStatus = null;
+  const matchesSearch = ({ name, toolName = name, mcpToolName }) =>
+    toolName === "web_search" ||
+    toolName === "functions.web_search" ||
+    mcpToolName === "web_search";
+  const calls = new Set();
+  const builtin = observeTool(
+    "",
+    matchesSearch,
+    (content, result) =>
+      /https:\/\/docs\.github\.com\//u.test(content) ||
+      result?.citableSources?.some((item) => docs.test(item?.url ?? "")),
+  );
   return {
     prompt:
-      "Use hosted web search to find the current GitHub Copilot CLI installation documentation. Return its link.",
+      "Use web search to find the current GitHub Copilot CLI installation documentation. Return its link.",
+    async inspect(session) {
+      const tools = await session.inspectTools();
+      if (tools) {
+        builtinOffered = tools.some(matchesSearch);
+      }
+    },
     onEvent({ type, data }) {
+      builtin.onEvent({ type, data });
+      if (type === "tool.execution_start" && matchesSearch(data)) {
+        calls.add(data.toolCallId);
+      } else if (
+        type === "tool.execution_complete" &&
+        calls.delete(data.toolCallId) &&
+        !data.success
+      ) {
+        const code = data.error?.code;
+        if (typeof code === "string" && /^[45]\d\d$/u.test(code)) {
+          toolHttpStatus = Number(code);
+        }
+      }
       if (type === "assistant.server_tool_progress" && data.kind === "web_search") {
         if (["in_progress", "searching", "completed"].includes(data.status)) {
           progress = data.status;
@@ -94,15 +136,28 @@ function observeSearch() {
         }
       }
     },
-    evidence: () => ({ progress, hostedResult, source }),
+    evidence: () => ({
+      progress,
+      hostedResult,
+      source,
+      builtinOffered,
+      builtinResult: builtin.result(),
+      toolHttpStatus,
+    }),
     result(reply) {
+      const replyHasLink = /https:\/\/docs\.github\.com\//u.test(reply);
+      if (replyHasLink && (source || builtin.result() === "passed")) {
+        return "passed";
+      }
+      if (builtin.result() === "tool-error") {
+        return "tool-error";
+      }
       if (hostedResult === "failed" || hostedResult === "incomplete") {
         return "search-error";
       }
-      if (source && /https:\/\/docs\.github\.com\//u.test(reply)) {
-        return "passed";
-      }
-      return progress === "not-observed" && hostedResult === "not-observed"
+      return progress === "not-observed" &&
+        hostedResult === "not-observed" &&
+        builtin.result() === "not-observed"
         ? "not-observed"
         : "no-usable-result";
     },
@@ -178,6 +233,11 @@ async function check(model, probe, withBrowser = false) {
       signal,
       ...(withBrowser ? { mcpServers: browserConfig(scratch) } : {}),
     });
+    try {
+      await probe.inspect?.(session);
+    } catch {
+      // Null inventory means discovery failed; the actual search can still work.
+    }
     const reply = await session.send({
       prompt: probe.prompt,
       timeoutMs,

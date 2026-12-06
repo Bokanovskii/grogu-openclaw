@@ -1287,7 +1287,7 @@ def prove_native_copilot(image, connection, health):
     })}
     common = {
         "status": lambda value: value in (
-            "passed", "not-observed", "no-usable-result", "search-error",
+            "passed", "not-observed", "no-usable-result", "search-error", "tool-error",
             "request-error", "session-error", "timeout", "process-error",
         ),
         "endpoint": lambda value: value in (
@@ -1304,6 +1304,11 @@ def prove_native_copilot(image, connection, health):
                 "not-observed", "in_progress", "searching", "completed", "failed", "incomplete",
             ),
             "source": lambda value: type(value) is bool,
+            "builtinOffered": membership,
+            "builtinResult": lambda value: value in (
+                "passed", "not-observed", "no-usable-result", "tool-error",
+            ),
+            "toolHttpStatus": http_status,
         })
     required = ("nativeFetch", "browser", "haiku", "bash")
     for name in required:
@@ -1312,7 +1317,7 @@ def prove_native_copilot(image, connection, health):
     require(all(evidence[name]["status"] == "passed" for name in required),
             "Native Copilot did not pass every required non-search check.")
     require(any(evidence[name]["status"] == "passed" for name in ("primarySearch", "lunaSearch")),
-            "Neither catalog model proved native hosted search.")
+            "Neither catalog model proved native web search.")
 
 
 def main():

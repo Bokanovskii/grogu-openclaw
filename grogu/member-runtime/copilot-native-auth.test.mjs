@@ -355,18 +355,36 @@ test("native web and Playwright activity crosses the socket without host wrapper
         type: "tool.execution_complete",
         data: { toolCallId: "fetch-call", success: true },
       });
-      emit({
-        type: "tool.execution_start",
-        data: {
-          toolCallId: "browser-call",
-          toolName: "alcove_browser-browser_click",
-          mcpToolName: "browser_click",
-        },
-      });
-      emit({
-        type: "tool.execution_complete",
-        data: { toolCallId: "browser-call", success: true },
-      });
+      for (const [index, [name, args]] of [
+        ["browser_click", { element: "Log in", target: "e12" }],
+        ["browser_navigate", { url: "https://u:p@example.test/private?token=secret#private" }],
+        ["browser_type", { target: "e17", text: "secret typed value" }],
+        [
+          "browser_type",
+          { element: "Code 739204", target: 'input[value="739204"]', text: "739204" },
+        ],
+        [
+          "browser_fill_form",
+          { fields: [{ name: "Email", target: "f2e18", value: "secret filled value" }] },
+        ],
+        ["browser_snapshot", { filename: "private file name" }],
+      ].entries()) {
+        const callId = `${name}-${index}`;
+        emit({
+          type: "tool.execution_start",
+          data: {
+            toolCallId: callId,
+            toolName: name === "browser_click" ? name : `alcove_browser-${name}`,
+            mcpConfigServerName: name === "browser_click" ? "alcove_browser" : undefined,
+            mcpToolName: name === "browser_navigate" ? undefined : name,
+            arguments: args,
+          },
+        });
+        emit({
+          type: "tool.execution_complete",
+          data: { toolCallId: callId, success: name !== "browser_type" },
+        });
+      }
       emit({
         type: "assistant.usage",
         data: {
@@ -408,9 +426,21 @@ test("native web and Playwright activity crosses the socket without host wrapper
   const fetch = { type: "activity", turnId, callId: "fetch-call", name: "web_fetch" };
   assert.deepEqual(await receive(), { ...fetch, status: "running" });
   assert.deepEqual(await receive(), { ...fetch, status: "done" });
-  const browser = { type: "activity", turnId, callId: "browser-call", name: "browser_click" };
-  assert.deepEqual(await receive(), { ...browser, status: "running" });
-  assert.deepEqual(await receive(), { ...browser, status: "done" });
+  for (const [index, [name, target]] of [
+    ["browser_click", "Log in"],
+    ["browser_navigate", "example.test"],
+    ["browser_type", "e17"],
+    ["browser_type", undefined],
+    ["browser_fill_form", "f2e18"],
+    ["browser_snapshot", undefined],
+  ].entries()) {
+    const browser = { type: "activity", turnId, callId: `${name}-${index}`, name };
+    assert.deepEqual(await receive(), { ...browser, status: "running", ...(target && { target }) });
+    assert.deepEqual(await receive(), {
+      ...browser,
+      status: name === "browser_type" ? "failed" : "done",
+    });
+  }
   assert.deepEqual(await receive(), {
     type: "usage",
     turnId,

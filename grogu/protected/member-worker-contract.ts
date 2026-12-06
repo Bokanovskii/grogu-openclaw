@@ -115,6 +115,7 @@ const nativeEvent = Type.Union([
       callId: nativeId,
       name: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]+$" }),
       status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
+      target: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
     },
     { additionalProperties: false },
   ),

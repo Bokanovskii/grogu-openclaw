@@ -14,17 +14,36 @@ import {
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import {
+  activityForOwner,
   activityToolName,
   applyActivityDurations,
   createToolTimer,
   mergeActivityDetail,
   projectActivity,
   projectFileOutcome,
+  projectNativeBrowserActivity,
   projectScriptActivity,
   projectToolInput,
   projectToolOutcome,
   projectToolResult,
 } from "./tool-events.js";
+
+void test("native browser targets are redacted before retention and clipped for the row", () => {
+  const secret = "synthetic-password-0123456789";
+  const item = projectNativeBrowserActivity(
+    "browser_click",
+    "call",
+    "running",
+    `Authorization: Bearer ${secret} ${"long description ".repeat(5)}`,
+  );
+  assert.ok(item?.detail?.target);
+  assert.ok(!item.detail.target.includes(secret));
+  const row = activityForOwner(item);
+  assert.equal(row.tool, row.label);
+  assert.match(row.label, /^browser_click · .+…$/u);
+  assert.ok(row.label.length <= 64);
+  assert.equal(row.detail, undefined);
+});
 
 void test("allowed member tools have a specific activity label and category", () => {
   const allowed = [

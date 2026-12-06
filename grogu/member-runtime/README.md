@@ -78,6 +78,9 @@ provider prompt cache.
 A dropped socket retires the runtime, even before the first session is open.
 Successive turns on one socket reuse unchanged explicit model settings. A
 change to the model, reasoning, or context window still updates the SDK.
+The turn's inactivity timer pauses while the SDK reports a running tool.
+The timer starts again after the last tool settles. Stop and tool-specific
+limits still apply.
 Native Copilot turns select the catalog's standard or long context tier.
 The SDK owns the total window and output reservation. Alcove does not use its
 numeric prompt budget as the SDK's total window. Install the matching backend,

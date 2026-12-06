@@ -39,8 +39,8 @@ PRODUCTION_PINS = {
     "worker": "c16d0bad00d8e360b1d710660a4b581ff15d5616f8ef97f9bf2400be7cb016c4",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
-    "seed.iso": "dea03ac5bf10225616e20e1aada7d5bf9e2505acb07725151934ecfb42f2fa5a",
-    "control.iso": "a6b94cf5445f8f47c050155b9cec70d6919435fa81e0e28a0215c6f3d9832f50",
+    "seed.iso": "5ddc40069af04c411a28a925e1f3add4d7a5bf55cc64768c62b981d550eb6f0e",
+    "control.iso": "aa9224582f267b38cf3185a53ef455c5c98d0e000e8bb242abc75f2382484c52",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_REPLACEMENT_FROM_PINS = {

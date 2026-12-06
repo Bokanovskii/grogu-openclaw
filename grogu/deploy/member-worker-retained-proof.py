@@ -321,6 +321,9 @@ def probe(phase, child, owner_copilot=False):
     else:
         raise RuntimeError("The disposable worker did not reach boot-authenticated readiness.")
     expected = {"ready": True} if phase == "next" else {"error": "not-ready"}
+    if phase == "next":
+        require(exchange("readiness.native") == expected,
+                "The replacement boot did not admit native job networking.")
     if owner_copilot:
         owner_ready = {"ready": True} if owner_copilot in ("search", "research") else expected
         require(exchange("readiness.owner") == owner_ready,

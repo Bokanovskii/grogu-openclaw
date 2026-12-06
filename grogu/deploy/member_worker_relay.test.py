@@ -81,6 +81,15 @@ class FramingTest(unittest.TestCase):
                 self.assertEqual(relay.dispatch(readiness),
                                  {**readiness, **({"ready": True} if available else {"error": "not-ready"})})
 
+    def test_native_readiness_requires_the_admitted_job_network(self):
+        probe = request("readiness.native")
+        for network, available in ((None, True), ("grogu-native-jobs", False),
+                                   ("grogu-native-jobs", True)):
+            with self.subTest(network=network, available=available):
+                relay = relay_module.Relay(SimpleNamespace(native_network=network, available=available))
+                expected = {"ready": True} if network and available else {"error": "not-ready"}
+                self.assertEqual(relay.dispatch(probe), {**probe, **expected})
+
     def test_paired_script_requires_live_same_member_owner_and_has_no_network(self):
         cancel = threading.Event()
         parent_job = SimpleNamespace(

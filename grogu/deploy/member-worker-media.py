@@ -53,23 +53,21 @@ COPILOT_RELAY_SOURCE = (
         "member_worker_relay_protocol.py": "d59f2822a53fad7768479fbff240b18fcd5cf1cacc44dbadb4e47b1874d5253e",
     },
 )
-COPILOT_SERVICE_RELAY_SOURCE = (
-    "7c7daa1f3dc1fdd904742f7f51a69827eeca818c",
+SERVICE_RELAY_SOURCE = (
+    "25abf81fee6dc2e991815eda198452fcbd95d46d",
     {
-        **COPILOT_RELAY_SOURCE[1],
-        "member_worker_relay.py": "76cc600761bc1b93f63859f3c364782487f47069273a1d6fdac7711ac1d88f75",
-        "member_worker_relay_engine.py": "aa3f918e03e81c6569ce37e5902b189a7b0a5bb7611e0fd85f3be7c435963c73",
-        "member_worker_relay_protocol.py": "5ce8f61c78164e6bdbf831d569d5727496efb753d326a5057abbb8d45c51d096",
+        **RELAY_SOURCE_PINS,
+        "member_worker_relay.py": "d6b19d0f4b44de6e6a754c280fb44e79634d6a528a25ad630a8fed907636226f",
+        "member_worker_relay_engine.py": "cc3898c9e072baf734102ec9fd11cccdf7711d3edda957f3a10766289938e431",
+        "member_worker_relay_protocol.py": "15f04873b0710b91973b2e5f5a9b8b9eea73e3f6d9b8d8ebc1205d597a2f8a25",
+        "member_worker_relay_ipc.py": "b1ea9246f3dd996d51fdedc424b0041b4f26be3e8fa721c541abfdcd9fd20d20",
     },
 )
 COPILOT_SERVICE_ARCHIVE = "71e5ba797d5dfdacef415ff05d261cb70aef1bab3aedc515fe5eff680a5fc0cd"
 OWNER_SERVICE_RELAY_SOURCE = (
-    "42c4cf7485d4e5c44c1028f80142e44c44b064f3",
+    SERVICE_RELAY_SOURCE[0],
     {
-        **COPILOT_SERVICE_RELAY_SOURCE[1],
-        "member_worker_relay.py": "5987c5540ffcd477ab722bd88171120e9f7d972ac90eb125ca44c56bf62af0ce",
-        "member_worker_relay_engine.py": "73726836f4119ff83be9308bf09c3ca28ac7323e7a75176d463f98a72d7e3014",
-        "member_worker_relay_protocol.py": "909c9fef21b59ff0d7dfd27c85952c3651dcef60e0125fcde34452deb568842b",
+        **SERVICE_RELAY_SOURCE[1],
         "member_worker_owner_inference.py": "67d42106348ed3ce44515594606d43bc7c2445f4e80e55db270907cc3ca52b98",
     },
 )
@@ -204,8 +202,10 @@ def prepare(stage, operation, inputs=None, inputs_sha=None, recipe=None, image_d
     spec.loader.exec_module(owner)
     if owner_copilot:
         revision, pins = OWNER_SERVICE_RELAY_SOURCE
+    elif production:
+        revision, pins = SERVICE_RELAY_SOURCE
     elif copilot_control_proof:
-        revision, pins = COPILOT_SERVICE_RELAY_SOURCE if production else COPILOT_RELAY_SOURCE
+        revision, pins = COPILOT_RELAY_SOURCE
     else:
         revision, pins = RELAY_SOURCE_REVISION, RELAY_SOURCE_PINS
     relay_sources = (fetch_relay_sources(owner, revision, pins, owner_copilot=owner_copilot)

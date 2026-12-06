@@ -12,6 +12,10 @@ The worker recovered after an ext4 disk outage. [#801](https://github.com/Bokano
 
 ## Native chat release
 
+The live host is `ee68b433`. Native routing is restored with [#828](https://github.com/Bokanovskii/grogu-openclaw/pull/828) and the qualified worker media in [#829](https://github.com/Bokanovskii/grogu-openclaw/pull/829). Automatic model fallback is currently off. Earlier fallback results are historical.
+
+[#830](https://github.com/Bokanovskii/grogu-openclaw/pull/830) adds `prepareSdk` to prepare the native Copilot model before send. Live deployment and latency results for this change are not confirmed here.
+
 Main now uses the shared native chat route ([#806](https://github.com/Bokanovskii/grogu-openclaw/pull/806)). Owner chats have Messages and Gmail tools ([#809](https://github.com/Bokanovskii/grogu-openclaw/pull/809)). Gmail needs a new sign-in after a restart, and Calendar is still pending.
 
 The first native turn reuses the startup runtime ([#810](https://github.com/Bokanovskii/grogu-openclaw/pull/810)). The live worker media `d8819ea5` has clean guest shutdown and browser target text. The frontend shows a Sparky busy note ([Bokanovskii/Alcove#438](https://github.com/Bokanovskii/Alcove/pull/438)).

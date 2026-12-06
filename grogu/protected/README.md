@@ -671,13 +671,11 @@ The receipt does not include rejected output or timestamps.
 ### Prepare exact artifacts
 
 Build each backend archive from one clean, reviewed source revision.
-Run the production build and the two protected startup builds from that checkout,
-using the target runtime's Node version and platform:
+Build from that checkout with the target runtime's Node version and platform.
+This command runs the production build and both protected startup builds:
 
 ```sh
-pnpm build
-node grogu/protected/build-runtime-source.mjs "$BACKEND_SHA"
-node grogu/protected/build-startup-plugins.mjs "$BACKEND_SHA"
+bash grogu/deploy/build-protected-backend.sh "$BACKEND_SHA"
 ```
 
 Before hashing the archive, include the complete `dist/` and required workspace

@@ -70,11 +70,14 @@ The worker connects to the native socket before loading or starting the SDK.
 The relay still authenticates the exact container process at that socket.
 It creates the model session only after the host sends the bound open frame.
 Scheduler-owned open requests can set `prepareSdk: true` to resolve the
-bound GitHub Copilot model from the session's account catalog. The worker
-echoes `prepareSdk: true` in `ready` only after finding that exact model.
-Ordinary opens omit the field. This prepares the SDK session and its catalog;
-it does not send an inference request, open an inference socket, or prime a
-provider prompt cache.
+bound GitHub Copilot model from the session's account catalog. For Copilot
+inference, the prepared open also starts the enabled built-in GitHub tool
+server by name. It uses the credentials and configuration that the SDK already
+admitted. If startup fails, the worker does not mark the speculative session
+ready. Send can still use an ordinary open. Neither ordinary opens nor Sparky
+warm-up start GitHub tools early. Playwright starts only when needed.
+Preparation does not send an inference request, open an inference socket, or
+prime a provider prompt cache.
 A dropped socket retires the runtime, even before the first session is open.
 
 The content smoke runs a synthetic Copilot turn against a job-local loopback fixture.

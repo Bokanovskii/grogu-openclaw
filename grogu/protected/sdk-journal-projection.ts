@@ -1,10 +1,17 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ProtectedAttachment } from "../../packages/gateway-protocol/src/protected-attachments.js";
 import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
+import { protectedAttachmentPolicy } from "./attachments.js";
+
+type SdkJournalImage = { assetId: string; metadata: ProtectedAttachment };
+const imagePolicy = protectedAttachmentPolicy(null);
+export const sdkJournalImageFilename = /^sdk-image-[a-f0-9-]{36}-[0-9]+$/u;
 
 export type SdkJournalProjection = {
   messages: ProtectedMessage[];
   userEventByMessageId: ReadonlyMap<string, string>;
+  images: ReadonlyMap<string, SdkJournalImage>;
 };
 
 type ProjectionScope = { profileId: string; chatId: string; lifecycleRevision: string };
@@ -30,7 +37,7 @@ export function createSdkJournalProjectionCache() {
       ]);
       let entry = cache.get(key);
       if (!entry) {
-        const projection = await projectSdkJournal(events());
+        const projection = await projectSdkJournal(scope.chatId, events());
         assertCurrent();
         entry = {
           projection,
@@ -38,6 +45,7 @@ export function createSdkJournalProjectionCache() {
             JSON.stringify({
               messages: projection.messages,
               anchors: [...projection.userEventByMessageId],
+              images: [...projection.images],
             }),
           ),
         };
@@ -60,6 +68,7 @@ export function createSdkJournalProjectionCache() {
 
 /** Project visible root conversation events, not wire prompts or internal SDK events. */
 export async function projectSdkJournal(
+  chatId: string,
   events: AsyncIterable<unknown> | Iterable<unknown>,
 ): Promise<SdkJournalProjection> {
   const messages: ProtectedMessage[] = [];
@@ -67,6 +76,7 @@ export async function projectSdkJournal(
   const replyByUserId = new Map<string, ProtectedMessage>();
   const reasoning = new Map<string, string[]>();
   const seen = new Set<string>();
+  const images = new Map<string, SdkJournalImage>();
   for await (const event of events) {
     if (
       !isRecord(event) ||
@@ -92,6 +102,7 @@ export async function projectSdkJournal(
     ) {
       if (
         data.isAutopilotContinuation === true ||
+        data.source === "system" ||
         (typeof data.source === "string" &&
           (data.source.startsWith("skill-") || data.source.startsWith("agent-")))
       ) {
@@ -103,11 +114,44 @@ export async function projectSdkJournal(
       }
       userEventByMessageId.set(id, event.id);
       reasoning.clear();
+      const attachments = Array.isArray(data.attachments)
+        ? data.attachments.slice(0, imagePolicy.maxAttachments).flatMap((attachment, index) => {
+            const filename = `sdk-image-${event.id}-${index}`;
+            if (
+              !sdkJournalImageFilename.test(filename) ||
+              !isRecord(attachment) ||
+              attachment.type !== "blob" ||
+              typeof attachment.assetId !== "string" ||
+              !/^sha256:[a-f0-9]{64}$/u.test(attachment.assetId) ||
+              typeof attachment.mimeType !== "string" ||
+              !imagePolicy.imageMimeTypes.includes(attachment.mimeType) ||
+              typeof attachment.byteLength !== "number" ||
+              !Number.isSafeInteger(attachment.byteLength) ||
+              attachment.byteLength < 1 ||
+              attachment.byteLength > imagePolicy.maxImageBytes
+            ) {
+              return [];
+            }
+            const metadata: ProtectedAttachment = {
+              id: `sdk-image~${chatId}~${filename}`,
+              name:
+                typeof attachment.displayName === "string" && attachment.displayName.trim()
+                  ? attachment.displayName.slice(0, 128)
+                  : "Image",
+              kind: "image",
+              mimeType: attachment.mimeType,
+              size: attachment.byteLength,
+            };
+            images.set(filename, { metadata, assetId: attachment.assetId });
+            return [metadata];
+          })
+        : [];
       messages.push({
         id,
         role: "user",
         text: data.content,
         requestId: data.clientTurnId,
+        ...(attachments.length > 0 && { attachments }),
       });
     } else if (
       event.type === "assistant.reasoning" &&
@@ -171,5 +215,5 @@ export async function projectSdkJournal(
       }
     }
   }
-  return { messages, userEventByMessageId };
+  return { messages, userEventByMessageId, images };
 }

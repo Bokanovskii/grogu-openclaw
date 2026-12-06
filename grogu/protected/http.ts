@@ -480,6 +480,7 @@ import {
   readProtectedResearchTopic,
   readProtectedResearchTopics,
 } from "./research-storage.js";
+import { sdkJournalImageFilename } from "./sdk-journal-projection.js";
 import type { OnProtectedResponseSettled } from "./server.js";
 import { protectedConnectorGrantTimeoutMs, subjectPattern } from "./settings.js";
 import {
@@ -13112,14 +13113,17 @@ export function createProtectedHttp(options: {
         });
       }
       const generatedFileId = /^\/files\/generated~([^/~]+)~([^/~]+)$/u.exec(pathname);
+      const sdkImageFileId = /^\/files\/sdk-image~([^/~]+)~([^/~]+)$/u.exec(pathname);
       const fileId = /^\/files\/([^/~]+)~([^/~]+)$/u.exec(pathname);
-      const selectedFile = generatedFileId ?? fileId;
+      const selectedFile = generatedFileId ?? sdkImageFileId ?? fileId;
       if (
         selectedFile?.[1] &&
         selectedFile[2] &&
         (generatedFileId
           ? validGeneratedFilename(selectedFile[2])
-          : validFilename(selectedFile[2])) &&
+          : sdkImageFileId
+            ? sdkJournalImageFilename.test(selectedFile[2])
+            : validFilename(selectedFile[2])) &&
         method === "GET"
       ) {
         if (request.headers.has("x-grogu-profile")) {
@@ -13128,6 +13132,24 @@ export function createProtectedHttp(options: {
         const [, chatId, filename] = selectedFile;
         await holdOrdinaryOwnerRead(chatId);
         await revalidate();
+        if (sdkImageFileId) {
+          return await files(async (owned) => {
+            const { bytes, mimeType } = await chats.readSdkJournalImage(
+              authority,
+              chatId,
+              filename,
+              owned,
+              revalidate,
+            );
+            return new Response(new Uint8Array(bytes), {
+              headers: {
+                ...commonHeaders,
+                "content-disposition": `attachment; filename="${filename}"`,
+                "content-type": mimeType,
+              },
+            });
+          });
+        }
         return await fileResponse(chatId, filename, Boolean(generatedFileId));
       }
       // Reads use the owner's chat store; the sharing owner decides access before and after.

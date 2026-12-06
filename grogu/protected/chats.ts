@@ -103,6 +103,7 @@ import type { ProtectedAutomationLifecycleWrite } from "../../src/state/protecte
 import type { ProtectedChatSharePin } from "../../src/state/protected-chat-share-view.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
 import {
+  protectedAttachmentPolicy,
   protectedSavedAttachments,
   protectedUserMessage,
   type PreparedAttachment,
@@ -130,6 +131,7 @@ import {
   openCommittedSdkJournal,
   publishSdkJournalSnapshot,
   readCommittedSdkJournalEvents,
+  readCommittedSdkJournalImage,
 } from "./sdk-journal-storage.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
@@ -788,12 +790,12 @@ export function createProtectedChats(options: {
       },
     };
   };
-  const readSdkJournalProjection = async (
+  const projectSdkJournalEntry = async (
     authority: ProtectedChatAuthority,
     id: string,
     files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
+    entry: SessionEntry,
   ) => {
-    const entry = await readEntry(authority, id);
     const journal = entry.protectedSdkJournal;
     if (!journal) {
       return undefined;
@@ -1756,7 +1758,46 @@ export function createProtectedChats(options: {
     readWithUsage,
     commitSdkJournal,
     prepareSdkJournal,
-    readSdkJournalProjection,
+    async readSdkJournalProjection(
+      authority: ProtectedChatAuthority,
+      id: string,
+      files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
+    ) {
+      return await projectSdkJournalEntry(authority, id, files, await readEntry(authority, id));
+    },
+    async readSdkJournalImage(
+      authority: ProtectedChatAuthority,
+      id: string,
+      filename: string,
+      files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">,
+      revalidate: () => Promise<void>,
+    ) {
+      const entry = await readEntry(authority, id);
+      const journal = entry.protectedSdkJournal;
+      if (!journal) {
+        return missing();
+      }
+      const projection = await projectSdkJournalEntry(authority, id, files, entry);
+      const image = projection?.images.get(filename);
+      if (
+        !image ||
+        image.metadata.size > protectedAttachmentPolicy(options.maxFileBytes).maxImageBytes
+      ) {
+        return missing();
+      }
+      const bytes = await readCommittedSdkJournalImage({ chatId: id, journal, files }, image);
+      await revalidate();
+      const current = await readEntry(authority, id);
+      files.assertCurrent();
+      if (
+        !bytes ||
+        current.protectedSdkJournal?.generation !== journal.generation ||
+        current.lifecycleRevision !== journal.lifecycleRevision
+      ) {
+        return missing();
+      }
+      return { bytes, mimeType: image.metadata.mimeType };
+    },
     clearSdkJournalProjection: sdkProjection.clear,
     async readOwnerReportChat(authority: ProtectedChatAuthority, id: string, responseId?: string) {
       const { entry, events } = await readTranscriptSource(authority, id);

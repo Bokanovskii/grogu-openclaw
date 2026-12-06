@@ -231,8 +231,8 @@ async function notifyProtectedOwner(params: {
               subscriptions: targets,
               payload: params.payload,
               // High urgency asks Apple and FCM to wake idle devices now instead of deferring;
-              // a short TTL let deferred alerts expire unseen.
-              deliveryOptions: { TTL: 3_600, urgency: "high", timeout: 10_000 },
+              // a day-long TTL keeps alerts for devices that stay offline for hours.
+              deliveryOptions: { TTL: 86_400, urgency: "high", timeout: 10_000 },
             });
           },
         };

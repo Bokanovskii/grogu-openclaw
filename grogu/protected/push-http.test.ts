@@ -216,7 +216,7 @@ void test("members manage their own push devices and only the owner receives req
     url: "/settings/admin",
   });
   assert.deepEqual(sendNotification.mock.calls[0]?.arguments[2], {
-    TTL: 3_600,
+    TTL: 86_400,
     urgency: "high",
     timeout: 10_000,
   });

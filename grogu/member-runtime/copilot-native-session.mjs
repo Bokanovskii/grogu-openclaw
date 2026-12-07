@@ -217,9 +217,76 @@ function browserActivityTarget(name, args) {
   return undefined;
 }
 
-function observeTools(turnId, nativeBrowserServer, publish) {
+const browserStages = new Map([
+  ["open_alcove_browser", "open"],
+  ["browser_navigate", "navigate"],
+  ["browser_wait_for", "wait"],
+  ["browser_click", "click"],
+]);
+
+function browserOrigin(value) {
+  const url = typeof value === "string" && value.length <= 8192 ? URL.parse(value) : null;
+  return url && /^https?:\/\/[a-z0-9.:[\]-]{1,240}$/u.test(url.origin) ? url.origin : undefined;
+}
+
+function browserFailureCode(data) {
+  const text = [data.error?.message, data.result?.content, data.result?.detailedContent]
+    .filter((value) => typeof value === "string")
+    .map((value) => value.slice(0, 8192))
+    .join("\n");
+  if (text.includes("No open pages available.")) {
+    return "no-page";
+  }
+  if (
+    /target page, context or browser has been closed|browser (?:has been|was) closed/iu.test(text)
+  ) {
+    return "closed";
+  }
+  if (/TimeoutError|timeout[^\n]*exceeded|timed out/iu.test(text)) {
+    if (/waiting for scheduled navigations to finish/iu.test(text)) {
+      return "navigation-timeout";
+    }
+    if (/performing click action/iu.test(text)) {
+      return "input-timeout";
+    }
+    if (
+      /intercepts pointer events|waiting for element to be visible, enabled and stable|element is (?:not (?:visible|enabled|stable)|outside of the viewport)/iu.test(
+        text,
+      )
+    ) {
+      return "not-actionable";
+    }
+    return "timeout";
+  }
+  if (
+    /ref [^\n]+ not found in the current page snapshot|does not match any elements/iu.test(text)
+  ) {
+    return "target-missing";
+  }
+  return "unknown";
+}
+
+function browserTimeout(stage, args, timeouts) {
+  if (stage === "navigate") {
+    return timeouts.navigation;
+  }
+  if (stage === "click") {
+    return timeouts.action;
+  }
+  if (stage === "wait" && (args?.text || args?.textGone)) {
+    const seconds = args.time;
+    return Number.isFinite(seconds) && seconds > 0
+      ? Math.max(1, Math.round(Math.min(30, seconds) * 1000))
+      : timeouts.action;
+  }
+  return undefined;
+}
+
+function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
   const calls = new Map();
+  const browserCalls = new Map();
   const hostedSearches = new Map();
+  let navigation;
   return ({ type, data, agentId }) => {
     if (type === "assistant.turn_start") {
       hostedSearches.delete(agentId);
@@ -270,6 +337,23 @@ function observeTools(turnId, nativeBrowserServer, publish) {
         return;
       }
       calls.set(callId, name);
+      if (
+        browser &&
+        ["browser_navigate", "browser_navigate_back", "browser_tabs", "browser_close"].includes(
+          name,
+        )
+      ) {
+        navigation = undefined;
+      }
+      const stage = browserStages.get(name);
+      if (stage && (browser || name === "open_alcove_browser")) {
+        browserCalls.set(callId, {
+          stage,
+          origin: stage === "navigate" ? browserOrigin(data.arguments?.url) : navigation?.origin,
+          pageState: stage === "navigate" ? "requested" : navigation ? "navigated" : "unknown",
+          timeoutMs: browserTimeout(stage, data.arguments, browserTimeouts),
+        });
+      }
       // The worker sends only a target, never the argument bag or input values.
       const target = browser ? browserActivityTarget(name, data.arguments) : undefined;
       publish({
@@ -287,7 +371,34 @@ function observeTools(turnId, nativeBrowserServer, publish) {
         return;
       }
       calls.set(callId, undefined);
-      publish({ type: "activity", turnId, callId, name, status: success ? "done" : "failed" });
+      const browserCall = browserCalls.get(callId);
+      browserCalls.delete(callId);
+      if (success && browserCall?.stage === "navigate") {
+        navigation = { origin: browserCall.origin };
+      }
+      const error = !success && browserCall ? browserFailureCode(data) : undefined;
+      if (error === "no-page" || error === "closed") {
+        navigation = undefined;
+      }
+      publish({
+        type: "activity",
+        turnId,
+        callId,
+        name,
+        status: success ? "done" : "failed",
+        ...(error && {
+          browserFailure: {
+            ...browserCall,
+            error,
+            pageState:
+              error === "no-page"
+                ? "no-page"
+                : error === "closed"
+                  ? "closed"
+                  : browserCall.pageState,
+          },
+        }),
+      });
     }
   };
 }
@@ -317,6 +428,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
     const {
       createNativeCopilotSession,
       nativeBrowserServer,
+      nativeBrowserTimeouts,
       NativeCopilotPreparationFailure,
       NativeCopilotRequestFailure,
       prepareNativeCopilotRuntime,
@@ -581,8 +693,11 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           report: report ?? { status: "unavailable" },
         });
       };
-      const publishActivity = observeTools(accepted.id, nativeBrowserServer, (event) =>
-        writeFrame(socket, event),
+      const publishActivity = observeTools(
+        accepted.id,
+        nativeBrowserServer,
+        nativeBrowserTimeouts,
+        (event) => writeFrame(socket, event),
       );
       active = session
         .send({

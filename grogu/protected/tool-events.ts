@@ -13,6 +13,7 @@ import { Value } from "typebox/value";
 import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
 import { isSeatsAeroOperationName, seatsAeroToolName } from "../plugins/travel/index.js";
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
+import { NativeBrowserFailureSchema, type NativeBrowserFailure } from "./member-worker-contract.js";
 import { SCRIPT_TOOL_NAMES, scriptRefusalText } from "./script-tools/contract.js";
 
 export type Source = { url: string; title: string };
@@ -203,6 +204,7 @@ export function projectNativeToolActivity(
   toolCallId: unknown,
   status: ProtectedActivity["status"],
   args?: unknown,
+  browserFailure?: unknown,
 ): ProtectedActivity | undefined {
   const browser = projectNativeBrowserActivity(
     name,
@@ -211,6 +213,7 @@ export function projectNativeToolActivity(
     isRecord(args) ? args.target : undefined,
   );
   if (browser) {
+    browser.detail = projectNativeBrowserFailure(name, browserFailure) ?? browser.detail;
     return browser;
   }
   const activity = projectActivity(name, toolCallId, status, args);
@@ -242,6 +245,49 @@ function detailText(value: unknown, max: number) {
 }
 
 const nativeBrowserToolName = /^browser_[a-z0-9_]{1,56}$/u;
+const isNativeBrowserTool = (name: string) =>
+  name === "open_alcove_browser" || nativeBrowserToolName.test(name);
+
+function browserFailureText(failure: NativeBrowserFailure) {
+  const reason = {
+    "no-page": "No open page",
+    closed: "Page or browser closed",
+    timeout: "Timed out",
+    "not-actionable": "Target not actionable",
+    "input-timeout": "Click input timed out",
+    "navigation-timeout": "Navigation timed out",
+    "target-missing": "Target not found",
+    unknown: "Error not reported",
+  }[failure.error];
+  const page = failure.origin
+    ? `${failure.pageState === "requested" ? "To" : "Last nav"}: ${failure.origin}`
+    : {
+        requested: "Requested page",
+        navigated: "Navigated",
+        "no-page": undefined,
+        closed: undefined,
+        unknown: "Page unknown",
+      }[failure.pageState];
+  return [
+    reason,
+    failure.timeoutMs === undefined ? undefined : `${failure.timeoutMs / 1000}s limit`,
+    page,
+  ]
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 300);
+}
+
+export function projectNativeBrowserFailure(name: unknown, value: unknown) {
+  if (
+    typeof name === "string" &&
+    isNativeBrowserTool(name) &&
+    Value.Check(NativeBrowserFailureSchema, value)
+  ) {
+    return { target: browserFailureText(value) };
+  }
+  return undefined;
+}
 
 export function projectNativeBrowserActivity(
   name: unknown,
@@ -250,7 +296,7 @@ export function projectNativeBrowserActivity(
   target: unknown,
 ): ProtectedActivity | undefined {
   const id = projectToolCallId(toolCallId);
-  if (!id || typeof name !== "string" || !nativeBrowserToolName.test(name)) {
+  if (!id || typeof name !== "string" || !isNativeBrowserTool(name)) {
     return undefined;
   }
   const safeTarget =
@@ -267,12 +313,20 @@ export function projectNativeBrowserActivity(
 
 export function activityForOwner(activity: ProtectedActivity): ProtectedActivity {
   const { tool, detail } = activity;
-  if (!tool || activity.label !== tool || !nativeBrowserToolName.test(tool) || !detail?.target) {
+  if (!tool || activity.label !== tool || !isNativeBrowserTool(tool) || !detail?.target) {
     return activity;
   }
   const { target, ...rest } = detail;
   // Existing clients use `tool` as the row text when it is present.
   const full = `${tool} · ${target}`;
+  if (activity.status === "failed") {
+    const short = full.length <= 64 ? full : [tool, ...target.split(" · ").slice(0, 2)].join(" · ");
+    return {
+      ...activity,
+      label: full.length <= 200 ? full : short,
+      tool: short.length <= 64 ? short : tool,
+    };
+  }
   const label = full.length <= 64 ? full : `${full.slice(0, 63).trimEnd()}…`;
   return { ...activity, label, tool: label, detail: compactDetail(rest) };
 }

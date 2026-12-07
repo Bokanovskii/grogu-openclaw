@@ -142,6 +142,7 @@ import {
   createWidgetChain,
   mergeActivityDetail,
   projectActivity,
+  projectNativeBrowserFailure,
   projectNativeToolActivity,
   projectConnectorFailure,
   projectFileOutcome,
@@ -1157,6 +1158,9 @@ export function createProtectedChats(options: {
             prior.detail,
             failed ? undefined : projectToolOutcome(message.toolName, message.details),
             failure ? { failure } : undefined,
+            failed
+              ? projectNativeBrowserFailure(message.toolName, message.protectedBrowserFailure)
+              : undefined,
           );
           const settled: ProtectedActivity = {
             ...prior,

@@ -122,7 +122,7 @@ beforeAll(() => {
 });
 
 describe("encrypted MEMBER research owner", () => {
-  it("quietly skips duplicate consolidation without host retirement admission", async () => {
+  it("keeps automation topic operations separate from host retirement authority", async () => {
     let factory: OpenClawPluginToolFactory<2> | undefined;
     researchPlugin.register(
       createTestPluginApi({
@@ -176,6 +176,63 @@ describe("encrypted MEMBER research owner", () => {
         details: { id, title, revision: 1 },
       });
     }
+
+    const followed = new Set<string>();
+    const producer = factory?.create({
+      ...caller,
+      assertInvocationCurrent: assertCurrent,
+      toolRuntimeBindings: {
+        "research-topics": {
+          ledger: binding.ledger,
+          producer: true,
+          assertCurrent,
+          withMutationAdmission: binding.withMutationAdmission,
+          producerMainSession: async () => mainSession,
+          changeTopicFollow: (id: string, follow: boolean) => {
+            if (follow) {
+              followed.add(id);
+            } else {
+              followed.delete(id);
+            }
+            return true;
+          },
+        } satisfies ResearchMemberBinding,
+      },
+    });
+    if (!producer || Array.isArray(producer)) {
+      throw new Error("Expected the registered automation Research tool");
+    }
+    await expect(
+      producer.execute("follow", { action: "follow", id: "different-member" }),
+    ).rejects.toThrow(/from this member's topic list/u);
+    await producer.execute("follow", { action: "follow", id: target.id });
+    await producer.execute("unfollow", { action: "unfollow", id: target.id });
+    await producer.execute("add-goal", {
+      action: "add",
+      id: "open-registration",
+      title: "Find an open course",
+      completionRule: "An open course is available.",
+    });
+    expect([...followed]).toEqual(["open-registration"]);
+    const check = {
+      action: "record_check",
+      id: target.id,
+      expectedRevision: 1,
+      operationId: "ran-course-check",
+      observation: "Confirmed the application deadline.",
+    };
+    expect(Check(producer.parameters, check)).toBe(true);
+    await expect(producer.execute("check", check)).resolves.toMatchObject({
+      details: { id: target.id, serviceCount: 1 },
+    });
+    await expect(
+      producer.execute("complete", {
+        action: "complete",
+        id: "open-registration",
+        expectedRevision: 1,
+        reason: "Registration opened.",
+      }),
+    ).resolves.toMatchObject({ details: { status: "completion_pending" } });
   });
 
   it("retains topic-local observations stamped by chat and automation authority", async () => {

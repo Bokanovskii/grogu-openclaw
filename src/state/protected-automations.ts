@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import type { ProtectedAutomationDraft } from "../../packages/gateway-protocol/src/protected.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
@@ -385,6 +386,8 @@ export function patchProtectedAutomation(
     expectedRevision: number;
     /** Omitted for a pause or resume, which leaves the stored definition unchanged. */
     definition?: ProtectedAutomationDraft;
+    expectedResearchTopicIds?: readonly string[];
+    topicsOnly?: boolean;
     enabled?: boolean;
     reviewedEnable?: {
       pausedUpdatedAt: number;
@@ -432,6 +435,15 @@ export function patchProtectedAutomation(
       if (current.definitionRevision !== input.expectedRevision) {
         return { status: "version_mismatch" as const };
       }
+      if (
+        input.expectedResearchTopicIds &&
+        !isDeepStrictEqual(
+          input.expectedResearchTopicIds,
+          current.definition.researchTopicIds ?? [],
+        )
+      ) {
+        return { status: "version_mismatch" as const };
+      }
       const activeRun = automationHasActiveRun(db, input.automationId);
       if (input.definition && activeRun && current.definition.contextAccess === "isolated") {
         return { status: "automation_busy" as const };
@@ -452,12 +464,35 @@ export function patchProtectedAutomation(
       if (currentBinding) {
         return { status: "scheduler_required" as const };
       }
-      const definition = input.definition
-        ? storedDefinition(db, input.automationId, {
+      const nextDefinition = input.definition
+        ? {
             ...input.definition,
             contextAccess: current.definition.contextAccess,
-          })
+            researchTopicIds: input.expectedResearchTopicIds
+              ? input.definition.researchTopicIds
+              : current.definition.researchTopicIds,
+          }
         : undefined;
+      const definition = nextDefinition
+        ? storedDefinition(db, input.automationId, nextDefinition)
+        : undefined;
+      const topicsOnly = input.topicsOnly === true;
+      if (
+        topicsOnly &&
+        (!nextDefinition ||
+          !input.expectedResearchTopicIds ||
+          (input.enabled ?? current.enabled) !== current.enabled ||
+          !isDeepStrictEqual(
+            {
+              ...current.definition,
+              contextAccess: current.definition.contextAccess,
+              researchTopicIds: undefined,
+            },
+            { ...nextDefinition, researchTopicIds: undefined },
+          ))
+      ) {
+        return { status: "version_mismatch" as const };
+      }
       const currentStoredBytes = storedDefinitionBytes(db, input.automationId);
       const storage = {
         automationId: input.automationId,
@@ -468,8 +503,10 @@ export function patchProtectedAutomation(
       // Pause or resume during that run keeps it, so the run finishes and repeats stay idempotent.
       // Revision 1 is never-activated: creation recovery reads it as an unsettled start intent,
       // so a member's pause there must still advance it and supersede that intent.
+      // Follow changes are run state, not a new executable definition. Their separate
+      // list comparison leaves the schedule cursor and connector grant on the live revision.
       const nextRevision =
-        definition || !activeRun || input.expectedRevision === 1
+        !topicsOnly && (definition || !activeRun || input.expectedRevision === 1)
           ? input.expectedRevision + 1
           : input.expectedRevision;
       const review = input.reviewedEnable;
@@ -493,13 +530,15 @@ export function patchProtectedAutomation(
             ...definition?.columns,
             definition_revision: nextRevision,
             enabled: (input.enabled ?? current.enabled) ? 1 : 0,
-            updated_at: input.now,
+            updated_at: topicsOnly ? current.updatedAt : input.now,
           })
           .where("id", "=", input.automationId)
           .where("central_owner_profile_id", "=", input.profileId)
           .where("definition_revision", "=", input.expectedRevision),
       );
-      retireProtectedAutomationPersonalReadGrants(db, input.automationId);
+      if (!topicsOnly) {
+        retireProtectedAutomationPersonalReadGrants(db, input.automationId);
+      }
       const automation = selectOwnedAutomations(db, input.profileId, input.automationId)[0];
       if (!automation || automation.definitionRevision !== nextRevision) {
         throw new Error("Updated protected automation was not visible at its new revision.");

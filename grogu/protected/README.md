@@ -3282,10 +3282,17 @@ Unfollowing, unpublishing, or deleting the automation removes the entries at
 once, and a retired run takes every recipient's entry with it. A receipt names
 the run and result only; it never makes private text readable. Followers read
 them while publication, follow, and membership stay current.
-The first release stores no Research Topics reference and does not give
-automation turns the Research Topics tool. Automation IDs are canonical
-lowercase UUID v4 values; the protocol's `ProtectedAutomationIdSchema` defines
-the accepted form.
+A member-context automation can follow up to 16 Research topics. Its definition
+stores the IDs in `researchTopicIds`. An empty list removes all follows. A run
+starts with the IDs and titles of its active followed topics. It can also list
+topics, change its follows, or add a topic. The host saves follow changes after
+a successful run. An isolated automation cannot follow member topics.
+Clients can request the linked IDs with `automation-research-topics-v1`.
+Before rolling back to a release without `researchTopicIds` support, unlink
+all topics from affected automations. Older releases reject the new definition field.
+
+Automation IDs are canonical lowercase UUID v4 values. The protocol's
+`ProtectedAutomationIdSchema` defines the accepted form.
 
 For each queued automation push, runtime stderr records one JSON
 `automation-alert-push` event with its `runId` and a fixed `outcome`.

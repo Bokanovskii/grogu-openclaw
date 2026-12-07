@@ -3308,6 +3308,9 @@ starts with the IDs and titles of its active followed topics. It can also list
 topics, change its follows, or add a topic. The host saves follow changes after
 a successful run. An isolated automation cannot follow member topics.
 Clients can request the linked IDs with `automation-research-topics-v1`.
+Scheduled and manual runs record a check for each followed topic they inspect,
+even when the evidence does not change. The automation still decides when to post
+from its own notification instructions.
 Before rolling back to a release without `researchTopicIds` support, unlink
 all topics from affected automations. Older releases reject the new definition field.
 

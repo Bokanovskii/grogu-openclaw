@@ -349,7 +349,7 @@ export type ProtectedAgentCatalog = ReturnType<typeof createProtectedAgentCatalo
 export function protectedScriptGuidance(
   available: boolean,
   inputs: readonly { id: string; name: string; size: number }[] = [],
-  bindings?: Pick<ScriptBindings, "publish" | "browserAvailable">,
+  bindings?: Pick<ScriptBindings, "publish">,
 ) {
   if (!available) {
     return "Isolated script execution and temporary file tools are unavailable in this turn. Do not claim that code ran or use a host shell as a fallback.";
@@ -360,9 +360,7 @@ export function protectedScriptGuidance(
     ).join(", ")}.`,
     "Use Bash, Python, or Node for calculations, repetitive data processing, transformations, and checks that need executable evidence. Prefer a direct answer when execution adds no useful evidence.",
     "All scripts run as non-root in a private Linux job inside a VM with no network interface or host shares, never on the host or protected listener. There are no service credentials, member-library mounts, package installs, or unrestricted network tools.",
-    bindings?.browserAvailable
-      ? 'Maintained MCP browser scripts are available: write an async (page, memberBrowser) => ... function, then use script_execute with language:"browser". The broker stages its trusted helper, admits one browser Job at a time, and grants only that Job a bounded public port 80/443 proxy. Ordinary Bash, Python, and Node scripts do not receive a browser grant. Do not log in, submit forms, upload, purchase, or change accounts without explicit authority.'
-      : "Maintained browser scripts and public browser grants are unavailable in this turn.",
+    "For browser work, use the available Playwright tools, not temporary scripts.",
     "Write or edit a relative scratch file, then call script_execute with its path and language. Status reports queued or running work. One execution per member and two total can run. Check script_status for actual settlement and script_output for bounded stdout/stderr before starting another execution.",
     "Limits are 60 seconds, one CPU, 512 MiB memory, 64 tasks including threads, 256 MiB scratch, and 64 KiB combined returned output. File read offsets and edit ranges are bytes. Report truncation, nonzero exits, timeouts, unavailable tools, and pending cleanup.",
     "script_stop cancels the entire job and closes its scratch. A Stop acknowledgment does not mean cleanup finished. Execution settlement alone can retain scratch until turn close. Do not claim cancellation or cleanup until the returned settlement facts confirm it.",

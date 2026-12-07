@@ -129,7 +129,7 @@ export type MemberWorkerAcceptanceEvidence = {
   failedStageBeforeRetirement?: string;
   settlementFailure?: MemberWorkerAcceptanceSettlement;
   admissionFailure?: {
-    phase: "broker-admission" | "current-authority" | "native-readiness" | "browser-module";
+    phase: "broker-admission" | "current-authority" | "native-readiness";
     code: MemberWorkerAdmissionCode | "authority-lost" | "aborted";
   };
 };

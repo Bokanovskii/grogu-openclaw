@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
@@ -9,8 +8,6 @@ import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js"
 import { ATTACHMENT_TOOL_NAME, AttachmentReadSchema } from "./attachment-tools/contract.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
-import { GUEST_BROWSER_MODULE_PATH } from "./browser/guest-mcp.js";
-import { loadGuestBrowserModule, validateGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
   MemberWorkerConnectionLost,
@@ -1962,11 +1959,7 @@ test("owner Copilot keeps provider backpressure authoritative and closes the wor
           return undefined;
       }
     },
-    (options) =>
-      createProtectedScriptBroker({
-        ...options,
-        loadBrowserModule: async () => assert.fail("Owner chat must not load the browser module."),
-      }),
+    createProtectedScriptBroker,
     undefined,
     { ready: true },
   );
@@ -2328,91 +2321,20 @@ function tools(bindings: unknown, assertInvocationCurrent = () => {}) {
   });
 }
 
-test("maintained browser jobs stage trusted bytes and share one browser admission slot", async (t) => {
-  const module = process.env.GROGU_BROWSER_MODULE_FIXTURE
-    ? validateGuestBrowserModule(await readFile(process.env.GROGU_BROWSER_MODULE_FIXTURE))
-    : await loadGuestBrowserModule();
-  const code = Buffer.from("async (page) => ({ title: await page.title() })");
-  const path = "browse.js";
-  const stagedByWorkspace = new Map<string, string>();
-  const f = fixture(
-    async (request) => {
-      if (request.op === "workspace.write" && request.path === path) {
-        stagedByWorkspace.set(request.workspaceId, request.data);
-      }
-      if (request.op === "workspace.read") {
-        if (request.path === "worker-failure.js") {
-          return { error: "internal-error" };
-        }
-        assert.equal(request.path, path);
-        const data = stagedByWorkspace.get(request.workspaceId);
-        return data
-          ? { data, totalBytes: Buffer.from(data, "base64").length, eof: true }
-          : { error: "invalid-request" };
-      }
-    },
-    (options) => createProtectedScriptBroker({ ...options, loadBrowserModule: async () => module }),
-  );
+test("the script tool refuses browser execution before opening a worker workspace", async (t) => {
+  const f = fixture();
   t.after(() => f.broker.shutdown());
   await f.broker.start();
-  const first = f.broker.openSession(invocation("browser-a").scope);
-  const second = f.broker.openSession(invocation("browser-b").scope);
-  const registered = tools(first.bindings);
+  const session = f.broker.openSession(invocation().scope);
+  const registered = tools(session.bindings);
   assert.ok(Array.isArray(registered));
   const execute = registered.find((tool) => tool.name === "script_execute");
-  const write = registered.find((tool) => tool.name === "temporary_file_write");
-  assert.ok(execute && write);
-  const browserInput = { language: "browser", path };
-  const refused = await execute.execute("missing", browserInput);
-  assert.deepEqual(refused.details, { error: "script_browser_source_unreadable" });
-  const correction = refused.content[0];
-  assert.ok(correction?.type === "text");
-  assert.match(correction.text, /No script ran.*temporary_file_write/u);
+  assert.ok(execute);
   await assert.rejects(
-    execute.execute("worker-error", { ...browserInput, path: "worker-failure.js" }),
-    (error) =>
-      error instanceof MemberWorkerFailure &&
-      error.reason === "internal-error" &&
-      error.operation === "workspace.read",
+    execute.execute("retired-browser", { language: "browser", path: "browse.js" }),
+    /Invalid/u,
   );
-  assert.ok(
-    !f.calls.some((call) => call.op === "workspace.write" || call.op === "workspace.execute"),
-  );
-  await write.execute("stage-blank", { path, text: "\u001c\u0085\ufeff" });
-  await assert.rejects(execute.execute("blank", browserInput), { code: "script_invalid" });
-  assert.ok(!f.calls.some((call) => call.op === "workspace.execute"));
-  await write.execute("stage", { path, text: code.toString("utf8") });
-  await execute.execute("browser", browserInput);
-  const staged = f.calls.find(
-    (call) => call.op === "workspace.write" && call.path === GUEST_BROWSER_MODULE_PATH,
-  );
-  assert.ok(staged?.op === "workspace.write");
-  assert.deepEqual(Buffer.from(staged.data, "base64"), module);
-  const accepted = f.calls.find((call) => call.op === "workspace.execute");
-  assert.ok(accepted?.op === "workspace.execute");
-  assert.equal(accepted.language, "browser");
-  assert.notEqual(accepted.path, path);
-  await second.bindings.write({ path, text: code.toString("utf8") });
-  assert.equal((await second.bindings.execute({ language: "browser", path })).state, "queued");
-  assert.equal(f.calls.filter((call) => call.op === "workspace.execute").length, 1);
-  f.statuses.set(accepted.jobId, "exited");
-  await first.bindings.status();
-  assert.equal((await second.bindings.status()).state, "running");
-  assert.equal(f.calls.filter((call) => call.op === "workspace.execute").length, 2);
-  assert.deepEqual(f.errors, []);
-});
-
-test("an enabled maintained-browser binding refuses an unverified guest module", async (t) => {
-  const f = fixture(undefined, (options) =>
-    createProtectedScriptBroker({
-      ...options,
-      loadBrowserModule: async () => Buffer.alloc(30451),
-    }),
-  );
-  t.after(() => f.broker.shutdown());
-  await assert.rejects(f.broker.start(), /maintained browser script runtime is unavailable/u);
-  assert.deepEqual(f.broker.availability(), { available: false, reason: "unavailable" });
-  assert.equal(f.calls.filter((call) => call.op === "workspace.execute").length, 0);
+  assert.ok(!f.calls.some(({ op }) => op.startsWith("workspace.")));
 });
 
 test("a bound not-ready peer closes only after its actual terminal job receipt", async (t) => {
@@ -2669,10 +2591,6 @@ test("private script jobs stage only admitted bytes, execute locally, and revoke
   await assert.rejects(
     execute.execute("foreign-policy", { language: "node", path: "script.js", networkless: false }),
     /Invalid/u,
-  );
-  await assert.rejects(
-    session.bindings.execute({ language: "browser", path: "script.js" }),
-    /Browser scripts are unavailable in private Main/u,
   );
   await assert.rejects(
     session.bindings.input({ attachmentId: "foreign-script", path: "script.js" }),

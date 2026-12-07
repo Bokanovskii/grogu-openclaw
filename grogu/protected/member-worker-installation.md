@@ -38,8 +38,8 @@ called for one native turn, then two overlapping turns for the same member.
 The timing transition replaced only the seed and control. It required
 backend `62b23bf47ed448ec6f3853f102b2b4084e9a8dde` or a compatible descendant to
 accept the timing acknowledgment and report.
-The backend archive must separately include the admitted host browser module at
-`.artifacts/member-runtime/member-tools/browser.mjs`; the six worker files do not deliver it.
+The current backend archive does not need the legacy browser script module.
+The separate worker relay browser qualification fixture is unchanged.
 Installed acceptance and member enablement remain separate gates.
 
 Owner Copilot is a separate media selection. `member-worker-media.py` accepts

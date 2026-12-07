@@ -31,7 +31,6 @@ async function fixture(
     readinessThrow?: unknown;
     readinessGate?: Promise<void>;
     readinessEntered?: () => void;
-    loadBrowserModule?: () => Promise<Uint8Array>;
     assertCurrent?: () => void;
     runtimeFailure?: {
       language: "bash" | "node" | "python";
@@ -237,7 +236,6 @@ async function fixture(
   const broker = createProtectedScriptBroker({
     control,
     enabled: !options.restricted,
-    loadBrowserModule: options.loadBrowserModule,
     onCleanupError: (error) => errors.push(error),
   });
   assert.equal((await broker.start()).available, !options.restricted);
@@ -665,11 +663,6 @@ for (const [name, options, expected] of [
       }),
     },
     { phase: "native-readiness", code: "unknown" },
-  ],
-  [
-    "browser module validation",
-    { loadBrowserModule: async () => new Uint8Array([1]) },
-    { phase: "browser-module", code: "script_browser_unavailable" },
   ],
 ] as const) {
   test(`private admission classifies ${name} without retaining error details`, async (t) => {

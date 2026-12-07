@@ -18,7 +18,6 @@ import {
 } from "./deployment-control.js";
 import { readSettingsJson } from "./deployment-settings.js";
 import { publicError } from "./errors.js";
-import { loadGuestBrowserModule } from "./member-script-browser.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
 import { MemberWorkerFailure } from "./member-worker-contract.js";
@@ -414,7 +413,6 @@ async function startProtectedRuntimeWithEntries({
       settings.ownerCopilotChat !== undefined ||
       copilotTestSubject !== undefined,
     control: createMemberWorkerControl(),
-    loadBrowserModule: loadGuestBrowserModule,
     onCleanupError: (error) => {
       const reason =
         error instanceof MemberWorkerFailure

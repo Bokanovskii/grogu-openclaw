@@ -574,44 +574,12 @@ Only a correctly bound native `not-ready` response can trigger that terminal
 status check; EOF and other uncertain transport failures are not replayed or
 reclassified as completion.
 
-Maintained browser execution uses `script_execute` with `language: "browser"` and
-a relative file containing an `async (page, memberBrowser) => ...` function.
-It is advertised only after the maintained guest module is loaded and its
-source-owned digest is verified. The build command is:
-
-```sh
-node grogu/protected/browser/build-guest.mjs
-```
-
-The module is `.artifacts/member-runtime/member-tools/browser.mjs`.
-The exact backend release archive must explicitly include the reviewed module at
-`.artifacts/member-runtime/member-tools/browser.mjs`, relative to the archive root.
-After installation, its path relative to the protected home is
-`service/.artifacts/member-runtime/member-tools/browser.mjs`.
-Host and guest admission require 32910 bytes and SHA-256
-`5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df800c3da048`.
-The worker's six media/control artifacts do not deliver this production host module.
-A successful `pnpm build`, `git archive`, or health check alone does not qualify its delivery.
-Make sure that the extracted backend release archive contains the exact admitted bytes.
-It is staged in the actual job workspace together with a separately staged
-function and fixed Node launcher. The host never imports or executes guest code.
-Use `temporary_file_write` to save the browser function in the current run.
-Pass the same relative path to `script_execute`. If the worker refuses to read
-the file, the tool reports that no script ran and prompts for a new staged file.
+Use native Playwright tools for browser work. `script_execute` supports only
+Bash, Python, and Node. The protected backend does not load or stage a browser
+script module, and current backend releases do not need that artifact.
 When the worker refuses scratch space because it is busy, the host waits briefly
 and tries again. If scratch space is still busy, the tool reports that it did
 not run. The turn can continue. The host does not retry file writes or jobs.
-Only one controlled browser execution can run at a time.
-Its public browser grant is issued after native execution acceptance and before
-the initial empty network exchange; ordinary Bash, Python, and Node executions
-receive no browser grant. Generic Node code with a browser grant can use the
-opaque proxy, so this is not a browser-only method or body restriction.
-
-These source adapters do not prove production `4051` readiness, the live clock,
-installed native custody, integrated browser capacity under the 256-task limit,
-actual file-format readability, or the host bridge's measured memory overhead.
-The production entrypoint defaults to disabled. Building the module is not permission
-to install, start, deploy, or enable the native worker.
 
 For consumer fixtures, set `OPENCLAW_MEMBER_SCRIPTS_CAPTURE_DIR` to an empty private directory before running `test-http-isolated.sh`.
 The selected script tests write sanitized stream, history, `/me`, and Stop responses there.
@@ -758,7 +726,7 @@ members or claims settlement.
 
 Failed admission also returns `evidence.admissionFailure` with a fixed `phase`
 and allowlisted `code`. Phases are `broker-admission`, `current-authority`,
-`native-readiness`, and `browser-module`. Typed transport, worker, and browser
+and `native-readiness`. Typed transport and worker
 errors retain only their known codes. Untyped or unrecognized errors use
 `unknown`, never their message, path, or cause. The phase identifies the failed
 boundary, not a diagnosis of an untyped exception. Previously latched failures
@@ -5778,11 +5746,11 @@ It downloads Chromium (about 150 MB) for the service account with the pinned
 is safe. If the download fails, the config is unchanged. Restart the listener after. If Chromium is missing,
 browser tools report that the page could not be loaded and the turn continues.
 
-### Member MCP browser episode
+### Worker relay browser qualification fixture
 
-The member-script browser helper is separate from the private browser above.
+This worker relay qualification fixture is not part of Alcove's script tools.
 `browser/guest-runtime.ts` owns one maintained MCP episode inside the existing
-member Docker job. The script broker stages its compiled `.mjs` artifact and
+member Docker job. The relay proof stages its compiled `.mjs` artifact and
 calls `runGuestBrowserEpisode({ version: "member-browser-episode-v1", code })`.
 `guest-mcp.ts` exports the fixed workspace-relative `GUEST_BROWSER_MODULE_PATH`.
 Stage the reviewed artifact there with its exact SHA-256.

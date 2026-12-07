@@ -10,7 +10,6 @@ import {
   scriptRefusalText,
   ScriptEmptySchema,
   ScriptExecuteSchema,
-  ScriptBrowserExecuteSchema,
   ScriptInputSchema,
   ScriptOutputSchema,
   ScriptPublishSchema,
@@ -115,11 +114,8 @@ function createTools(context: OpenClawPluginToolContext<2>) {
       label: "Run temporary script",
       description:
         "Queue a staged Bash, Python, or Node script in the private Linux worker. " +
-        (bindings.browserAvailable
-          ? 'For maintained MCP browser work, first use temporary_file_write in this run to save an async (page, memberBrowser) => ... function. Then use language:"browser" with that exact relative path. The broker stages its trusted helper in this Job and grants only its bounded public browser proxy. '
-          : "Maintained browser scripts are unavailable. ") +
         "No host execution or service credentials. Limits: 60 seconds, 512 MiB, 64 tasks, 256 MiB scratch, 64 KiB combined output. Read the latest output before another execution. Check status for settlement.",
-      parameters: bindings.browserAvailable ? ScriptBrowserExecuteSchema : ScriptExecuteSchema,
+      parameters: ScriptExecuteSchema,
       async execute(_id: string, input: unknown) {
         context.assertInvocationCurrent();
         return isScriptExecute(input) ? invoke(() => bindings.execute(input)) : invalid();

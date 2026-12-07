@@ -19,15 +19,12 @@ export const SCRIPT_TOOL_NAMES = [
   "script_publish",
 ] as const;
 
-export const SCRIPT_BROWSER_SOURCE_UNREADABLE = "script_browser_source_unreadable";
 export const SCRIPT_WORKSPACE_BUSY = "script_workspace_busy";
 
 export function scriptRefusalText(code: unknown): string | undefined {
   switch (code) {
     case SCRIPT_WORKSPACE_BUSY:
       return "The script workspace is busy. This tool did not run. Wait and try again, or use another tool.";
-    case SCRIPT_BROWSER_SOURCE_UNREADABLE:
-      return "No script ran. Use temporary_file_write with a fresh relative path in this run, then call script_execute with that exact path.";
     default:
       return undefined;
   }
@@ -66,15 +63,6 @@ export const ScriptExecuteSchema = node({
   language: Type.Union([Type.Literal("bash"), Type.Literal("python"), Type.Literal("node")]),
   path,
 });
-export const ScriptBrowserExecuteSchema = node({
-  language: Type.Union([
-    Type.Literal("bash"),
-    Type.Literal("python"),
-    Type.Literal("node"),
-    Type.Literal("browser"),
-  ]),
-  path,
-});
 export const ScriptEmptySchema = node({});
 export const ScriptOutputSchema = node({
   offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 65536 })),
@@ -106,7 +94,7 @@ export type TemporaryRead = Static<typeof TemporaryReadSchema>;
 export type TemporaryWrite = Static<typeof TemporaryWriteSchema>;
 export type TemporaryEdit = Static<typeof TemporaryEditSchema>;
 export type ScriptInput = Static<typeof ScriptInputSchema>;
-export type ScriptExecute = Static<typeof ScriptBrowserExecuteSchema>;
+export type ScriptExecute = Static<typeof ScriptExecuteSchema>;
 export type ScriptOutput = Static<typeof ScriptOutputSchema>;
 export type ScriptPublish = Static<typeof ScriptPublishSchema>;
 export type ScriptStatus = ProtectedScriptExecutionStatus;
@@ -115,7 +103,6 @@ export type ScriptText = { text: string; offset: number; nextOffset?: number; to
 /** No binding accepts an actor, host path, workspace, or job chosen by a tool caller. */
 export type ScriptBindings = {
   version: 1;
-  browserAvailable?: boolean;
   read: (input: TemporaryRead) => Promise<ScriptText>;
   write: (input: TemporaryWrite) => Promise<{ writtenBytes: number }>;
   edit: (input: TemporaryEdit) => Promise<{ writtenBytes: number }>;
@@ -136,9 +123,6 @@ export function isScriptBindings(value: unknown): value is ScriptBindings {
     ["read", "write", "edit", "input", "execute", "status", "output", "stop"].every(
       (name) => name in value && typeof Reflect.get(value, name) === "function",
     ) &&
-    (!("browserAvailable" in value) ||
-      value.browserAvailable === undefined ||
-      typeof value.browserAvailable === "boolean") &&
     (!("publish" in value) || value.publish === undefined || typeof value.publish === "function")
   );
 }
@@ -152,7 +136,7 @@ export const isTemporaryEdit = (value: unknown): value is TemporaryEdit =>
 export const isScriptInput = (value: unknown): value is ScriptInput =>
   Value.Check(ScriptInputSchema, value);
 export const isScriptExecute = (value: unknown): value is ScriptExecute =>
-  Value.Check(ScriptBrowserExecuteSchema, value);
+  Value.Check(ScriptExecuteSchema, value);
 export const isScriptOutput = (value: unknown): value is ScriptOutput =>
   Value.Check(ScriptOutputSchema, value);
 export const isScriptPublish = (value: unknown): value is ScriptPublish =>

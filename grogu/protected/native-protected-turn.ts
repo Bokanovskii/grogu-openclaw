@@ -349,6 +349,7 @@ export async function runNativeProtectedTurn(options: {
       failed: boolean;
       timestamp: number;
       browserTarget?: string;
+      skillName?: string;
       script?: ProtectedActivity["script"];
       researchTrace?: ResearchTrace;
     }
@@ -682,6 +683,10 @@ export async function runNativeProtectedTurn(options: {
           failed: activity.status !== "done",
           timestamp: Date.now(),
           browserTarget: enriched ? undefined : activity.detail?.target,
+          skillName:
+            event.name === "skills_read" && activity.status === "done"
+              ? activity.detail?.skill
+              : undefined,
           script: activity.script,
           researchTrace: researchTrace.get(event.callId),
         });
@@ -1225,7 +1230,11 @@ export async function runNativeProtectedTurn(options: {
                             name: activity.name,
                             arguments:
                               activity.researchTrace?.arguments ??
-                              (activity.browserTarget ? { target: activity.browserTarget } : {}),
+                              (activity.browserTarget
+                                ? { target: activity.browserTarget }
+                                : activity.skillName
+                                  ? { name: activity.skillName }
+                                  : {}),
                           },
                         ],
                         stopReason: "toolUse",

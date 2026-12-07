@@ -2979,7 +2979,9 @@ Admitted chats and automation runs use `sessions_send mode=post`. The host resol
 current `deliveryContextId` from `research_topics`. Each retry uses the same
 `operationId`. The host binds the actual source, lane, and destination. Model
 arguments cannot choose native source identities. The tool returns
-`staged` with `pending-source-commit`, not a saved-message receipt.
+`staged` with `pending-source-commit`, not a saved-message receipt. For an
+automation post to Main, the tool confirms that the post is queued. The inbox
+returns the Main chat and message IDs only after the post is saved.
 
 Ordinary chat sources retain their native session, lifecycle revision, run, and
 committed response association. They do not invent automation records or topics.

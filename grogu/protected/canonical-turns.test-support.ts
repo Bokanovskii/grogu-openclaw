@@ -290,6 +290,13 @@ export async function canonicalProtectedTurns(
             "The native turn must stage an admitted operation, not fabricate a delivery receipt.",
           );
           assert.equal("receipt" in staged, false);
+          if (isRecord(stageCall.function) && typeof stageCall.function.arguments === "string") {
+            const args: unknown = JSON.parse(stageCall.function.arguments);
+            if (isRecord(args) && args.sessionKey === "main") {
+              assert.ok(typeof staged.message === "string");
+              assert.match(staged.message, /post to Main is queued/u);
+            }
+          }
           stagedOperations.push(staged.operationId);
         }
       }

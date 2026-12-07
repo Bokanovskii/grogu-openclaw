@@ -739,7 +739,7 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   assert.equal(stop.mock.callCount(), 1);
 });
 
-test("only a prepared native open waits for its bound model catalog", async (t) => {
+test("only a prepared native open waits for its bound model and GitHub tool", async (t) => {
   const opening = {
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -747,7 +747,7 @@ test("only a prepared native open waits for its bound model catalog", async (t) 
     github: { kind: "member-oauth", token: "gho_syntheticfixture" },
     sparky: null,
   };
-  for (const mode of ["cold", "ready", "missing", "cancelled"]) {
+  for (const mode of ["cold", "ready", "missing", "cancelled", "missing-tool", "extra-server"]) {
     await t.test(mode, async (subtest) => {
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
@@ -762,6 +762,37 @@ test("only a prepared native open waits for its bound model catalog", async (t) 
               assert.notEqual(mode, "cold");
               started.resolve();
               return catalog.promise;
+            },
+          },
+          mcp: {
+            async listConfigured() {
+              assert.ok(["ready", "missing-tool", "extra-server"].includes(mode));
+              return {
+                servers: [
+                  { name: "github", enabled: true, source: "builtin" },
+                  ...(mode === "extra-server"
+                    ? [{ name: "custom", enabled: true, source: "workspace" }]
+                    : []),
+                ],
+              };
+            },
+            async startServer(request) {
+              assert.notEqual(mode, "extra-server");
+              assert.deepEqual(request, { serverName: "github" });
+            },
+          },
+          tools: {
+            async initializeAndValidate() {
+              assert.notEqual(mode, "extra-server");
+              return {};
+            },
+            async getCurrentMetadata() {
+              return {
+                tools:
+                  mode === "missing-tool"
+                    ? []
+                    : [{ mcpServerName: "github", mcpToolName: "web_search" }],
+              };
             },
           },
         },
@@ -802,9 +833,17 @@ test("only a prepared native open waits for its bound model catalog", async (t) 
         assert.match((await observed).error.message, /not in the session catalog/);
       } else {
         catalog.resolve({ list: [{ id: opening.model }] });
-        assert.equal((await observed).frame.prepareSdk, true);
-        send({ type: "close" });
-        await worker;
+        const result = await observed;
+        if (mode === "missing-tool") {
+          assert.match(result.error.message, /did not prepare GitHub web search/);
+        } else if (mode === "extra-server") {
+          assert.match(result.error.message, /cannot prepare only built-in GitHub tools/);
+        } else {
+          assert.ifError(result.error);
+          assert.equal(result.frame.prepareSdk, true);
+          send({ type: "close" });
+          await worker;
+        }
       }
     });
   }

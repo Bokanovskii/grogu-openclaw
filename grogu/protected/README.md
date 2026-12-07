@@ -119,7 +119,11 @@ If GitHub admission fails, Alcove reports the error and does not send the prompt
 The server applies the same account and grant checks as Send. It prepares one
 speculative workspace and SDK session globally for a recently active member.
 It does not create a chat, load its transcript, send a provider turn, or start
-Playwright. Only interactive Send may claim it. A compatible new or returning
+Playwright. For Copilot inference, the spare starts only the built-in GitHub
+server with the admitted grant and checks that its prepared tools include
+GitHub web search. If that preparation fails, Send uses the normal cold path.
+The real Send always binds its own tools and lets the SDK build the request.
+Only interactive Send may claim the spare. A compatible new or returning
 chat can claim the ready session after the guest confirms custody. A returning
 chat without resident state uses the same authorized history and attachments as
 a cold Send. The first real turn sets the selected model and binds its tools.

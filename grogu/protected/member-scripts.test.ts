@@ -388,8 +388,25 @@ test("interactive spare claims skip unadmitted work and refill after a guest cla
   const coldBeforeWarmSettles = await broker.openNativeCopilot(scope, opening);
   await coldBeforeWarmSettles.close();
   holdWarmOpen = false;
+  closeUnavailable = true;
   finishWarmOpen.resolve();
   await setImmediate();
+  assert.match(String(errors.pop()), /Warm close reply unavailable/u);
+  assert.equal(
+    (await broker.takeReadyHot(scope, "binding", opening.model, github)).outcome,
+    "no-lease",
+    "Do not prepare a replacement while the old workspace is still owned.",
+  );
+  closeUnavailable = false;
+  t.mock.timers.tick(1_000);
+  await setImmediate();
+  const replacement = await broker.takeReadyHot(scope, "binding", opening.model, github);
+  assert.equal(
+    replacement.outcome,
+    "ready",
+    "A pending miss refills after the retired open settles.",
+  );
+  await replacement.session.close();
   assert.deepEqual(await broker.takeReadyHot(scope, "other-binding", opening.model, github), {
     outcome: "no-lease",
     reason: "host-busy",
@@ -414,11 +431,11 @@ test("interactive spare claims skip unadmitted work and refill after a guest cla
   const cold = await openingCold;
   assert.deepEqual(await cold.send(send), { type: "complete", text: "Ready." });
   await cold.close();
-  assert.equal(afterHint, beforeHint, "A late hint must not call the worker.");
-  assert.deepEqual(await broker.takeReadyHot(secondScope, "binding", opening.model, github), {
-    outcome: "no-lease",
-    reason: "host-busy",
-  });
+  assert.equal(afterHint, beforeHint, "Warm preparation must not compete with foreground open.");
+  await setImmediate();
+  const deferredSpare = await broker.takeReadyHot(secondScope, "binding", opening.model, github);
+  assert.equal(deferredSpare.outcome, "ready", "The original hint resumes without a second focus.");
+  await deferredSpare.session.close();
 
   for (const reason of ["capacity", "not-ready"] as const) {
     openFailure = reason;

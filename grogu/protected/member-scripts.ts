@@ -193,9 +193,28 @@ export function createProtectedScriptBroker(options: {
   const memberKeySecret = randomBytes(32);
   const hotLeases = new Map<string, HotLease>();
   const hotMisses = new LruCache<{ reason: HotMissReason; expires: number }>(HOT_MISS_LIMIT);
+  const deferredHot = new LruCache<{ start(): void; expires: number }>(HOT_MISS_LIMIT);
   const warming = new Map<string, Promise<void>>();
   let warmReadinessFailure: MemberWorkerConnectionLost | MemberWorkerFailure | undefined;
   let foregroundNativeOpens = 0;
+  function hasWarmScope(memberId: string) {
+    return [...scopes].some((scope) => scope.warm && scope.invocation.memberId === memberId);
+  }
+  function drainDeferredHot() {
+    if (foregroundNativeOpens) {
+      return;
+    }
+    const now = performance.now();
+    for (const memberId of deferredHot.keys()) {
+      const hint = deferredHot.peek(memberId);
+      if (!hint || now >= hint.expires) {
+        deferredHot.delete(memberId);
+      } else if (!warming.has(memberId) && !hasWarmScope(memberId)) {
+        deferredHot.delete(memberId);
+        hint.start();
+      }
+    }
+  }
   const pending: Job[] = [];
   const active = new Set<Job>();
   const revokedTurns = new Set<string>();
@@ -1242,6 +1261,9 @@ export function createProtectedScriptBroker(options: {
       }
       scopes.delete(scope);
       await dispatch();
+      if (scope.warm) {
+        drainDeferredHot();
+      }
     })().catch((error: unknown) => {
       if (!scope.native && !scope.ownerReplySettled) {
         failure = error;
@@ -1469,12 +1491,22 @@ export function createProtectedScriptBroker(options: {
       if (existing?.key === key) {
         return;
       }
-      if (warming.has(target) || foregroundNativeOpens) {
+      const refill = () => broker.requestHot(invocation, binding, model, github, traceSdk, sparky);
+      if (foregroundNativeOpens) {
+        deferredHot.set(target, {
+          start: refill,
+          expires: performance.now() + HOT_MISS_MS,
+        });
         noteMiss("host-busy");
         return;
       }
+      if (warming.has(target)) {
+        noteMiss("host-busy");
+        return;
+      }
+      deferredHot.delete(target);
       existing?.retire();
-      if ([...scopes].some((scope) => scope.warm && scope.invocation.memberId === target)) {
+      if (hasWarmScope(target)) {
         noteMiss("host-busy");
         return;
       }
@@ -1482,7 +1514,7 @@ export function createProtectedScriptBroker(options: {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const lease: HotLease = {
         key,
-        refill: () => broker.requestHot(invocation, binding, model, github, traceSdk, sparky),
+        refill,
         disarm: () => clearTimeout(timer),
         retire() {
           lease.disarm();
@@ -1557,6 +1589,7 @@ export function createProtectedScriptBroker(options: {
         })
         .finally(() => {
           warming.delete(target);
+          drainDeferredHot();
         });
       warming.set(target, preparation);
     },
@@ -1590,6 +1623,12 @@ export function createProtectedScriptBroker(options: {
       if (!lease.session) {
         // Let the dispatched exchange settle without making Send wait for its result.
         lease.retire();
+        if (!deferredHot.peek(target)) {
+          deferredHot.set(target, {
+            start: lease.refill,
+            expires: performance.now() + HOT_MISS_MS,
+          });
+        }
         return { outcome: "pending" };
       }
       hotLeases.delete(target);
@@ -1818,8 +1857,8 @@ export function createProtectedScriptBroker(options: {
           },
         };
       } finally {
-        if (!warm) {
-          foregroundNativeOpens--;
+        if (!warm && --foregroundNativeOpens === 0) {
+          drainDeferredHot();
         }
       }
     },
@@ -2456,6 +2495,7 @@ export function createProtectedScriptBroker(options: {
     ready = false;
     scriptsReady = false;
     hotMisses.clear();
+    deferredHot.clear();
     for (const lease of hotLeases.values()) {
       lease.retire();
     }

@@ -38,6 +38,10 @@ LIVE_IMAGE = "ai.grogu.member-worker/state/disk.img"
 IMAGE_STAGE = re.compile(
     r"ai\.grogu\.(?:retained-proof|p0|member-worker-recovery|haiku-cutover)-[a-z0-9-]+"
 )
+RETIRED_PAYLOAD = re.compile(
+    r"ai\.grogu\.member-worker-payload\.[a-z0-9-]+-"
+    r"(?:prior|reverse(?:\.used)?|displaced|recovery-saved|rollback)"
+)
 IMAGE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:img|iso|raw|qcow2|vmdk|dmg)")
 IMAGE_RECEIPT = re.compile(r"[0-9a-f]{64}\.json")
 IMAGE_BATCH = 4
@@ -248,10 +252,12 @@ def image_path(relative, *, protected=False):
     if not isinstance(relative, str):
         raise ValueError("Invalid image path.")
     parts = relative.split("/")
+    retired_media = (len(parts) == 2 and RETIRED_PAYLOAD.fullmatch(parts[0])
+                     and parts[1] in {"root.img", "control.iso", "seed.iso"})
     if (len(parts) < 2 or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", p)
                                   and p not in {".", ".."} for p in parts)
             or not IMAGE_FILE.fullmatch(parts[-1])
-            or not (IMAGE_STAGE.fullmatch(parts[0]) or protected and relative == LIVE_IMAGE)):
+            or not (retired_media or IMAGE_STAGE.fullmatch(parts[0]) or protected and relative == LIVE_IMAGE)):
         raise ValueError("Image is outside known worker proof or recovery custody.")
     parent = HOST_DB
     for part in parts[:-1]:

@@ -697,6 +697,9 @@ account's package store. It holds the protected release lock during that prune.
 
 The general scratch sweep keeps all disk images. Use the image retirement
 queue for a superseded Alcove proof or recovery image under `/private/var/db`.
+You can also queue `root.img`, `control.iso`, and `seed.iso` from a named
+retired worker payload directory. The active and incoming payloads stay out
+of the queue.
 The release owner must verify that the producer stopped and released the
 image. A directory name, file age, or lack of an open file does not prove that.
 

@@ -8,6 +8,7 @@ import {
 
 const names = [
   "gmail_search_threads",
+  "gmail_read_thread",
   "recent_messages",
   "count_messages",
   "search_messages",

@@ -55,6 +55,7 @@ const toolPresentation: Partial<Record<string, { label: string; tool: string }>>
   count_messages: { label: "Counting Messages", tool: "Messages" },
   search_messages: { label: "Searching Messages", tool: "Messages" },
   gmail_search_threads: { label: "Searching Gmail", tool: "Gmail" },
+  gmail_read_thread: { label: "Reading Gmail", tool: "Gmail" },
   calendar_list_events: { label: "Reading calendar events", tool: "Calendar" },
   research_topics: { label: "Working on research topics", tool: "Research" },
   browser_open: { label: "Opening a page", tool: "Browser" },

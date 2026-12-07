@@ -35,6 +35,7 @@ const requestSchema = z.discriminatedUnion("tool", [
     query: z.string().optional(),
     pageSize: z.number().int().min(1).max(50).optional(),
     pageToken: id.optional(),
+    view: z.literal("THREAD_VIEW_SUMMARY").optional(),
   }),
   z.strictObject({ tool: z.literal("get_thread"), threadId: id }),
   z.strictObject({ tool: z.literal("get_message"), messageId: id }),
@@ -171,10 +172,10 @@ export type AdmittedGmailMcpOperation = Readonly<{
 function providerCall(request: GmailMcpRequest) {
   switch (request.tool) {
     case "search_threads": {
-      const { query, pageSize, pageToken } = request;
+      const { query, pageSize, pageToken, view = "THREAD_VIEW_MINIMAL" } = request;
       return {
         name: request.tool,
-        arguments: { query, pageSize, pageToken, view: "THREAD_VIEW_MINIMAL" },
+        arguments: { query, pageSize, pageToken, view },
       };
     }
     case "get_thread":

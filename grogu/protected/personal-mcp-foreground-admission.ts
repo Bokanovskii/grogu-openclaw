@@ -15,6 +15,7 @@ type Binding = StatusBinding & Readonly<{ runId: string; registrationGeneration:
  * they can be logged without paths, bindings, or connector content.
  */
 export type ConnectorReadStage =
+  | "invalid-request"
   | "connection-unavailable"
   | "selection-unavailable"
   | "contract-unavailable"

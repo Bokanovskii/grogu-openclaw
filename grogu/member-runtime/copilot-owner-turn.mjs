@@ -44,7 +44,7 @@ function readTurn(path) {
       ("automationTools" in turn &&
         (!Array.isArray(turn.automationTools) ||
           turn.automationTools.length < 1 ||
-          turn.automationTools.length > 16 ||
+          turn.automationTools.length > 17 ||
           !turn.automationTools.every(
             (tool) =>
               [
@@ -61,6 +61,7 @@ function readTurn(path) {
                 "browser_follow_link",
                 "browser_back",
                 "gmail_search_threads",
+                "gmail_read_thread",
                 "recent_messages",
                 "count_messages",
                 "search_messages",
@@ -123,6 +124,9 @@ const skillsReadTool = {
 function bindHostTool(tool, endpoint, signal) {
   return {
     ...tool,
+    ...((tool.name === "gmail_search_threads" || tool.name === "gmail_read_thread") && {
+      defer: "never",
+    }),
     ...(tool.name === "web_fetch" && { overridesBuiltInTool: true }),
     async handler(args, invocation) {
       const requestSignal = invocation.signal

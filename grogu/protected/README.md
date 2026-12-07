@@ -4738,6 +4738,16 @@ The isolated HTTP fixture exercises this route with the fixed host control
 substituted and the one-shot adapter running a synthetic executable. It does
 not start Seaglass or access real Messages.
 
+### Gmail in owner chats and automations
+
+The owner's connected inbox is read-only. `gmail_search_threads` returns up to
+10 inbox previews from the last seven days, with sender, date, subject, snippet,
+and thread ID when available. `gmail_read_thread` takes that ID and returns
+plain text for up to five messages, with at most 4 KiB per body and 6 KiB
+across the thread. The result flags truncation and excludes HTML and attachments.
+These tools are available without tool search; the Gmail grant stays on the
+host and is rechecked before releasing each result.
+
 ### Standalone Gmail search
 
 The installed protected release uses the owner's admitted Google grant with

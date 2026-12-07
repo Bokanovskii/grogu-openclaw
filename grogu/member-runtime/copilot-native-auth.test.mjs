@@ -533,6 +533,52 @@ async function nativeSocketFixture(
   return { send, receive, worker, disconnect: () => host.end() };
 }
 
+test("native Copilot preloads admitted Gmail tools without making other connectors eager", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  const registered = [];
+  const session = new CopilotSession("fixture", {
+    async sendRequest(method, params) {
+      if (method === "session.tools.set") {
+        registered.push(...params.tools);
+        return {};
+      }
+      assert.equal(method, "session.sendAndWait");
+      return { response: { type: "assistant.message", data: { content: "Done." } } };
+    },
+  });
+  t.mock.method(CopilotClient.prototype, "createSession", async () => session);
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { send, receive, worker, disconnect } = await nativeSocketFixture(t);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "member-oauth", token: "ghu_fixture" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  const names = ["gmail_search_threads", "gmail_read_thread", "recent_messages"];
+  send({
+    type: "turn",
+    turnId: "owner-inbox",
+    model,
+    prompt: "Read my inbox.",
+    tools: names.map((name) => ({ name, description: name, parameters: { type: "object" } })),
+  });
+  assert.equal((await receive()).type, "complete");
+  assert.deepEqual(
+    registered.filter(({ name }) => names.includes(name)).map(({ name, defer }) => [name, defer]),
+    [
+      ["gmail_search_threads", "never"],
+      ["gmail_read_thread", "never"],
+      ["recent_messages", undefined],
+    ],
+  );
+  disconnect();
+  await worker;
+});
+
 test("native Copilot keeps progressing turns and quiet tools alive, then retires a stalled turn", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(CopilotClient.prototype, "start", async () => {});

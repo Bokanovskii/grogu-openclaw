@@ -747,14 +747,14 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(protocol.validate_request(web), web)
         connectors = {**web, "automationTools": web["automationTools"] + [
             {**definition, "name": name}
-            for name in ("gmail_search_threads", "recent_messages", "count_messages",
+            for name in ("gmail_search_threads", "gmail_read_thread", "recent_messages", "count_messages",
                          "search_messages")
         ]}
         self.assertEqual(protocol.validate_request(connectors), connectors)
         every = {**connectors, "automationTools": connectors["automationTools"] + [
             {**definition, "name": name} for name in ("research_topics", "attachment_read")
         ]}
-        self.assertEqual(len(every["automationTools"]), 16)
+        self.assertEqual(len(every["automationTools"]), 17)
         self.assertEqual(protocol.validate_request(every), every)
         for op in ("readiness.ownerScheduled", "readiness.ownerResearch",
                    "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",

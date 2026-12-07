@@ -108,6 +108,7 @@ import {
 import { detectMime } from "@openclaw/media-core/mime";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 import {
   isProtectedScheduledPersonalReadFailure,
   PROTECTED_AUTOMATION_INBOX_DETAILS_CAPABILITY,
@@ -403,6 +404,7 @@ import {
 } from "./main-connector-grant.js";
 import {
   MAIN_CONNECTOR_MESSAGES_TOOL_NAMES,
+  MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_TOOL_NAMES,
   type MainConnectorArguments,
   type MainConnectorBindings,
@@ -1486,7 +1488,7 @@ export function createProtectedHttp(options: {
     }
     if (ownerGmail?.canSearch(authority.profileId)) {
       const gmail = ownerGmail;
-      readers.set("gmail_search_threads", async (_args, signal) => {
+      const readGmail = async (signal: AbortSignal, threadId?: string) => {
         const read = await gmail.prepareMainInboxRead({
           ...authority,
           signal: AbortSignal.any([authority.signal, signal]),
@@ -1497,7 +1499,17 @@ export function createProtectedHttp(options: {
             "Gmail is not connected or its sign-in expired. Reconnect Gmail in Alcove Settings.",
           );
         }
-        return await read.read(signal);
+        return await read.read(signal, threadId);
+      };
+      readers.set("gmail_search_threads", (_args, signal) => readGmail(signal));
+      readers.set("gmail_read_thread", (args, signal) => {
+        if (!Value.Check(MAIN_CONNECTOR_PARAMETERS.gmail_read_thread, args)) {
+          throw connectorReadFailure(
+            "invalid-request",
+            "Use a thread ID returned by Gmail search.",
+          );
+        }
+        return readGmail(signal, args.threadId);
       });
     }
     if (!readers.size) {

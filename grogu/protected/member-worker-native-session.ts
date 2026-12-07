@@ -441,9 +441,14 @@ export async function openMemberWorkerNativeSession(options: {
       process.stderr.write(
         `${JSON.stringify({
           event: "protected_main_sdk_open_failed",
+          jobId,
           phase: event.phase,
           reason: event.reason,
           message,
+          errorClass: event.errorClass,
+          rpcCode: event.rpcCode,
+          sdkCode: event.sdkCode,
+          httpStatus: event.httpStatus,
         })}\n`,
       );
       throw new ProtectedError(

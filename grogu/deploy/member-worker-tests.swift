@@ -418,8 +418,9 @@ for (field, value): (String, Any) in [
 expectRefusal {
   _ = try nativeExchange(["type": "close", "streamReasoning": true])
 }
-let refusedJournalFrame = [
+let refusedJournalFrame: [String: Any] = [
   "type": "journalOpenFailed", "phase": "resume", "reason": "provider_registry",
+  "errorClass": "error", "rpcCode": -32603, "sdkCode": "authentication", "httpStatus": 401,
 ]
 let refusedJournalReply: [String: Any] = [
   "version": workerVersion, "op": "native.exchange", "requestId": requestID,

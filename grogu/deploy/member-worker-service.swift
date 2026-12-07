@@ -809,10 +809,26 @@ struct ControlRequest {
             try require(Set(frame.keys) == ["type"], "Invalid native SDK cache miss.")
           }
           if type == "journalOpenFailed" {
-            try require(Set(frame.keys) == ["type", "phase", "reason"]
+            let metadata: Set<String> = ["errorClass", "rpcCode", "sdkCode", "httpStatus"]
+            try require(Set(frame.keys).subtracting(metadata) == ["type", "phase", "reason"]
               && ["create", "resume"].contains(frame["phase"] as? String ?? "")
               && ["provider_registry", "github_identity", "model_admission", "journal_state", "unexpected"]
                 .contains(frame["reason"] as? String ?? ""), "Invalid native SDK journal open refusal.")
+            if let errorClass = frame["errorClass"] {
+              try require(["range", "type", "aborted", "error", "non_error"]
+                .contains(errorClass as? String ?? ""), "Invalid SDK error class.")
+            }
+            if let rpcCode = frame["rpcCode"] {
+              _ = try boundedInteger(rpcCode, maximum: 2_147_483_647, minimum: -2_147_483_647)
+            }
+            if let sdkCode = frame["sdkCode"] {
+              try require(["authentication", "authorization", "context_limit", "policy", "query",
+                "quota", "rate_limit", "session_limits"].contains(sdkCode as? String ?? ""),
+                "Invalid SDK error code.")
+            }
+            if let httpStatus = frame["httpStatus"] {
+              _ = try boundedInteger(httpStatus, maximum: 599, minimum: 100)
+            }
           }
           if type == "githubToolsUnavailable" {
             try require(Set(frame.keys) == ["type"], "Invalid native GitHub tool admission failure.")

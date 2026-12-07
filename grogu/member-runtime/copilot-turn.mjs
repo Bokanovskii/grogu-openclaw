@@ -95,7 +95,8 @@ const nativeSystemMessage = {
         "If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first.",
         "For a requested browser action, call the matching Playwright tool. A fetched page or an expected result does not confirm a click.",
         "If the browser tool is unavailable, denied, or fails, tell the user what did not complete. Do not report an unconfirmed action as complete.",
-        "If a site denies access, respect the denial and report the site and any observed HTTP status. If Playwright cannot read the page, say what failed. Do not guess current facts from stale or unrelated sources.",
+        "If a site denies access, tell the user plainly that the site blocked access and give any observed HTTP status. Do not retry the blocked site through another tool. Look for the same information from an independent public source, and say if you cannot verify it. If Playwright otherwise cannot read the page, say what failed.",
+        "Do not guess current facts from stale or unrelated sources.",
         "Follow each tool's schema and honor any approval or denial.",
       ].join(" "),
     },
@@ -572,12 +573,17 @@ export async function createNativeCopilotSession({
       },
       hooks: {
         onPostToolUse({ toolName, toolResult }) {
-          if (
-            toolName === "web_fetch" &&
-            toolResult.textResultForLlm.startsWith(
-              "Failed to simplify HTML to markdown. Here is the raw content:\n",
-            )
-          ) {
+          if (toolName !== "web_fetch") {
+            return;
+          }
+          const text = toolResult.textResultForLlm;
+          if (/^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u.test(text)) {
+            return {
+              additionalContext:
+                "The site blocked access (HTTP 403). Tell the user plainly, then look for the same information from an independent public source. Do not reopen the blocked URL in Playwright.",
+            };
+          }
+          if (text.startsWith("Failed to simplify HTML to markdown. Here is the raw content:\n")) {
             return {
               additionalContext:
                 "Web fetch returned raw HTML, not a rendered page. If it does not contain the requested information, use Playwright to inspect the rendered page.",

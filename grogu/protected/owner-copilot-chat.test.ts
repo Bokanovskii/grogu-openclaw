@@ -1250,6 +1250,23 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   ]);
   await sharedRuntime.warm("protected");
   let sharedNativeTurns = 0;
+  const memberMemory = createProtectedMemberMemory();
+  cleanup.defer(() => memberMemory.close());
+  const profileFiles = await createAuthorizedUserFiles({
+    profileId: fixture.id("admin"),
+    assertCurrent() {},
+    usersRoot: fixture.usersRoot,
+    maxBytes: null,
+    encryption: fixture.encryption,
+  });
+  try {
+    await profileFiles.write(
+      "member-memory/USER.md",
+      "- Home city: Porto, Portugal\nPrivate note.",
+    );
+  } finally {
+    profileFiles.dispose();
+  }
   const turnOptions = {
     config,
     workspaceDir,
@@ -1257,6 +1274,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     models: [{ ...model, thinking: { levels: ["low", "medium"], default: "low" } }],
     resolveSparkyKey: async () => "synthetic-only",
     scripts,
+    memberMemory,
     bindTravel: createProtectedTravelTools(stateDir),
     sharedTurnRuntime: {
       ...sharedRuntime,
@@ -1351,6 +1369,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.equal(prompts.length, 2);
   const secondPrompt = prompts[1];
   assert.ok(secondPrompt);
+  assert.match(secondPrompt, /saved home area is "Porto, Portugal"/u);
+  assert.doesNotMatch(secondPrompt, /Private note/u);
   assert.match(secondPrompt, /First synthetic question\./u);
   assert.match(secondPrompt, /Synthetic native reply\./u);
   assert.doesNotMatch(secondPrompt, /Log in button/u);

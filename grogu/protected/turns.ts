@@ -2591,6 +2591,26 @@ export function createCanonicalProtectedTurns(options: {
           ...(travel ? [travel.name] : []),
           ...(mainConnectors?.names ?? []),
         ];
+        const homeLocation =
+          native && memberMemory ? await memberMemory.readHomeLocation() : undefined;
+        const nativePlaceGuidance =
+          native &&
+          [
+            homeLocation ? `The member's saved home area is ${JSON.stringify(homeLocation)}.` : "",
+            "For an ambiguous place name, use the location in the request or conversation first.",
+            homeLocation
+              ? "Otherwise start with the member's saved home area when it fits the request."
+              : memberMemory
+                ? "Otherwise use memory_search to look for the member's saved home area."
+                : "",
+            "A time zone is only a weak search hint. Do not treat it as evidence that the member or a place is in a particular city.",
+            "Confirm the place and the requested fact on its official site. If the place is still ambiguous, distinguish the matches or ask which one the member means.",
+            memberMemory
+              ? "If the member explicitly states their home area, use memory_search to avoid duplicates and memory_store to save only the coarse area, not an address or a temporary location."
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
           ...(mainConnectors ? [MAIN_CONNECTOR_RESULT_GUIDANCE] : []),
@@ -2598,6 +2618,7 @@ export function createCanonicalProtectedTurns(options: {
           ...(automationTools && turn.automationChat ? [automationsChatInstructions] : []),
           ...(automationTools && turn.automationDraft ? [automationsAuthoringInstructions] : []),
           ...(memberMemory ? [memberMemoryGuidance] : []),
+          ...(nativePlaceGuidance ? [nativePlaceGuidance] : []),
           ...(browserSession ? [browserGuidance] : []),
           attachmentBindings ? attachmentGuidance(turn.availableAttachments ?? []) : "",
           protectedScriptGuidance(

@@ -1084,6 +1084,7 @@ export async function runNativeProtectedTurn(options: {
           requestId: journalRequestId,
           runId: turn.runId,
           creationIntents: turn.mainCreationIntents?.(),
+          ownerTestSessionHash: turn.ownerTestSessionHash,
           userText: turn.input.text,
           answer,
           attachments: turn.input.attachments?.map(({ metadata }) => metadata),

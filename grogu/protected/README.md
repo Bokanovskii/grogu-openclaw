@@ -2789,11 +2789,11 @@ before it opens the SDK session. It exposes the two files only after the SDK
 closes and the worker seals their checksums. A missing capability or an
 unconfirmed close leaves the committed generation unchanged.
 
-The owner can import Main once with `POST /chats/:id/journal/import`.
-Send `{"confirm":true}` and the current `If-Match` version after the
-worker release is qualified. The import verifies every saved message,
-notification target, and linked Research outcome before changing Main.
-The route returns `204` after commit. It does not run a model.
+Alcove imports Main on its first open or Send. The import checks the current
+chat version, every saved message, notification targets, and linked Research
+outcomes before it commits. It does not run a model. If import fails, Main is
+still readable and the response includes `mainHistoryIssue`. Sends and delivery
+wait for a successful import instead of writing to the old transcript.
 
 If a Main reply asks to create an automation, the tool returns a queued
 result. The service saves the request with the reply before it creates or
@@ -2805,6 +2805,7 @@ requires the current `If-Match` version and a JSON body with `userMessageId`
 and `replyMessageId`. It removes the named user message and everything after
 it only if the named pair still forms the tail. A newer post or a busy chat
 leaves the journal unchanged. The route returns `204` after commit.
+The owner test service can delete only a pair saved by its own test session.
 
 If a host tool throws and the turn still has permission to continue, the model
 gets a tool error. The runtime does not repeat the tool call. A Main post can

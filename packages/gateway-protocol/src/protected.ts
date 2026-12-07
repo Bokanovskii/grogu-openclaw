@@ -510,6 +510,12 @@ export const ProtectedChatStorageSchema = node({
 export const ProtectedExportSchema = node({ chats: Type.Array(ProtectedChatSchema) });
 export const ProtectedChatResponseSchema = node({
   chat: ProtectedChatSchema,
+  mainHistoryIssue: Type.Optional(
+    node({
+      code: Type.Literal("main_history_migration"),
+      message: Type.String(),
+    }),
+  ),
   // Sent on owned chat reads for latest-turn-issue-v1 clients.
   latestTurnIssue: Type.Optional(Type.Union([ProtectedLatestTurnIssueSchema, Type.Null()])),
   // Sent only to chat-pages-v1 clients that asked for a page; `start` indexes the chat's messages.

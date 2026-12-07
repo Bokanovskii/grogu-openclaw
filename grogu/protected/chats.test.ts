@@ -352,6 +352,7 @@ test("Main journal import must resolve stored notification targets before publis
   assert.ok(current);
   const requestId = randomUUID();
   const nativeRunId = randomUUID();
+  const ownerTestSessionHash = createHash("sha256").update("fixture-owner-test").digest("hex");
   const newUser = randomUUID();
   const newReply = randomUUID();
   const turnId = "fixture-turn";
@@ -416,6 +417,7 @@ test("Main journal import must resolve stored notification targets before publis
     {
       requestId,
       runId: nativeRunId,
+      ownerTestSessionHash,
       userText: "Disposable.",
       answer: "Synthetic reply.",
       reply: { answeringModel: { provider: "github-copilot", id: "fixture" } },
@@ -478,12 +480,25 @@ test("Main journal import must resolve stored notification targets before publis
     }),
     { code: "version_mismatch" },
   );
-  const truncated = await runEdit({
+  const exactTail = {
     type: "truncate",
     generation: saved.generation,
     userMessageId: newUser,
     replyMessageId: newReply,
+  } as const;
+  await assert.rejects(runEdit({ ...exactTail, ownerTestSessionHash: "different-test-session" }), {
+    code: "forbidden",
   });
+  assert.equal(
+    (await reopened.readEntry(authority, chatId)).protectedSdkJournal?.generation,
+    saved.generation,
+  );
+  assert.ok(
+    !(await reopened.read(authority, chatId)).messages.some(
+      (message) => "ownerTestSessionHash" in message,
+    ),
+  );
+  const truncated = await runEdit({ ...exactTail, ownerTestSessionHash });
   assert.equal(
     truncated.importedIdentities?.some(
       ([, entry]) => entry.id === newUser || entry.id === newReply,

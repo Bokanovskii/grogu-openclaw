@@ -51,7 +51,7 @@ export function createProtectedAutomationConversations(input: {
   ): Promise<{ automationName: string } | undefined>;
   withStorage<T>(
     authority: ConversationAdmission,
-    kind: "create" | "turn",
+    kind: "create" | "turn" | "journal",
     operation: (storage?: StorageAdmission) => Promise<T>,
     createdChatId?: string,
   ): Promise<T>;
@@ -61,6 +61,8 @@ export function createProtectedAutomationConversations(input: {
     message: Parameters<Chats["appendConversationMessage"]>[2],
     storage: StorageAdmission,
   ): Promise<{ messageId: string; completedAtMs: number; text: string }>;
+  requiresMainJournal?(): boolean;
+  ensureMainJournal?(authority: ConversationAdmission, chatId: string): Promise<void>;
   assertIdle(profileId: string, chatId: string, turnRunId?: string): void;
   linkReplyTopic?(
     authority: ConversationAdmission,
@@ -190,18 +192,35 @@ export function createProtectedAutomationConversations(input: {
       input.assertIdle(authority.profileId, chatId, authority.turnRunId);
     };
     assertCurrent();
-    return input.withStorage(authority, "turn", async (storage) => {
+    const mainEntry =
+      chatId === mainId(authority)
+        ? await input.chats.readEntry({ ...authority, assertCurrent }, chatId)
+        : undefined;
+    const journal =
+      mainEntry &&
+      isExactProtectedMainChat(mainEntry, authority.profileId) &&
+      mainEntry.protectedSdkJournal;
+    if (
+      mainEntry &&
+      isExactProtectedMainChat(mainEntry, authority.profileId) &&
+      input.requiresMainJournal?.() &&
+      !journal
+    ) {
+      throw new ProtectedError(
+        409,
+        "delivery_pending",
+        "Open Main to upgrade its history before delivery.",
+      );
+    }
+    return input.withStorage(authority, journal ? "journal" : "turn", async (storage) => {
       const admission = { ...authority, assertCurrent };
       const prepared = typeof message === "function" ? await message(admission) : message;
       assertCurrent();
-      if (chatId === mainId(authority)) {
-        const entry = await input.chats.readEntry(admission, chatId);
-        if (isExactProtectedMainChat(entry, authority.profileId) && entry.protectedSdkJournal) {
-          if (!storage || !input.appendJournal) {
-            throw new ProtectedError(503, "unavailable", "Main journal storage is unavailable.");
-          }
-          return input.appendJournal(admission, chatId, prepared, storage);
+      if (journal) {
+        if (!storage || !input.appendJournal) {
+          throw new ProtectedError(503, "unavailable", "Main journal storage is unavailable.");
         }
+        return input.appendJournal(admission, chatId, prepared, storage);
       }
       return input.chats.appendConversationMessage(
         admission,
@@ -292,7 +311,13 @@ export function createProtectedAutomationConversations(input: {
   };
   return {
     withMainSource,
-    start(caller: ConversationAdmission, request: ProtectedAutomationStartRequest) {
+    async start(caller: ConversationAdmission, request: ProtectedAutomationStartRequest) {
+      if (input.requiresMainJournal?.() && input.ensureMainJournal) {
+        await serial(caller, async (authority) => {
+          const { chatId } = await main(authority);
+          await input.ensureMainJournal?.(authority, chatId);
+        });
+      }
       return serialFromMain(caller, async (authority) => {
         if (!input.creation) {
           throw new ProtectedError(503, "unavailable", "Automation creation is unavailable.");
@@ -487,6 +512,7 @@ export function createProtectedAutomationConversations(input: {
           result.alert.resultId,
         );
         const { chatId } = await main(authority);
+        await input.ensureMainJournal?.(authority, chatId);
         const receipt = await append(authority, chatId, {
           operationId: `protected-automation-alert:${result.alert.runId}`,
           text: admitted.text,
@@ -514,6 +540,9 @@ export function createProtectedAutomationConversations(input: {
           );
         }
         const chatId = publication.sessionId;
+        if (publication.kind === "main") {
+          await input.ensureMainJournal?.(authority, chatId);
+        }
         const { resultId } = publication;
         const receipt = await append(authority, chatId, async (admission) => {
           const source = await assertResearchPublication(admission, publication);

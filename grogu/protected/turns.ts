@@ -253,6 +253,7 @@ export type ProtectedTurn = {
     fence: Pick<Parameters<PrepareMainSdkTurn>[0], "worker" | "readWorkerFence">,
   ) => ReturnType<PrepareMainSdkTurn>;
   mainCreationIntents?: () => readonly import("../../packages/gateway-protocol/src/protected-conversations.js").ProtectedAutomationStartRequest[];
+  ownerTestSessionHash?: string;
   ownerCopilot?: {
     testGrantId?: string;
     scheduled?: true;
@@ -1472,6 +1473,7 @@ export function createCanonicalProtectedTurns(options: {
       : {}),
     ...(options.scripts ? { scriptAvailability: options.scripts.availability } : {}),
     ...(options.scripts ? { stopScripts: options.scripts.closeTurn } : {}),
+    ...(options.nativeDispatcher && { requiresMainJournal: true as const }),
     ...(warmBroker && {
       mainJournalWorker: { openNativeCopilot: warmBroker.openNativeCopilot },
     }),

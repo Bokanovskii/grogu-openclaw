@@ -141,7 +141,9 @@ type NativeInvocation = Pick<
 >;
 type NativeOpening = Parameters<typeof openMemberWorkerNativeSession>[0]["opening"];
 type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "start-failed";
-const HOT_LEASE_MS = 30_000;
+const HOT_MISS_MS = 30_000;
+// Bound host custody to the guest's native idle lifecycle, not a separate warm window.
+const HOT_LEASE_MS = 600_000;
 const HOT_RETRY_MS = 250;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
@@ -191,7 +193,7 @@ export function createProtectedScriptBroker(options: {
   const memberKeySecret = randomBytes(32);
   const hotLeases = new Map<string, HotLease>();
   const hotMisses = new LruCache<{ reason: HotMissReason; expires: number }>(HOT_MISS_LIMIT);
-  let warming: Promise<void> | undefined;
+  const warming = new Map<string, Promise<void>>();
   let warmReadinessFailure: MemberWorkerConnectionLost | MemberWorkerFailure | undefined;
   let foregroundNativeOpens = 0;
   const pending: Job[] = [];
@@ -1455,7 +1457,7 @@ export function createProtectedScriptBroker(options: {
       const missKey = JSON.stringify([target, key]);
       const noteMiss = (reason: HotMissReason) => {
         if (!closed) {
-          hotMisses.set(missKey, { reason, expires: performance.now() + HOT_LEASE_MS });
+          hotMisses.set(missKey, { reason, expires: performance.now() + HOT_MISS_MS });
         }
       };
       hotMisses.delete(missKey);
@@ -1467,20 +1469,17 @@ export function createProtectedScriptBroker(options: {
       if (existing?.key === key) {
         return;
       }
-      // The guest admits one speculative workspace. Bound the host work before
-      // readiness and don't abandon an in-flight control request for a new hint.
-      if (warming || foregroundNativeOpens) {
+      if (warming.has(target) || foregroundNativeOpens) {
         noteMiss("host-busy");
         return;
       }
       existing?.retire();
-      if (hotLeases.size || [...scopes].some((scope) => scope.warm)) {
+      if ([...scopes].some((scope) => scope.warm && scope.invocation.memberId === target)) {
         noteMiss("host-busy");
         return;
       }
       const lifetime = new AbortController();
-      const timer = setTimeout(() => lease.retire(), HOT_LEASE_MS);
-      timer.unref();
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const lease: HotLease = {
         key,
         refill: () => broker.requestHot(invocation, binding, model, github, traceSdk, sparky),
@@ -1513,7 +1512,7 @@ export function createProtectedScriptBroker(options: {
           undefined,
           randomUUID(),
         );
-      warming = openSpare()
+      const preparation = openSpare()
         .catch(async (error: unknown) => {
           if (
             !(error instanceof MemberWorkerFailure) ||
@@ -1531,6 +1530,8 @@ export function createProtectedScriptBroker(options: {
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
             lease.session = session;
+            timer = setTimeout(() => lease.retire(), HOT_LEASE_MS);
+            timer.unref();
           } else {
             await session.close();
           }
@@ -1555,8 +1556,9 @@ export function createProtectedScriptBroker(options: {
           lease.retire();
         })
         .finally(() => {
-          warming = undefined;
+          warming.delete(target);
         });
+      warming.set(target, preparation);
     },
     async takeReadyHot(
       invocation: NativeInvocation,

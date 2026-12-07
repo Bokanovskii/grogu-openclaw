@@ -31,13 +31,14 @@ PRODUCTION_PINS = {
     "seccompSha256": "3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406",
 }
 LOG = logging.getLogger("member-relay")
-WARM_SECONDS = 15
 FOREGROUND_RECLAIM_SECONDS = 0.5
 
 
 @dataclass
 class WarmWorkspace:
-    deadline: float
+    member_key: str
+    reserved_at: float
+    preempted: bool = False
     opening_sdk: bool = False
     sdk_ready: bool = False
 
@@ -70,8 +71,6 @@ class Relay:
         self.paired = {}
         self.closed = OrderedDict()
         self.opening = set()
-        self.warm_opening = None
-        self.preempted_warm_opening = False
         self.warm = {}
         self.lock = threading.RLock()
         self.capacity_changed = threading.Condition(self.lock)
@@ -149,7 +148,7 @@ class Relay:
             warm = self.warm.get(identity)
             if warm is not None and op not in ("workspace.close", "workspace.cancel", "workspace.status"):
                 if (op != "native.start" or request.get("sdkCache") not in (None, "seed")
-                        or time.monotonic() >= warm.deadline):
+                        or time.monotonic() >= workspace.last_used + IDLE_SECONDS):
                     raise Refused("not-ready")
             parent = self.paired.get(identity)
             if parent is not None and op not in ("workspace.close", "workspace.cancel", "workspace.status"):
@@ -167,7 +166,8 @@ class Relay:
             if workspace.closing and op not in ("workspace.status", "workspace.cancel"):
                 raise Refused("conflict")
             job = workspace.job
-            if not (self.sdk_idle is not None and job is not None
+            if not (op == "workspace.status" and warm is not None
+                    or self.sdk_idle is not None and job is not None
                     and job.sdk_park_resident and job.sdk_parked):
                 workspace.last_used = time.monotonic()
             if "jobId" in request and not execution:
@@ -284,8 +284,8 @@ class Relay:
         with job.lock:
             now = time.monotonic()
             resident = job.sdk_park_resident and job.sdk_parked
-            if not (resident and now < workspace.last_used + IDLE_SECONDS
-                    or warm is not None and warm.sdk_ready and now < warm.deadline):
+            if (now >= workspace.last_used + IDLE_SECONDS
+                    or not (resident or (warm is not None and warm.sdk_ready))):
                 return False
             try:
                 job._require_current(workspace, job_id)
@@ -299,9 +299,9 @@ class Relay:
                 job.sdk_park_turn = None
                 job.sdk_park_resident = False
                 job.sdk_parked = False
-                workspace.last_used = now
             else:
                 del self.warm[identity]
+            workspace.last_used = now
             return True
 
     def native_exchange(self, request):
@@ -326,7 +326,7 @@ class Relay:
                     raise Refused("not-ready")
                 if job.sdk_park_turn is not None and not job.sdk_parked and outbound is not None:
                     raise Refused("not-ready")
-                if warm is not None and time.monotonic() >= warm.deadline:
+                if warm is not None and time.monotonic() >= workspace.last_used + IDLE_SECONDS:
                     raise Refused("not-ready")
                 if warm is not None and outbound is not None:
                     if (outbound["type"] != "open" or outbound.get("prepareSdk") is not True
@@ -356,7 +356,7 @@ class Relay:
                 job._require_current(workspace, request["jobId"])
             if warm is not None and frame is not None:
                 if (not isinstance(frame, dict) or not warm.opening_sdk or warm.sdk_ready
-                        or time.monotonic() >= warm.deadline):
+                        or time.monotonic() >= workspace.last_used + IDLE_SECONDS):
                     raise Refused("invalid-request")
                 if frame.get("type") == "ready" and frame.get("prepareSdk") is True:
                     warm.sdk_ready = True
@@ -441,7 +441,7 @@ class Relay:
                     remaining = reclaim_deadline - time.monotonic()
                     if (error.code != "capacity" or warm or parent is not None
                             or self.memory_admission is None or remaining <= 0
-                            or not (self.preempted_warm_opening
+                            or not (any(item.preempted for item in self.warm.values())
                                     or any(item.closing for item in self.workspaces.values()))):
                         raise
                     # Recheck the real admission budget after cleanup; never spend capacity
@@ -456,11 +456,9 @@ class Relay:
                 raise Refused("not-ready") from None
             with self.lock:
                 self.workspaces[identity] = workspace
-                if warm:
-                    self.warm[identity] = WarmWorkspace(opened_at + WARM_SECONDS)
-                    if self.preempted_warm_opening:
-                        self.begin_close(workspace)
-                        raise Refused("not-ready")
+                if warm and self.warm[identity].preempted:
+                    self.begin_close(workspace)
+                    raise Refused("not-ready")
                 if parent is not None:
                     self.paired[identity] = parent
                 if self.stopping or (parent is not None and not self.live_parent(parent, workspace.member_key)):
@@ -470,9 +468,8 @@ class Relay:
         finally:
             with self.capacity_changed:
                 self.opening.remove(identity)
-                if self.warm_opening == identity:
-                    self.warm_opening = None
-                    self.preempted_warm_opening = False
+                if warm and identity not in self.workspaces:
+                    self.warm.pop(identity, None)
                 self.capacity_changed.notify_all()
 
     def _reserve_workspace(self, request, identity, parent, warm):
@@ -485,7 +482,7 @@ class Relay:
         if warm:
             if self.memory_admission is None or not self.engine.native_network:
                 raise Refused("not-ready")
-            if self.warm_opening is not None or self.warm:
+            if any(item.member_key == request["memberKey"] for item in self.warm.values()):
                 raise Refused("capacity")
         held = self.workspaces.keys() | self.opening
         custody = MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2
@@ -497,10 +494,10 @@ class Relay:
                                    or not self.live_parent(parent, request["memberKey"])):
             raise Refused("not-ready")
         if not warm:
-            if self.warm_opening is not None:
-                self.preempted_warm_opening = True
-            for candidate in self.warm:
-                self.begin_close(self.workspaces[candidate])
+            for candidate, item in self.warm.items():
+                if item.member_key == request["memberKey"]:
+                    self.preempt_warm(candidate, item)
+                    break
         if self.memory_admission is not None:
             try:
                 admitted = self.memory_admission.admit(self.workspaces.values(), self.opening,
@@ -513,8 +510,14 @@ class Relay:
                     self.reclaim_idle()
                 raise Refused("capacity")
         if warm:
-            self.warm_opening = identity
+            self.warm[identity] = WarmWorkspace(request["memberKey"], time.monotonic())
         self.opening.add(identity)
+
+    def preempt_warm(self, identity, warm):
+        warm.preempted = True
+        workspace = self.workspaces.get(identity)
+        if workspace is not None:
+            self.begin_close(workspace)
 
     def reclaim_idle(self):
         residents = [
@@ -524,12 +527,14 @@ class Relay:
         ]
         if any(workspace.closing for workspace in residents):
             return
-        if self.warm_opening is not None:
-            self.preempted_warm_opening = True
-            return
         if self.warm:
-            # The speculative tier owns at most one workspace, including teardown.
-            self.begin_close(self.workspaces[next(iter(self.warm))])
+            evicting = any(
+                item.preempted or (identity in self.workspaces and self.workspaces[identity].closing)
+                for identity, item in self.warm.items()
+            )
+            if not evicting:
+                identity, warm = min(self.warm.items(), key=lambda entry: entry[1].reserved_at)
+                self.preempt_warm(identity, warm)
             return
         oldest = min((workspace for workspace in residents if not workspace.file_busy),
                      key=lambda workspace: workspace.last_used, default=None)
@@ -602,11 +607,9 @@ class Relay:
                 elif (not workspace.closing and workspace.job is not None
                         and workspace.job.cancel.is_set()):
                     self.begin_close(workspace)
-                elif (not workspace.closing and identity in self.warm
-                      and now >= self.warm[identity].deadline):
-                    self.begin_close(workspace)
                 elif (not workspace.closing and now - workspace.last_used >= IDLE_SECONDS
-                      and (workspace.job is None or workspace.job.status()["settled"]
+                      and (identity in self.warm or workspace.job is None
+                           or workspace.job.status()["settled"]
                            or workspace.job.sdk_park_resident and workspace.job.sdk_parked)):
                     self.begin_close(workspace)
 

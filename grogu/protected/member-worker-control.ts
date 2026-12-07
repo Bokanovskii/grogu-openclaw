@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import process from "node:process";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { hasErrnoCode } from "../../src/infra/errno.js";
 import { ProtectedError } from "./errors.js";
 import {
@@ -161,6 +162,8 @@ export function createMemberWorkerControl(): MemberWorkerControl {
   const uid = process.getuid?.();
   const gid = process.getgid?.();
   let active = 0;
+  let activeWarm = 0;
+  let released = Promise.withResolvers<void>();
   async function supports(
     op:
       | "readiness.networkless"
@@ -250,15 +253,40 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       ) {
         unavailable("The script worker requires the existing protected service identity.");
       }
-      if (warmLease?.background && active >= 3) {
+      const background = warmLease?.background === true;
+      if (background && active >= 3) {
         const error = new MemberWorkerFailure("capacity");
         reportFailure(error);
         throw error;
+      }
+      if (!background && active >= 4 && activeWarm > 0) {
+        // Speculative traffic may occupy a slot, but must not refuse a live turn's next exchange.
+        const deadline = AbortSignal.timeout(phaseMilliseconds);
+        const waiting = signal ? AbortSignal.any([signal, deadline]) : deadline;
+        try {
+          for (;;) {
+            await racePromiseWithAbortSignal(
+              released.promise,
+              waiting,
+              (aborted) => aborted.reason,
+            );
+            admitted();
+            if (active < 4) {
+              break;
+            }
+          }
+        } catch (error) {
+          if (error === deadline.reason) {
+            unavailable("Timed out waiting for the script worker control budget.");
+          }
+          throw error;
+        }
       }
       if (active >= 4) {
         unavailable("The script worker control budget is full.");
       }
       active++;
+      activeWarm += Number(background);
       try {
         const before = await inspectEndpoint(uid, gid, admitted);
         admitted();
@@ -440,6 +468,9 @@ export function createMemberWorkerControl(): MemberWorkerControl {
         throw error;
       } finally {
         active--;
+        activeWarm -= Number(background);
+        released.resolve();
+        released = Promise.withResolvers<void>();
       }
     },
   };

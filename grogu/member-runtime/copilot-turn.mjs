@@ -33,6 +33,11 @@ const nativeBrowserTools = [
 ];
 const nativeGithubServer = "github";
 const nativeGithubTool = "web_search";
+const nativeFetchBlocked = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u;
+const nativeFetchBlockedGuidance = {
+  additionalContext:
+    "The site blocked access (HTTP 403). Tell the user plainly, then look for the same information from an independent public source. Do not reopen the blocked URL in Playwright.",
+};
 const nativeAssistantToolFilter = [
   "builtin:*",
   "custom:*",
@@ -578,17 +583,19 @@ export async function createNativeCopilotSession({
             return;
           }
           const text = toolResult.textResultForLlm;
-          if (/^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u.test(text)) {
-            return {
-              additionalContext:
-                "The site blocked access (HTTP 403). Tell the user plainly, then look for the same information from an independent public source. Do not reopen the blocked URL in Playwright.",
-            };
+          if (nativeFetchBlocked.test(text)) {
+            return nativeFetchBlockedGuidance;
           }
           if (text.startsWith("Failed to simplify HTML to markdown. Here is the raw content:\n")) {
             return {
               additionalContext:
                 "Web fetch returned raw HTML, not a rendered page. If it does not contain the requested information, use Playwright to inspect the rendered page.",
             };
+          }
+        },
+        onPostToolUseFailure({ toolName, error }) {
+          if (toolName === "web_fetch" && nativeFetchBlocked.test(error)) {
+            return nativeFetchBlockedGuidance;
           }
         },
       },

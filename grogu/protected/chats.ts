@@ -1156,7 +1156,9 @@ export function createProtectedChats(options: {
             Boolean(message.isError) || failure !== undefined || script?.kind === "error";
           const detail = mergeActivityDetail(
             prior.detail,
-            failed ? undefined : projectToolOutcome(message.toolName, message.details),
+            !failed || (!interrupted && message.toolName === "web_fetch")
+              ? projectToolOutcome(message.toolName, message.details)
+              : undefined,
             failure ? { failure } : undefined,
             failed
               ? projectNativeBrowserFailure(message.toolName, message.protectedBrowserFailure)

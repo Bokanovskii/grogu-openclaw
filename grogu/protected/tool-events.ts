@@ -217,6 +217,15 @@ export function projectNativeToolActivity(
     return browser;
   }
   const activity = projectActivity(name, toolCallId, status, args);
+  if (activity && name === "web_fetch" && isRecord(args)) {
+    const detail = mergeActivityDetail(
+      projectToolInput(name, { url: args.target }),
+      status === "running" ? undefined : projectToolOutcome(name, args),
+    );
+    if (detail) {
+      activity.detail = detail;
+    }
+  }
   if (activity && typeof name === "string" && nativeToolName.test(name)) {
     const safe = redactSensitiveText(name, { mode: "tools" });
     activity.tool ??=
@@ -389,7 +398,7 @@ export function projectToolInput(name: unknown, args: unknown) {
 const resultCount = (value: unknown) =>
   Array.isArray(value) && value.length <= 1000 ? value.length : undefined;
 
-/** Reviewed facts from one successful tool result's details. */
+/** Reviewed facts from a tool result's details, including HTTP status on a failed fetch. */
 export function projectToolOutcome(name: unknown, details: unknown) {
   if (!isRecord(details)) {
     return undefined;

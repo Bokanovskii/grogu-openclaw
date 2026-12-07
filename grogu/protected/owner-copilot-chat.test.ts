@@ -1467,6 +1467,21 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                     },
                   };
                 case 4:
+                case 5:
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "activity",
+                      turnId: turn.turnId,
+                      callId: "synthetic-fetch",
+                      name: "web_fetch",
+                      ...(step === 4
+                        ? { status: "running", target: "https://example.test" }
+                        : { status: "failed", httpStatus: 403 }),
+                    },
+                  };
+                case 6:
                   return {
                     ...base,
                     admitted: true,
@@ -1477,7 +1492,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                       sdkFirstTextMs: 140,
                     },
                   };
-                case 5:
+                case 7:
                   return {
                     ...base,
                     admitted: true,
@@ -1629,7 +1644,9 @@ test("native turns preserve chat history and read owner connectors as ordinary t
           requestId: randomUUID(),
         },
       },
-      first ? "activity-details-v1,first-turn-v1" : "activity-details-v1",
+      first
+        ? "activity-details-v1,activity-timing-v1,first-turn-v1"
+        : "activity-details-v1,activity-timing-v1",
     );
     assert.equal(response.status, 200);
     const events = (await response.text())
@@ -1664,6 +1681,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
           "browser_click · Navigation timed out · 5s limit",
           "failed",
         ],
+        ["Fetching a source", "Web page", "running"],
+        ["Fetching a source", "Web page", "failed"],
       ],
     );
     assert.equal(
@@ -1683,16 +1702,25 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.equal(interactiveCalendarRead, true);
   assert.equal(calendarReads, 1);
   const withOrder = await ok(
-    await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1,activity-reasoning-order-v1"),
+    await call(
+      "admin",
+      `/chats/${chat.id}`,
+      {},
+      "activity-details-v1,activity-reasoning-order-v1,activity-timing-v1",
+    ),
   );
-  const orderedReply = withOrder.chat.messages.find(
+  const orderedReply: ProtectedMessage | undefined = withOrder.chat.messages.find(
     (message: ProtectedMessage) => message.role === "assistant" && message.activityOrder,
   );
   assert.equal(orderedReply?.reasoning, " A \u{1F9EA} ");
   assert.deepEqual(orderedReply?.activityOrder, [
     { activityId: "synthetic-search", reasoningOffset: 0 },
     { activityId: "synthetic-browser", reasoningOffset: " A \u{1F9EA} ".length },
+    { activityId: "synthetic-fetch", reasoningOffset: " A \u{1F9EA} ".length },
   ]);
+  const fetchActivity = orderedReply?.activity?.find(({ id }) => id === "synthetic-fetch");
+  assert.deepEqual(fetchActivity?.detail, { target: "example.test", httpStatus: 403 });
+  assert.ok(Number.isInteger(fetchActivity?.durationMs));
   const oldClient = await ok(await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1"));
   assert.ok(oldClient.chat.messages.every((message: ProtectedMessage) => !message.activityOrder));
   assert.equal(prompts.length, 2);
@@ -1744,10 +1772,11 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       [
         ["Web search", "done"],
         ["browser_click · Navigation timed out · 5s limit", "failed"],
+        ["Web page", "failed"],
       ],
     );
     assert.equal(
-      reply.activity.at(-1)?.detail?.target,
+      reply.activity.find(({ id }: { id: string }) => id === "synthetic-browser")?.detail?.target,
       "Navigation timed out · 5s limit · Last nav: https://example.com",
     );
   }

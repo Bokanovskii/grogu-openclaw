@@ -646,6 +646,15 @@ def inspect_service_oci(archive_path, expected):
         return inspect_oci_content(document, lambda path: entries[path].size, blobs, expected)
 
 
+def require_measured_workspace(config):
+    labels = config.get("config", {}).get("Labels") or {}
+    measured = labels.get(WORKSPACE_PEAK_LABEL)
+    require(isinstance(measured, str) and re.fullmatch(r"\d{1,10}", measured)
+            and 64 * 1024**2 <= int(measured) <= 1024**3,
+            "Owner service OCI requires a measured native workspace peak label.")
+    return int(measured)
+
+
 def import_oci(archive, name):
     execute(ctr("images", "import", "--local", "--digests", "--no-unpack",
                 "--base-name", name, str(archive)), seconds=120)
@@ -704,7 +713,7 @@ def prepare_qualification(context, inputs_sha):
 def prepare_runtime_base(context, recipe_files):
     require(recipe_files == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256",
-        "browser-process.mjs", "browser-process.test.mjs", "copilot-control-proof.mjs",
+        "browser-process.mjs", "browser-process.test.mjs", "browser-window-manager.py", "copilot-control-proof.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
         "copilot-owner-turn.mjs", "copilot-owner-turn.test.mjs",
         "copilot-sdk-timing.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",

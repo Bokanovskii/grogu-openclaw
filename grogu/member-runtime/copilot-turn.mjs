@@ -54,6 +54,9 @@ function nativeBrowserServerConfig(directory) {
     args: [
       "--auto-servernum",
       "--server-args=-screen 0 1280x800x24 -nolisten tcp",
+      "/usr/bin/python3",
+      "-B",
+      fileURLToPath(new URL("./browser-window-manager.py", import.meta.url)),
       process.execPath,
       fileURLToPath(new URL("./node_modules/@playwright/mcp/cli.js", import.meta.url)),
       "--browser",

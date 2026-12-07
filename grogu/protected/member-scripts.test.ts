@@ -2719,6 +2719,53 @@ test("private script jobs stage only admitted bytes, execute locally, and revoke
   assert.deepEqual(f.errors, []);
 });
 
+test("script transcript settlement reads the closed worker's exact exit status", async (t) => {
+  const terminal = {
+    state: "exited",
+    settled: true,
+    executionSettled: true,
+    workspaceClosed: true,
+    exitCode: 7,
+    textBytes: 12,
+    textTruncated: false,
+  };
+  let job: { workspaceId: string; jobId: string } | undefined;
+  let closed = false;
+  let missing = false;
+  const { broker, errors } = fixture(
+    async (request) => {
+      if (request.op === "workspace.executeLocal") {
+        job = { workspaceId: request.workspaceId, jobId: request.jobId };
+      } else if (request.op === "workspace.close") {
+        closed = true;
+      } else if (request.op === "workspace.status") {
+        assert.ok(closed && job);
+        assert.equal(request.workspaceId, job.workspaceId);
+        assert.equal(request.jobId, job.jobId);
+        return missing ? { error: "not-found" } : terminal;
+      }
+      return undefined;
+    },
+    createProtectedScriptBroker,
+    async () => true,
+  );
+  t.after(() => broker.shutdown());
+  await broker.start();
+  const session = broker.openSession({ ...invocation().scope, networkless: true });
+  assert.equal(
+    (await session.bindings.execute({ language: "node", path: "script.js" })).state,
+    "running",
+  );
+  assert.deepEqual(await session.settleForTranscript(), terminal);
+  missing = true;
+  closed = false;
+  const next = broker.openSession({ ...invocation().scope, networkless: true });
+  await next.bindings.execute({ language: "node", path: "script.js" });
+  assert.equal(await next.settleForTranscript(), undefined);
+  assert.equal(broker.availability(true).available, true);
+  assert.equal(errors.length, 1);
+});
+
 test("an older worker refuses private execution without disabling ordinary scripts", async (t) => {
   const f = fixture(undefined, createProtectedScriptBroker, async () => false);
   t.after(() => f.broker.shutdown());

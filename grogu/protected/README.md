@@ -2521,6 +2521,10 @@ receipt under `activityDurations`, keyed by activity id. Each record holds at mo
 
 ### Step details
 
+Native replies replace an unfinished status for the latest script job with the
+worker's terminal receipt after workspace close. The receipt keeps the exit
+code and does not invent a result for an earlier job.
+
 Clients opt in with `x-alcove-capabilities: activity-details-v1`. Main-run
 activity items can then include:
 

@@ -29,7 +29,7 @@ import {
 } from "../plugins/research-topics/schema.js";
 import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
 import { ProtectedError, publicError } from "./errors.js";
-import type { ProtectedScriptBroker } from "./member-scripts.js";
+import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import {
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
@@ -286,6 +286,7 @@ async function collectInput(turn: ProtectedTurn, history: readonly ProtectedMess
 export async function runNativeProtectedTurn(options: {
   turn: ProtectedTurn;
   scriptBroker: ProtectedScriptBroker;
+  scriptSession?: ProtectedScriptSession;
   history: readonly ProtectedMessage[];
   systemPrompt: string;
   tools: readonly AnyAgentTool[];
@@ -358,6 +359,7 @@ export async function runNativeProtectedTurn(options: {
   const activityOrder = new Map<string, number>();
   let reasoningOffset = 0;
   const hostActivity = new Map<string, ProtectedActivity>();
+  const currentScriptRows = new Set<string>();
   const researchTrace = new Map<string, ResearchTrace>();
   const activityStartedAt = new Map<string, number>();
   let started = 0;
@@ -433,6 +435,10 @@ export async function runNativeProtectedTurn(options: {
     return issue;
   };
   const dispatch: Send["onTool"] = async (event, signal) => {
+    if (event.name === "script_execute") {
+      // A launch can replace the broker job even when it returns a refusal.
+      currentScriptRows.clear();
+    }
     const research = event.name === "research_topics";
     const trace: ResearchTrace | undefined =
       research && turn.automationContextAccess === "member" && researchTrace.size < 128
@@ -590,6 +596,9 @@ export async function runNativeProtectedTurn(options: {
       const script = projectScriptActivity(event.name, result.details);
       if (script) {
         activity.script = script;
+        if (script.kind === "status") {
+          currentScriptRows.add(event.callId);
+        }
         if (script.kind === "error") {
           activity.status = "failed";
         }
@@ -1155,6 +1164,30 @@ export async function runNativeProtectedTurn(options: {
         turn.markTiming("firstProviderOutputMs");
       }
       await turn.delta(reply.text);
+    }
+    const pendingScriptRows = [...currentScriptRows].filter((id) => {
+      const script = retainedActivity.get(id)?.script;
+      return script?.kind === "status" && !script.executionSettled;
+    });
+    if (pendingScriptRows.length && options.scriptSession) {
+      const status = await options.scriptSession.settleForTranscript();
+      await turn.revalidate();
+      if (status?.executionSettled) {
+        for (const id of pendingScriptRows) {
+          const retained = retainedActivity.get(id);
+          if (retained) {
+            retained.script = { ...status, kind: "status" };
+            const activity = visibleTool(retained.name, id, retained.failed ? "failed" : "done");
+            if (activity) {
+              await turn.activity({
+                ...activity,
+                script: retained.script,
+                finishedAt: retained.timestamp,
+              });
+            }
+          }
+        }
+      }
     }
     usage.totalTokens = computeUsageTokenTotals(usage).totalTokens;
     const message = {

@@ -556,6 +556,35 @@ async function nativeSocketFixture(
   return { send, receive, worker, disconnect: () => host.end() };
 }
 
+test("Main journal open exposes only a bounded SDK reason, not the exception text", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  t.mock.method(CopilotClient.prototype, "resumeSession", async () => {
+    throw new Error(
+      'Default BYOK provider "synthetic-private-exception-marker" is not registered.',
+    );
+  });
+  const { send, receive, disconnect, worker } = await nativeSocketFixture(t, {
+    retainedState: { directory: "/unused-journal", resume: true, journal: true },
+  });
+  const retired = assert.rejects(worker, /did not receive a close request/u);
+  send({
+    type: "open",
+    historyOnly: true,
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: "grogu-journal",
+    github: null,
+    sparky: null,
+  });
+  assert.deepEqual(await receive(), {
+    type: "journalOpenFailed",
+    phase: "resume",
+    reason: "provider_registry",
+  });
+  disconnect();
+  await retired;
+});
+
 test("a journal worker restores imported Main history and truncates only the selected native tail", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "native-main-journal-"));
   t.after(() => rm(root, { recursive: true, force: true }));

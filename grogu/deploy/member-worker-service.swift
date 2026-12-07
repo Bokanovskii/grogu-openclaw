@@ -790,7 +790,7 @@ struct ControlRequest {
             ["ready", "delta", "reasoning", "usage", "activity", "tool", "complete",
               "requestFailed", "sparkyRequest", "sdkTiming", "parked", "parkSkipped",
               "resumeMiss", "githubToolsUnavailable", "prepareFailed", "historyImported",
-              "historyTruncated"].contains(type)
+              "historyTruncated", "journalOpenFailed"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
           if type == "parked" || type == "parkSkipped" {
             try require(Set(frame.keys) == ["type", "turnId"] && canonicalUUID(frame["turnId"]),
@@ -807,6 +807,12 @@ struct ControlRequest {
           }
           if type == "resumeMiss" {
             try require(Set(frame.keys) == ["type"], "Invalid native SDK cache miss.")
+          }
+          if type == "journalOpenFailed" {
+            try require(Set(frame.keys) == ["type", "phase", "reason"]
+              && ["create", "resume"].contains(frame["phase"] as? String ?? "")
+              && ["provider_registry", "github_identity", "model_admission", "journal_state", "unexpected"]
+                .contains(frame["reason"] as? String ?? ""), "Invalid native SDK journal open refusal.")
           }
           if type == "githubToolsUnavailable" {
             try require(Set(frame.keys) == ["type"], "Invalid native GitHub tool admission failure.")

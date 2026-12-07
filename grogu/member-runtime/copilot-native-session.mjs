@@ -542,7 +542,27 @@ export async function runNativeCopilotSocket(
             throw error;
           }
           // The pinned SDK can resolve the GitHub identity even with CAPI disabled.
-          if (frame.prepareSdk && error instanceof NativeCopilotPreparationFailure) {
+          if (retainedState?.journal) {
+            const message = error instanceof Error ? error.message : "";
+            const reason = /Default BYOK provider .* not registered/u.test(message)
+              ? "provider_registry"
+              : /copilot_internal\/user|Standalone managed telemetry preparation failed:/u.test(
+                    message,
+                  )
+                ? "github_identity"
+                : /\bmodel\b.{0,120}\b(?:not found|not available|not registered|not supported)\b/iu.test(
+                      message,
+                    )
+                  ? "model_admission"
+                  : /\b(?:events\.jsonl|workspace\.yaml|transcript|journal)\b/iu.test(message)
+                    ? "journal_state"
+                    : "unexpected";
+            writeFrame(socket, {
+              type: "journalOpenFailed",
+              phase: retainedState.resume ? "resume" : "create",
+              reason,
+            });
+          } else if (frame.prepareSdk && error instanceof NativeCopilotPreparationFailure) {
             writeFrame(socket, { type: "prepareFailed", phase: error.phase });
           } else if (
             frame.github &&

@@ -374,7 +374,16 @@ test("Main journal resume refusal names the SDK reopen failure and retires the w
       case "native.journal.restore":
         return { nextOffset: request.chunk.totalBytes, complete: true };
       case "native.exchange":
-        return { admitted: true, frame: request.frame ? { type: "resumeMiss" } : null };
+        return {
+          admitted: true,
+          frame: request.frame
+            ? {
+                type: "journalOpenFailed",
+                phase: "resume",
+                reason: "provider_registry",
+              }
+            : null,
+        };
       default:
         return undefined;
     }
@@ -402,7 +411,10 @@ test("Main journal resume refusal names the SDK reopen failure and retires the w
         },
       }),
     ),
-    { code: "main_journal_resume_failed" },
+    {
+      code: "main_journal_resume_failed",
+      message: /requested provider was not registered/u,
+    },
   );
   assert.equal(calls.at(-1)?.op, "workspace.close");
   assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);

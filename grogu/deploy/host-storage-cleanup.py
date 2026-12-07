@@ -40,7 +40,11 @@ IMAGE_STAGE = re.compile(
 )
 RETIRED_PAYLOAD = re.compile(
     r"ai\.grogu\.member-worker-payload\.[a-z0-9-]+-"
-    r"(?:prior|reverse(?:\.used)?|displaced|recovery-saved|rollback)"
+    r"(?:prior|reverse(?:[.-]used)?|displaced|recovery-saved|rollback)"
+)
+RETIRED_BOOT_MEDIA = re.compile(
+    r"ai\.grogu\.(?:aiare-timeout-[0-9a-f]{8}/predecessor-input"
+    r"|member-worker-cap-[0-9a-f]{8}/(?:predecessor|displaced-input))/(?:control|seed)\.iso"
 )
 IMAGE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:img|iso|raw|qcow2|vmdk|dmg)")
 IMAGE_RECEIPT = re.compile(r"[0-9a-f]{64}\.json")
@@ -257,7 +261,8 @@ def image_path(relative, *, protected=False):
     if (len(parts) < 2 or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", p)
                                   and p not in {".", ".."} for p in parts)
             or not IMAGE_FILE.fullmatch(parts[-1])
-            or not (retired_media or IMAGE_STAGE.fullmatch(parts[0]) or protected and relative == LIVE_IMAGE)):
+            or not (retired_media or RETIRED_BOOT_MEDIA.fullmatch(relative)
+                    or IMAGE_STAGE.fullmatch(parts[0]) or protected and relative == LIVE_IMAGE)):
         raise ValueError("Image is outside known worker proof or recovery custody.")
     parent = HOST_DB
     for part in parts[:-1]:

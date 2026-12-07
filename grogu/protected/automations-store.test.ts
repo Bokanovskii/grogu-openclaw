@@ -456,20 +456,31 @@ void test("protected automation records are private, bound to revisions, and sur
   if (edited.status === "updated") {
     assert.equal(edited.automation.definition.contextAccess, "isolated");
   }
-  await assert.rejects(
-    patchProtectedAutomationWithAdmission(
-      context(),
-      {
-        profileId: ownerProfileId,
-        automationId: isolated.automation.id,
-        expectedRevision: 2,
-        definition: { ...definition, contextAccess: "member" },
-        now: Date.now(),
-      },
-      authority(ownerProfileId),
-    ),
-    /context access cannot be changed/u,
+  if (edited.status !== "updated") {
+    return;
+  }
+  const upgraded = await patchProtectedAutomationWithAdmission(
+    context(),
+    {
+      profileId: ownerProfileId,
+      automationId: isolated.automation.id,
+      expectedRevision: 2,
+      definition: { ...edited.automation.definition, contextAccess: "member" },
+      now: edited.automation.updatedAt + 1000,
+    },
+    authority(ownerProfileId),
   );
+  assert.equal(upgraded.status, "updated");
+  if (upgraded.status === "updated") {
+    assert.equal(upgraded.automation.id, isolated.automation.id);
+    assert.equal(upgraded.automation.definition.contextAccess, "member");
+    assert.equal(upgraded.automation.definitionRevision, 3);
+    assert.equal(upgraded.automation.updatedAt, edited.automation.updatedAt);
+    assert.deepEqual(
+      upgraded.automation.definition.schedule,
+      edited.automation.definition.schedule,
+    );
+  }
 });
 
 void test("encrypted automation writes admit and settle actual stored bytes", async (t) => {

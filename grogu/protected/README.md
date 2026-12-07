@@ -2632,6 +2632,12 @@ always starts paused; an `enabled` field is not accepted on create. `PATCH
 /api/protected/v1/automations/:id` accepts partial draft fields and the
 canonical optional `enabled` boolean, and requires the current `version` in
 `If-Match`. Stale versions return 412. Paused definitions can be edited.
+With `automations-context-v1`, a signed-in owner can send `contextAccess: "member"`
+to give a private, isolated automation access to member context. The automation
+keeps its ID and schedule. Wait for any queued or running job to finish first.
+Managed Research, published automations, and delegated model accounts cannot
+switch to member context. An automation with member access cannot switch back
+to isolated access. Chat tools cannot change this setting.
 A patch whose only field is `enabled` pauses or resumes without rewriting the
 definition. Pause and resume are accepted while a run is queued or running:
 that run finishes and delivers its result, and pausing stops new runs. During

@@ -238,6 +238,7 @@ void test("offline automation maintenance preserves member ownership, retries, r
     expectedVersion: "1",
     patch: { enabled: true },
   };
+  await assert.rejects(command({ ...patch, patch: { contextAccess: "member" } }), /Supply one/u);
   const enabledReply = cli(JSON.stringify(patch));
   assert.equal(enabledReply.status, 0, enabledReply.stderr);
   const enabled: Awaited<ReturnType<typeof maintainProtectedAutomations>> = JSON.parse(

@@ -5982,6 +5982,19 @@ void test("isolated automation publishing and follower notifications use current
     404,
   );
   await ok(await call("owner", `${item}/publication`, { method: "PUT" }, capabilities));
+  const upgradeContext = (actor: "owner" | "recipient") =>
+    call(
+      actor,
+      item,
+      {
+        method: "PATCH",
+        headers: { "If-Match": automation.version },
+        body: { contextAccess: "member" },
+      },
+      capabilities,
+    );
+  assert.equal((await upgradeContext("recipient")).status, 404);
+  assert.equal((await upgradeContext("owner")).status, 409);
   const list = await ok(await call("recipient", "/automations/public", {}, capabilities));
   assert.ok(Value.Check(ProtectedPublicAutomationsResponseSchema, list));
   const [published] = list.automations;
@@ -6018,6 +6031,14 @@ void test("isolated automation publishing and follower notifications use current
   assert.deepEqual(
     (await ok(await call("recipient", "/automations/public", {}, capabilities))).automations,
     [],
+  );
+  const upgraded = await ok(await upgradeContext("owner"));
+  assert.equal(upgraded.automation.contextAccess, "member");
+  assert.equal(upgraded.automation.id, automation.id);
+  assert.deepEqual(upgraded.automation.schedule, automation.schedule);
+  assert.equal(
+    (await call("owner", `${item}/publication`, { method: "PUT" }, capabilities)).status,
+    404,
   );
 });
 

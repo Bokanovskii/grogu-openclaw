@@ -446,6 +446,7 @@ export type SaveProtectedAutomationPatchResult =
   | { status: "not_found" }
   | { status: "version_mismatch"; currentVersion?: string }
   | { status: "automation_busy" }
+  | { status: "context_change_unavailable" }
   | { status: "scheduler_required" }
   | { status: "invalid"; validation: Extract<ProtectedAutomationDraftValidation, { valid: false }> }
   | { status: "member_inactive" }
@@ -465,6 +466,7 @@ export async function saveProtectedAutomationPatch(
   authority: ProtectedAutomationMutationAuthority,
   deps: {
     revalidate: () => Promise<void>;
+    authorizeContextChange?: () => void;
     scheduledRead?: ScheduledReadPatchOwner;
     schedulerAvailable?: boolean;
     provision?: () => Promise<void>;
@@ -476,13 +478,22 @@ export async function saveProtectedAutomationPatch(
     >;
   },
 ): Promise<SaveProtectedAutomationPatchResult> {
+  const authorizeContextChange =
+    input.patch.contextAccess === undefined ? undefined : deps.authorizeContextChange;
+  if (input.patch.contextAccess !== undefined && !authorizeContextChange) {
+    return { status: "context_change_unavailable" };
+  }
+  const revalidate = async () => {
+    await deps.revalidate();
+    authorizeContextChange?.();
+  };
   if (
     !/^[1-9]\d*$/u.test(input.expectedVersion) ||
     !Number.isSafeInteger(Number(input.expectedVersion))
   ) {
     return { status: "version_mismatch" };
   }
-  await deps.revalidate();
+  await revalidate();
   const current = await readProtectedAutomationRecord(
     stateDir,
     { profileId: authority.profileId, automationId: input.automationId },
@@ -551,7 +562,7 @@ export async function saveProtectedAutomationPatch(
   }
   const storage = await deps.admitStorage();
   try {
-    await deps.revalidate();
+    await revalidate();
     // Provisioning has its own receipt. Keep this admission active so both writes share one scan.
     await provision?.();
     const updated = await patchProtectedAutomationRecord(
@@ -571,7 +582,13 @@ export async function saveProtectedAutomationPatch(
         enabled: input.patch.enabled ?? current.enabled,
         now: Date.now(),
       },
-      authority,
+      {
+        ...authority,
+        assertCurrent() {
+          authority.assertCurrent();
+          authorizeContextChange?.();
+        },
+      },
       storage,
       topicsOnly ? undefined : deps.scheduledRead,
     );
@@ -587,6 +604,7 @@ export async function saveProtectedAutomationPatch(
       case "member_inactive":
       case "version_mismatch":
       case "automation_busy":
+      case "context_change_unavailable":
       case "scheduler_required":
         return { status: updated.status };
       default:

@@ -6,6 +6,7 @@ import {
   ProtectedAnsweringModelSchema,
   ProtectedModelFallbackReasonSchema,
   ProtectedFileReferenceSchema,
+  ProtectedMessageSchema,
   type ProtectedChat,
   type ProtectedChatSummary,
   type ProtectedActivity,
@@ -1465,6 +1466,35 @@ export function createProtectedChats(options: {
         childActivity,
         message.protectedChildActivityDurations,
       );
+      const savedActivityOrder = message.protectedActivityOrder;
+      const activityOrder =
+        nativeReply &&
+        savedActivityOrder !== undefined &&
+        Value.Check(ProtectedMessageSchema.properties.activityOrder, savedActivityOrder)
+          ? savedActivityOrder
+          : undefined;
+      const nativeReasoning = activityOrder
+        ? Array.isArray(message.content)
+          ? message.content
+              .flatMap((block) =>
+                isRecord(block) && block.type === "thinking" && typeof block.thinking === "string"
+                  ? [block.thinking]
+                  : [],
+              )
+              .join("")
+          : ""
+        : undefined;
+      const validActivityOrder =
+        nativeReasoning !== undefined &&
+        activityOrder !== undefined &&
+        activityOrder.length === activity.size &&
+        new Set(activityOrder.map(({ activityId }) => activityId)).size === activity.size &&
+        activityOrder.every(
+          ({ activityId, reasoningOffset }, index) =>
+            activity.has(activityId) &&
+            reasoningOffset <= nativeReasoning.length &&
+            reasoningOffset >= (activityOrder[index - 1]?.reasoningOffset ?? 0),
+        );
       const projected: ProtectedMessage = {
         id:
           completedReply?.id ??
@@ -1535,10 +1565,16 @@ export function createProtectedChats(options: {
             : projections
           : {}),
         ...(message.role === "assistant" && !childMessage && status !== "failed" && reasoning.length
-          ? { reasoning: reasoning.join("\n") }
+          ? { reasoning: validActivityOrder ? nativeReasoning : reasoning.join("\n") }
           : {}),
         ...(message.role === "assistant" && !childMessage && status !== "failed" && activity.size
           ? { activity: [...activity.values()] }
+          : {}),
+        ...(message.role === "assistant" &&
+        !childMessage &&
+        status !== "failed" &&
+        validActivityOrder
+          ? { activityOrder }
           : {}),
         ...(message.role === "assistant" && timedChildActivity.length
           ? { activity: timedChildActivity }

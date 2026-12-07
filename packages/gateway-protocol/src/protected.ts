@@ -247,6 +247,11 @@ export const ProtectedMessageSchema = node({
   parentRunId: Type.Optional(id),
   reasoning: Type.Optional(Type.String()),
   activity: Type.Optional(Type.Array(ProtectedActivitySchema)),
+  activityOrder: Type.Optional(
+    Type.Array(node({ activityId: id, reasoningOffset: Type.Integer({ minimum: 0 }) }), {
+      maxItems: 128,
+    }),
+  ),
   durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
   sources: Type.Optional(Type.Array(ProtectedSourceSchema)),
   widgets: Type.Optional(Type.Array(ProtectedWidgetSchema)),

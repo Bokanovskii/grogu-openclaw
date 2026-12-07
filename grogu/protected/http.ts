@@ -9768,6 +9768,14 @@ export function createProtectedHttp(options: {
         const artifactReadScope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
           artifactScope(owned, id, owner, sharedCheck);
         const { chat, usage, entry } = await chats.readWithUsage(owner, id);
+        if (
+          owner.profileId !== authority.profileId ||
+          !hasClientCapability(request.headers, "activity-reasoning-order-v1")
+        ) {
+          for (const message of chat.messages) {
+            delete message.activityOrder;
+          }
+        }
         if (chat.automationRun) {
           for (const message of chat.messages) {
             message.text = withoutAutomationNoticeMarkers(message.text);

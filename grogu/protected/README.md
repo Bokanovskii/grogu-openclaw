@@ -1808,6 +1808,8 @@ before sending the Copilot diagnostic.
 For an unexpected error during native send, the owner record includes the
 error class, status when available, last decoded event and registered tool, and safe
 code locations. It omits arbitrary exception text and full stack paths.
+Native tool dispatch has no cumulative call limit. It reports an unavailable
+tool or a repeated call ID separately. Repeated calls do not run again.
 The diagnostic is only included for the owner's own chats in this reader. It
 does not appear in member-facing error messages. It follows the existing
 telemetry retention and is cleared when chat evidence is removed.

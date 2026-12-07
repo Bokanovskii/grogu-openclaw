@@ -102,6 +102,9 @@ export function turnErrorIssue(
       };
     case "interrupted":
       return { phase, reason: "interrupted", summary: "The turn was interrupted." };
+    case "native_tool_not_admitted":
+    case "native_tool_duplicate":
+      return { phase: "tool", reason: "tool_error", summary: error.message };
     case "script_worker_failed":
       return error instanceof MemberWorkerFailure &&
         ["capacity", "not-ready"].includes(error.reason)

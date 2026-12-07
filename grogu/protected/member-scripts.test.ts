@@ -619,6 +619,90 @@ test("a foreground native chat preserves cache retention after the completed tur
   assert.equal(calls.at(-1)?.op, "workspace.close");
 });
 
+test("native turns keep accepting sequential calls and reject unadmitted or repeated calls", async (t) => {
+  for (const [scenario, tail, expectedCode] of [
+    ["complete", 129, undefined],
+    ["duplicate", 2, "native_tool_duplicate"],
+    ["unknown", 1, "native_tool_not_admitted"],
+  ] as const) {
+    const { scope } = invocation();
+    let dispatched = 0;
+    let emitted = 0;
+    let closed = false;
+    const { broker } = fixture(async (request) => {
+      switch (request.op) {
+        case "readiness.native":
+          return { ready: true };
+        case "native.start":
+          return { accepted: true };
+        case "native.exchange": {
+          const { frame } = request;
+          if (frame?.type === "open") {
+            return { admitted: true, frame: { type: "ready" } };
+          }
+          if (frame?.type === "turn" || frame?.type === "toolResult") {
+            if (emitted === tail) {
+              return {
+                admitted: true,
+                frame: { type: "complete", turnId: frame.turnId, text: "Checked." },
+              };
+            }
+            emitted++;
+            return {
+              admitted: true,
+              frame: {
+                type: "tool",
+                turnId: frame.turnId,
+                callId: scenario === "duplicate" ? "call-1" : `call-${emitted}`,
+                name: scenario === "unknown" ? "unavailable_tool" : "research_topics",
+                arguments: {},
+              },
+            };
+          }
+          return { admitted: true, frame: null };
+        }
+        case "workspace.close":
+          closed = true;
+          return { closing: true, settled: true };
+        default:
+          return undefined;
+      }
+    });
+    t.after(() => broker.shutdown());
+    const session = await broker.openNativeCopilot(scope, {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "fixture",
+      github: { kind: "member-oauth", token: "gho_synthetic" },
+      sparky: null,
+    });
+    const result = session.send({
+      authority: scope,
+      turn: {
+        model: "fixture",
+        prompt: "Check the synthetic topics.",
+        tools: [
+          { name: "research_topics", description: "Research", parameters: { type: "object" } },
+        ],
+      },
+      onEvent: async () => {},
+      onTool: async () => {
+        dispatched++;
+        return { type: "reply", text: "Checked." };
+      },
+    });
+    if (expectedCode) {
+      await assert.rejects(result, { code: expectedCode });
+      assert.equal(dispatched, tail - 1, scenario);
+      assert.equal(closed, true, scenario);
+    } else {
+      assert.deepEqual(await result, { type: "complete", text: "Checked." });
+      assert.equal(dispatched, tail);
+    }
+    await session.close();
+  }
+});
+
 test("an idle native chat can send only under the next turn's current authority", async (t) => {
   const { scope } = invocation();
   const oldTurn = new AbortController();

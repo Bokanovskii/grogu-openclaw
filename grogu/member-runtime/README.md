@@ -66,7 +66,9 @@ temporary and is not shared between jobs.
 
 For the disposable headed renderer matrix, use
 `grogu/deploy/member-worker-renderer-proof-seed.py` as the unprivileged
-operator with a fresh private stage and the exact admitted control manifest.
+operator with a fresh private stage. Pass the SHA-256 of `manifest.json` inside
+the admitted `control.iso`, not the host's `pins.json` seal. For this proof
+those digests start with `beb0fc06` and `344b2377`, respectively.
 This proof seed is not a release artifact. Never install it as a service.
 On the disposable boot, open workspace
 `14200000-0000-4000-8000-000000000001` with an isolated synthetic member key,

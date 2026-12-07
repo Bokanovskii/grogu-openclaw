@@ -364,6 +364,15 @@ class Relay:
                       or frame["phase"] not in ("session", "model-catalog", "github-catalog",
                                                 "github-auth", "github-tools")):
                     raise Refused("invalid-request")
+            elif (isinstance(frame, dict) and frame.get("type") == "ready"
+                    and job.native_launch is not None and channel.connected_at is not None):
+                create, launch, pid = job.native_launch
+                frame = {**frame, "launchTiming": {
+                    "prepareMs": round((create - job.started) * 1000),
+                    "containerCreateMs": round((launch - create) * 1000),
+                    "containerPidMs": round((pid - launch) * 1000),
+                    "peerAdmissionMs": round((channel.connected_at - pid) * 1000),
+                }}
             if isinstance(frame, dict) and frame.get("type") in ("parked", "parkSkipped"):
                 if (job.sdk_park_turn is None or job.sdk_parked
                         or set(frame) != {"type", "turnId"} or frame["turnId"] != job.sdk_park_turn):

@@ -153,6 +153,12 @@ For a cold workspace, `nativeWorkspaceOpenExchangeStarted` marks entry into
 the successful control exchange after local admission and cleanup. The next
 mark, `nativeWorkspaceOpenDispatched`, marks the socket write. Their difference
 measures local control setup, not guest workspace creation.
+On a successful cold open, the guest relay reports time from job admission to
+container creation, Docker create time, time from Docker start to the
+container PID lookup, and time from that lookup to verified socket admission.
+The private `turn-timings` report keeps those durations separate from SDK
+startup and the host's readiness polling. Install the host before the guest
+that emits these fields.
 The private `turn-timings` report distinguishes cold fallbacks due to a missing
 lease, failed preparation, a binding mismatch, or a confirmed guest refusal.
 For a missing lease, it records a matching recent admission or startup failure

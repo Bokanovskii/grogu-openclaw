@@ -410,6 +410,7 @@ class Job:
         self.native_session = request.get("op") == "native.start"
         self.elastic_memory = False
         self.native_channel = None
+        self.native_launch = None
         self.native_failed = False
         self.warm_sdk_timing = False
         self.sdk_state = None
@@ -680,6 +681,7 @@ class Job:
                 self._require_current(self.workspace, self.identity)
             create_attempted = True
             phase = "container-create"
+            create_started = time.monotonic() if self.native_session else None
             if self.copilot_proof or self.owner_turn or self.native_session:
                 # Docker can still register a container after its CLI exits. Let an
                 # admitted create finish within its deadline, then check cancellation before launch.
@@ -691,6 +693,7 @@ class Job:
                 raise Refused("not-ready")
             if not self.cancel.is_set():
                 phase = "container-output"
+                launch_started = time.monotonic() if self.native_session else None
                 process = subprocess.Popen(docker("start", "--attach", self.name),
                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                            stderr=subprocess.STDOUT, start_new_session=True,
@@ -700,6 +703,7 @@ class Job:
                         pid = int(command(docker("inspect", "--format={{.State.Pid}}", self.name),
                                           deadline=deadline))
                         if pid > 1:
+                            self.native_launch = (create_started, launch_started, time.monotonic())
                             self.native_channel.bind(pid, min(deadline, time.monotonic() + 5))
                             break
                         if process.poll() is not None:

@@ -322,6 +322,28 @@ def owner_fixture(web_search=False, member_research=False):
         close_workspace(workspace)
 
 
+def native_ready_timings(ready):
+    require(isinstance(ready, dict), "The disposable native SDK session did not open.")
+    flags = {"reasoningSummaries", "streamReasoning", "contextTiers"}
+    sections = {
+        "launchTiming": ("prepareMs", "containerCreateMs", "containerPidMs", "peerAdmissionMs"),
+        "openTiming": ("runtimeStartMs", "runtimeWaitMs", "sessionMs", "guestOpenMs"),
+    }
+    require(ready.get("type") == "ready" and set(ready) <= {"type", *flags, *sections}
+            and all(ready.get(key, True) is True for key in flags)
+            and ("streamReasoning" not in ready or "reasoningSummaries" in ready),
+            "The disposable native SDK session did not open.")
+    timings = {}
+    for section, fields in sections.items():
+        value = ready.get(section, dict.fromkeys(fields))
+        require(section not in ready or (
+            isinstance(value, dict) and set(value) == set(fields)
+            and all(type(ms) is int and 0 <= ms <= 120_000 for ms in value.values())),
+            "The disposable native ready timing was invalid.")
+        timings.update({f"{section}.{key}": value[key] for key in fields})
+    return timings
+
+
 def native_fixture(*, scenario="plain", timings=None, member_key=None, before_inference=None):
     require(scenario in ("plain", "host-tool", "browser"), "Unknown native fixture scenario.")
     workspace = {"workspaceId": str(uuid.uuid4())}
@@ -361,9 +383,7 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
         require(reply["frame"] is None, "Native job sent a frame before session open.")
         ready = event({"type": "open", "sessionId": str(uuid.uuid4()), "model": model,
                        "github": None, "sparky": {"model": OWNER_MODEL}})
-        require(ready in ({"type": "ready"}, {"type": "ready", "reasoningSummaries": True},
-                    {"type": "ready", "reasoningSummaries": True, "streamReasoning": True}),
-                "The disposable native SDK session did not open.")
+        ready_timings = native_ready_timings(ready)
         reasoning = {"streamReasoning": True} if ready.get("streamReasoning") is True else {}
         frames = []
         activities = {}
@@ -524,6 +544,7 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
                         "hostWorkspaceOpenMs": (opened - started) / 1_000_000,
                         "hostSendToFirstDeltaMs": (first - sent) / 1_000_000,
                         "guestSdkFirstTextMs": sdk_first_text,
+                        **ready_timings,
                     })
                 return count
     finally:

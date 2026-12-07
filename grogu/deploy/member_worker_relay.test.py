@@ -361,6 +361,8 @@ class FramingTest(unittest.TestCase):
                     job.state = "running"
                     args = job._container_args()
                     self.assertIn(f"--cgroup-parent=/grogu-jobs/{name}", args)
+                    display_mount = "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777"
+                    self.assertEqual(display_mount in args, op == "native.start")
                     if expected == "elastic":
                         self.assertEqual(memory_max.read_text(), "max")
                         self.assertFalse(any(arg.startswith("--memory") for arg in args))

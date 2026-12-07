@@ -59,7 +59,9 @@ browser. This route does not use an external search key or a host web tool.
 Native sessions include Playwright tools in the first model request. Grogu
 tools still use Copilot SDK tool search. Native turns use one temporary browser
 instead of opening the legacy host browser too. Playwright opens Chromium when
-a tool needs it.
+a tool needs it. The native worker runs headed Chromium on a private virtual
+display. The display does not listen on the network. Browser state stays
+temporary and is not shared between jobs.
 
 Native sessions tell the model to use Playwright for browser actions and to
 inspect the rendered page when fetch returns an empty JavaScript shell. A

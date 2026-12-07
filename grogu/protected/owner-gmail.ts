@@ -253,9 +253,11 @@ export function createOwnerGmail({
         },
         async read(
           toolSignal?: AbortSignal,
-          threadId?: string,
+          selection?: string | { query?: string; pageToken?: string },
           recordProof?: (proof: GmailReadProof) => void,
         ) {
+          const threadId = typeof selection === "string" ? selection : undefined;
+          const page = typeof selection === "object" ? selection : undefined;
           const signal = AbortSignal.any([
             login.signal,
             ...(toolSignal ? [toolSignal] : []),
@@ -276,7 +278,8 @@ export function createOwnerGmail({
                   ? { tool: "get_thread", threadId }
                   : {
                       tool: "search_threads",
-                      query: mainInboxQuery,
+                      query: page?.query ?? mainInboxQuery,
+                      pageToken: page?.pageToken,
                       pageSize: mainInboxPreviewLimit,
                       view: "THREAD_VIEW_SUMMARY",
                     },

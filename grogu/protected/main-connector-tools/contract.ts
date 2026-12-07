@@ -29,7 +29,7 @@ export const MAIN_CONNECTOR_DESCRIPTIONS = {
   calendar_list_events:
     "Read up to 10 events from the first reviewed calendar over the next 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned events here.",
   gmail_search_threads:
-    "List up to 10 Gmail inbox threads from the past 7 days with sender, date, subject, snippet, and thread ID. When asked for recent emails, show one row per thread in the returned order, with Sender, Subject, and Date columns. Mark a missing field as unavailable. Keep thread IDs out of the reply. Pass the thread ID to gmail_read_thread to open one; do not guess IDs.",
+    "Search Gmail for up to 10 threads per page with sender, date, subject, snippet, and thread ID. For a specific email use a Gmail query, such as from:, subject:, or before:. Search is not limited to the inbox unless you include in:inbox. With no query, list inbox threads from the past 7 days. For another page pass nextPageToken as pageToken with the same query. When asked for recent emails, show one row per thread in returned order with Sender, Subject, and Date. Mark missing fields as unavailable. Keep thread IDs and page tokens out of the reply. To open a match, pass its thread ID to gmail_read_thread.",
   gmail_read_thread:
     "Read the plain-text messages in one Gmail thread. Use a thread ID returned by gmail_search_threads. When asked to open recent emails without a selection, start with the first listed thread.",
   recent_messages: `Read the owner's Apple Messages in a time window, newest first: text, time, direction and chat_id; incoming messages carry the sender's handle and their Contacts name in sender, and chats names each chat_id by its group name or its members' Contacts names. Refer to people by sender and to chats by name; show a handle only when no name is given, and never show chat_id. ${window} Filter by chat_id or handle. If next_cursor is not null, pass it as cursor with the same filters for the next page.`,
@@ -82,9 +82,18 @@ const page = {
 const closed = { additionalProperties: false } as const;
 const none = Type.Object({}, closed);
 export const GMAIL_THREAD_ID_MAX_LENGTH = 256;
+export const GMAIL_PAGE_TOKEN_MAX_LENGTH = 1024;
 export const MAIN_CONNECTOR_PARAMETERS = {
   calendar_list_events: none,
-  gmail_search_threads: none,
+  gmail_search_threads: Type.Object(
+    {
+      query: Type.Optional(Type.String({ maxLength: 512, pattern: "\\S" })),
+      pageToken: Type.Optional(
+        Type.String({ minLength: 1, maxLength: GMAIL_PAGE_TOKEN_MAX_LENGTH }),
+      ),
+    },
+    closed,
+  ),
   gmail_read_thread: Type.Object(
     { threadId: Type.String({ minLength: 1, maxLength: GMAIL_THREAD_ID_MAX_LENGTH }) },
     closed,

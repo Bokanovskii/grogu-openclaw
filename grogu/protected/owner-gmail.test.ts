@@ -182,6 +182,7 @@ async function exerciseOwnerGmail(
   let oversized = false;
   let approvalRequired = false;
   let mainRead = false;
+  let expectedSearchPage: { query: string; pageToken?: string } | undefined;
   let threadRead: "matching" | "escaping-heavy" | "mismatched" | undefined;
   const threadId = "synthetic-private-thread-id";
   const requestState = '{"synthetic":"private-continuation"}';
@@ -204,7 +205,11 @@ async function exerciseOwnerGmail(
       threadRead
         ? { threadId, messageFormat: "PLAIN_TEXT" }
         : mainRead
-          ? { query: "in:inbox newer_than:7d", pageSize: 10, view: "THREAD_VIEW_SUMMARY" }
+          ? {
+              ...(expectedSearchPage ?? { query: "in:inbox newer_than:7d" }),
+              pageSize: 10,
+              view: "THREAD_VIEW_SUMMARY",
+            }
           : { query: "is:unread", pageSize: 1, view: "THREAD_VIEW_MINIMAL" },
     );
     gmailRequests.push(id);
@@ -279,17 +284,34 @@ async function exerciseOwnerGmail(
                 })),
               }
             : {
+                ...(expectedSearchPage &&
+                  !expectedSearchPage.pageToken && {
+                    nextPageToken: "synthetic-next-page",
+                  }),
                 threads: oversized
                   ? Array.from({ length: 11 }, () => thread)
-                  : mainRead
-                    ? [
-                        thread,
-                        {
-                          id: "preview-without-metadata",
-                          messages: [{ id: "message-without-metadata" }],
-                        },
-                      ]
-                    : [thread],
+                  : expectedSearchPage && !expectedSearchPage.pageToken
+                    ? Array.from({ length: 10 }, (_, index) => ({
+                        ...thread,
+                        id: `search-thread-${index}`,
+                        messages: [
+                          {
+                            ...thread.messages[0],
+                            subject: "\\".repeat(256),
+                            sender: "\\".repeat(256),
+                            snippet: "\\".repeat(256),
+                          },
+                        ],
+                      }))
+                    : mainRead
+                      ? [
+                          thread,
+                          {
+                            id: "preview-without-metadata",
+                            messages: [{ id: "message-without-metadata" }],
+                          },
+                        ]
+                      : [thread],
               },
         },
       }),
@@ -617,6 +639,24 @@ async function exerciseOwnerGmail(
       ],
     });
     assert.deepEqual(gmailRequests.slice(requestStart), [1, 2]);
+    const query = 'from:alerts@example.test subject:"Example" before:2026/12/01';
+    expectedSearchPage = { query };
+    const pageText = await mainInbox.read(undefined, { query });
+    const page = JSON.parse(pageText);
+    assert.equal(page.nextPageToken, "synthetic-next-page");
+    assert.deepEqual(
+      page.threads.map((match: { threadId: string }) => match.threadId),
+      Array.from({ length: 10 }, (_, index) => `search-thread-${index}`),
+    );
+    assert.ok(
+      Buffer.byteLength(serializeMainConnectorResult({ status: "ok", text: pageText })) <=
+        MEMBER_WORKER_TOOL_RESULT_BYTES,
+    );
+    expectedSearchPage = { query, pageToken: page.nextPageToken };
+    const next = JSON.parse(await mainInbox.read(undefined, expectedSearchPage));
+    assert.equal(next.nextPageToken, undefined);
+    assert.equal(next.threads[0].threadId, threadId);
+    expectedSearchPage = undefined;
     requestStart = gmailRequests.length;
     threadRead = "matching";
     const opened = JSON.parse(await mainInbox.read(undefined, threadId, recordProof));

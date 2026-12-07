@@ -4762,9 +4762,11 @@ not start Seaglass or access real Messages.
 
 ### Gmail in owner chats and automations
 
-The owner's connected inbox is read-only. `gmail_search_threads` returns up to
-10 inbox previews from the last seven days, with sender, date, subject, snippet,
-and thread ID when available. `gmail_read_thread` takes that ID and returns
+The owner's Gmail connection is read-only. Without a query, `gmail_search_threads`
+returns up to 10 inbox previews from the last seven days. A Gmail query searches
+outside the inbox unless it includes `in:inbox`. Each page includes sender, date,
+subject, snippet, and thread ID when available. Pass `nextPageToken` back as
+`pageToken` with the same query to continue. `gmail_read_thread` takes a thread ID and returns
 plain text for up to five messages, with at most 4 KiB per body and 6 KiB
 across the thread. The result flags truncation and excludes HTML and attachments.
 These tools are available without tool search; the Gmail grant stays on the

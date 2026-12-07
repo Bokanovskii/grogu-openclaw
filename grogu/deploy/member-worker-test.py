@@ -696,6 +696,7 @@ class BootstrapTests(unittest.TestCase):
             (True, True, None), (True, True, "import-error"), (True, True, "space-floor"),
             (True, True, "import-headroom"), (True, True, "retained-image"),
             (True, True, "recover-then-import"), (True, True, "no-reclaim"),
+            (True, True, "unsettled-native-warmup"),
         ):
             with self.subTest(seed=seed, media_owner=media_owner, scenario=scenario), \
                     tempfile.TemporaryDirectory() as directory:
@@ -728,6 +729,14 @@ class BootstrapTests(unittest.TestCase):
                     return engine
 
                 create_engine = MagicMock(side_effect=admit_engine)
+                def warm_runtime(is_current, _deadline):
+                    self.assertTrue(is_current())
+                    self.assertIsNone(boot.relay)
+                    self.assertEqual(boot.phase, "initializing")
+                    if scenario == "unsettled-native-warmup":
+                        raise RuntimeError("Synthetic worker did not settle.")
+
+                engine.warm_native_runtime.side_effect = warm_runtime
                 modules = {
                     "member_worker_relay": SimpleNamespace(Relay=relay),
                     "member_worker_relay_engine": SimpleNamespace(Engine=create_engine),
@@ -773,22 +782,33 @@ class BootstrapTests(unittest.TestCase):
                         control.import_runtime.assert_not_called()
                     if scenario in ("recover-then-import", "no-reclaim"):
                         self.assertEqual(refs, {live_ref.encode()})
-                if scenario in ("media", "import-error", "space-floor", "import-headroom", "no-reclaim"):
+                if scenario in ("media", "import-error", "space-floor", "import-headroom", "no-reclaim",
+                                "unsettled-native-warmup"):
                     self.assertEqual(boot.phase, "failed")
                     relay.assert_not_called()
+                    if scenario == "unsettled-native-warmup":
+                        engine.warm_native_runtime.assert_called_once()
+                    else:
+                        engine.warm_native_runtime.assert_not_called()
                     ready = {"version": "member-worker-boot-v1", "op": "ready",
                              "bootId": boot.boot_id, "guestBootId": boot.guest_id, "control": False}
                     with patch.object(control.os, "geteuid", return_value=0):
                         result = boot.reply(ready)
                         self.assertIs(result["ready"], False)
                         self.assertEqual(result["failure"], {
-                            "phase": "media" if scenario == "media" else "image-import",
-                            "reason": "refused" if scenario == "media" else "no-space",
+                            "phase": {"media": "media", "unsettled-native-warmup": "engine"}.get(
+                                scenario, "image-import"),
+                            "reason": "refused" if scenario in ("media", "unsettled-native-warmup")
+                            else "no-space",
                         })
                         with self.assertRaisesRegex(ValueError, "custody is unavailable"):
                             boot.reply({**ready, "control": True})
                 else:
                     self.assertEqual(boot.phase, "ready")
+                    if media_owner:
+                        engine.warm_native_runtime.assert_called_once()
+                    else:
+                        engine.warm_native_runtime.assert_not_called()
                     create_engine.assert_called_once()
                     self.assertEqual(create_engine.call_args.kwargs["native_network"],
                                      "grogu-native-jobs")

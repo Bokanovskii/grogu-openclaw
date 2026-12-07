@@ -1150,6 +1150,7 @@ class GuestBoot:
         self.lock = threading.RLock()
         self.relay = None
         self.thread = None
+        self.native_boot_job_unsettled = False
         self.cleanup_due = False
         self.cleanup_thread = None
         self.cleanup_sequence = 0
@@ -1337,6 +1338,10 @@ class GuestBoot:
                             prepare_image=prepare_image,
                             disk_reserve=SERVICE_FREE_BYTES if OWNER_COPILOT else None,
                             **({"native_network": native_network} if native_network else {}))
+            if OWNER_COPILOT and native_network:
+                self.native_boot_job_unsettled = True
+                engine.warm_native_runtime(self.initializing, self.deadline)
+                self.native_boot_job_unsettled = False
             with self.lock:
                 require(self.initializing(), "Guest initialization lost its boot authority.")
                 if OWNER_COPILOT:
@@ -1411,6 +1416,9 @@ class GuestBoot:
             stop_daemons()
         except (OSError, subprocess.SubprocessError) as error:
             print(f"Private guest engine remains unsettled: {error}", file=sys.stderr)
+            return False
+        if self.native_boot_job_unsettled:
+            print("Private native boot job remained unsettled.", file=sys.stderr)
             return False
         return True
 

@@ -36,6 +36,7 @@ from member_worker_resources import (
 
 ROOT = GUEST_ROOT / "relay"
 LABEL = "ai.grogu.member-relay=v1"
+NATIVE_BOOT_JOB = "grogu-proof-native-boot"
 WORKSPACE_UNMOUNT_SECONDS = 30
 SDK_IDLE_TTL = 120
 SDK_IDLE_SLOTS = 4
@@ -1153,6 +1154,7 @@ class Engine:
         self.sdk_idle = None
         self.memory_admission = None
         if prepare_image is not None:
+            self.settle_native_boot_job()
             prepare_image()
         # Admission pins come from the trusted boot owner, never from private requests.
         image_label = command(docker("image", "inspect", "--format",
@@ -1168,6 +1170,45 @@ class Engine:
             if measured and disk_reserve is not None:
                 self.memory_admission = MemoryAdmission(int(measured), disk_reserve)
         self.available = True
+
+    def settle_native_boot_job(self):
+        # The service boot owns this fixed name under the engine lock.
+        names = command(docker("ps", "--all", "--filter", f"name=^/{NATIVE_BOOT_JOB}$",
+                               "--format={{.Names}}")).splitlines()
+        if names:
+            if names != [NATIVE_BOOT_JOB.encode("ascii")]:
+                raise Refused("not-ready")
+            command(docker("rm", "--force", NATIVE_BOOT_JOB))
+        group = CGROUP / NATIVE_BOOT_JOB
+        if group.exists():
+            wait_empty(group)
+            group.rmdir()
+
+    def warm_native_runtime(self, is_current, deadline):
+        if not is_current():
+            return
+        try:
+            create_leaf(NATIVE_BOOT_JOB)
+            args = container_args(NATIVE_BOOT_JOB, NATIVE_BOOT_JOB, self.image, self.seccomp)
+            args += ["--entrypoint", "/bin/bash", self.image, "-c",
+                     'mkdir -m 700 /work/home && exec "$@"', NATIVE_BOOT_JOB,
+                     "/usr/local/bin/node", "--input-type=module", "--eval",
+                     'import { prepareNativeCopilotRuntime } from "/opt/member-runtime/copilot-turn.mjs";'
+                     'const runtime = prepareNativeCopilotRuntime(process.cwd());'
+                     'try { await runtime.wait(); } finally { await runtime.stop(); }']
+            if not is_current():
+                return
+            command(args, seconds=20, deadline=deadline)
+            if not is_current():
+                return
+            try:
+                command(docker("start", "--attach", NATIVE_BOOT_JOB), seconds=10,
+                        deadline=deadline)
+            except (Refused, subprocess.SubprocessError):
+                logging.getLogger(__name__).warning("Native SDK boot warmup did not become ready.")
+        finally:
+            # Settlement must still run after the initializer loses launch authority.
+            self.settle_native_boot_job()
 
     def release(self):
         self.available = False

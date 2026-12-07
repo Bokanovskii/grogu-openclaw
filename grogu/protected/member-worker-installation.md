@@ -550,6 +550,14 @@ Native installation, account creation, socket activation, and service lifecycle 
 
 ## First qualification and installed acceptance
 
+On a native Copilot boot, the guest starts and removes one networkless
+container before publishing readiness. It loads Node and starts the SDK
+without opening a member session, loading credentials, or making a model
+request. This moves first-use Docker and runtime loading off the first
+chat. A failed SDK start is logged after the container settles; readiness
+still requires the boot owner to confirm cleanup. Composer warming remains
+limited to focus or typing.
+
 ### Disposable native resource baseline
 
 Run this proof outside the installed service. Use a stopped disposable disk and

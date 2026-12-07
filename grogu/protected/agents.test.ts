@@ -11,6 +11,16 @@ void test("every agent reports only actions a tool result confirmed", () => {
   }
 });
 
+void test("member-context automation guidance follows the admitted Research operations", () => {
+  const grogu = createProtectedAgentCatalog().get("grogu");
+  assert.ok(grogu);
+  assert.match(grogu.systemPrompt, /In an automation run with `research_topics`/u);
+  assert.match(grogu.systemPrompt, /`lookup` if not/u);
+  assert.match(grogu.systemPrompt, /include an observation in `update`/u);
+  assert.match(grogu.systemPrompt, /own instructions for when to post/u);
+  assert.doesNotMatch(grogu.isolatedSystemPrompt, /In an automation run with `research_topics`/u);
+});
+
 void test("every chat can discover and read Travel without offering a Travel agent", () => {
   const catalog = createProtectedAgentCatalog([
     { ...protectedResearchAgent, skills: ["travel-dashboard"] },

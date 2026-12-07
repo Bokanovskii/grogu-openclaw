@@ -36,24 +36,26 @@ type PluginToolMeta = {
   mcp?: PluginToolMcpMeta;
 };
 
-const pluginToolMeta = new WeakMap<AnyAgentTool, PluginToolMeta>();
+type ToolIdentity = Pick<AnyAgentTool, "name">;
+const pluginToolMeta = new WeakMap<ToolIdentity, PluginToolMeta>();
 
 /** Attaches plugin ownership metadata to a concrete agent tool instance. */
-export function setPluginToolMeta(tool: AnyAgentTool, meta: PluginToolMeta): void {
+export function setPluginToolMeta(tool: ToolIdentity, meta: PluginToolMeta): void {
   pluginToolMeta.set(tool, meta);
 }
 
 /** Reads plugin ownership metadata for a concrete agent tool instance. */
-export function getPluginToolMeta(tool: AnyAgentTool): PluginToolMeta | undefined {
+export function getPluginToolMeta(tool: ToolIdentity): PluginToolMeta | undefined {
   return pluginToolMeta.get(tool);
 }
 
 /** Copies plugin ownership metadata when wrappers replace a tool object. */
-export function copyPluginToolMeta(source: AnyAgentTool, target: AnyAgentTool): void {
+export function copyPluginToolMeta<T extends ToolIdentity>(source: ToolIdentity, target: T): T {
   const meta = pluginToolMeta.get(source);
   if (meta) {
     pluginToolMeta.set(target, meta);
   }
+  return target;
 }
 
 /** Builds a collision-proof key for plugin-owned tool metadata lookups. */

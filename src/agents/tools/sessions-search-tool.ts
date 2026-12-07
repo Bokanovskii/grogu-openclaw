@@ -327,6 +327,14 @@ function createSearchHitMatcher(agentId: string, candidates: SearchSessionCandid
   };
 }
 
+export function declareSessionsSearchTool(opts?: { sessionLinkBase?: string }) {
+  return {
+    name: "sessions_search",
+    description: describeSessionsSearchTool({ sessionLinkBase: opts?.sessionLinkBase }),
+    parameters: SessionsSearchToolSchema,
+  };
+}
+
 export function createSessionsSearchTool(opts?: {
   agentId?: string;
   agentSessionKey?: string;
@@ -339,10 +347,8 @@ export function createSessionsSearchTool(opts?: {
   const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
   return {
     label: "Sessions Search",
-    name: "sessions_search",
+    ...declareSessionsSearchTool(opts),
     displaySummary: SESSIONS_SEARCH_TOOL_DISPLAY_SUMMARY,
-    description: describeSessionsSearchTool({ sessionLinkBase: opts?.sessionLinkBase }),
-    parameters: SessionsSearchToolSchema,
     outputSchema: SessionsSearchOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;

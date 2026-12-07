@@ -310,14 +310,22 @@ export async function removeUnattachedFiles(
 }
 
 export function createAttachmentBindings(
-  files: AuthorizedUserFiles,
+  files: Pick<AuthorizedUserFiles, "read">,
   attachments: readonly ProtectedAttachment[],
   revalidate: () => Promise<void>,
 ): AttachmentBindings {
+  const documents = attachments.filter((item) => item.kind === "document");
   return {
     async read({ id, offset = 0, limit = 16000 }) {
       await revalidate();
-      const attachment = attachments.find((item) => item.id === id && item.kind === "document");
+      if (documents.length === 0) {
+        throw new ProtectedError(
+          404,
+          "attachment_not_found",
+          "There are no attachments in this chat.",
+        );
+      }
+      const attachment = documents.find((item) => item.id === id);
       if (!attachment) {
         throw new ProtectedError(
           404,

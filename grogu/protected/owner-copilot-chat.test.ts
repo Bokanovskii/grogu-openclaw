@@ -18,8 +18,10 @@ import {
   PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
   PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
+import * as codingTools from "../../src/agents/agent-tools.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
+import { getHostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
 import { loadTranscriptEvents } from "../../src/config/sessions/session-accessor.js";
 import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
 import {
@@ -30,6 +32,8 @@ import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { captureEnv } from "../../src/test-utils/env.js";
+import { resolveResearchMemberToolPolicy } from "../plugins/research-topics/index.js";
+import { isResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import { parseRequest } from "../plugins/research-topics/schema.js";
 import { attachmentPath } from "./attachments.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
@@ -46,6 +50,7 @@ import {
 } from "./member-worker-contract.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import { runNativeProtectedTurn } from "./native-protected-turn.js";
+import { declareProtectedNativeTools } from "./native-tool-declarations.js";
 import type {
   SyntheticForegroundCalendarList,
   SyntheticForegroundRecentMessages,
@@ -57,6 +62,7 @@ import {
 } from "./report-chat.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import { createProtectedResearchStorage } from "./research-storage.js";
+import { isScriptBindings, SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import { parseRuntimeSettings, protectedOpenClawConfig, sparkyRef } from "./settings.js";
 import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
@@ -847,6 +853,54 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   });
 
   const prompts: string[] = [];
+  const parityLanes = new Set<string>();
+  let preparedDefinitions: ReturnType<typeof declareProtectedNativeTools>;
+  t.mock.module(new URL("../../src/agents/agent-tools.ts", import.meta.url).href, {
+    namedExports: {
+      ...codingTools,
+      async createOpenClawCodingToolsInternalAsync(
+        ...args: Parameters<typeof codingTools.createOpenClawCodingToolsInternalAsync>
+      ) {
+        const [options] = args;
+        if (
+          options?.config &&
+          options.agentId &&
+          options.sessionKey &&
+          options.sessionId &&
+          options.workspaceDir &&
+          options.runtimeToolAllowlist
+        ) {
+          const host = getHostSessionAccess();
+          const research = options.toolRuntimeBindings?.["research-topics"];
+          const scripts = options.toolRuntimeBindings?.[SCRIPT_PLUGIN_ID];
+          preparedDefinitions = declareProtectedNativeTools({
+            config: options.config,
+            agentId: options.agentId,
+            sessionKey: options.sessionKey,
+            sessionId: options.sessionId,
+            workspaceDir: options.workspaceDir,
+            names: options.runtimeToolAllowlist,
+            memoryAudience: options.memoryAudience,
+            senderIsOwner: options.senderIsOwner,
+            runtimePluginToolGrant: options.runtimePluginToolGrant,
+            hasInstalledSkills: Boolean(options.installedSkills?.length),
+            canPostResult: host?.postResult !== undefined,
+            declarationPolicies: {
+              [SCRIPT_PLUGIN_ID]: isScriptBindings(scripts)
+                ? scripts.publish
+                  ? "publish"
+                  : "temporary"
+                : false,
+              "research-topics": isResearchMemberBinding(research)
+                ? resolveResearchMemberToolPolicy(research)
+                : false,
+            },
+          });
+        }
+        return codingTools.createOpenClawCodingToolsInternalAsync(...args);
+      },
+    },
+  });
   const pending = new Map<string, { turnId: string; step: number; reasoning?: true }>();
   const githubToolJobs = new Set<string>();
   const delegatedGithubToolJobs = new Set<string>();
@@ -1102,6 +1156,23 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               }
               const memberTurn = frame.prompt.includes("Synthetic member question.");
               const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
+              const lane = isolatedTurn ? "isolated" : memberTurn ? "guest" : "owner";
+              if (!parityLanes.has(lane)) {
+                assert.ok(preparedDefinitions, `The ${lane} declaration must be complete`);
+                assert.deepEqual(
+                  preparedDefinitions.map(({ name }) => name),
+                  frame.tools.map(({ name }) => name),
+                  `${lane} tool names and order`,
+                );
+                for (const [index, definition] of preparedDefinitions.entries()) {
+                  assert.equal(
+                    JSON.stringify(definition),
+                    JSON.stringify(frame.tools[index]),
+                    `${lane} ${definition.name} wire definition`,
+                  );
+                }
+                parityLanes.add(lane);
+              }
               if (isolatedTurn) {
                 assert.ok(githubToolJobs.has(request.jobId), "Isolated runs retain GitHub tools.");
               }
@@ -2274,6 +2345,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   await isolatedRun.run();
   assert.ifError(failure);
   assert.equal(sawIsolatedTurn, true);
+  assert.deepEqual(parityLanes, new Set(["owner", "guest", "isolated"]));
   const { chat: skillSide } = await ok(
     await call(
       "admin",

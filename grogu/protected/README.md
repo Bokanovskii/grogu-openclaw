@@ -1542,9 +1542,10 @@ Saved negotiated user messages carry `requestId` and ordered
 `attachments: [{id, name, mimeType, size, kind}]`. Older clients receive the
 original text shape without these fields. Files and metadata are encrypted
 under the existing member owners and charged to their existing storage budget.
-Images reach the provider as actual image parts. Documents are read by the
-optional `attachment_read` tool, which accepts only server-bound document
+Images reach the provider as actual image parts. Interactive native chats
+always declare `attachment_read`; it accepts only server-bound document
 references from this chat, including its inherited side-chat context.
+With no admitted documents it reports that there are no attachments.
 
 Read saved bytes through `/files/:id`; these are downloads, never executable
 pages. Shared readers use the existing `/shared/chats/:owner/:chat/files/:id`

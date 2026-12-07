@@ -10,9 +10,11 @@ import {
 import { describeAgentsListTool, describeAgentsWaitTool } from "./tool-description-presets.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
 
-function replaceDescription(tool: AnyAgentTool, description: string): AnyAgentTool {
+type DescribedTool = Pick<AnyAgentTool, "name" | "description">;
+
+function replaceDescription<Tool extends DescribedTool>(tool: Tool, description: string): Tool {
   const updated = { ...tool, description };
-  return copyAgentToolMetadata(tool, updated);
+  return updated;
 }
 
 const TOOL_FOLLOWUPS = [
@@ -43,7 +45,7 @@ const TOOL_FOLLOWUPS = [
   ],
 ] as const;
 
-function describeAvailableTool(tool: AnyAgentTool, availableTools: ReadonlySet<string>): string {
+function describeAvailableTool(tool: DescribedTool, availableTools: ReadonlySet<string>): string {
   let description = tool.description;
   // Preserve byte-stable default prompt placement while gating every named sibling.
   for (const [sourceTool, requiredTool, original, expanded] of TOOL_FOLLOWUPS) {
@@ -90,6 +92,13 @@ function describeAvailableTool(tool: AnyAgentTool, availableTools: ReadonlySet<s
 /** Return tools with cross-tool guidance adjusted for the tools that survived filtering. */
 export function applyToolAvailabilityDescriptions(tools: AnyAgentTool[]): AnyAgentTool[] {
   finalizeAgentToolAvailability(tools);
+  return describeToolsWithSiblings(tools).map((tool, index) => {
+    const source = tools[index];
+    return source && source !== tool ? copyAgentToolMetadata(source, tool) : tool;
+  });
+}
+
+export function describeToolsWithSiblings<Tool extends DescribedTool>(tools: Tool[]): Tool[] {
   const availableTools = new Set(tools.map((tool) => tool.name));
   const hasCronTool = tools.some((tool) => isAutomationsToolName(tool.name));
   const hasProcessTool = availableTools.has("process");

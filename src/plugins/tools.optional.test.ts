@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { getEventListeners } from "node:events";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Type } from "typebox";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { normalizeToolParameters } from "../agents/agent-tools.schema.js";
@@ -93,6 +94,7 @@ vi.mock("./runtime/load-context.resolve.js", async (importOriginal) => {
 });
 
 let resolvePluginTools: typeof import("./tools.js").resolvePluginTools;
+let declarePluginTools: typeof import("./tools.js").declarePluginTools;
 let ensureStandalonePluginToolRegistryLoaded: typeof import("./tools.js").ensureStandalonePluginToolRegistryLoaded;
 let buildPluginToolMetadataKey: typeof import("./tool-metadata.js").buildPluginToolMetadataKey;
 let getPluginToolMeta: typeof import("./tool-metadata.js").getPluginToolMeta;
@@ -429,7 +431,8 @@ function expectSingleDiagnosticMessage(
 
 describe("resolvePluginTools optional tools", () => {
   beforeAll(async () => {
-    ({ ensureStandalonePluginToolRegistryLoaded, resolvePluginTools } = await import("./tools.js"));
+    ({ declarePluginTools, ensureStandalonePluginToolRegistryLoaded, resolvePluginTools } =
+      await import("./tools.js"));
     ({ buildPluginToolMetadataKey, getPluginToolMeta } = await import("./tool-metadata.js"));
     ({ getActivePluginRegistry, resetPluginRuntimeStateForTest, setActivePluginRegistry } =
       await import("./runtime.js"));
@@ -463,6 +466,57 @@ describe("resolvePluginTools optional tools", () => {
     });
     resetPluginRuntimeStateForTest?.();
     clearPluginMetadataLifecycleCaches?.();
+  });
+
+  it("declares the same ordered schemas as Send under the same grant without calling factories", () => {
+    const fixtureTool = (name: string) => ({ ...makeTool(name), parameters: Type.Object({}) });
+    const first = { ...fixtureTool("shared"), description: "manifest-first schema" };
+    const second = fixtureTool("tail");
+    const hidden = fixtureTool("hidden");
+    const definitionOf = ({ name, description, parameters }: typeof first) => ({
+      name,
+      description,
+      parameters,
+    });
+    const create = vi.fn(() => [first, second, hidden]);
+    const other = fixtureTool("shared");
+    const registry = setRegistry([
+      createNamedToolEntry("z-first", ["shared", "tail", "hidden"], {
+        optional: true,
+        declarations: [definitionOf(first), definitionOf(second), definitionOf(hidden)],
+        factory: create,
+      }),
+      createNamedToolEntry("a-later", ["shared"], {
+        declarations: [definitionOf(other)],
+        factory: () => other,
+      }),
+      createNamedToolEntry("legacy", "legacy_tool", { optional: true }),
+    ]);
+    const params = {
+      ...createResolveToolsParams({
+        toolAllowlist: ["shared", "tail", "hidden"],
+        toolDenylist: ["hidden"],
+        suppressNameConflicts: true,
+      }),
+      runtimeRegistry: registry as never,
+    };
+    const declared = declarePluginTools(params, ["shared", "tail", "hidden"]);
+    expect(create).not.toHaveBeenCalled();
+    expect(declared).toEqual([definitionOf(first), definitionOf(second)]);
+    const bound = resolvePluginTools(params);
+    expect(
+      bound.map(({ name, description, parameters }) => ({ name, description, parameters })),
+    ).toEqual(declared);
+    expect(create).toHaveBeenCalledOnce();
+    expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
+    expect(
+      declarePluginTools({ ...params, toolAllowlist: ["shared", "tail", "legacy_tool"] }, [
+        "shared",
+        "tail",
+        "legacy_tool",
+      ]),
+    ).toBeUndefined();
+    expect(create).toHaveBeenCalledOnce();
   });
 
   afterEach(() => {

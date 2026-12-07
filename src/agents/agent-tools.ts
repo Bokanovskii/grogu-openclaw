@@ -4,7 +4,6 @@ import { messageToolOwnsVisibleReply } from "../auto-reply/source-reply-delivery
 import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import type { PluginHookToolRequesterContext } from "../plugins/hook-types.js";
-import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
@@ -26,6 +25,7 @@ import {
 import { filterToolsByMessageProvider } from "./agent-tools.message-provider-policy.js";
 import { applyModelProviderToolPolicy } from "./agent-tools.model-provider-policy.js";
 import type { OpenClawCodingToolsOptions } from "./agent-tools.options.js";
+import { resolveCodingPluginToolPolicy } from "./agent-tools.plugin-policy.js";
 import {
   getActiveAgentRingZeroTools,
   mergeAgentRingZeroTools,
@@ -117,7 +117,7 @@ function* assembleOpenClawCodingTools(
       sandboxToolPolicy: sandbox?.tools,
       pluginMetadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
     });
-  const { agentId, runtimePluginToolGrant } = capabilityProfile.policy;
+  const { agentId } = capabilityProfile.policy;
   // Tool restrictions can belong to another agent. Never use that owner for
   // credentials, requester identity, or execution hooks.
   const executionAgentId =
@@ -334,14 +334,10 @@ function* assembleOpenClawCodingTools(
       sandboxed: Boolean(sandbox),
       hasAutomationGrant: Boolean(cronCreatorAuthorityResolver || cronManagementGrant),
     });
-  const pluginToolAllowlist = appendRuntimePluginToolGrant(
-    capabilityProfile.policy.explicitToolAllowlist,
-    runtimePluginToolGrant,
+  const { pluginToolAllowlist, pluginToolDenylist } = resolveCodingPluginToolPolicy(
+    capabilityProfile,
+    ownerOnlyCoreToolDenylist,
   );
-  const pluginToolDenylist = [
-    ...capabilityProfile.policy.explicitToolDenylist,
-    ...ownerOnlyCoreToolDenylist,
-  ];
   const inheritedToolDenylist = [...pluginToolDenylist];
   // Passed by reference to sessions_spawn and populated after the final policy
   // pass so child sessions inherit the actual parent tool surface.

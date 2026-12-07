@@ -9,6 +9,12 @@ import {
 } from "./contract.ts";
 import { serializeMainConnectorResult } from "./result.ts";
 
+const connectorDeclarations = MAIN_CONNECTOR_TOOL_NAMES.map((name) => ({
+  name,
+  description: MAIN_CONNECTOR_DESCRIPTIONS[name],
+  parameters: MAIN_CONNECTOR_PARAMETERS[name],
+}));
+
 export default definePluginEntry({
   id: MAIN_CONNECTOR_PLUGIN_ID,
   name: "Alcove Main Connectors",
@@ -32,55 +38,61 @@ export default definePluginEntry({
             return null;
           }
           const { names, read, assertReleaseCurrent } = binding;
-          return MAIN_CONNECTOR_TOOL_NAMES.filter((name) => names.includes(name)).map((name) => ({
-            name,
-            label: name,
-            description: MAIN_CONNECTOR_DESCRIPTIONS[name],
-            parameters: MAIN_CONNECTOR_PARAMETERS[name],
-            async execute(_id, args, signal) {
-              context.assertInvocationCurrent();
-              if (!Value.Check(MAIN_CONNECTOR_PARAMETERS[name], args)) {
-                throw new Error(`Invalid ${name} arguments.`);
-              }
-              const failed = `The ${name} read could not finish. Try again.`;
-              try {
-                const outcome: unknown = await read(name, args, signal);
-                signal?.throwIfAborted();
-                if (!outcome || typeof outcome !== "object" || !("status" in outcome)) {
-                  throw new Error(failed);
-                }
-                if (outcome.status === "unavailable") {
-                  context.assertInvocationCurrent();
-                  return jsonResult({
-                    status: "unavailable",
-                    message:
-                      "message" in outcome && typeof outcome.message === "string"
-                        ? outcome.message
-                        : failed,
-                  });
-                }
-                if (
-                  outcome.status !== "ok" ||
-                  !("text" in outcome) ||
-                  typeof outcome.text !== "string"
-                ) {
-                  throw new Error(failed);
-                }
-                // This check also binds released data to the private transport's revocation guard.
-                assertReleaseCurrent(name);
+          return connectorDeclarations
+            .filter(({ name }) => names.includes(name))
+            .map(({ name, parameters, description }) => ({
+              name,
+              parameters,
+              description,
+              label: name,
+              async execute(_id, args, signal) {
                 context.assertInvocationCurrent();
-                return textResult(
-                  serializeMainConnectorResult({ status: "ok", text: outcome.text }),
-                  undefined,
-                );
-              } catch {
-                throw new Error(failed);
-              }
-            },
-          }));
+                if (!Value.Check(parameters, args)) {
+                  throw new Error(`Invalid ${name} arguments.`);
+                }
+                const failed = `The ${name} read could not finish. Try again.`;
+                try {
+                  const outcome: unknown = await read(name, args, signal);
+                  signal?.throwIfAborted();
+                  if (!outcome || typeof outcome !== "object" || !("status" in outcome)) {
+                    throw new Error(failed);
+                  }
+                  if (outcome.status === "unavailable") {
+                    context.assertInvocationCurrent();
+                    return jsonResult({
+                      status: "unavailable",
+                      message:
+                        "message" in outcome && typeof outcome.message === "string"
+                          ? outcome.message
+                          : failed,
+                    });
+                  }
+                  if (
+                    outcome.status !== "ok" ||
+                    !("text" in outcome) ||
+                    typeof outcome.text !== "string"
+                  ) {
+                    throw new Error(failed);
+                  }
+                  // This check also binds released data to the private transport's revocation guard.
+                  assertReleaseCurrent(name);
+                  context.assertInvocationCurrent();
+                  return textResult(
+                    serializeMainConnectorResult({ status: "ok", text: outcome.text }),
+                    undefined,
+                  );
+                } catch {
+                  throw new Error(failed);
+                }
+              },
+            }));
         },
       },
-      { names: [...MAIN_CONNECTOR_TOOL_NAMES], optional: true },
+      {
+        names: [...MAIN_CONNECTOR_TOOL_NAMES],
+        optional: true,
+        declarations: connectorDeclarations,
+      },
     );
   },
 });

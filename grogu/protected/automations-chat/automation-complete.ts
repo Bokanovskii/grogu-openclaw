@@ -7,6 +7,13 @@ import {
   isAutomationCompleteParameters,
 } from "./contract.ts";
 
+export const automationCompleteDefinition = {
+  name: AUTOMATION_COMPLETE_TOOL_NAME,
+  description:
+    "Mark this automation complete because its done-when condition is met. Call only with concrete evidence from this run. It pauses after this run saves and delivers its report.",
+  parameters: AutomationCompleteParametersSchema,
+};
+
 export function createAutomationCompleteTool(
   context: Pick<OpenClawPluginToolContext<2>, "toolRuntimeBindings" | "assertInvocationCurrent">,
 ) {
@@ -21,11 +28,8 @@ export function createAutomationCompleteTool(
   }
   const complete = bindings.completeAutomation;
   return {
-    name: AUTOMATION_COMPLETE_TOOL_NAME,
+    ...automationCompleteDefinition,
     label: "Complete automation",
-    description:
-      "Mark this automation complete because its done-when condition is met. Call only with concrete evidence from this run. It pauses after this run saves and delivers its report.",
-    parameters: AutomationCompleteParametersSchema,
     async execute(_toolCallId: string, params: unknown) {
       if (!isAutomationCompleteParameters(params)) {
         return jsonResult({ status: "invalid", writeApplied: false, reason: "expected_reason" });

@@ -17,6 +17,13 @@ import {
   type AnyAgentTool,
 } from "./common.js";
 
+export const installedSkillReadDefinition = {
+  name: "skills_read",
+  description:
+    "Load complete SKILL.md instructions for an exact installed skill name. Use a known name directly; search is not required first. Does not execute the skill or grant additional tool permissions.",
+  parameters: Type.Object({ name: Type.String({ minLength: 1 }) }),
+};
+
 export function createInstalledSkillTools(skills: readonly InstalledSkill[]): AnyAgentTool[] {
   if (skills.length === 0) {
     return [];
@@ -63,11 +70,8 @@ export function createInstalledSkillTools(skills: readonly InstalledSkill[]): An
     ),
     bindAgentToolAvailability<AnyAgentTool>(
       {
-        name: "skills_read",
+        ...installedSkillReadDefinition,
         label: "Read Installed Skill",
-        description:
-          "Load complete SKILL.md instructions for an exact installed skill name. Use a known name directly; search is not required first. Does not execute the skill or grant additional tool permissions.",
-        parameters: Type.Object({ name: Type.String({ minLength: 1 }) }),
         execute: async (_id, args, signal) => {
           const params = asToolParamsRecord(args);
           const name = readToolStringParam(params, "name", { required: true });

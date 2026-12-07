@@ -1,5 +1,6 @@
 /** Invokes current-context plugin tool factories and reports one assembly's timings. */
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -12,6 +13,7 @@ import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
 import { copyPluginToolMeta } from "./tool-metadata.js";
+import type { PluginToolDeclaration } from "./tool-types.js";
 import type { OpenClawPluginToolContext } from "./types.js";
 
 type PluginToolFactoryTiming = {
@@ -56,6 +58,89 @@ function runWithPluginToolScope<T>(
 }
 
 /** Callback availability is captured once; missing records must never become a fallback after removal. */
+export function resolvePluginToolDeclarations(
+  entry: PluginToolRegistration,
+  registry: PluginRegistry,
+  context: OpenClawPluginToolContext,
+  admitted: readonly string[],
+  policy: unknown,
+): readonly PluginToolDeclaration[] | undefined {
+  const selector = entry.declarations;
+  const { config, runtimeConfig, agentId, sessionKey, memoryAudience, senderIsOwner } = context;
+  const definitions =
+    typeof selector === "function"
+      ? runWithPluginToolScope(entry, registry, () =>
+          selector({
+            config,
+            runtimeConfig,
+            agentId,
+            sessionKey,
+            memoryAudience,
+            senderIsOwner,
+            policy,
+          }),
+        )
+      : selector;
+  if (!definitions) {
+    return undefined;
+  }
+  const registeredNames = entry.names.length ? new Set(entry.names) : entry.declaredNames;
+  const names = new Set(definitions.map(({ name }) => name));
+  if (
+    names.size !== definitions.length ||
+    definitions.some(({ name }) => !registeredNames?.has(name)) ||
+    (typeof selector !== "function" && admitted.some((name) => !names.has(name)))
+  ) {
+    return undefined;
+  }
+  return definitions.filter(({ name }) => admitted.includes(name));
+}
+
+export function inspectPluginTool(
+  tool: unknown,
+  name: string,
+  clientCaps: ReadonlySet<string>,
+  entry: PluginToolRegistration,
+  registry: PluginRegistry,
+  assertInvocationCurrent?: () => void,
+  memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
+): { tool: AnyAgentTool } | { error: string } | null {
+  try {
+    if (!isRecord(tool)) {
+      return { error: "tool must be an object" };
+    }
+    const requiredClientCaps = tool.requiredClientCaps;
+    const validCaps =
+      Array.isArray(requiredClientCaps) &&
+      requiredClientCaps.every((requiredCap) => typeof requiredCap === "string");
+    if (validCaps && requiredClientCaps.some((requiredCap) => !clientCaps.has(requiredCap))) {
+      return null;
+    }
+    const error = !name
+      ? "missing non-empty name"
+      : typeof tool.execute !== "function"
+        ? `${name} missing execute function`
+        : !isRecord(tool.parameters)
+          ? `${name} missing parameters object`
+          : requiredClientCaps !== undefined && !validCaps
+            ? `${name} requiredClientCaps must be an array of strings`
+            : undefined;
+    return error
+      ? { error }
+      : {
+          tool: bindPluginToolCallbacks(
+            entry,
+            registry,
+            tool as AnyAgentTool,
+            assertInvocationCurrent,
+            memoryAudience,
+          ),
+        };
+  } catch (error) {
+    return { error: formatErrorMessage(error) };
+  }
+}
+
 export function bindPluginToolCallbacks(
   entry: PluginToolRegistration,
   registry: PluginRegistry,

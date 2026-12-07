@@ -49,20 +49,24 @@ function schemaHasRequiredParams(schema: Record<string, unknown>): boolean {
 }
 
 /** Normalize a tool's parameter schema for the selected provider/model. */
+export function normalizeToolDefinitionParameters<T extends Pick<AnyAgentTool, "parameters">>(
+  tool: T,
+  options?: ToolParameterSchemaOptions,
+): T {
+  return tool.parameters && typeof tool.parameters === "object"
+    ? { ...tool, parameters: normalizeToolParameterSchema(tool.parameters, options) }
+    : tool;
+}
+
 export function normalizeToolParameters(
   tool: AnyAgentTool,
   options?: ToolParameterSchemaOptions,
 ): AnyAgentTool {
-  const schema =
-    tool.parameters && typeof tool.parameters === "object"
-      ? (tool.parameters as Record<string, unknown>)
-      : undefined;
-  if (!schema) {
+  const normalized = normalizeToolDefinitionParameters(tool, options);
+  if (normalized === tool) {
     return tool;
   }
-  const parameters = normalizeToolParameterSchema(schema, options);
-  const normalized = { ...tool, parameters };
-  if (isObjectSchemaWithNoRequiredParams(parameters)) {
+  if (isObjectSchemaWithNoRequiredParams(normalized.parameters)) {
     normalized.prepareArguments = (args: unknown) => {
       const prepared = tool.prepareArguments ? tool.prepareArguments(args) : args;
       return prepared === null || prepared === undefined ? {} : prepared;

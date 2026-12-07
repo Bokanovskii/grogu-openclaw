@@ -99,6 +99,18 @@ export type OpenClawPluginToolContext<Version extends 1 | 2 = 1> = Version exten
   ? OpenClawPluginToolContextBase & { assertInvocationCurrent: () => void }
   : OpenClawPluginToolContextBase;
 
+export type PluginToolDeclaration = Pick<
+  AnyAgentTool,
+  "name" | "description" | "parameters" | "requiredClientCaps"
+>;
+
+export type PluginToolDeclarationContext = Readonly<
+  Pick<
+    OpenClawPluginToolContextBase,
+    "config" | "runtimeConfig" | "agentId" | "sessionKey" | "memoryAudience" | "senderIsOwner"
+  > & { policy?: unknown }
+>;
+
 /** A version 2 descriptor explicitly opts into owner-authorized continuations. */
 export type OpenClawPluginToolFactory<Version extends 1 | 2 = 1> = Version extends 2
   ? {
@@ -111,6 +123,10 @@ export type OpenClawPluginToolOptions = {
   name?: string;
   names?: string[];
   optional?: boolean;
+  /** Schema-only preparation; a pure selector returns undefined if policy is incomplete. */
+  declarations?:
+    | readonly PluginToolDeclaration[]
+    | ((context: PluginToolDeclarationContext) => readonly PluginToolDeclaration[] | undefined);
 };
 
 export type OpenClawPluginHookOptions = {

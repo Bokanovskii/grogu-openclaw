@@ -6,10 +6,10 @@ import type { AnyAgentTool } from "./tools/common.js";
  * assembly path (core, plugin-only plans) must apply it or gated tools leak
  * onto surfaces that cannot render them.
  */
-export function filterToolsByClientCaps(
-  tools: AnyAgentTool[],
+export function filterToolsByClientCaps<T extends Pick<AnyAgentTool, "requiredClientCaps">>(
+  tools: T[],
   declaredClientCaps: string[] | undefined,
-): AnyAgentTool[] {
+): T[] {
   const clientCaps = new Set(declaredClientCaps ?? []);
   return tools.filter(
     (tool) => !tool.requiredClientCaps?.some((requiredCap) => !clientCaps.has(requiredCap)),

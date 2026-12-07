@@ -318,6 +318,25 @@ async function collectInput(turn: ProtectedTurn, history: readonly ProtectedMess
   return { images, messages };
 }
 
+export function projectNativeToolDefinitions(
+  tools: Iterable<Pick<AnyAgentTool, "name" | "description" | "parameters">>,
+) {
+  return Array.from(tools, ({ name, description, parameters }) => {
+    // The SDK needs root properties. Keep the action-specific schema for host dispatch.
+    const variants =
+      name === "research_topics" && "allOf" in parameters && Array.isArray(parameters.allOf)
+        ? parameters.allOf.find((part: unknown) => isRecord(part) && Array.isArray(part.anyOf))
+        : undefined;
+    return {
+      name,
+      description,
+      parameters: variants
+        ? normalizeToolParameterSchema({ ...variants, additionalProperties: false })
+        : parameters,
+    };
+  });
+}
+
 export async function runNativeProtectedTurn(options: {
   turn: ProtectedTurn;
   scriptBroker: ProtectedScriptBroker;
@@ -363,20 +382,7 @@ export async function runNativeProtectedTurn(options: {
     }
   };
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
-  const definitions = [...tools.values()].map(({ name, description, parameters }) => {
-    // The SDK needs root properties. Keep the action-specific schema for host dispatch.
-    const variants =
-      name === "research_topics" && "allOf" in parameters && Array.isArray(parameters.allOf)
-        ? parameters.allOf.find((part: unknown) => isRecord(part) && Array.isArray(part.anyOf))
-        : undefined;
-    return {
-      name,
-      description,
-      parameters: variants
-        ? normalizeToolParameterSchema({ ...variants, additionalProperties: false })
-        : parameters,
-    };
-  });
+  const definitions = projectNativeToolDefinitions(tools.values());
   let usage = makeZeroUsageSnapshot();
   type ResearchTrace = { arguments: object; result?: string };
   const retainedActivity = new Map<

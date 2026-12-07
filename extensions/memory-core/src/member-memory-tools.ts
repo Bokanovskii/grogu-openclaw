@@ -18,21 +18,13 @@ import {
 
 type MemberToolName = "memory_search" | "memory_get" | "memory_store";
 
-export function createMemberMemoryTool(params: {
-  name: MemberToolName;
-  binding: unknown;
-  context: OpenClawPluginToolContext<2>;
-  options: MemoryToolOptions;
-}): AnyAgentTool | null {
-  const { name, context, options } = params;
-  const initial = resolveMemoryToolContext(options);
-  if (!initial) {
+export function declareMemberMemoryTool(name: MemberToolName, options: MemoryToolOptions) {
+  if (!resolveMemoryToolContext(options)) {
     return null;
   }
   const contract =
     name === "memory_search" ? MEMORY_SEARCH_TOOL_CONTRACT : MEMORY_GET_TOOL_CONTRACT;
   return {
-    label: name === "memory_store" ? "Memory Store" : contract.label,
     name,
     description:
       name === "memory_search"
@@ -55,6 +47,28 @@ export function createMemberMemoryTool(params: {
               corpus: { type: "string", enum: ["memory"] },
             },
           },
+  };
+}
+
+export function createMemberMemoryTool(params: {
+  name: MemberToolName;
+  binding: unknown;
+  context: OpenClawPluginToolContext<2>;
+  options: MemoryToolOptions;
+}): AnyAgentTool | null {
+  const { name, context, options } = params;
+  const definition = declareMemberMemoryTool(name, options);
+  if (!definition) {
+    return null;
+  }
+  return {
+    ...definition,
+    label:
+      name === "memory_store"
+        ? "Memory Store"
+        : name === "memory_search"
+          ? MEMORY_SEARCH_TOOL_CONTRACT.label
+          : MEMORY_GET_TOOL_CONTRACT.label,
     ...(name === "memory_search"
       ? { prepareArguments: MEMORY_SEARCH_TOOL_CONTRACT.prepareArguments }
       : {}),

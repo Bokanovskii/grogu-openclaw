@@ -19,6 +19,13 @@ function isNextCheckBindings(value: unknown): value is NextCheckBindings {
   );
 }
 
+export const nextCheckDefinition = {
+  name: NEXT_CHECK_TOOL_NAME,
+  description:
+    "Propose a delay from the successful end of this scheduled check. Check sooner when activity is high or later when quiet. The scheduler enforces the member's bounds; omit the proposal to use the fallback interval. This tool does not set a timer.",
+  parameters: NextCheckParametersSchema,
+};
+
 export function createNextCheckTool(
   context: Pick<OpenClawPluginToolContext<2>, "toolRuntimeBindings" | "assertInvocationCurrent">,
 ) {
@@ -29,11 +36,8 @@ export function createNextCheckTool(
   const invalid = () =>
     jsonResult({ status: "invalid", writeApplied: false, reason: "expected_positive_duration" });
   return {
-    name: NEXT_CHECK_TOOL_NAME,
+    ...nextCheckDefinition,
     label: "Propose next check",
-    description:
-      "Propose a delay from the successful end of this scheduled check. Check sooner when activity is high or later when quiet. The scheduler enforces the member's bounds; omit the proposal to use the fallback interval. This tool does not set a timer.",
-    parameters: NextCheckParametersSchema,
     async execute(_toolCallId: string, params: unknown) {
       if (!isNextCheckParameters(params)) {
         return invalid();

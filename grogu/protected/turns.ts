@@ -1831,11 +1831,15 @@ export function createCanonicalProtectedTurns(options: {
             .update(`${turn.profileId}:${turn.id}:${turn.runId}`)
             .digest("hex"),
         };
-        const attachmentBindings = turn.availableAttachments?.some(
-          (item) => item.kind === "document",
-        )
-          ? createAttachmentBindings(runChatFiles, turn.availableAttachments, turn.revalidate)
-          : undefined;
+        const attachmentBindings =
+          (native && !turn.automationContextAccess && !turn.researchPass) ||
+          turn.availableAttachments?.some((item) => item.kind === "document")
+            ? createAttachmentBindings(
+                runChatFiles,
+                turn.availableAttachments ?? [],
+                turn.revalidate,
+              )
+            : undefined;
         const attachmentTools = attachmentBindings ? [ATTACHMENT_TOOL_NAME] : [];
         const travel = options.bindTravel?.(turn);
         const executionTools = [

@@ -123,26 +123,33 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
   return { type, id, label, identity };
 }
 
-export function createSessionsListTool(opts?: {
-  agentSessionKey?: string;
-  requesterAgentIdOverride?: string;
-  sandboxed?: boolean;
-  config?: OpenClawConfig;
-  callGateway?: GatewayCaller;
-  sessionLinkBase?: string;
-  requesterProfileId?: string;
-  supportsActiveOnly?: boolean;
-  requireSessionReadOwner?: boolean;
-}): AnyAgentTool {
+type SessionsListSchemaOptions = { sessionLinkBase?: string; supportsActiveOnly?: boolean };
+export function declareSessionsListTool(opts?: SessionsListSchemaOptions) {
   return {
-    label: "Sessions",
     name: "sessions_list",
-    displaySummary: SESSIONS_LIST_TOOL_DISPLAY_SUMMARY,
     description: describeSessionsListTool({ sessionLinkBase: opts?.sessionLinkBase }),
     parameters:
       opts?.supportsActiveOnly === false
         ? Type.Omit(SessionsListToolSchema, ["activeOnly"])
         : SessionsListToolSchema,
+  };
+}
+
+export function createSessionsListTool(
+  opts?: SessionsListSchemaOptions & {
+    agentSessionKey?: string;
+    requesterAgentIdOverride?: string;
+    sandboxed?: boolean;
+    config?: OpenClawConfig;
+    callGateway?: GatewayCaller;
+    requesterProfileId?: string;
+    requireSessionReadOwner?: boolean;
+  },
+): AnyAgentTool {
+  return {
+    label: "Sessions",
+    ...declareSessionsListTool(opts),
+    displaySummary: SESSIONS_LIST_TOOL_DISPLAY_SUMMARY,
     outputSchema: SessionsListOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;

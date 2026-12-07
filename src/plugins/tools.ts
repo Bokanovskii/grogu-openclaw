@@ -43,8 +43,9 @@ import {
   type PluginToolOwnerContinuation,
 } from "./tool-factory-context.js";
 import {
-  bindPluginToolCallbacks,
   createPluginToolFactoryResolver,
+  inspectPluginTool,
+  resolvePluginToolDeclarations,
 } from "./tool-factory-runtime.js";
 import { createPluginToolAllowlist, type PluginToolAllowlist } from "./tool-grant-allowlist.js";
 import {
@@ -53,6 +54,7 @@ import {
   samePluginToolSource,
 } from "./tool-inspection-state.js";
 import { setPluginToolMeta } from "./tool-metadata.js";
+import type { PluginToolDeclaration } from "./tool-types.js";
 import type { OpenClawPluginToolContext } from "./types.js";
 
 function normalizeDenylist(list?: string[]) {
@@ -75,51 +77,6 @@ function denylistBlocksPlugin(params: {
     denylistBlocksName(params.pluginId, params.denylist) ||
     matchesAnyGlobPattern("group:plugins", params.denylist)
   );
-}
-
-function inspectPluginTool(
-  tool: unknown,
-  name: string,
-  clientCaps: ReadonlySet<string>,
-  entry: PluginToolRegistration,
-  registry: PluginRegistry,
-  assertInvocationCurrent?: () => void,
-  memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
-): { tool: AnyAgentTool } | { error: string } | null {
-  try {
-    if (!isRecord(tool)) {
-      return { error: "tool must be an object" };
-    }
-    const requiredClientCaps = tool.requiredClientCaps;
-    const validCaps =
-      Array.isArray(requiredClientCaps) &&
-      requiredClientCaps.every((requiredCap) => typeof requiredCap === "string");
-    if (validCaps && requiredClientCaps.some((requiredCap) => !clientCaps.has(requiredCap))) {
-      return null;
-    }
-    const error = !name
-      ? "missing non-empty name"
-      : typeof tool.execute !== "function"
-        ? `${name} missing execute function`
-        : !isRecord(tool.parameters)
-          ? `${name} missing parameters object`
-          : requiredClientCaps !== undefined && !validCaps
-            ? `${name} requiredClientCaps must be an array of strings`
-            : undefined;
-    return error
-      ? { error }
-      : {
-          tool: bindPluginToolCallbacks(
-            entry,
-            registry,
-            tool as AnyAgentTool,
-            assertInvocationCurrent,
-            memoryAudience,
-          ),
-        };
-  } catch (error) {
-    return { error: formatErrorMessage(error) };
-  }
 }
 
 function filterManifestToolNamesForAvailability(
@@ -293,6 +250,7 @@ type PluginToolResolutionParams = {
   env?: NodeJS.ProcessEnv;
   runtimeRegistry?: PluginRegistry;
   preparedRuntime?: PreparedPluginToolRuntime;
+  declarationPolicies?: Readonly<Record<string, unknown>>;
 };
 
 type PluginToolLoadState = NonNullable<ReturnType<typeof resolvePluginToolLoadState>>;
@@ -414,13 +372,43 @@ export function resolvePluginTools(params: PluginToolResolutionParams): AnyAgent
     : [];
 }
 
+/**
+ * Project schemas from a prepared registration generation. `undefined` means the
+ * selected registry cannot fully describe this exact admitted set without binding tools.
+ */
+export function declarePluginTools(
+  params: PluginToolResolutionParams,
+  admittedNames: readonly string[],
+): PluginToolDeclaration[] | undefined {
+  const loadState = resolvePluginToolLoadState(params);
+  return loadState && loadState.onlyPluginIds.length > 0
+    ? resolvePluginToolsFromRegistry(
+        params,
+        loadState,
+        new Set(admittedNames.map(normalizeToolPolicyName)),
+      )
+    : [];
+}
+
 function resolvePluginToolsFromRegistry(
   params: PluginToolResolutionParams,
   loadState: PluginToolLoadState,
-): AnyAgentTool[] {
+): AnyAgentTool[];
+function resolvePluginToolsFromRegistry(
+  params: PluginToolResolutionParams,
+  loadState: PluginToolLoadState,
+  admittedNames: ReadonlySet<string>,
+): PluginToolDeclaration[] | undefined;
+function resolvePluginToolsFromRegistry(
+  params: PluginToolResolutionParams,
+  loadState: PluginToolLoadState,
+  admittedNames?: ReadonlySet<string>,
+): PluginToolDeclaration[] | undefined {
   const { context, env, onlyPluginIds, allowlist, snapshot } = loadState;
-  const tools: AnyAgentTool[] = [];
-  const existing = params.existingToolNames ?? new Set<string>();
+  const tools: PluginToolDeclaration[] = [];
+  const existing = admittedNames
+    ? new Set(params.existingToolNames)
+    : (params.existingToolNames ?? new Set<string>());
   const existingNormalized = new Set(Array.from(existing, (tool) => normalizeToolPolicyName(tool)));
   // Tracks which plugin registered each tool name so the plugin-id conflict
   // guard below cannot fire against the plugin's own tools (a plugin may
@@ -432,7 +420,9 @@ function resolvePluginToolsFromRegistry(
     context === params.preparedRuntime?.loadContext ? params.preparedRuntime.registry : undefined;
   const runtimeRegistry =
     (context === params.preparedRuntime?.loadContext ? preparedRegistry : params.runtimeRegistry) ??
-    getLoadedRuntimePluginRegistry({ workspaceDir: context.workspaceDir });
+    (admittedNames
+      ? undefined
+      : getLoadedRuntimePluginRegistry({ workspaceDir: context.workspaceDir }));
   const inspection = runtimeRegistry && inspectionToolOwners.get(runtimeRegistry);
   inspection?.assertCurrent();
   // A supplied generation keeps its covered owners even when another plugin must
@@ -480,6 +470,9 @@ function resolvePluginToolsFromRegistry(
       !samePluginToolSource(inspection?.manifests.get(pluginId), snapshot.byPluginId.get(pluginId)),
   );
   if (missingPluginIds.length > 0) {
+    if (admittedNames) {
+      return undefined;
+    }
     const registry = loadPluginRegistryHandle({
       ...loadState.loadOptions,
       onlyPluginIds: missingPluginIds,
@@ -497,7 +490,7 @@ function resolvePluginToolsFromRegistry(
     }
   }
   const blockedPlugins = new Set<string>();
-  const factories = createPluginToolFactoryResolver((message) => context.logger.error(message));
+  let factories: ReturnType<typeof createPluginToolFactoryResolver> | undefined;
 
   // Loader manifest order owns duplicate precedence, independent of retained instances.
   const orderedManifests = loadState.loadOptions.manifestRegistry?.plugins ?? snapshot.plugins;
@@ -511,14 +504,16 @@ function resolvePluginToolsFromRegistry(
     let trustedLocalMediaNames: Set<string> | undefined;
     const reportError = (entry: PluginToolRegistration, message: string) => {
       context.logger.error(message);
-      recordToolDiagnostic(registry, {
-        level: "error",
-        pluginId: entry.pluginId,
-        source: entry.source,
-        message,
-      });
+      if (!admittedNames) {
+        recordToolDiagnostic(registry, {
+          level: "error",
+          pluginId: entry.pluginId,
+          source: entry.source,
+          message,
+        });
+      }
     };
-    if (registrations.length === 0) {
+    if (!admittedNames && registrations.length === 0) {
       recordToolDiagnostic(registry, {
         level: "warn",
         pluginId,
@@ -582,28 +577,6 @@ function resolvePluginToolsFromRegistry(
       ) {
         continue;
       }
-      const factoryContext = createPluginToolFactoryContext({
-        entry,
-        registry: owner.registry,
-        context: params.context,
-        assertInvocationCurrent: params.assertInvocationCurrent,
-        ownerContinuation: params.ownerContinuation,
-      });
-      // Catalog discovery may construct tools without an admitted run; their V2 execution stays fenced.
-      params.assertInvocationCurrent?.();
-      const factoryResult = factories.resolve(entry, factoryContext, declaredNames, owner.registry);
-      if (factoryResult.failed) {
-        continue;
-      }
-      const { resolved } = factoryResult;
-      if (!resolved) {
-        if (declaredNames.length > 0) {
-          context.logger.debug?.(
-            `plugin tool factory returned null (${entry.pluginId}): [${declaredNames.join(", ")}]`,
-          );
-        }
-        continue;
-      }
       const selectedManifestToolNames =
         manifestPlugin && availabilityNames.length > 0
           ? new Set(allowlistNames.map((name) => normalizeToolPolicyName(name)))
@@ -612,7 +585,84 @@ function resolvePluginToolsFromRegistry(
         manifestPlugin && availabilityNames.length > 0
           ? new Set(availabilityNames.map((name) => normalizeToolPolicyName(name)))
           : undefined;
-      for (const toolRaw of Array.isArray(resolved) ? resolved : [resolved]) {
+      const offersTool = (toolName: string, normalizedToolName: string) =>
+        !(
+          (manifestPlugin &&
+            ((manifestPlugin.toolMetadata?.[toolName]?.optional === true &&
+              !allowlist.allowsTool(entry.pluginId, toolName)) ||
+              (selectedManifestToolNames &&
+                manifestContractToolNames?.has(normalizedToolName) &&
+                !selectedManifestToolNames.has(normalizedToolName)) ||
+              !hasManifestToolAvailability({
+                plugin: manifestPlugin,
+                toolNames: [toolName],
+                config: params.context.runtimeConfig ?? context.config,
+                env,
+                hasAuthForProvider: params.hasAuthForProvider,
+              }))) ||
+          denylistBlocksName(toolName, denylist) ||
+          (entry.optional && !allowlist.allowsTool(entry.pluginId, toolName)) ||
+          (restrictConversationRead &&
+            isHostRestrictedConversationReadTool({ pluginId: entry.pluginId, toolName }))
+        );
+      let factoryContext: ReturnType<typeof createPluginToolFactoryContext> | undefined;
+      let candidates: readonly PluginToolDeclaration[];
+      if (admittedNames) {
+        const names =
+          declaredNames.length > 0
+            ? declaredNames
+            : [...(entry.declaredNames ?? manifestPlugin?.contracts?.tools ?? [])];
+        if (names.length === 0) {
+          return undefined;
+        }
+        const admitted = names.filter((name) => {
+          const normalized = normalizeToolPolicyName(name);
+          return admittedNames.has(normalized) && offersTool(name, normalized);
+        });
+        if (admitted.length === 0) {
+          continue;
+        }
+        const declarations = resolvePluginToolDeclarations(
+          entry,
+          registry,
+          params.context,
+          admitted,
+          params.declarationPolicies?.[entry.pluginId],
+        );
+        if (!declarations) {
+          return undefined;
+        }
+        candidates = declarations;
+      } else {
+        factoryContext = createPluginToolFactoryContext({
+          entry,
+          registry: owner.registry,
+          context: params.context,
+          assertInvocationCurrent: params.assertInvocationCurrent,
+          ownerContinuation: params.ownerContinuation,
+        });
+        params.assertInvocationCurrent?.();
+        factories ??= createPluginToolFactoryResolver((message) => context.logger.error(message));
+        const { resolved, failed } = factories.resolve(
+          entry,
+          factoryContext,
+          declaredNames,
+          owner.registry,
+        );
+        if (failed) {
+          continue;
+        }
+        if (!resolved) {
+          if (declaredNames.length > 0) {
+            context.logger.debug?.(
+              `plugin tool factory returned null (${entry.pluginId}): [${declaredNames.join(", ")}]`,
+            );
+          }
+          continue;
+        }
+        candidates = Array.isArray(resolved) ? resolved : [resolved];
+      }
+      for (const toolRaw of candidates) {
         let rawName: unknown;
         try {
           rawName = isRecord(toolRaw) ? toolRaw.name : undefined;
@@ -626,49 +676,31 @@ function resolvePluginToolsFromRegistry(
         const name = typeof rawName === "string" ? rawName : "";
         const toolName = name.trim();
         const normalizedToolName = normalizeToolPolicyName(name);
-        if (
-          manifestPlugin &&
-          ((manifestPlugin.toolMetadata?.[toolName]?.optional === true &&
-            !allowlist.allowsTool(entry.pluginId, toolName)) ||
-            (selectedManifestToolNames &&
-              manifestContractToolNames?.has(normalizedToolName) &&
-              !selectedManifestToolNames.has(normalizedToolName)) ||
-            !hasManifestToolAvailability({
-              plugin: manifestPlugin,
-              toolNames: [toolName],
-              config: params.context.runtimeConfig ?? context.config,
-              env,
-              hasAuthForProvider: params.hasAuthForProvider,
-            }))
-        ) {
+        if (!offersTool(toolName, normalizedToolName)) {
           continue;
         }
-        if (
-          denylistBlocksName(toolName, denylist) ||
-          (entry.optional && !allowlist.allowsTool(entry.pluginId, toolName)) ||
-          // Factories may return other declared tools, so check the actual name as well.
-          (restrictConversationRead &&
-            isHostRestrictedConversationReadTool({ pluginId: entry.pluginId, toolName }))
-        ) {
+        let runtimeTool: AnyAgentTool | undefined;
+        if (factoryContext) {
+          const inspected = inspectPluginTool(
+            toolRaw,
+            toolName,
+            clientCaps,
+            entry,
+            owner.registry,
+            factoryContext.assertInvocationCurrent,
+            factoryContext.memoryAudience,
+          );
+          if (!inspected) {
+            continue;
+          }
+          if ("error" in inspected) {
+            reportError(entry, `plugin tool is malformed (${entry.pluginId}): ${inspected.error}`);
+            continue;
+          }
+          runtimeTool = inspected.tool;
+        } else if (toolRaw.requiredClientCaps?.some((cap) => !clientCaps.has(cap))) {
           continue;
         }
-        const inspected = inspectPluginTool(
-          toolRaw,
-          toolName,
-          clientCaps,
-          entry,
-          owner.registry,
-          factoryContext.assertInvocationCurrent,
-          factoryContext.memoryAudience,
-        );
-        if (!inspected) {
-          continue;
-        }
-        if ("error" in inspected) {
-          reportError(entry, `plugin tool is malformed (${entry.pluginId}): ${inspected.error}`);
-          continue;
-        }
-        const tool = inspected.tool;
         if (entry.declaredNames && !entry.declaredNames.has(toolName)) {
           const message = `plugin tool is undeclared (${entry.pluginId}): ${toolName}`;
           reportError(entry, message);
@@ -685,7 +717,13 @@ function resolvePluginToolsFromRegistry(
         existingNormalized.add(normalizedToolName);
         pluginToolOwnersByName.set(normalizedToolName, entry.pluginId);
         const metadata = manifestPlugin?.toolMetadata?.[name];
-        setPluginToolMeta(tool, {
+        const selectedTool = runtimeTool ?? {
+          name: toolRaw.name,
+          description: toolRaw.description,
+          parameters: toolRaw.parameters,
+          ...(toolRaw.requiredClientCaps ? { requiredClientCaps: toolRaw.requiredClientCaps } : {}),
+        };
+        setPluginToolMeta(selectedTool, {
           pluginId: entry.pluginId,
           ...(manifestPlugin?.kind ? { kind: manifestPlugin.kind } : {}),
           optional: entry.optional || metadata?.optional === true,
@@ -695,12 +733,12 @@ function resolvePluginToolsFromRegistry(
             manifestPlugin?.origin === "bundled" &&
             (trustedLocalMediaNames ??= new Set(manifestPlugin.contracts?.tools)).has(name),
         });
-        tools.push(tool);
+        tools.push(selectedTool);
       }
     }
   }
 
-  factories.report();
+  factories?.report();
 
   return tools;
 }

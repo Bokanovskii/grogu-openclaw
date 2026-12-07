@@ -251,6 +251,21 @@ loopback-runtime lifetime.
 Metadata-only catalog construction does not grant invocation authority. A retained
 versioned tool without an admitted invocation fails when its guard is called.
 
+Pass `declarations` in the registration options for schema-only preparation.
+Each entry contains the registered `name`, `description`, `parameters`, and any
+`requiredClientCaps`. Use the same schema in the declaration and the live tool.
+Each name must be unique and match a name in the registration options. Keep the
+entries in the same order as the tools returned by `create`.
+
+For schemas that depend on policy, pass a pure function instead of an array.
+The function receives configuration, session identity, and host-admitted policy
+facts, including the memory audience. Return an empty array if policy excludes
+the registration. Return `undefined` if the facts cannot determine its schemas.
+
+The host applies its current tool policy before it uses these declarations.
+If an admitted schema is missing, the host cannot use the set for preparation.
+The declaration does not replace `create` or grant permission to call a tool.
+
 Client-input tools may also receive `assertInputCommitAllowed`. Carry this
 host-bound, synchronous policy callback to the storage owner's final admission
 guard when persisting client-supplied bytes. Calling it checks the current upload

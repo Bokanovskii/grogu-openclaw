@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   attachmentRequestMaxBytes,
+  createAttachmentBindings,
   prepareProtectedAttachments,
   protectedAttachmentPolicy,
   protectedModelAttachments,
@@ -32,6 +33,31 @@ const prepare = (
   );
 const refused = (status: number, code: string) => (error: unknown) =>
   error instanceof ProtectedError && error.status === status && error.code === code;
+
+void test("attachment reads distinguish an empty chat without expanding document visibility", async () => {
+  const [visible, hidden] = await prepare([text("visible.txt", 4), text("hidden.txt", 8)]);
+  assert.ok(visible && hidden);
+  const files = {
+    async read() {
+      assert.fail("An unadmitted attachment must not open storage.");
+    },
+  };
+  await assert.rejects(
+    createAttachmentBindings(files, [], async () => {}).read({
+      id: hidden.metadata.id,
+    }),
+    (error: unknown) =>
+      refused(404, "attachment_not_found")(error) &&
+      error instanceof Error &&
+      error.message === "There are no attachments in this chat.",
+  );
+  await assert.rejects(
+    createAttachmentBindings(files, [visible.metadata], async () => {}).read({
+      id: hidden.metadata.id,
+    }),
+    refused(404, "attachment_not_found"),
+  );
+});
 
 void test("the production policy admits exactly 10 items and 2 MiB decoded", async () => {
   assert.equal((await prepare(Array.from({ length: 10 }, () => image))).length, 10);

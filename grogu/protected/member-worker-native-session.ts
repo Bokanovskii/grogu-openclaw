@@ -426,6 +426,32 @@ export async function openMemberWorkerNativeSession(options: {
       event = (await exchange(null, authority, startSignal, null)).frame;
     }
     options.markSetup?.("nativeSdkOpenReceipt");
+    if (
+      event.type === "journalOpenFailed" &&
+      journal &&
+      event.phase === (journal.restore ? "resume" : "create")
+    ) {
+      const message = {
+        provider_registry: "The requested provider was not registered.",
+        github_identity: "The SDK could not establish its GitHub identity.",
+        model_admission: "The requested model was not admitted.",
+        journal_state: "The SDK reported an error in the journal state.",
+        unexpected: "The SDK refused to open its session.",
+      }[event.reason];
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "protected_main_sdk_open_failed",
+          phase: event.phase,
+          reason: event.reason,
+          message,
+        })}\n`,
+      );
+      throw new ProtectedError(
+        503,
+        event.phase === "resume" ? "main_journal_resume_failed" : "main_journal_open_failed",
+        `The SDK could not ${event.phase === "resume" ? "reopen" : "create"} Main history. ${message} No model request was sent.`,
+      );
+    }
     if (event.type === "resumeMiss" && journal?.restore) {
       throw new ProtectedError(
         503,
@@ -947,6 +973,7 @@ export async function openMemberWorkerNativeSession(options: {
             case "parked":
             case "parkSkipped":
             case "resumeMiss":
+            case "journalOpenFailed":
             case "githubToolsUnavailable":
             case "prepareFailed":
               throw unexpected();

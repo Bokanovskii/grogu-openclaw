@@ -418,6 +418,19 @@ for (field, value): (String, Any) in [
 expectRefusal {
   _ = try nativeExchange(["type": "close", "streamReasoning": true])
 }
+let refusedJournalFrame = [
+  "type": "journalOpenFailed", "phase": "resume", "reason": "provider_registry",
+]
+let refusedJournalReply: [String: Any] = [
+  "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "admitted": true, "frame": refusedJournalFrame,
+]
+try thinking.validateResponse(json(refusedJournalReply))
+expectRefusal {
+  var bad = refusedJournalReply
+  bad["frame"] = refusedJournalFrame.merging(["message": "synthetic raw SDK exception"]) { _, newer in newer }
+  try thinking.validateResponse(json(bad))
+}
 let journalRead: [String: Any] = [
   "version": workerVersion, "op": "native.journal.read", "requestId": requestID,
   "workspaceId": workspaceID, "jobId": jobID, "leaseId": requestID,

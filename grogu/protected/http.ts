@@ -5114,7 +5114,8 @@ export function createProtectedHttp(options: {
             const primary =
               failure instanceof MemberWorkerRetirementError ? failure.primary : failure;
             const resumeIssue =
-              primary instanceof ProtectedError && primary.code === "main_journal_resume_failed"
+              primary instanceof ProtectedError &&
+              ["main_journal_resume_failed", "main_journal_open_failed"].includes(primary.code)
                 ? primary
                 : undefined;
             const workspaceStartMessage =

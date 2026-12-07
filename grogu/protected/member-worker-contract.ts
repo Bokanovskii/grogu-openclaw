@@ -391,6 +391,20 @@ const nativeEvent = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object({ type: Type.Literal("resumeMiss") }, { additionalProperties: false }),
+  Type.Object(
+    {
+      type: Type.Literal("journalOpenFailed"),
+      phase: Type.Union([Type.Literal("create"), Type.Literal("resume")]),
+      reason: Type.Union([
+        Type.Literal("provider_registry"),
+        Type.Literal("github_identity"),
+        Type.Literal("model_admission"),
+        Type.Literal("journal_state"),
+        Type.Literal("unexpected"),
+      ]),
+    },
+    { additionalProperties: false },
+  ),
   Type.Object({ type: Type.Literal("githubToolsUnavailable") }, { additionalProperties: false }),
   Type.Object(
     {

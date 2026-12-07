@@ -1525,6 +1525,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.ok(systemBytes < 37_000, `Native system prompt used ${systemBytes} bytes.`);
   const instructions = systemMessages.map(({ content }) => content).join("\n");
   assert.match(instructions, /web_fetch.*empty JavaScript shell.*Use Playwright/u);
+  assert.match(
+    instructions,
+    /human verification.*independent public source.*Do not retry or bypass/u,
+  );
   assert.match(instructions, /denies access.*site blocked access.*independent public source/u);
   assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));

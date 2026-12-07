@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
@@ -353,6 +353,59 @@ test("native Main Send only reports completion after the admitted journal publis
   } finally {
     await session.close();
   }
+});
+
+test("Main journal resume refusal names the SDK reopen failure and retires the workspace", async () => {
+  const bootGeneration = randomUUID();
+  const sdkSessionId = randomUUID();
+  const leaseId = randomUUID();
+  const scope = invocation().scope;
+  const fixtures = {
+    "events.jsonl": Buffer.from('{"type":"session.start"}\n'),
+    "workspace.yaml": Buffer.from("fixture: true\n"),
+  };
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+      case "readiness.nativeJournal":
+        return { ready: true, bootGeneration };
+      case "native.start":
+        return { accepted: true };
+      case "native.journal.restore":
+        return { nextOffset: request.chunk.totalBytes, complete: true };
+      case "native.exchange":
+        return { admitted: true, frame: request.frame ? { type: "resumeMiss" } : null };
+      default:
+        return undefined;
+    }
+  });
+  await assert.rejects(
+    broker.openNativeCopilot(
+      scope,
+      { type: "open", sessionId: sdkSessionId, model: "gpt-6-luna", github: null, sparky: null },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({
+        sdkSessionId,
+        leaseId,
+        restore: {
+          files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
+            name,
+            bytes: fixtures[name].length,
+            sha256: createHash("sha256").update(fixtures[name]).digest("hex"),
+          })),
+          async read(name) {
+            return { data: fixtures[name], totalBytes: fixtures[name].length, eof: true };
+          },
+        },
+      }),
+    ),
+    { code: "main_journal_resume_failed" },
+  );
+  assert.equal(calls.at(-1)?.op, "workspace.close");
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 1);
 });
 
 test("the broker declines member Research when either worker capability is missing", async () => {

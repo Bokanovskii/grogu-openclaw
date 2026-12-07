@@ -195,6 +195,18 @@ after(async () => {
 });
 
 void test("Main open imports once and keeps history readable if migration cannot start", async (t) => {
+  const migrationEvents: Array<Record<string, unknown>> = [];
+  const write = process.stderr.write.bind(process.stderr);
+  t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
+    if (
+      typeof chunk === "string" &&
+      chunk.startsWith('{"event":"protected_main_journal_migration"')
+    ) {
+      migrationEvents.push(JSON.parse(chunk));
+      return true;
+    }
+    return write(chunk);
+  });
   const { app, call, ok, chats, id, useCanonicalTurns } = await createSharingFixture(t);
   useCanonicalTurns({
     models: [],
@@ -313,7 +325,9 @@ void test("Main open imports once and keeps history readable if migration cannot
           async sealJournal() {
             return { manifest: await source.manifest(), source };
           },
-          async close() {},
+          async close() {
+            throw new Error("Synthetic worker cleanup failure after commit.");
+          },
           async claim() {
             assert.fail("History import must not claim a warm worker.");
           },
@@ -336,6 +350,27 @@ void test("Main open imports once and keeps history readable if migration cannot
   const duringMaintenance = await ok(await call("recipient", `/chats/${other.chatId}`, {}, caps));
   assert.equal(duringMaintenance.mainHistoryIssue?.code, "main_history_migration");
   assert.equal(opens, 1);
+  const commits = migrationEvents.filter(({ outcome }) => outcome === "committed");
+  assert.equal(commits.length, 1);
+  const [committed] = commits;
+  assert.equal(committed?.chatId, chatId);
+  assert.equal(committed?.legacyCount, 1);
+  assert.equal(committed?.importedCount, 1);
+  assert.equal(committed?.prefixCheck, "passed");
+  assert.equal(committed?.code, "operation_failed");
+  assert.equal(committed?.journalVersionBefore, null);
+  assert.equal(
+    committed?.journalVersionAfter,
+    (await chats.readEntry(authority, chatId)).protectedSdkJournal?.generation,
+  );
+  assert.equal(typeof committed?.durationMs, "number");
+  assert.ok(
+    migrationEvents.some(
+      ({ outcome, code, prefixCheck }) =>
+        outcome === "failed" && code === "service_maintenance" && prefixCheck === "not_run",
+    ),
+  );
+  assert.ok(!JSON.stringify(migrationEvents).includes("Earlier synthetic Main history."));
 });
 
 void test("the service owner can start chats above the member count limit", async (t) => {

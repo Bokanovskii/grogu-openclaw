@@ -780,6 +780,7 @@ export function createProtectedChats(options: {
     readWorkerFence(): SdkJournalWorkerFence;
     files: Pick<AuthorizedUserFiles, "assertCurrent" | "read" | "create" | "remove">;
     retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
+    onCommitted?(generation: string): void;
     requireUnimported?: true;
     truncateTail?: { generation: string; userMessageId: string; replyMessageId: string };
   }) => {
@@ -889,7 +890,10 @@ export function createProtectedChats(options: {
                 assertCurrent();
                 return readWorkerFence();
               },
-              acknowledge,
+              () => {
+                acknowledge();
+                input.onCommitted?.(next.generation);
+              },
             );
           },
           retainForRecovery: input.retainForRecovery,
@@ -2221,6 +2225,14 @@ export function createProtectedChats(options: {
             notificationTargets: readonly string[];
             linkedMessageTargets?: readonly string[];
             version?: string;
+            report?: (facts: {
+              legacyCount?: number;
+              importedCount?: number;
+              prefixCheck?: "passed" | "failed";
+              importMs?: number;
+              prefixCheckMs?: number;
+              journalVersionAfter?: string;
+            }) => void;
           }
         | {
             type: "append";
@@ -2313,6 +2325,9 @@ export function createProtectedChats(options: {
             const source = legacy
               ? projectTranscriptSource(entry, legacy.events).chat.messages
               : (await projectSdkJournalEntry(caller, chatId, files, entry))?.messages;
+            if (edit.type === "import" && source) {
+              edit.report?.({ legacyCount: source.length, importedCount: 0 });
+            }
             if (!source) {
               throw new ProtectedError(
                 409,
@@ -2380,6 +2395,9 @@ export function createProtectedChats(options: {
                   worker,
                   readWorkerFence,
                   ...(edit.type === "import" && { requireUnimported: true }),
+                  ...(edit.type === "import" && {
+                    onCommitted: (generation) => edit.report?.({ journalVersionAfter: generation }),
+                  }),
                   ...(edit.type === "truncate" && { truncateTail: edit }),
                 });
                 return {
@@ -2398,6 +2416,7 @@ export function createProtectedChats(options: {
               }
               let verify: NonNullable<Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]>;
               if (edit.type === "import") {
+                const importStarted = performance.now();
                 if (!session.importHistoryMessage) {
                   throw new Error("The admitted SDK worker cannot import Main history.");
                 }
@@ -2448,6 +2467,7 @@ export function createProtectedChats(options: {
                       (a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity),
                     )
                   : source;
+                let importedCount = 0;
                 for (const message of importMessages) {
                   const images = [];
                   if (message.role === "user") {
@@ -2496,36 +2516,53 @@ export function createProtectedChats(options: {
                       sha256: createHash("sha256").update(bytes).digest("hex"),
                     })),
                   });
-                }
-                verify = async (journal) => {
-                  const identities = await verifySdkJournalImport(
-                    chatId,
-                    expected,
-                    readCommittedSdkJournalRecords({ chatId, journal, files }),
-                    [
-                      ...new Set([
-                        ...edit.notificationTargets,
-                        ...source.flatMap(({ id, automationAlert }) =>
-                          automationAlert ? [id] : [],
-                        ),
-                      ]),
-                    ],
-                    edit.linkedMessageTargets,
-                  );
-                  if (
-                    !isDeepStrictEqual(
-                      legacyWatermark,
-                      await readSessionTranscriptWatermarkAsync(legacyTarget),
-                    )
-                  ) {
-                    throw new ProtectedError(
-                      409,
-                      "main_history_changed",
-                      "Main changed during import. No history was replaced.",
-                    );
+                  if (!isHiddenSdkJournalOperation({ operation: operations.get(message.id) })) {
+                    edit.report?.({ importedCount: ++importedCount });
                   }
-                  await caller.revalidate();
-                  return identities;
+                }
+                edit.report?.({ importMs: Math.round(performance.now() - importStarted) });
+                verify = async (journal) => {
+                  const started = performance.now();
+                  try {
+                    const identities = await verifySdkJournalImport(
+                      chatId,
+                      expected,
+                      readCommittedSdkJournalRecords({ chatId, journal, files }),
+                      [
+                        ...new Set([
+                          ...edit.notificationTargets,
+                          ...source.flatMap(({ id, automationAlert }) =>
+                            automationAlert ? [id] : [],
+                          ),
+                        ]),
+                      ],
+                      edit.linkedMessageTargets,
+                    );
+                    if (
+                      !isDeepStrictEqual(
+                        legacyWatermark,
+                        await readSessionTranscriptWatermarkAsync(legacyTarget),
+                      )
+                    ) {
+                      throw new ProtectedError(
+                        409,
+                        "main_history_changed",
+                        "Main changed during import. No history was replaced.",
+                      );
+                    }
+                    await caller.revalidate();
+                    edit.report?.({
+                      prefixCheck: "passed",
+                      prefixCheckMs: Math.round(performance.now() - started),
+                    });
+                    return identities;
+                  } catch (error) {
+                    edit.report?.({
+                      prefixCheck: "failed",
+                      prefixCheckMs: Math.round(performance.now() - started),
+                    });
+                    throw error;
+                  }
                 };
               } else if (edit.type === "append") {
                 if (!session.importHistoryMessage) {

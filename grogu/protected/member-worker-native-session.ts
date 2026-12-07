@@ -426,6 +426,13 @@ export async function openMemberWorkerNativeSession(options: {
       event = (await exchange(null, authority, startSignal, null)).frame;
     }
     options.markSetup?.("nativeSdkOpenReceipt");
+    if (event.type === "resumeMiss" && journal?.restore) {
+      throw new ProtectedError(
+        503,
+        "main_journal_resume_failed",
+        "The SDK could not reopen Main history. No reply was requested or saved.",
+      );
+    }
     if (event.type === "githubToolsUnavailable" && opening.github && options.sparky) {
       throw new NativeGithubToolsUnavailable();
     }

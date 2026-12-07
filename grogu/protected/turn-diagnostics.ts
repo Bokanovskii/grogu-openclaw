@@ -91,6 +91,8 @@ export function turnErrorIssue(
     return { phase: "worker", reason: "worker_died", summary: "The private worker disconnected." };
   }
   switch (error.code) {
+    case "main_journal_resume_failed":
+      return { phase: "sdk_session", reason: "sdk_error", summary: error.message };
     case "storage_full":
       return { phase: "persistence", reason: "disk_full", summary: "Storage is full." };
     case "save_failed":

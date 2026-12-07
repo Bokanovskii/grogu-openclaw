@@ -8,12 +8,14 @@ function nativeBrowserServerConfig(directory) {
   return {
     type: "stdio",
     deferTools: "never",
-    command: process.execPath,
+    command: "/usr/bin/xvfb-run",
     args: [
+      "--auto-servernum",
+      "--server-args=-screen 0 1280x800x24 -nolisten tcp",
+      process.execPath,
       fileURLToPath(new URL("./node_modules/@playwright/mcp/cli.js", import.meta.url)),
       "--browser",
       "chromium",
-      "--headless",
       "--executable-path",
       "/opt/chromium/chrome-linux-arm64/chrome",
       "--isolated",

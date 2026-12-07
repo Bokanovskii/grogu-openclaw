@@ -537,6 +537,8 @@ class Job:
                                   elastic_memory=self.elastic_memory)
             if self.native_session:
                 args[args.index("--network=none")] = f"--network={self.engine.native_network}"
+                # Xvfb uses /tmp for its X11 socket and display lock.
+                args.append("--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777")
                 args += ["--sysctl=net.ipv6.conf.all.disable_ipv6=1",
                          "--sysctl=net.ipv6.conf.default.disable_ipv6=1"]
             if self.request.get("language") == "browser":

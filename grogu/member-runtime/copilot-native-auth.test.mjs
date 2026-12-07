@@ -1245,6 +1245,12 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     t.mock.method(session.rpc.mcp, "startServer", async (request) => {
       const { config: browser } = request;
       browserStarts++;
+      if (process.platform !== "linux") {
+        // The macOS fixture exercises MCP dispatch, not the guest's X11 display.
+        const node = browser.args.indexOf(process.execPath);
+        browser.command = process.execPath;
+        browser.args = [...browser.args.slice(node + 1), "--headless"];
+      }
       if (chromium) {
         browser.args[browser.args.indexOf("--executable-path") + 1] = chromium;
       }

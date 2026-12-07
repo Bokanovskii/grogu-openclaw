@@ -384,7 +384,7 @@ class FramingTest(unittest.TestCase):
         relay = relay_module.Relay(engine, memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
         workspace = SimpleNamespace(
             identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None, closing=False,
-            settled=False, file_busy=False, used_jobs=set(),
+            settled=False, file_busy=False, used_jobs=set(), last_used=time.monotonic(),
         )
         start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID)
         claim = {**start, "op": "native.claim"}
@@ -415,7 +415,8 @@ class FramingTest(unittest.TestCase):
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertEqual(exchange(None)["frame"]["type"], "ready")
         self.assertFalse(relay.dispatch({**claim, "jobId": TRANSFER_ID})["claimed"])
-        self.assertTrue(relay.dispatch(claim)["claimed"])
+        with patch.object(time, "monotonic", return_value=workspace.last_used + 16):
+            self.assertTrue(relay.dispatch(claim)["claimed"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertIsNone(exchange(turn)["frame"])
 
@@ -543,7 +544,7 @@ class FramingTest(unittest.TestCase):
                 oldest = workspace(WORKSPACE_ID, now - 3, parked=True)
                 active = workspace("active", now - 4, parked=False)
                 relay.workspaces = {entry.identity: entry for entry in (newest, oldest, active, warm)}
-                relay.warm[warm.identity] = relay_module.WarmWorkspace(now + 10)
+                relay.warm[warm.identity] = relay_module.WarmWorkspace(REQUEST_ID, now)
 
                 with patch.object(threading.Thread, "start") as cleanup:
                     self.assertFalse(relay.dispatch(request(
@@ -592,6 +593,29 @@ class FramingTest(unittest.TestCase):
             start_cleanup.assert_called_once()
             self.assertEqual(relay.dispatch({**send, "workspaceId": REQUEST_ID})["error"], "capacity")
             self.assertIn(warm, tuple(observed.call_args.args[0]))
+
+    def test_member_spare_does_not_preempt_another_members_spare_without_pressure(self):
+        policy = SimpleNamespace(admit=MagicMock(return_value=True))
+        relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
+                                   memory_admission=policy)
+        foreground_id = "44444444-4444-4444-8444-444444444444"
+        second_member = "55555555-5555-4555-8555-555555555555"
+        first = SimpleNamespace(identity=WORKSPACE_ID, job=None, closing=False)
+        second = SimpleNamespace(identity=TRANSFER_ID, job=None, closing=False)
+        foreground = SimpleNamespace(identity=foreground_id, job=None, closing=False)
+        opening = request("workspace.open", workspaceId=WORKSPACE_ID, memberKey=REQUEST_ID,
+                          priority="warm")
+        second_hint = {**opening, "workspaceId": TRANSFER_ID}
+        send = request("workspace.open", workspaceId=foreground_id, memberKey=REQUEST_ID)
+        with (patch.object(relay_module, "Workspace", side_effect=[first, second, foreground]),
+              patch.object(threading.Thread, "start") as cleanup):
+            self.assertTrue(relay.dispatch(opening)["opened"])
+            self.assertEqual(relay.dispatch(second_hint)["error"], "capacity")
+            self.assertEqual(relay.dispatch({**second_hint, "memberKey": second_member}).get("opened"), True)
+            self.assertTrue(relay.dispatch(send)["opened"])
+            self.assertTrue(first.closing)
+            self.assertFalse(second.closing)
+            cleanup.assert_called_once()
 
     def test_foreground_preemption_keeps_constructing_warm_workspace_charged(self):
         relay = relay_module.Relay(SimpleNamespace(available=True, native_network="fixture"),
@@ -662,7 +686,7 @@ class FramingTest(unittest.TestCase):
             now = time.monotonic()
             with self.assertLogs(relay_module.LOG, level="WARNING"):
                 relay.expire(now)
-            self.assertFalse(relay.preempted_warm_opening)
+            self.assertFalse(relay.warm[WORKSPACE_ID].preempted)
             relay.expire(now + 1)
             return warm
 
@@ -693,7 +717,8 @@ class FramingTest(unittest.TestCase):
                                    sdk_idle=MagicMock(),
                                    memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
         workspace = SimpleNamespace(identity=WORKSPACE_ID, member_key=REQUEST_ID, job=None,
-                                    closing=False, file_busy=False, used_jobs=set())
+                                    closing=False, file_busy=False, used_jobs=set(),
+                                    last_used=time.monotonic())
         start = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID)
         with (patch.object(relay_module, "Workspace", return_value=workspace),
               patch.object(threading.Thread, "start")):

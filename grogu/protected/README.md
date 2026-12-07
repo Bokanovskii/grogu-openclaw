@@ -118,8 +118,10 @@ personal connections. The managed Research job keeps its own topic access.
 If GitHub admission fails, Alcove reports the error and does not send the prompt.
 Service-token test profiles cannot use the default owner delegation. Use a test
 profile with an approved connection for a live Sparky proof.
-The server applies the same account and grant checks as Send. It prepares one
-speculative workspace and SDK session globally for a recently active member.
+The server applies the same account and grant checks as Send. The worker can
+keep one speculative workspace and SDK session per recently active member,
+as memory and disk permit. Compatible Copilot models share a spare for the
+same account and grant; Sparky spares remain bound to the model.
 It does not create a chat, load its transcript, send a provider turn, or start
 Playwright. The spare checks the model catalog but does not wait for GitHub
 tools. Send still uses the admitted account for GitHub web search and lets the
@@ -132,14 +134,17 @@ An acknowledged hint is not proof that the spare is ready. Send claims only
 a ready spare. If preparation is still pending, Send starts the normal cold
 path without waiting and the spare retires after its dispatched exchange
 settles. A successful claim requests a background replacement. Unused spares
-expire; automations and Research do not create or claim them. An uncertain
-claim stops the turn rather than
+follow the worker's ten-minute
+native idle lifecycle; automations and Research do not create or claim them.
+An uncertain claim stops the turn rather than
 trying a second session.
 After a workspace-open refusal for capacity or readiness, the broker retries
 once in the background if the spare is still pending and no foreground open
 is active.
 The broker does not start new speculative preparation while a foreground
-native workspace is starting.
+native workspace is starting. If speculative traffic helps fill the control
+connection budget, foreground requests can wait briefly for a slot rather than
+failing a running turn on its next exchange.
 For a cold workspace, `nativeWorkspaceOpenExchangeStarted` marks entry into
 the successful control exchange after local admission and cleanup. The next
 mark, `nativeWorkspaceOpenDispatched`, marks the socket write. Their difference
@@ -147,10 +152,12 @@ measures local control setup, not guest workspace creation.
 The private `turn-timings` report distinguishes cold fallbacks due to a missing
 lease, failed preparation, a binding mismatch, or a confirmed guest refusal.
 For a missing lease, it records a matching recent admission or startup failure
-when one is available. The worker prepares at most one speculative session at a
-time. Warm and cold work use the same measured workspace footprint for memory
-admission. Foreground work can still preempt an idle warm workspace. Cleanup retries
-run outside Send. The spare starts without retained state. Where the worker
+when one is available. Warm and cold work use the same measured workspace
+footprint for memory admission. A cold open retires that member's spare to
+avoid competing with its own work. Other members' spares stay available unless
+the worker needs to reclaim capacity. If a spare was reclaimed, Send confirms
+the refusal and opens a cold workspace. Cleanup retries run outside Send.
+The spare starts without retained state. Where the worker
 supports resident sessions, a completed Send can keep the claimed session for
 a follow-up.
 
@@ -164,8 +171,9 @@ against worker memory, and yield to memory pressure. The private timing report
 marks confirmed reuse as `nativeResidentClaimed`. Workers without resident
 support keep the existing disk-retention behavior.
 
-The worker frees speculative warm sessions before it frees hot sessions left
-idle by a saved reply. It frees the least recently used hot session first.
+The worker frees the oldest speculative warm session before it frees hot
+sessions left idle by a saved reply. It frees the least recently used hot
+session first.
 Status reads do not renew an idle session. Capacity stays charged until cleanup
 settles. A cold chat has no live workspace and takes the normal Send path.
 If capacity is tight and cleanup is in progress, the guest can hold a

@@ -82,6 +82,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   let replaceOnConnect = false;
   let abortOnConnect: AbortController | undefined;
   let holdReply = false;
+  const heldReplies: net.Socket[] = [];
   let replyArrived: (() => void) | undefined;
   let inodeOffset = 0;
   let reply: ((request: MemberWorkerRequest) => object) | undefined;
@@ -105,6 +106,7 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
       socket.write(header.subarray(1));
       if (holdReply) {
         socket.write(response);
+        heldReplies.push(socket);
         replyArrived?.();
       } else {
         socket.end(response);
@@ -303,6 +305,42 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   } finally {
     busy.abort();
     await Promise.allSettled(foreground);
+  }
+  heldReplies.length = 0;
+  holdReply = true;
+  const allDispatched = Promise.withResolvers<void>();
+  replyArrived = () => {
+    if (heldReplies.length === 4) {
+      allDispatched.resolve();
+    }
+  };
+  const overlapping = new AbortController();
+  const exchanges = Array.from({ length: 4 }, (_, index) =>
+    control.exchange(
+      warmRequest,
+      assertCurrent,
+      overlapping.signal,
+      undefined,
+      index < 2 ? { id: leaseId, background: true } : undefined,
+    ),
+  );
+  try {
+    await allDispatched.promise;
+    const cancelled = new AbortController();
+    const beforeWait = writes;
+    const abandoned = control.exchange(warmRequest, assertCurrent, cancelled.signal);
+    cancelled.abort(new Error("Queued foreground request revoked."));
+    await assert.rejects(abandoned, /Queued foreground request revoked/u);
+    assert.equal(writes, beforeWait);
+    const next = control.exchange(warmRequest, assertCurrent, overlapping.signal);
+    exchanges.push(next);
+    holdReply = false;
+    heldReplies[0]?.end();
+    assert.deepEqual(await next, { ready: true });
+    assert.equal(writes, beforeWait + 1);
+  } finally {
+    overlapping.abort();
+    await Promise.allSettled(exchanges);
   }
   holdReply = false;
   replyArrived = undefined;

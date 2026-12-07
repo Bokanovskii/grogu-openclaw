@@ -305,7 +305,7 @@ test("interactive spare claims skip unadmitted work and refill after a guest cla
           foregroundReadiness.resolve();
           await releaseForegroundReadiness.promise;
         }
-        return { ready: true, warmAdmission: true };
+        return { ready: true, warmAdmission: true, memoryAdmission: true };
       case "workspace.open":
         if (request.priority === "warm" && openFailure) {
           if (openFailure === "not-ready") {
@@ -376,16 +376,12 @@ test("interactive spare claims skip unadmitted work and refill after a guest cla
   await warmStarted.promise;
   const secondScope = { ...scope, memberId: randomUUID(), sessionId: randomUUID() };
   broker.requestHot(secondScope, "binding", opening.model, github);
-  assert.deepEqual(await broker.takeReadyHot(secondScope, "binding", opening.model, github), {
-    outcome: "no-lease",
-    reason: "host-busy",
-  });
   for (let index = 0; index < 5; index++) {
     broker.requestHot({ ...scope, sessionId: randomUUID() }, "binding", opening.model, github);
   }
   broker.requestHot(scope, "other-binding", opening.model, github);
   await setImmediate();
-  assert.equal(calls.filter(({ op }) => op === "readiness.native").length, 1);
+  assert.equal(calls.filter(({ op }) => op === "readiness.native").length, 2);
   assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
     outcome: "pending",
   });
@@ -398,6 +394,10 @@ test("interactive spare claims skip unadmitted work and refill after a guest cla
     outcome: "no-lease",
     reason: "host-busy",
   });
+  t.mock.timers.tick(31_000);
+  const otherMember = await broker.takeReadyHot(secondScope, "binding", opening.model, github);
+  assert.equal(otherMember.outcome, "ready");
+  await otherMember.session.close();
 
   holdForegroundReadiness = true;
   const openingCold = broker.openNativeCopilot(scope, opening);

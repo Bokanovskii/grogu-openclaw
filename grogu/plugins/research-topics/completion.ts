@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { executeSqliteQuerySync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import type { Records } from "./records.js";
+import { readResearchAutomationEndId, researchInactivityRule } from "./schema.js";
 import type {
   CompletionDestination,
   CompletionReceipt,
@@ -166,11 +167,18 @@ export function handleCompletion(
 }
 
 export function expireResearchTopic(r: Records, topic: Topic, now: number) {
+  const completionReason =
+    topic.completionRule === researchInactivityRule
+      ? "Closed after 14 days without new information."
+      : readResearchAutomationEndId(topic.completionRule)
+        ? "Closed because the linked automation completed or was deleted."
+        : undefined;
   return r.bump(topic, now, {
     status: "expired",
     workState: "waiting",
     monitoringReason: "",
     nextDueAtMs: null,
     completedAtMs: now,
+    ...(completionReason && { completionReason }),
   });
 }

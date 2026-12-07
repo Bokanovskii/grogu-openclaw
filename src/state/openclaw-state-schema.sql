@@ -2909,7 +2909,8 @@ CREATE TABLE IF NOT EXISTS protected_automations (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   pacing_min_ms INTEGER,
-  pacing_max_ms INTEGER
+  pacing_max_ms INTEGER,
+  completed_at_ms INTEGER
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_protected_automations_owner
   ON protected_automations(central_owner_profile_id, updated_at);

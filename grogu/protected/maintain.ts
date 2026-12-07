@@ -270,7 +270,10 @@ async function main() {
     return;
   }
   if (
-    (action === "automations" || action === "research-import" || action === "memory-import") &&
+    (action === "automations" ||
+      action === "research-import" ||
+      action === "research-end-states" ||
+      action === "memory-import") &&
     arg === "--json" &&
     rest.length === 0
   ) {
@@ -282,7 +285,9 @@ async function main() {
         ? (await import("./maintain-automations.js")).maintainProtectedAutomations
         : action === "research-import"
           ? (await import("./maintain-research-import.js")).importProtectedResearchTopics
-          : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
+          : action === "research-end-states"
+            ? (await import("./maintain-research-import.js")).backfillProtectedResearchTopicEnds
+            : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
     const { publicError } = await import("./errors.js");
     const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
     try {

@@ -86,7 +86,7 @@ export const requestSchema = Type.Union([
     action: Type.Literal("update"),
     id,
     expectedRevision: revision,
-    changes: object(topicFields),
+    changes: object({ ...topicFields, newInformation: Type.Optional(Type.Literal(true)) }),
   }),
   object({
     action: Type.Literal("merge"),
@@ -94,7 +94,12 @@ export const requestSchema = Type.Union([
     expectedRevision: revision,
     sourceId: id,
     sourceRevision: revision,
-    changes: object({ ...topicFields, title: nonblank(240), brief: text(65_536) }),
+    changes: object({
+      ...topicFields,
+      title: nonblank(240),
+      brief: text(65_536),
+      newInformation: Type.Optional(Type.Literal(true)),
+    }),
   }),
   object({ action: Type.Literal("forget"), id, expectedRevision: revision }),
   object({
@@ -108,6 +113,7 @@ export const requestSchema = Type.Union([
     expectedRevision: revision,
     operationId: nonblank(128),
     observation,
+    newInformation: Type.Optional(Type.Literal(true)),
     ...scheduling,
   }),
   object({
@@ -116,7 +122,13 @@ export const requestSchema = Type.Union([
     expectedRevision: revision,
     reason: nonblank(2_000),
   }),
-  object({ action: Type.Literal("reopen"), id, expectedRevision: revision }),
+  object({
+    action: Type.Literal("reopen"),
+    id,
+    expectedRevision: revision,
+    completionRule: topicFields.completionRule,
+    expiresAtMs: topicFields.expiresAtMs,
+  }),
   object({ action: Type.Literal("link_session"), id }),
   object({
     action: Type.Literal("post_update"),
@@ -493,9 +505,11 @@ export type LedgerOperations = {
     };
   };
   memberTopics: {
-    input: { limit: number; after?: string };
+    input: { limit: number; after?: string; automationEnd?: true };
     output: {
-      topics: Pick<Topic, "id" | "title" | "revision" | "status" | "workState" | "updatedAtMs">[];
+      topics: (Pick<Topic, "id" | "title" | "revision" | "status" | "workState" | "updatedAtMs"> & {
+        automationEndId?: string;
+      })[];
       nextCursor: string | null;
     };
   };
@@ -726,6 +740,33 @@ export function parseRequest(value: unknown): Request {
   return value;
 }
 
+export function hasTopicEnd(fields: {
+  completionRule?: string | null;
+  expiresAtMs?: number | null;
+}) {
+  const rule = fields.completionRule?.trim();
+  return (
+    fields.expiresAtMs != null || Boolean(rule && !/^waiting for (?:an )?update[.!]?$/iu.test(rule))
+  );
+}
+
+export const topicEndRequiredText =
+  "Set a concrete completionRule from this topic's goal, or set expiresAtMs to its natural deadline.";
+export const researchInactivityRule = "Close after 14 days without new information.";
+export const researchInactivityMs = 14 * 24 * 60 * 60 * 1000;
+export function researchAutomationEndRule(automationId: string) {
+  return `Close when automation ${automationId} completes or is deleted.`;
+}
+export function readResearchAutomationEndId(rule: string | null) {
+  return /^Close when automation ([a-f0-9-]{36}) completes or is deleted\.$/u.exec(rule ?? "")?.[1];
+}
+
+export function requireTopicEnd(fields: Parameters<typeof hasTopicEnd>[0]) {
+  if (!hasTopicEnd(fields)) {
+    throw new Error(topicEndRequiredText);
+  }
+}
+
 const toolIntroduction =
   "Internal shared Research Topics owner; no routine ledger narration to the user. ";
 const sharedEditingDescription =
@@ -745,7 +786,7 @@ const sharedSchedulingDescription = (observationActions: string) =>
   "due orders least-served first, then priority and oldest waiting. record_check uses expectedRevision " +
   "and a unique operationId per completed unit; it preserves content and keeps unfinished work ready. " +
   "To start monitoring, set workState monitoring with an actual monitoringReason and nextDueAtMs. To keep a topic's existing monitoring schedule in record_check, set workState monitoring without those two fields. Other states take neither, and there is no default timer. " +
-  "When creating or reviewing a time-bound goal, set expiresAtMs to the actual natural deadline (for a one-day follow-up, about 24 hours); leave durable goals without an expiry. " +
+  "Use the goal's actual natural deadline or a concrete completionRule. If neither is known, the member topic closes after 14 days without new information. In record_check, send newInformation:true only with an observation that states a finding new to the topic. Routine checks do not extend that deadline. " +
   `Use observation on ${observationActions} to record what this source checked or found and any next useful step. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
   "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. ";
 
@@ -799,7 +840,7 @@ export const memberToolDescription =
 export const memberProducerToolDescription =
   "Bounded intake into this member's encrypted Research lane. Use list or lookup to find goals, then get, add, or update with new evidence, sources, and uncertainty. " +
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
-  "Set expiresAtMs for goals with a natural deadline, and leave open-ended goals without a deadline. " +
+  "Use the goal's actual deadline or a concrete completionRule. The member ledger supplies a 14-day inactivity rule when a new goal has neither. Do not invent a deadline. " +
   "Use observation to record what this run checked, what it found, and when Research might usefully check again. The host records the automation identity and time. " +
   "To record a check, send action, id, current expectedRevision, a unique operationId, and an observation. If get shows workState monitoring, send workState monitoring to keep its schedule. Do not send monitoringReason or nextDueAtMs unless changing the schedule. " +
   "Use the shared web tools directly for public search and fetch. " +

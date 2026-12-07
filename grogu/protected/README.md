@@ -1827,6 +1827,17 @@ at query time; they are not a drain for an existing-chat privacy transition.
 
 ### Import the owner's personal Research topics
 
+`run research-end-states --json` repairs old active topics while the listener
+is stopped. Supply `email` and `endStates`. Each entry names `lane`, `id`,
+and `expectedRevision`, with a concrete `completionRule` or `expiresAtMs`.
+Derive each rule or deadline from that topic's goal. Run with `dryRun: true`
+first. Do not use a common date or a placeholder rule. For a goal with no
+clear end, use the 14-day inactivity rule. The repair starts that timer when
+it saves the rule. A material finding can extend it. A routine check cannot.
+Research also checks the saved automation for a topic linked to its end.
+A committed completion or a missing automation ends the topic. A manual
+pause does not end it.
+
 `run research-import --json` copies the owner's own personal-Gateway Research
 topics into that member's encrypted Research **member** lane, once. It uses the
 same offline lock, member matching, and JSON stdin/stdout/stderr contract as

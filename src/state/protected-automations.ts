@@ -48,6 +48,7 @@ export type ProtectedAutomationDatabase = ProtectedAdmissionDatabase & {
     definition_json: string;
     pacing_min_ms: number | null;
     pacing_max_ms: number | null;
+    completed_at_ms?: number | null;
     definition_revision: number;
     visibility: AutomationVisibility;
     publication_revision: number;
@@ -97,6 +98,7 @@ export type ProtectedAutomationStorageRecord = {
   relation: AutomationRelation;
   createdAt: number;
   updatedAt: number;
+  completedAtMs?: number;
 };
 
 export type ProtectedAutomationStorageUsage = {
@@ -163,6 +165,7 @@ function toStorageRecord(db: DatabaseSync, row: AutomationRow): ProtectedAutomat
     relation: row.member_role ?? "published",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    ...(row.completed_at_ms != null && { completedAtMs: row.completed_at_ms }),
   };
 }
 

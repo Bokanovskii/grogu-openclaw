@@ -138,7 +138,12 @@ export type ProtectedAutomationLifecycleCommand = {
       runId: string;
       now: number;
       outcome:
-        | { status: "succeeded"; resultId: string; proposedDelayMs?: number }
+        | {
+            status: "succeeded";
+            resultId: string;
+            proposedDelayMs?: number;
+            automationCompleted?: true;
+          }
         | {
             status: "failed" | "skipped";
             errorCode: ProtectedAutomationRunError;

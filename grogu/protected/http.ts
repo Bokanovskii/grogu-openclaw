@@ -278,9 +278,10 @@ import {
   createProtectedAutomationsChatBindings,
   savesDraft,
 } from "./automations-chat.js";
-import type {
-  AutomationCompleteBindings,
-  AutomationCompleteResult,
+import {
+  automationChatToolNames,
+  type AutomationCompleteBindings,
+  type AutomationCompleteResult,
 } from "./automations-chat/contract.js";
 import {
   createProtectedAutomationRecord,
@@ -814,6 +815,15 @@ function accessReceipt(request: Request): string | undefined {
 }
 function supportsAutomationsChat(request: Request) {
   return hasClientCapability(request.headers, automationsChatCapability);
+}
+
+function automationChatWritePolicy(request: Request, interactive: boolean, canCreate: boolean) {
+  const update = interactive && canCreate;
+  return {
+    update,
+    run: update && hasClientCapability(request.headers, automationRunsCapability),
+    start: interactive && hasClientCapability(request.headers, protectedConversationsCapability),
+  };
 }
 
 /** Authoring events and routes exist only for clients that negotiated both capabilities. */
@@ -3707,6 +3717,11 @@ export function createProtectedHttp(options: {
           },
         })
       : undefined;
+    const automationChatWrite = automationChatWritePolicy(
+      request,
+      !authoring && !context.automationId,
+      automationCatalog?.capabilities.automations.create === true,
+    );
     const automationChat =
       supportsAutomationsChat(request) && automationCatalog?.capabilities.automations.list
         ? createProtectedAutomationsChatBindings({
@@ -3715,11 +3730,9 @@ export function createProtectedHttp(options: {
             authority: runAuthority,
             revalidate: checkRun,
             present: (automation) => presentAutomation(automation, request, true),
-            ...(automationCatalog.capabilities.automations.create &&
-            !authoring &&
-            !context.automationId
+            ...(automationChatWrite.update
               ? {
-                  ...(hasClientCapability(request.headers, automationRunsCapability)
+                  ...(automationChatWrite.run
                     ? {
                         runNow: (automationId: string) =>
                           runMemberAutomationNow(profile.id, automationId, runAuthority, checkRun),
@@ -3743,9 +3756,7 @@ export function createProtectedHttp(options: {
                     }),
                 }
               : {}),
-            ...(hasClientCapability(request.headers, protectedConversationsCapability) &&
-            !authoring &&
-            !context.automationId
+            ...(automationChatWrite.start
               ? {
                   start: async (
                     startRequest: import("../../packages/gateway-protocol/src/protected-conversations.js").ProtectedAutomationStartRequest,
@@ -13049,6 +13060,47 @@ export function createProtectedHttp(options: {
             github,
             traceNativeSdk,
             input.provider,
+            !entry ||
+              (!isProtectedMainChat(entry) &&
+                !entry.protectedSideParentId &&
+                entry.protectedAgentId !== "research")
+              ? () => {
+                  const automationTools =
+                    !startingAutomationMembers.has(profile.id) &&
+                    supportsAutomationsChat(request) &&
+                    automationCatalog?.capabilities.automations.list
+                      ? automationChatToolNames(
+                          automationChatWritePolicy(
+                            request,
+                            true,
+                            automationCatalog.capabilities.automations.create,
+                          ),
+                        )
+                      : [];
+                  const { agentId, sessionKey } = chats.scope(authority, id);
+                  return {
+                    agent: agentCatalog.resolveStoredAgent(entry?.protectedAgentId),
+                    agentId,
+                    sessionKey,
+                    sessionId: entry?.sessionId ?? id,
+                    automationTools,
+                    connectorTools: isOwner
+                      ? [
+                          ...(foregroundMessages?.ownerReadAvailable(profile.id)
+                            ? MAIN_CONNECTOR_MESSAGES_TOOL_NAMES
+                            : []),
+                          ...(foregroundCalendar?.ownerReadAvailable(profile.id)
+                            ? ["calendar_list_events"]
+                            : []),
+                          ...(ownerGmail?.canSearch(profile.id)
+                            ? ["gmail_search_threads", "gmail_read_thread"]
+                            : []),
+                        ]
+                      : [],
+                    research: Boolean(researchStorage),
+                  };
+                }
+              : undefined,
           );
         }
         return noContent();

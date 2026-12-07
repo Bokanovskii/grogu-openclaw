@@ -106,6 +106,12 @@ export function nativeSessionCredential(
   return /^github_pat_[A-Za-z0-9_]+$/u.test(token) ? { kind: "delegated-copilot", token } : null;
 }
 
+export type NativeToolDefinitions = readonly {
+  name: string;
+  description: string;
+  parameters: object;
+}[];
+
 export type NativeSessionFrame =
   | {
       type: "open";
@@ -114,6 +120,7 @@ export type NativeSessionFrame =
       github: NativeSessionCredential | null;
       sparky: { model: string } | null;
       prepareSdk?: true;
+      preparedTools?: NativeToolDefinitions;
       historyOnly?: true;
     }
   | {
@@ -130,7 +137,7 @@ export type NativeSessionFrame =
       imageCount?: number;
       clientTurnId?: string;
       promptContext?: string;
-      tools: readonly { name: string; description: string; parameters: object }[];
+      tools: NativeToolDefinitions;
     }
   | { type: "imageChunk"; turnId: string; mimeType: string; data: string; last: boolean }
   | ({
@@ -382,6 +389,7 @@ const nativeEvent = Type.Union([
       turnId: nativeId,
       text: nativeText,
       sdkToolExposure: Type.Optional(nativeToolExposure),
+      preparedToolCatalog: Type.Optional(Type.Union([Type.Literal("hit"), Type.Literal("miss")])),
     },
     { additionalProperties: false },
   ),
@@ -398,6 +406,7 @@ const nativeEvent = Type.Union([
       phase: Type.Union([
         Type.Literal("session"),
         Type.Literal("model-catalog"),
+        Type.Literal("tool-catalog"),
         Type.Literal("github-catalog"),
         Type.Literal("github-auth"),
         Type.Literal("github-tools"),
@@ -414,6 +423,7 @@ const nativeEvent = Type.Union([
       timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
       replaySafe: Type.Boolean(),
       sdkToolExposure: Type.Optional(nativeToolExposure),
+      preparedToolCatalog: Type.Optional(Type.Union([Type.Literal("hit"), Type.Literal("miss")])),
       diagnostic: Type.Optional(
         Type.Object(
           {

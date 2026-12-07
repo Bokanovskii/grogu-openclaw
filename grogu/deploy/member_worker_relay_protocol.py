@@ -283,12 +283,27 @@ def validate_request(value):
                          "imageCount", "traceWarmSdk", "clientTurnId", "promptContext"}
                         if frame["type"] == "turn" else set())
             if frame["type"] == "open":
-                optional = {"prepareSdk", "historyOnly"}
+                optional = {"prepareSdk", "historyOnly", "preparedTools"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
                     raise Refused("invalid-request")
                 if "historyOnly" in frame and (frame["historyOnly"] is not True or "prepareSdk" in frame
                         or frame.get("github") is not None or frame.get("sparky") is not None):
                     raise Refused("invalid-request")
+                if "preparedTools" in frame:
+                    tools = frame["preparedTools"]
+                    if (frame.get("prepareSdk") is not True or not isinstance(tools, list)
+                            or len(tools) > 64):
+                        raise Refused("invalid-request")
+                    names = set()
+                    for tool in tools:
+                        if (not isinstance(tool, dict) or set(tool) != {"name", "description", "parameters"}
+                                or not isinstance(tool["name"], str)
+                                or not COMPONENT.fullmatch(tool["name"])
+                                or tool["name"] in names
+                                or not isinstance(tool["description"], str)
+                                or not isinstance(tool["parameters"], dict)):
+                            raise Refused("invalid-request")
+                        names.add(tool["name"])
             if frame["type"] == "park" and frame.get("resident") is True:
                 optional.add("resident")
             if frame["type"] == "sparkyResponse":

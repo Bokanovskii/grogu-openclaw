@@ -106,6 +106,13 @@ It creates the model session only after the host sends the bound open frame.
 Scheduler-owned open requests can set `prepareSdk: true` to resolve the
 bound GitHub Copilot model from the session's account catalog. The worker
 echoes `prepareSdk: true` in `ready` only after finding that exact model.
+An interactive spare can also carry `preparedTools`, an ordered set of schemas
+without callbacks. The worker installs and validates them before reporting
+ready. On first Send it installs fresh turn-bound callbacks; if the ordered
+catalog changed it replaces both definitions and callbacks. Playwright remains
+lazy. Compare the bounded `nativePreparedToolCatalogHit` timing note (`1` hit,
+`0` fallback; absent when no prepared catalog was used). Deploy the host and
+worker relay from the same candidate when qualifying this path.
 Ordinary opens omit the field. This prepares the SDK session and its catalog;
 it does not send an inference request, open an inference socket, or prime a
 provider prompt cache.

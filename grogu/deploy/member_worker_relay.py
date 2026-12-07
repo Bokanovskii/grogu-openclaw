@@ -341,6 +341,8 @@ class Relay:
                     return {"admitted": False, "frame": None}
                 outbound = request["frame"]
                 warm = self.warm.get(workspace.identity)
+                if outbound is not None and "preparedTools" in outbound and warm is None:
+                    raise Refused("not-ready")
                 if (job.journal is None and outbound is not None and
                         (outbound["type"] in ("historyImport", "historyTruncate")
                          or "historyOnly" in outbound or "clientTurnId" in outbound)):
@@ -392,7 +394,7 @@ class Relay:
                 if frame.get("type") == "ready" and frame.get("prepareSdk") is True:
                     warm.sdk_ready = True
                 elif (frame.get("type") != "prepareFailed" or set(frame) != {"type", "phase"}
-                      or frame["phase"] not in ("session", "model-catalog", "github-catalog",
+                      or frame["phase"] not in ("session", "model-catalog", "tool-catalog", "github-catalog",
                                                 "github-auth", "github-tools")):
                     raise Refused("invalid-request")
             elif (isinstance(frame, dict) and frame.get("type") == "ready"

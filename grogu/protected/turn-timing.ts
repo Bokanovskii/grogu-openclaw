@@ -125,6 +125,7 @@ export const protectedTurnNotes = [
   "modelCacheReadTokens",
   "modelReasoningTokens",
   "nativeFirstRequestBytes",
+  "nativePreparedToolCatalogHit",
   "nativeSdkFirstTextMs",
   "nativeWorkerPrepareMs",
   "nativeWorkerContainerCreateMs",

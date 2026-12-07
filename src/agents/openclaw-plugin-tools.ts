@@ -246,6 +246,9 @@ export function declareOpenClawPluginToolsForOptions(
   params: PluginToolAssemblyOptions & {
     admittedNames: readonly string[];
     declarationPolicies: Readonly<Record<string, unknown>>;
+    declarationMemoryAudienceKind?: NonNullable<
+      ResolveOpenClawPluginToolsOptions["memoryAudience"]
+    >["kind"];
   },
 ) {
   if (params.options?.disablePluginTools) {
@@ -256,7 +259,13 @@ export function declareOpenClawPluginToolsForOptions(
     return undefined;
   }
   return declarePluginTools(
-    { ...selection, declarationPolicies: params.declarationPolicies },
+    {
+      ...selection,
+      declarationInput: {
+        policies: params.declarationPolicies,
+        memoryAudienceKind: params.declarationMemoryAudienceKind,
+      },
+    },
     params.admittedNames,
   );
 }

@@ -56,8 +56,10 @@ function declareLazyMemoryTool(contract: MemoryToolContract, options: MemoryTool
     : null;
 }
 
-function usesMemberMemory(context: Pick<OpenClawPluginToolContext, "memoryAudience">) {
-  return context.memoryAudience?.kind === "member-private";
+function usesMemberMemory(
+  kind: NonNullable<OpenClawPluginToolContext["memoryAudience"]>["kind"] | undefined,
+) {
+  return kind === "member-private";
 }
 
 function createLazyMemoryTool(params: {
@@ -323,7 +325,7 @@ export default definePluginEntry({
     for (const contract of [MEMORY_SEARCH_TOOL_CONTRACT, MEMORY_GET_TOOL_CONTRACT]) {
       api.registerTool(
         (ctx) =>
-          usesMemberMemory(ctx)
+          usesMemberMemory(ctx.memoryAudience?.kind)
             ? null
             : createLazyMemoryTool({
                 options: resolveMemoryToolOptions(ctx, host),
@@ -336,7 +338,7 @@ export default definePluginEntry({
         {
           names: [contract.name],
           declarations: (ctx) => {
-            const tool = usesMemberMemory(ctx)
+            const tool = usesMemberMemory(ctx.memoryAudienceKind)
               ? null
               : declareLazyMemoryTool(contract, resolveMemoryToolOptions(ctx, host));
             return tool ? [tool] : [];
@@ -347,7 +349,7 @@ export default definePluginEntry({
         {
           contextVersion: 2,
           create: (ctx) =>
-            usesMemberMemory(ctx)
+            usesMemberMemory(ctx.memoryAudience?.kind)
               ? createMemberMemoryTool({
                   name: contract.name,
                   binding: ctx.toolRuntimeBindings?.[api.id],
@@ -359,8 +361,12 @@ export default definePluginEntry({
         {
           names: [contract.name],
           declarations: (ctx) => {
-            const tool = usesMemberMemory(ctx)
-              ? declareMemberMemoryTool(contract.name, resolveMemoryToolOptions(ctx, host))
+            const tool = usesMemberMemory(ctx.memoryAudienceKind)
+              ? declareMemberMemoryTool(
+                  contract.name,
+                  resolveMemoryToolOptions(ctx, host),
+                  ctx.memoryAudienceKind,
+                )
               : null;
             return tool ? [tool] : [];
           },
@@ -372,7 +378,7 @@ export default definePluginEntry({
       {
         contextVersion: 2,
         create: (ctx) =>
-          usesMemberMemory(ctx)
+          usesMemberMemory(ctx.memoryAudience?.kind)
             ? createMemberMemoryTool({
                 name: "memory_store",
                 binding: ctx.toolRuntimeBindings?.[api.id],
@@ -384,8 +390,12 @@ export default definePluginEntry({
       {
         names: ["memory_store"],
         declarations: (ctx) => {
-          const tool = usesMemberMemory(ctx)
-            ? declareMemberMemoryTool("memory_store", resolveMemoryToolOptions(ctx, host))
+          const tool = usesMemberMemory(ctx.memoryAudienceKind)
+            ? declareMemberMemoryTool(
+                "memory_store",
+                resolveMemoryToolOptions(ctx, host),
+                ctx.memoryAudienceKind,
+              )
             : null;
           return tool ? [tool] : [];
         },

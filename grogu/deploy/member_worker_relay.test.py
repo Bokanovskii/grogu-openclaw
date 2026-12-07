@@ -816,6 +816,20 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**preflight, "frame": frame})
 
+    def test_native_prepared_definitions_are_bounded_to_a_prepare_open(self):
+        tool = {"name": "attachment_read", "description": "Read a document.", "parameters": {}}
+        opening = {"type": "open", "sessionId": REQUEST_ID, "model": "gpt-6-luna",
+                   "github": None, "sparky": None, "preparedTools": [tool]}
+        valid = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                        frame={**opening, "prepareSdk": True})
+        self.assertEqual(protocol.validate_request(valid), valid)
+        for frame in (opening,
+                      {**valid["frame"], "preparedTools": [tool, tool]},
+                      {**valid["frame"], "preparedTools": [{**tool, "handler": "untrusted"}]},
+                      {**valid["frame"], "preparedTools": [tool] * 65}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**valid, "frame": frame})
+
     def test_promoted_native_timing_flag_is_only_valid_on_a_turn(self):
         turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
                 "prompt": "Answer.", "tools": [], "traceWarmSdk": True}

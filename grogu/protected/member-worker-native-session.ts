@@ -81,6 +81,7 @@ type TurnInput = {
   onToolExposure?(
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
   ): void;
+  onPreparedToolCatalog?(result: "hit" | "miss"): void;
   onEvent(event: Output): void | Promise<void>;
   commitJournal?(sealed: SealedSdkJournal, text: string): Promise<void>;
   onTool(
@@ -795,6 +796,9 @@ export async function openMemberWorkerNativeSession(options: {
               if (sparkyInput || sparkyOutput) {
                 throw unexpected();
               }
+              if (event.preparedToolCatalog) {
+                input.onPreparedToolCatalog?.(event.preparedToolCatalog);
+              }
               if (input.commitJournal && sealJournal) {
                 active = false;
                 await input.commitJournal(await sealJournal(), event.text);
@@ -803,6 +807,9 @@ export async function openMemberWorkerNativeSession(options: {
               completedTurnId = turnId;
               return { type: "complete", text: event.text } as const;
             case "requestFailed":
+              if (event.preparedToolCatalog) {
+                input.onPreparedToolCatalog?.(event.preparedToolCatalog);
+              }
               throw new NativeWorkerRequestFailure(
                 {
                   reason: event.reason,

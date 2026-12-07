@@ -250,7 +250,7 @@ type PluginToolResolutionParams = {
   env?: NodeJS.ProcessEnv;
   runtimeRegistry?: PluginRegistry;
   preparedRuntime?: PreparedPluginToolRuntime;
-  declarationPolicies?: Readonly<Record<string, unknown>>;
+  declarationInput?: import("./tool-factory-runtime.js").PluginToolDeclarationInput;
 };
 
 type PluginToolLoadState = NonNullable<ReturnType<typeof resolvePluginToolLoadState>>;
@@ -627,7 +627,7 @@ function resolvePluginToolsFromRegistry(
           registry,
           params.context,
           admitted,
-          params.declarationPolicies?.[entry.pluginId],
+          params.declarationInput,
         );
         if (!declarations) {
           return undefined;

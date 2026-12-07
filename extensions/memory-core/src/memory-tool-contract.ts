@@ -68,7 +68,10 @@ function resolveMemorySourceContract(
   };
 }
 
-export function resolveMemoryToolContext(options: MemoryToolOptions) {
+export function resolveMemoryToolContext(
+  options: MemoryToolOptions,
+  audienceKind = options.memoryAudience?.kind,
+) {
   const cfg = options.getConfig ? options.getConfig() : options.config;
   if (!cfg) {
     return null;
@@ -80,7 +83,7 @@ export function resolveMemoryToolContext(options: MemoryToolOptions) {
   });
   // Tool schemas and guidance need source policy; provider validation belongs to execution.
   const settings = resolveMemorySearchIndexConfig(cfg, agentId, {
-    includeDisabled: options.memoryAudience?.kind === "member-private",
+    includeDisabled: audienceKind === "member-private",
   });
   return settings
     ? { cfg, agentId, settings, sources: resolveMemorySourceContract(settings) }

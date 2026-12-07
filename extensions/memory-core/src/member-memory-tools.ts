@@ -18,8 +18,12 @@ import {
 
 type MemberToolName = "memory_search" | "memory_get" | "memory_store";
 
-export function declareMemberMemoryTool(name: MemberToolName, options: MemoryToolOptions) {
-  if (!resolveMemoryToolContext(options)) {
+export function declareMemberMemoryTool(
+  name: MemberToolName,
+  options: MemoryToolOptions,
+  audienceKind = options.memoryAudience?.kind,
+) {
+  if (!resolveMemoryToolContext(options, audienceKind)) {
     return null;
   }
   const contract =

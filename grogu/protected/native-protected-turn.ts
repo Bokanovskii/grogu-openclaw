@@ -883,6 +883,8 @@ export async function runNativeProtectedTurn(options: {
             }
           },
           onToolExposure: turn.noteNativeToolExposure,
+          onPreparedToolCatalog: (result) =>
+            turn.noteTiming?.("nativePreparedToolCatalogHit", Number(result === "hit")),
           onFrame(type, tool) {
             lastNativeEvent = type;
             if (tool) {

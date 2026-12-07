@@ -1489,6 +1489,7 @@ export function createProtectedScriptBroker(options: {
       github: NativeOpening["github"],
       traceSdk?: true,
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
+      declareTools?: (signal: AbortSignal) => Promise<NativeOpening["preparedTools"]>,
     ): void {
       const target = invocation.memberId;
       const key = hotLeaseKey(binding, model, github, traceSdk);
@@ -1507,7 +1508,8 @@ export function createProtectedScriptBroker(options: {
       if (existing?.key === key) {
         return;
       }
-      const refill = () => broker.requestHot(invocation, binding, model, github, traceSdk, sparky);
+      const refill = () =>
+        broker.requestHot(invocation, binding, model, github, traceSdk, sparky, declareTools);
       if (foregroundNativeOpens) {
         deferredHot.set(target, {
           start: refill,
@@ -1538,14 +1540,19 @@ export function createProtectedScriptBroker(options: {
             hotLeases.delete(target);
           }
           // A dispatched warm request must receive its reply before we close its workspace.
-          if (lease.session) {
+          if (lease.session || !openingDispatched) {
             lifetime.abort();
           }
         },
       };
       hotLeases.set(target, lease);
-      const openSpare = () =>
-        broker.openNativeCopilot(
+      let openingDispatched = false;
+      const openSpare = async () => {
+        const preparedTools = declareTools && (await declareTools(lifetime.signal));
+        lifetime.signal.throwIfAborted();
+        invocation.assertCurrent();
+        openingDispatched = true;
+        return broker.openNativeCopilot(
           { ...invocation, signal: lifetime.signal },
           {
             type: "open",
@@ -1554,12 +1561,14 @@ export function createProtectedScriptBroker(options: {
             github,
             sparky: sparky ? { model: sparky.model } : null,
             prepareSdk: true,
+            ...(preparedTools && { preparedTools }),
             traceSdk,
           },
           sparky,
           undefined,
           randomUUID(),
         );
+      };
       const preparation = openSpare()
         .catch(async (error: unknown) => {
           if (
@@ -1598,7 +1607,10 @@ export function createProtectedScriptBroker(options: {
               noteMiss("start-failed");
               options.onCleanupError(error);
             }
-          } else if (!(error instanceof MemberWorkerFailure && error.reason === "capacity")) {
+          } else if (
+            !lifetime.signal.aborted &&
+            !(error instanceof MemberWorkerFailure && error.reason === "capacity")
+          ) {
             options.onCleanupError(error);
           }
           lease.retire();

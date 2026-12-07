@@ -283,15 +283,23 @@ export type AutomationsToolBindings = {
 export function automationToolNames({ chat, draft }: AutomationsToolBindings) {
   return [
     ...(chat
-      ? AUTOMATIONS_CHAT_TOOL_NAMES.filter(
-          (name) =>
-            (name !== AUTOMATIONS_START_TOOL_NAME || chat.start !== undefined) &&
-            (name !== AUTOMATIONS_UPDATE_TOOL_NAME || chat.update !== undefined) &&
-            (name !== AUTOMATIONS_RUN_TOOL_NAME || chat.run !== undefined),
-        )
+      ? automationChatToolNames({
+          start: chat.start !== undefined,
+          update: chat.update !== undefined,
+          run: chat.run !== undefined,
+        })
       : []),
     ...(draft ? AUTOMATIONS_AUTHORING_TOOL_NAMES : []),
   ];
+}
+
+export function automationChatToolNames(policy: { start: boolean; update: boolean; run: boolean }) {
+  return AUTOMATIONS_CHAT_TOOL_NAMES.filter(
+    (name) =>
+      (name !== AUTOMATIONS_START_TOOL_NAME || policy.start) &&
+      (name !== AUTOMATIONS_UPDATE_TOOL_NAME || policy.update) &&
+      (name !== AUTOMATIONS_RUN_TOOL_NAME || policy.run),
+  );
 }
 
 export function isAutomationsAuthoringUpdateParameters(

@@ -58,15 +58,20 @@ function runWithPluginToolScope<T>(
 }
 
 /** Callback availability is captured once; missing records must never become a fallback after removal. */
+export type PluginToolDeclarationInput = {
+  policies: Readonly<Record<string, unknown>>;
+  memoryAudienceKind?: NonNullable<OpenClawPluginToolContext["memoryAudience"]>["kind"];
+};
+
 export function resolvePluginToolDeclarations(
   entry: PluginToolRegistration,
   registry: PluginRegistry,
   context: OpenClawPluginToolContext,
   admitted: readonly string[],
-  policy: unknown,
+  input: PluginToolDeclarationInput | undefined,
 ): readonly PluginToolDeclaration[] | undefined {
   const selector = entry.declarations;
-  const { config, runtimeConfig, agentId, sessionKey, memoryAudience, senderIsOwner } = context;
+  const { config, runtimeConfig, agentId, sessionKey, senderIsOwner } = context;
   const definitions =
     typeof selector === "function"
       ? runWithPluginToolScope(entry, registry, () =>
@@ -75,9 +80,9 @@ export function resolvePluginToolDeclarations(
             runtimeConfig,
             agentId,
             sessionKey,
-            memoryAudience,
+            memoryAudienceKind: input?.memoryAudienceKind ?? context.memoryAudience?.kind,
             senderIsOwner,
-            policy,
+            policy: input?.policies[entry.pluginId],
           }),
         )
       : selector;

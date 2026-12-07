@@ -47,6 +47,7 @@ import {
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
   type MemberWorkerRequest,
+  type NativeToolDefinitions,
 } from "./member-worker-contract.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import { runNativeProtectedTurn } from "./native-protected-turn.js";
@@ -854,6 +855,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
 
   const prompts: string[] = [];
   const parityLanes = new Set<string>();
+  const firstWarmCatalog = Promise.withResolvers<NativeToolDefinitions>();
+  let warmCatalogForFirstSend: Awaited<typeof firstWarmCatalog.promise> | undefined;
   let preparedDefinitions: ReturnType<typeof declareProtectedNativeTools>;
   t.mock.module(new URL("../../src/agents/agent-tools.ts", import.meta.url).href, {
     namedExports: {
@@ -970,10 +973,13 @@ test("native turns preserve chat history and read owner connectors as ordinary t
         switch (request.op) {
           case "readiness":
           case "readiness.networkless":
-          case "readiness.native":
             return { ...base, ready: true };
+          case "readiness.native":
+            return { ...base, ready: true, warmAdmission: true };
           case "native.start":
             return { ...base, accepted: true };
+          case "native.claim":
+            return { ...base, claimed: true };
           case "workspace.open":
             return { ...base, opened: true };
           case "workspace.write":
@@ -1013,6 +1019,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
           case "native.exchange": {
             const frame = request.frame;
             if (frame?.type === "open") {
+              if (frame.prepareSdk) {
+                assert.ok(frame.preparedTools, "The first-ever spare must have a declared catalog");
+                firstWarmCatalog.resolve(frame.preparedTools);
+              }
               if (
                 frame.github?.kind === "delegated-copilot" &&
                 frame.github.token === "github_pat_syntheticOwner"
@@ -1028,7 +1038,12 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               return {
                 ...base,
                 admitted: true,
-                frame: { type: "ready", reasoningSummaries: true, streamReasoning: true },
+                frame: {
+                  type: "ready",
+                  reasoningSummaries: true,
+                  streamReasoning: true,
+                  ...(frame.prepareSdk && { prepareSdk: true }),
+                },
               };
             }
             if (frame?.type === "turn" && frame.model === copilotModel) {
@@ -1157,6 +1172,21 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               const memberTurn = frame.prompt.includes("Synthetic member question.");
               const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
               const lane = isolatedTurn ? "isolated" : memberTurn ? "guest" : "owner";
+              if (frame.prompt.includes("First synthetic question.") && warmCatalogForFirstSend) {
+                assert.deepEqual(
+                  warmCatalogForFirstSend.map(({ name }) => name),
+                  frame.tools.map(({ name }) => name),
+                  "A first-ever spare must declare the same tools in Send order",
+                );
+                for (const [index, definition] of warmCatalogForFirstSend.entries()) {
+                  assert.equal(
+                    JSON.stringify(definition),
+                    JSON.stringify(frame.tools[index]),
+                    `Warm ${definition.name} wire definition`,
+                  );
+                }
+                warmCatalogForFirstSend = undefined;
+              }
               if (!parityLanes.has(lane)) {
                 assert.ok(preparedDefinitions, `The ${lane} declaration must be complete`);
                 assert.deepEqual(
@@ -1698,6 +1728,18 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   );
   assert.equal(invalidZone.status, 400);
   assert.equal(await fixture.errorCode(invalidZone), "invalid_time_zone");
+  const firstRequestId = randomUUID();
+  const warm = await call(
+    "admin",
+    "/chat-warm",
+    {
+      method: "POST",
+      body: { draftRequestId: firstRequestId, provider: model.provider, model: model.id },
+    },
+    "chat-warm-v1,first-turn-v1",
+  );
+  assert.equal(warm.status, 204);
+  warmCatalogForFirstSend = await firstWarmCatalog.promise;
   let timedChatId: string | undefined;
   for (const text of ["First synthetic question.", "What was the first question?"]) {
     const first = !timedChatId;
@@ -1712,11 +1754,11 @@ test("native turns preserve chat history and read owner connectors as ordinary t
           text,
           ...(first ? { timeZone: "Pacific/Auckland" } : {}),
           thinking: "low",
-          requestId: randomUUID(),
+          requestId: first ? firstRequestId : randomUUID(),
         },
       },
       first
-        ? "activity-details-v1,activity-timing-v1,first-turn-v1"
+        ? "activity-details-v1,activity-timing-v1,first-turn-v1,chat-warm-v1"
         : "activity-details-v1,activity-timing-v1",
     );
     assert.equal(response.status, 200);
@@ -1729,6 +1771,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       assert.ok(timedChatId);
     }
     assert.ifError(failure);
+    assert.equal(warmCatalogForFirstSend, undefined);
     assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
     assert.ok(
       events.some(
@@ -1816,7 +1859,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.match(await continued.text(), /Synthetic native reply/u);
   assert.ifError(failure);
   assert.equal(prompts.length, 3);
-  assert.equal(sharedNativeTurns, 3);
+  assert.ok(
+    sharedNativeTurns >= 4,
+    "The warm declaration and all three sends use the shared runtime",
+  );
   const nativeTimings = timingRecords.filter((record) => record.nativeSdkFirstTextMs !== undefined);
   assert.equal(nativeTimings.length, 3);
   for (const record of nativeTimings) {

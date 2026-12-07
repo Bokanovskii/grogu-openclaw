@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
@@ -33,6 +34,27 @@ const nativeBrowserTools = [
 ];
 const nativeGithubServer = "github";
 const nativeGithubTool = "web_search";
+const openBrowserDefinition = {
+  name: "open_alcove_browser",
+  description: "Load Playwright tools when a browser action is needed. Does not visit a page.",
+  defer: "never",
+  parameters: { type: "object", properties: {}, additionalProperties: false },
+};
+
+function toolCatalogDigest(tools) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify(
+        tools.map(({ name, description, parameters, defer }) => [
+          name,
+          description,
+          parameters,
+          defer,
+        ]),
+      ),
+    )
+    .digest("hex");
+}
 const nativeFetchBlocked = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u;
 const nativeFetchBlockedGuidance = {
   additionalContext:
@@ -494,6 +516,7 @@ export async function createNativeCopilotSession({
   signal: sessionSignal,
   runtime,
   prepareSdk,
+  preparedTools,
   retainedState,
   historyOnly,
   onOpenTiming,
@@ -544,6 +567,7 @@ export async function createNativeCopilotSession({
       throw new Error("The SDK journal editor does not run inference.");
     },
   };
+  let preparedToolDigest;
   try {
     if (runtime) {
       const waitStarted = performance.now();
@@ -678,6 +702,24 @@ export async function createNativeCopilotSession({
         if (!list.some((model) => model?.id === initialModel)) {
           throw new Error("The admitted model is not in the session catalog.");
         }
+        if (preparedTools) {
+          preparationPhase = "tool-catalog";
+          const definitions = [openBrowserDefinition, ...preparedTools];
+          // The runtime must dispatch these calls after Send binds callbacks. setTools
+          // without callbacks would advertise hasHandler: false and leave them pending.
+          await session.rpc.tools.set({
+            tools: definitions.map(({ name, description, parameters, defer }) => ({
+              name,
+              description,
+              parameters,
+              defer,
+              hasHandler: true,
+            })),
+          });
+          await session.rpc.tools.initializeAndValidate();
+          sessionSignal.throwIfAborted();
+          preparedToolDigest = toolCatalogDigest(definitions);
+        }
       } finally {
         cancelPreparation[Symbol.dispose]();
       }
@@ -696,10 +738,7 @@ export async function createNativeCopilotSession({
   let selectedModel;
   let browserStarting;
   const openBrowser = {
-    name: "open_alcove_browser",
-    description: "Load Playwright tools when a browser action is needed. Does not visit a page.",
-    defer: "never",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
+    ...openBrowserDefinition,
     async handler(_args, { signal }) {
       browserStarting ??= (async () => {
         const mcp = session.rpc.mcp;
@@ -765,6 +804,7 @@ export async function createNativeCopilotSession({
       contextSize,
       contextTier,
       onToolExposure,
+      onPreparedToolCatalog,
       onBeforeFailureClose,
       tools = [],
       ...turn
@@ -883,7 +923,23 @@ export async function createNativeCopilotSession({
             },
           });
         }
-        await Promise.race([setup.promise, session.setTools(boundTools)]);
+        const prepared = preparedToolDigest;
+        preparedToolDigest = undefined;
+        if (
+          prepared &&
+          prepared === toolCatalogDigest(boundTools) &&
+          typeof session.registerTools === "function"
+        ) {
+          // SDK 2.0.4 uses this idle, local callback replacement after its tool-schema RPC.
+          // Older callbacks are never routed through a mutable active-turn pointer.
+          session.registerTools(boundTools);
+          onPreparedToolCatalog?.("hit");
+        } else {
+          await Promise.race([setup.promise, session.setTools(boundTools)]);
+          if (prepared) {
+            onPreparedToolCatalog?.("miss");
+          }
+        }
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
         let observedDispatch = false;

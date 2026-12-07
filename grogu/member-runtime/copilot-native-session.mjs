@@ -123,7 +123,7 @@ function providerDiagnostic(error, credentials) {
   };
 }
 
-function bindTools(definitions, turn, socket) {
+function projectTools(definitions) {
   if (!Array.isArray(definitions) || definitions.length > maxToolDefinitions) {
     throw new Error("Invalid native session tool catalog.");
   }
@@ -145,6 +145,14 @@ function bindTools(definitions, turn, socket) {
       description,
       parameters,
       ...(eagerHostTools.has(name) && { defer: "never" }),
+    };
+  });
+}
+
+function bindTools(definitions, turn, socket) {
+  return projectTools(definitions).map((definition) => {
+    const { name } = definition;
+    return Object.assign(definition, {
       handler(args, invocation) {
         invocation.signal.throwIfAborted();
         if (!turn.acceptingTools) {
@@ -176,7 +184,7 @@ function bindTools(definitions, turn, socket) {
           turn.calls.delete(callId);
         });
       },
-    };
+    });
   });
 }
 
@@ -498,7 +506,8 @@ export async function runNativeCopilotSocket(
               frame.github !== null ||
               frame.sparky !== null ||
               frame.prepareSdk !== undefined)) ||
-          (frame.prepareSdk !== undefined && frame.prepareSdk !== true)
+          (frame.prepareSdk !== undefined && frame.prepareSdk !== true) ||
+          (frame.preparedTools !== undefined && frame.prepareSdk !== true)
         ) {
           throw new Error("Invalid native session admission.");
         }
@@ -531,6 +540,8 @@ export async function runNativeCopilotSocket(
             signal: lifetime.signal,
             runtime,
             prepareSdk: frame.prepareSdk,
+            preparedTools:
+              frame.preparedTools === undefined ? undefined : projectTools(frame.preparedTools),
             retainedState,
             historyOnly,
             onOpenTiming: frame.prepareSdk ? undefined : (timing) => (openTiming = timing),
@@ -750,6 +761,7 @@ export async function runNativeCopilotSocket(
       let sdkSendMs;
       let firstPublicDeltaMs;
       let failureTiming;
+      let preparedToolCatalog;
       const markPublicDelta = (text) => {
         if (sdkTiming && firstPublicDeltaMs === undefined && text.trim()) {
           firstPublicDeltaMs = sdkTiming.startSend();
@@ -804,6 +816,7 @@ export async function runNativeCopilotSocket(
           attachments,
           signal: lifetime.signal,
           tools: bindTools(frame.tools, accepted, socket),
+          onPreparedToolCatalog: (result) => (preparedToolCatalog = result),
           ...(!traceSdk &&
             sdkTiming && {
               async onBeforeFailureClose() {
@@ -872,7 +885,10 @@ export async function runNativeCopilotSocket(
             lifetime.signal.throwIfAborted();
             turn = undefined;
             completedTurnId = accepted.id;
-            writeFrame(socket, withExposure({ type: "complete", turnId: accepted.id, text }));
+            writeFrame(
+              socket,
+              withExposure({ type: "complete", turnId: accepted.id, text, preparedToolCatalog }),
+            );
           },
           async (error) => {
             accepted.acceptingTools = false;
@@ -894,6 +910,7 @@ export async function runNativeCopilotSocket(
                 reason: failure?.reason ?? "sdk_error",
                 status: failure?.status ?? null,
                 replaySafe: failure?.replaySafe ?? false,
+                preparedToolCatalog,
                 ...(Number.isSafeInteger(failure?.timeoutMs) && failure.timeoutMs > 0
                   ? { timeoutMs: failure.timeoutMs }
                   : {}),

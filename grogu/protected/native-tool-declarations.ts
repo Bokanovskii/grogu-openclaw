@@ -35,6 +35,7 @@ type NativeToolPolicy = {
   workspaceDir: string;
   names: string[];
   memoryAudience?: MemoryAudience;
+  memoryAudienceKind?: MemoryAudience["kind"];
   hasInstalledSkills: boolean;
   canPostResult: boolean;
   senderIsOwner?: boolean;
@@ -42,6 +43,9 @@ type NativeToolPolicy = {
     typeof resolveConversationCapabilityProfile
   >[0]["runtimePluginToolGrant"];
   declarationPolicies: Readonly<Record<string, unknown>>;
+  preparedModelRuntime?: NonNullable<
+    Parameters<typeof declareOpenClawPluginToolsForOptions>[0]["options"]
+  >["preparedModelRuntime"];
 };
 
 /** Declare the protected native surface from admitted facts, within the retained plugin generation. */
@@ -95,12 +99,14 @@ export function declareProtectedNativeTools(policy: NativeToolPolicy) {
       requesterAgentIdOverride: agentId,
       senderIsOwner: policy.senderIsOwner,
       memoryAudience: policy.memoryAudience,
+      preparedModelRuntime: policy.preparedModelRuntime,
       clientCaps,
     },
     resolvedConfig: config,
     existingToolNames: new Set(coreCandidates.map((tool) => tool.name)),
     admittedNames: names,
     declarationPolicies: policy.declarationPolicies,
+    declarationMemoryAudienceKind: policy.memoryAudienceKind,
   });
   if (!plugins) {
     return undefined;

@@ -107,8 +107,8 @@ export type PluginToolDeclaration = Pick<
 export type PluginToolDeclarationContext = Readonly<
   Pick<
     OpenClawPluginToolContextBase,
-    "config" | "runtimeConfig" | "agentId" | "sessionKey" | "memoryAudience" | "senderIsOwner"
-  > & { policy?: unknown }
+    "config" | "runtimeConfig" | "agentId" | "sessionKey" | "senderIsOwner"
+  > & { policy?: unknown; memoryAudienceKind?: MemoryAudience["kind"] }
 >;
 
 /** A version 2 descriptor explicitly opts into owner-authorized continuations. */

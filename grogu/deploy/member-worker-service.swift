@@ -445,6 +445,12 @@ struct ControlRequest {
             && frame["github"] is NSNull && frame["sparky"] is NSNull,
             "Invalid model-free SDK journal open.")
         }
+        if type == "open", let prepared = frame["preparedTools"] {
+          keys.insert("preparedTools")
+          try require(try boolean(frame["prepareSdk"])
+            && (prepared as? [[String: Any]]).map { $0.count <= 64 } == true,
+            "Invalid native prepared tool catalog.")
+        }
         if type == "park", let resident = frame["resident"] {
           keys.insert("resident")
           try require(try boolean(resident), "Invalid native SDK resident retention flag.")
@@ -813,7 +819,7 @@ struct ControlRequest {
           }
           if type == "prepareFailed" {
             try require(Set(frame.keys) == ["type", "phase"]
-              && ["session", "model-catalog", "github-catalog", "github-auth", "github-tools"]
+              && ["session", "model-catalog", "tool-catalog", "github-catalog", "github-auth", "github-tools"]
                 .contains(frame["phase"] as? String ?? ""), "Invalid native SDK preparation failure.")
           }
         }

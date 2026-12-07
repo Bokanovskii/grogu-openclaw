@@ -221,6 +221,7 @@ export function createForegroundRecentMessages(
   const { admission, broker } = bindForegroundSeaglass(source, seaglassOwnerReadTools);
   const available = (member: string, sessionId: string) =>
     member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
+  const ownerReadAvailable = (member: string) => available(member, admission?.sessionId ?? "");
   const status = local ? createForegroundConnectionStatus("seaglass", source) : undefined;
   const prepare = (
     authority: RunAuthority,
@@ -248,10 +249,11 @@ export function createForegroundRecentMessages(
   return {
     available,
     status,
+    ownerReadAvailable,
     // Native owner chats read through the reader's pinned registration session, not a browser login.
     prepareOwnerRead(authority: RunAuthority) {
       const sessionId = admission?.sessionId ?? "";
-      if (!available(authority.profileId, sessionId)) {
+      if (!ownerReadAvailable(authority.profileId)) {
         return undefined;
       }
       // The owner's assistant reads message text and handles, with model-chosen arguments.
@@ -492,6 +494,7 @@ export function createForegroundCalendarList(
   const reviewed = createReviewedChoices(profileId, selection);
   const available = (member: string, sessionId: string) =>
     member === profileId && !revoked.aborted && (!admission || admission.sessionId === sessionId);
+  const ownerReadAvailable = (member: string) => available(member, admission?.sessionId ?? "");
   const status =
     "operator" in source ? createForegroundConnectionStatus("calendar", source) : undefined;
   const prepare = (
@@ -520,10 +523,11 @@ export function createForegroundCalendarList(
   return {
     available,
     status,
+    ownerReadAvailable,
     // Native owner chats read through the reader's pinned registration session, not a browser login.
     prepareOwnerRead(authority: RunAuthority) {
       const sessionHash = admission?.sessionId ?? "";
-      if (!available(authority.profileId, sessionHash)) {
+      if (!ownerReadAvailable(authority.profileId)) {
         return undefined;
       }
       return bindMainForegroundRead(

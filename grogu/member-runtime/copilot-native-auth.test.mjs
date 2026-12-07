@@ -884,6 +884,113 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   await worker;
 });
 
+test("a prepared native catalog installs fresh turn callbacks without resending an identical schema", async (t) => {
+  const model = "claude-haiku-5.5";
+  const definition = {
+    name: "fixture_tool",
+    description: "Read the fixture.",
+    parameters: { type: "object", properties: {} },
+  };
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const create = t.mock.method(CopilotClient.prototype, "createSession", async () => {
+    throw new Error("The test must provide a session transport.");
+  });
+  for (const matching of [true, false]) {
+    const schemas = [];
+    const toolResult = Promise.withResolvers();
+    let validations = 0;
+    const session = new CopilotSession("fixture", {
+      async sendRequest(method, params) {
+        switch (method) {
+          case "session.model.list":
+            return { list: [{ id: model }] };
+          case "session.tools.set":
+            schemas.push(params.tools);
+            return {};
+          case "session.tools.initializeAndValidate":
+            validations++;
+            return {};
+          case "session.tools.handlePendingToolCall":
+            assert.equal(params.requestId, "fixture-external");
+            assert.equal(params.error, undefined);
+            toolResult.resolve(params.result);
+            return {};
+          case "session.sendAndWait": {
+            const installed = schemas.at(-1).find(({ name }) => name === definition.name);
+            assert.equal(
+              installed?.hasHandler,
+              true,
+              "The runtime must dispatch the external call",
+            );
+            // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject the SDK's runtime broadcast event.
+            session._handleBroadcastEvent({
+              type: "external_tool.requested",
+              data: {
+                requestId: "fixture-external",
+                toolName: installed.name,
+                hasHandler: installed.hasHandler,
+                toolCallId: "fixture-call",
+                arguments: {},
+              },
+            });
+            const result = await toolResult.promise;
+            return {
+              response: { type: "assistant.message", data: { content: result.textResultForLlm } },
+            };
+          }
+          default:
+            assert.fail(`Unexpected SDK request: ${method}`);
+        }
+      },
+    });
+    create.mock.mockImplementationOnce(async () => session);
+    const { send, receive, worker } = await nativeSocketFixture(t);
+    send({
+      type: "open",
+      sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+      model,
+      github: { kind: "member-oauth", token: "ghu_fixture" },
+      sparky: null,
+      prepareSdk: true,
+      preparedTools: [definition],
+    });
+    assert.equal((await receive()).type, "ready");
+    assert.equal(validations, 1);
+    assert.equal(schemas.length, 1);
+    assert.equal(schemas[0].find(({ name }) => name === "open_alcove_browser")?.hasHandler, true);
+    assert.equal(session.getToolHandler(definition.name), undefined);
+    assert.equal(session.getToolHandler("open_alcove_browser"), undefined);
+    const turnDefinition = matching
+      ? definition
+      : { ...definition, description: "Read the new fixture." };
+    send({ type: "turn", turnId: "first", model, prompt: "Read.", tools: [turnDefinition] });
+    assert.deepEqual(await receive(), {
+      type: "tool",
+      turnId: "first",
+      callId: "fixture-call",
+      name: definition.name,
+      arguments: {},
+    });
+    send({ type: "toolResult", turnId: "first", callId: "fixture-call", text: "Fresh result." });
+    const result = await receive();
+    assert.equal(result.type, "complete");
+    assert.equal(result.text, "Fresh result.");
+    assert.equal(result.preparedToolCatalog, matching ? "hit" : "miss");
+    assert.equal(schemas.length, matching ? 1 : 2);
+    assert.equal(
+      schemas.at(-1).find(({ name }) => name === definition.name).description,
+      turnDefinition.description,
+    );
+    await assert.rejects(
+      session.getToolHandler(definition.name)({}, { signal: t.signal, toolCallId: "stale" }),
+      { name: "AbortError" },
+    );
+    send({ type: "close" });
+    await worker;
+  }
+});
+
 test("a Sparky GitHub identity failure reports no readiness or private error details", async (t) => {
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => {
     throw Object.assign(

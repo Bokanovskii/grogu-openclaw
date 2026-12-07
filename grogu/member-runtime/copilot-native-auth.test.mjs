@@ -1311,10 +1311,13 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     );
   const { body, requestId } = await readRequest();
   assert.equal(body.model, model);
-  const systemBytes = Buffer.byteLength(
-    JSON.stringify(body.messages.filter(({ role }) => role === "system")),
-  );
+  const systemMessages = body.messages.filter(({ role }) => role === "system");
+  const systemBytes = Buffer.byteLength(JSON.stringify(systemMessages));
   assert.ok(systemBytes < 37_000, `Native system prompt used ${systemBytes} bytes.`);
+  const instructions = systemMessages.map(({ content }) => content).join("\n");
+  assert.match(instructions, /web_fetch.*empty JavaScript shell.*Use Playwright/u);
+  assert.match(instructions, /denies access.*report the site and any observed HTTP status/u);
+  assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
   const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
   assert.ok(search, "The first request must expose SDK tool discovery.");
@@ -1348,7 +1351,15 @@ test("the native SDK dispatches an exposed browser click and reports failures th
     tool.name.endsWith("browser_navigate"),
   );
   assert.ok(navigate);
-  const page = `<a href="#clicked" onclick="document.querySelector('h1').textContent='Reached target';return false">Fixture link</a><h1>Before click</h1>`;
+  const page = `<script>
+    addEventListener("DOMContentLoaded", () => {
+      document.body.innerHTML = '<a href="#clicked">Fixture link</a><h1>Before click</h1>';
+      document.querySelector("a").onclick = (event) => {
+        event.preventDefault();
+        document.querySelector("h1").textContent = "Reached target";
+      };
+    });
+  </script>`;
   callTool(browser.requestId, "nav-call", navigate.function.name, {
     url: `data:text/html,${encodeURIComponent(page)}`,
   })();

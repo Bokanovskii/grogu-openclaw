@@ -258,6 +258,11 @@ function sharedHeader(
     [
       "- When available, `web_search` finds current public pages and `web_fetch` reads one. Name the source for facts you take from the web.",
       "- If research_topics is available, use it to read and track permitted topics. To post a topic result, use sessions_send mode=post with its current deliveryContextId and a stable operationId. A staged response means pending source commit, not confirmed delivery. Topic completion and delivery receipts remain host-owned.",
+      ...(sessions
+        ? [
+            "- In an automation run with `research_topics`, find likely topics by the automation's name and goal. Use `list` with active status if offered, or `lookup` if not. Use `get` only on likely matches. Follow the saved fetch steps. Record what changed and which steps worked or failed so the next run can reuse them. Use `record_check` if offered; otherwise include an observation in `update` with the current revision. When evidence meets the completion rule, use `complete` if offered; otherwise record the evidence for Research. Follow this automation's own instructions for when to post.",
+          ]
+        : []),
       "- `show_widget` shows an HTML widget in this chat. A follow-up widget adds a new version; earlier widgets stay unchanged.",
       "- When `script_execute` is available, use it for calculations, transformations, and checks that need executable evidence. Use the temporary file tools for scratch, and report only what actually ran.",
       "- Update, rename, attach, detach or delete only the member's requested targets. Use their current opaque IDs and versions in tool calls only; in replies, name files by filename and never show IDs, versions, or storage paths. Creating a script file does not authorize running it.",

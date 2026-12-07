@@ -1417,8 +1417,41 @@ for await (const line of createInterface({ input: process.stdin })) {
 `,
   );
   let browserStarts = 0;
+  const browserForegroundCalls = [];
+  let refuseForeground = false;
+  let stopProbe;
   t.mock.method(CopilotClient.prototype, "createSession", async function (options) {
+    const preTool = options.hooks.onPreToolUse;
+    if (preTool) {
+      options.hooks.onPreToolUse = async (...args) => {
+        const result = await preTool(...args);
+        stopProbe?.hook.resolve(result);
+        return result;
+      };
+    }
     const session = await createSession.call(this, options);
+    const abort = session.abort.bind(session);
+    t.mock.method(session, "abort", (...args) => {
+      stopProbe?.release.resolve({ content: [] });
+      return abort(...args);
+    });
+    const callMcp = session.rpc.mcp.callTool.bind(session.rpc.mcp);
+    t.mock.method(session.rpc.mcp, "callTool", (request) => {
+      if (
+        request.serverName === "alcove_browser" &&
+        request.toolName === "browser_run_code_unsafe"
+      ) {
+        browserForegroundCalls.push(request.arguments);
+        if (refuseForeground) {
+          return Promise.resolve({ content: [], isError: true });
+        }
+        if (stopProbe) {
+          stopProbe.entered.resolve();
+          return stopProbe.release.promise;
+        }
+      }
+      return callMcp(request);
+    });
     const startServer = session.rpc.mcp.startServer.bind(session.rpc.mcp);
     await startServer({
       serverName: "github",
@@ -1463,7 +1496,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     sparky: { model },
   });
   assert.equal((await receive()).type, "ready");
-  const turnId = "sparky-turn";
+  let turnId = "sparky-turn";
   send({
     type: "turn",
     turnId,
@@ -1605,7 +1638,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   );
   const page = `<script>
     addEventListener("DOMContentLoaded", () => {
-      document.body.innerHTML = '<a href="#clicked">Fixture link</a><h1>Before click</h1>';
+      document.body.innerHTML = '<a id="fixture-link" href="#clicked">Fixture link</a><h1>Before click</h1>';
       document.querySelector("a").onclick = (event) => {
         event.preventDefault();
         document.querySelector("h1").textContent = "Reached target";
@@ -1639,12 +1672,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     )?.[1];
     assert.ok(target, "The synthetic link must have a Playwright reference.");
     callTool(next.requestId, "click-call", click.function.name, {
-      [targetKey]: target,
+      [targetKey]: "#fixture-link",
       element: "Fixture link",
     })();
     next = await readRequest();
     const clicked = toolResult(next, "click-call");
     assert.deepEqual(statuses("click-call"), ["running", "done"]);
+    assert.deepEqual(browserForegroundCalls, [
+      { code: "async (page) => { await page.bringToFront(); }" },
+    ]);
     assert.ok(
       activities.some(({ name, callId }) => name === "browser_click" && callId === "click-call"),
     );
@@ -1653,6 +1689,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     );
     assert.ok(after, clicked);
     assert.match(await readFile(join(browserDir, after), "utf8"), /heading "Reached target"/u);
+    refuseForeground = true;
+    callTool(next.requestId, "unfocused-click", click.function.name, {
+      [targetKey]: "#fixture-link",
+      element: "Fixture link",
+    })();
+    next = await readRequest();
+    assert.match(toolResult(next, "unfocused-click"), /could not foreground the current tab/u);
+    refuseForeground = false;
   }
   callTool(next.requestId, "failed-click", click.function.name, {
     [targetKey]: "e999999",
@@ -1711,6 +1755,33 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     assert.ok(response.type === "delta" || response.type === "usage");
   }
-  send({ type: "close" });
-  await worker;
+  if (browserForegroundCalls.length) {
+    stopProbe = {
+      entered: Promise.withResolvers(),
+      release: Promise.withResolvers(),
+      hook: Promise.withResolvers(),
+    };
+    turnId = "stop-foreground";
+    send({ type: "turn", turnId, model: `sparky/${model}`, prompt: "Click the link.", tools: [] });
+    const stopping = await readRequest();
+    callTool(stopping.requestId, "stop-click", click.function.name, {
+      [targetKey]: "#fixture-link",
+    })();
+    await stopProbe.entered.promise;
+    const priorExitCode = process.exitCode;
+    try {
+      send({ type: "close" });
+      assert.deepEqual(await stopProbe.hook.promise, {
+        permissionDecision: "deny",
+        permissionDecisionReason: "The turn stopped before Playwright could click.",
+      });
+      await worker;
+      assert.equal(process.exitCode, 1);
+    } finally {
+      process.exitCode = priorExitCode;
+    }
+  } else {
+    send({ type: "close" });
+    await worker;
+  }
 });

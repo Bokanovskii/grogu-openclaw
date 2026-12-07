@@ -63,6 +63,8 @@ instead of opening the legacy host browser too. Playwright opens Chromium when
 a tool needs it. The native worker runs headed Chromium on a private virtual
 display. The display does not listen on the network. Browser state stays
 temporary and is not shared between jobs.
+Before a selector click, the SDK foregrounds the current tab on that display.
+Playwright still performs its normal actionability checks before clicking.
 
 Native sessions tell the model to use Playwright for browser actions and to
 inspect the rendered page when fetch returns an empty JavaScript shell. A

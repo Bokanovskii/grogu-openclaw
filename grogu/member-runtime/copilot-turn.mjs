@@ -72,6 +72,20 @@ function nativeBrowserServerConfig(directory) {
   };
 }
 
+async function foregroundBrowserTab(mcp, signal) {
+  signal.throwIfAborted();
+  const result = await mcp.callTool({
+    serverName: nativeBrowserServer,
+    toolName: "browser_run_code_unsafe",
+    // Use the current page atomically. Tab-list text contains page-controlled titles.
+    arguments: { code: "async (page) => { await page.bringToFront(); }" },
+  });
+  signal.throwIfAborted();
+  if (!result || result.isError) {
+    throw new Error("Playwright could not foreground the current tab.");
+  }
+}
+
 const alcoveIdentity = [
   "You are Alcove, an assistant for everyday work and research.",
   "Answer directly in plain language. Use the tools available in this session when they help.",
@@ -525,6 +539,7 @@ export async function createNativeCopilotSession({
   let stopping;
   const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
   let session;
+  let activeTurnSignal;
   let preparationPhase = "session";
   let runtimeStartMs = 0;
   let runtimeWaitMs = 0;
@@ -578,6 +593,33 @@ export async function createNativeCopilotSession({
         search: { enabled: true, deferThreshold: 1 },
       },
       hooks: {
+        async onPreToolUse({ toolName, toolArgs }) {
+          if (
+            toolName !== `${nativeBrowserServer}-browser_click` ||
+            typeof toolArgs?.target !== "string" ||
+            /^(?:f\d+)?e\d+$/u.test(toolArgs.target)
+          ) {
+            return;
+          }
+          const signal = activeTurnSignal;
+          if (!signal || signal.aborted) {
+            return {
+              permissionDecision: "deny",
+              permissionDecisionReason: "Playwright selector clicks require an active turn.",
+            };
+          }
+          // Headed Chromium can stall on the first selector click until the tab is raised.
+          try {
+            await foregroundBrowserTab(session.rpc.mcp, signal);
+          } catch {
+            return {
+              permissionDecision: "deny",
+              permissionDecisionReason: signal.aborted
+                ? "The turn stopped before Playwright could click."
+                : "Playwright could not foreground the current tab; no click ran.",
+            };
+          }
+        },
         onPostToolUse({ toolName, toolResult }) {
           if (toolName !== "web_fetch") {
             return;
@@ -643,7 +685,6 @@ export async function createNativeCopilotSession({
   }
   const lifetime = new AbortController();
   let closing;
-  let active = false;
   let completed = false;
   let selectedModel;
   let browserStarting;
@@ -704,10 +745,10 @@ export async function createNativeCopilotSession({
       const currentTurn = new AbortController();
       const signal = AbortSignal.any([lifetime.signal, turn.signal, currentTurn.signal]);
       signal.throwIfAborted();
-      if (active) {
+      if (activeTurnSignal) {
         throw new Error("Copilot already has an active turn.");
       }
-      active = true;
+      activeTurnSignal = signal;
       const setup = Promise.withResolvers();
       const setupTimer = setTimeout(() => {
         setup.reject(
@@ -858,12 +899,12 @@ export async function createNativeCopilotSession({
         throw failure;
       } finally {
         currentTurn.abort();
-        active = false;
+        activeTurnSignal = undefined;
       }
     },
     async disconnect() {
       sessionSignal.throwIfAborted();
-      if (!retainedState || !completed || active || closing) {
+      if (!retainedState || !completed || activeTurnSignal || closing) {
         throw new Error("Native Copilot state is not eligible for idle retention.");
       }
       closing = (async () => {

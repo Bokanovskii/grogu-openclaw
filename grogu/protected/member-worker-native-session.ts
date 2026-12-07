@@ -125,8 +125,6 @@ export class NativeWorkerRequestFailure extends Error {
 }
 
 const unexpected = () => new MemberWorkerFailure("invalid-request");
-// Bound replay tracking for the whole turn. The guest's 32-call limit is concurrent only.
-const maxNativeToolCallsPerTurn = 128;
 
 export async function openMemberWorkerNativeSession(options: {
   control: MemberWorkerControl;
@@ -737,13 +735,6 @@ export async function openMemberWorkerNativeSession(options: {
                   502,
                   "native_tool_duplicate",
                   "The private worker repeated a tool call ID. The call was not executed again.",
-                );
-              }
-              if (handled.size >= maxNativeToolCallsPerTurn) {
-                throw new ProtectedError(
-                  422,
-                  "native_tool_limit",
-                  "This turn reached the 128-tool-call limit. Narrow what the automation checks in one run.",
                 );
               }
               handled.add(event.callId);

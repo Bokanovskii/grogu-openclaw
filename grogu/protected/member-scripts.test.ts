@@ -619,10 +619,9 @@ test("a foreground native chat preserves cache retention after the completed tur
   assert.equal(calls.at(-1)?.op, "workspace.close");
 });
 
-test("native turns admit more than 32 sequential calls but bound and reject malformed dispatch", async (t) => {
+test("native turns keep accepting sequential calls and reject unadmitted or repeated calls", async (t) => {
   for (const [scenario, tail, expectedCode] of [
-    ["complete", 33, undefined],
-    ["limit", 129, "native_tool_limit"],
+    ["complete", 129, undefined],
     ["duplicate", 2, "native_tool_duplicate"],
     ["unknown", 1, "native_tool_not_admitted"],
   ] as const) {

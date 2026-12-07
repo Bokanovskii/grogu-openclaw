@@ -343,6 +343,8 @@ export async function runNativeProtectedTurn(options: {
     }
   >();
   const retainedWidgets = new Map<string, { id: string; title: string }>();
+  const activityOrder = new Map<string, number>();
+  let reasoningOffset = 0;
   const hostActivity = new Map<string, ProtectedActivity>();
   const activityStartedAt = new Map<string, number>();
   let started = 0;
@@ -545,6 +547,7 @@ export async function runNativeProtectedTurn(options: {
         turn.markTiming("firstProviderOutputMs");
       }
       reasoning.push(event.text);
+      reasoningOffset += event.text.length;
       turn.reasoningLength(event.text.length);
       await turn.reasoning(event.text);
     } else {
@@ -563,6 +566,9 @@ export async function runNativeProtectedTurn(options: {
             (previousActivity?.name === event.name ? previousActivity.browserTarget : undefined),
         );
       if (activity) {
+        if (activityOrder.size < 128 && !activityOrder.has(activity.id)) {
+          activityOrder.set(activity.id, reasoningOffset);
+        }
         if (event.status === "running") {
           activityStartedAt.set(event.callId, performance.now());
         } else {
@@ -1156,7 +1162,16 @@ export async function runNativeProtectedTurn(options: {
                       },
                     ];
                   }),
-                  { ...message, idempotencyKey },
+                  {
+                    ...message,
+                    idempotencyKey,
+                    ...(activityOrder.size > 0 && {
+                      protectedActivityOrder: [...activityOrder].map(([activityId, offset]) => ({
+                        activityId,
+                        reasoningOffset: offset,
+                      })),
+                    }),
+                  },
                 ].map((entry) => ({
                   message: entry,
                   idempotencyLookup: "scan",

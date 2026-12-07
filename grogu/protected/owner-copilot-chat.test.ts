@@ -685,7 +685,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   });
 
   const prompts: string[] = [];
-  const pending = new Map<string, { turnId: string; step: number }>();
+  const pending = new Map<string, { turnId: string; step: number; reasoning?: true }>();
   const githubToolJobs = new Set<string>();
   const delegatedGithubToolJobs = new Set<string>();
   const copilotPending = new Map<
@@ -808,7 +808,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               return {
                 ...base,
                 admitted: true,
-                frame: { type: "ready", reasoningSummaries: true },
+                frame: { type: "ready", reasoningSummaries: true, streamReasoning: true },
               };
             }
             if (frame?.type === "turn" && frame.model === copilotModel) {
@@ -997,7 +997,11 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               prompts.push(frame.prompt);
               assert.ok(!frame.tools.some(({ name }) => name === "web_search" || name === "exec"));
               assert.equal(frame.tools.filter(({ name }) => name === "travel_awards").length, 1);
-              pending.set(request.jobId, { turnId: frame.turnId, step: 0 });
+              pending.set(request.jobId, {
+                turnId: frame.turnId,
+                step: 0,
+                reasoning: frame.streamReasoning,
+              });
               if (prompts.length === 1) {
                 return {
                   ...base,
@@ -1136,6 +1140,9 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             }
             const turn = pending.get(request.jobId);
             if (turn && frame === null) {
+              if (turn.step === 1 && !turn.reasoning) {
+                turn.step++;
+              }
               const step = turn.step++;
               switch (step) {
                 case 0:
@@ -1151,7 +1158,13 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                     },
                   };
                 case 1:
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: { type: "reasoning", turnId: turn.turnId, text: " A \u{1F9EA} " },
+                  };
                 case 2:
+                case 3:
                   return {
                     ...base,
                     admitted: true,
@@ -1160,12 +1173,12 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                       turnId: turn.turnId,
                       callId: "synthetic-browser",
                       name: "browser_click",
-                      ...(step === 1
+                      ...(step === 2
                         ? { status: "running", target: "  Log in\nbutton  " }
                         : { status: "failed" }),
                     },
                   };
-                case 3:
+                case 4:
                   return {
                     ...base,
                     admitted: true,
@@ -1176,7 +1189,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                       sdkFirstTextMs: 140,
                     },
                   };
-                case 4:
+                case 5:
                   return {
                     ...base,
                     admitted: true,
@@ -1280,7 +1293,13 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       `/chats/${chat.id}/turns`,
       {
         method: "POST",
-        body: { provider: model.provider, model: model.id, text, requestId: randomUUID() },
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text,
+          thinking: "low",
+          requestId: randomUUID(),
+        },
       },
       "activity-details-v1",
     );
@@ -1316,6 +1335,19 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.equal(messagesReads, 1);
   assert.equal(interactiveCalendarRead, true);
   assert.equal(calendarReads, 1);
+  const withOrder = await ok(
+    await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1,activity-reasoning-order-v1"),
+  );
+  const orderedReply = withOrder.chat.messages.find(
+    (message: ProtectedMessage) => message.role === "assistant" && message.activityOrder,
+  );
+  assert.equal(orderedReply?.reasoning, " A \u{1F9EA} ");
+  assert.deepEqual(orderedReply?.activityOrder, [
+    { activityId: "synthetic-search", reasoningOffset: 0 },
+    { activityId: "synthetic-browser", reasoningOffset: " A \u{1F9EA} ".length },
+  ]);
+  const oldClient = await ok(await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1"));
+  assert.ok(oldClient.chat.messages.every((message: ProtectedMessage) => !message.activityOrder));
   assert.equal(prompts.length, 2);
   const secondPrompt = prompts[1];
   assert.ok(secondPrompt);

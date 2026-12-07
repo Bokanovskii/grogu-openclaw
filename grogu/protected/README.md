@@ -126,6 +126,13 @@ It does not create a chat, load its transcript, send a provider turn, or start
 Playwright. The spare checks the model catalog but does not wait for GitHub
 tools. Send still uses the admitted account for GitHub web search and lets the
 SDK resolve the tool catalog when it builds the request.
+
+The private turn timing report keeps native SDK phases for worker turns whose
+first visible output takes at least 1.5 seconds. The worker reads a bounded,
+content-disabled trace window. It does not stop the SDK or wait for a trace
+flush, so the workspace can still serve the next turn. A `boundaries` report
+means that no SDK phase spans were available for that turn. The report
+does not infer raw first-byte time or hidden retries from first output.
 Only interactive Send may claim the spare. A compatible new or returning
 chat can claim the ready session after the guest confirms custody. A returning
 chat without resident state uses the same authorized history and attachments as

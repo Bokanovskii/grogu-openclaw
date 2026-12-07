@@ -1008,14 +1008,16 @@ test("advertised guest memory admission governs both native and script workspace
   await Promise.all([...sessions.map((session) => session.close()), script.close()]);
 });
 
-test("native timing is bound to a selected worker and its foreground turn", async (t) => {
+test("native timing is bound to its foreground turn and the worker's timing mode", async (t) => {
   const report = {
     status: "recorded",
     sendMs: 20,
     spans: [{ phase: "session.timing.context_assembly", startMs: 30, durationMs: 10 }],
   };
-  for (const traceSdk of [undefined, true] as const) {
-    await t.test(traceSdk ? "selected" : "unselected", async (child) => {
+  for (const mode of ["owner", "automatic", "invalid"] as const) {
+    await t.test(mode, async (child) => {
+      const traceSdk = mode === "owner" ? true : undefined;
+      const timing = mode === "automatic" ? { ...report, sendMs: 0 } : report;
       let pendingCompletion: { type: "complete"; turnId: string; text: string } | undefined;
       let opened = false;
       const { broker } = fixture(async (request) => {
@@ -1036,7 +1038,7 @@ test("native timing is bound to a selected worker and its foreground turn", asyn
             if (request.frame?.type === "turn") {
               const { turnId } = request.frame;
               pendingCompletion = { type: "complete", turnId, text: "Done." };
-              return { admitted: true, frame: { type: "sdkTiming", turnId, report } };
+              return { admitted: true, frame: { type: "sdkTiming", turnId, report: timing } };
             }
             return { admitted: true, frame: opened ? pendingCompletion : null };
           default:
@@ -1066,9 +1068,9 @@ test("native timing is bound to a selected worker and its foreground turn", asyn
           assert.fail("No tool was requested.");
         },
       });
-      if (traceSdk) {
+      if (mode !== "invalid") {
         assert.deepEqual(await turn, { type: "complete", text: "Done." });
-        assert.deepEqual(received, [report]);
+        assert.deepEqual(received, [timing]);
         await session.close();
       } else {
         await assert.rejects(turn, { reason: "invalid-request" });

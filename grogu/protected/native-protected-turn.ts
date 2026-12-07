@@ -808,6 +808,7 @@ export async function runNativeProtectedTurn(options: {
       message.role === "user" || index === 0 ? [index] : [],
     );
     const id = randomUUID();
+    const traceSdk = turn.traceNativeSdk && selected === selection ? true : undefined;
     let input: Send | undefined;
     let selectedStart: number | undefined;
     let low = 0;
@@ -855,7 +856,11 @@ export async function runNativeProtectedTurn(options: {
           turn: request,
           images: turnImages,
           authority: attemptAuthority,
-          onEvent,
+          async onEvent(event) {
+            if (event.type !== "sdkTiming" || !turn.traceNativeSdk || traceSdk) {
+              await onEvent(event);
+            }
+          },
           onToolExposure: turn.noteNativeToolExposure,
           onFrame(type, tool) {
             lastNativeEvent = type;
@@ -882,7 +887,6 @@ export async function runNativeProtectedTurn(options: {
       turn.checkDelegatedModel?.(selected.accountGrantId, Math.ceil(input.turn.prompt.length / 4));
     }
     turn.markStep("nativePromptReady");
-    const traceSdk = turn.traceNativeSdk && selected === selection ? true : undefined;
     if (traceSdk) {
       turn.noteNativeSdkTiming?.({ status: "unavailable" });
     }

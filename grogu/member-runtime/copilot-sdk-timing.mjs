@@ -64,6 +64,7 @@ export const sdkTimingPhases = Object.freeze(
 const knownPhases = new Set(sdkTimingPhases);
 export const maxSdkTimingSpans = 96;
 export const maxSdkTimingMs = 120_000;
+export const slowSdkFirstOutputMs = 1_500;
 const maxTraceBytes = 4 * 1024 * 1024;
 
 function timestamp(value) {
@@ -81,13 +82,26 @@ function timestamp(value) {
   return value[0] * 1000 + value[1] / 1e6;
 }
 
-function project(input, origin) {
+function project(input, origin, live) {
   const spans = [];
-  for (const line of input.split("\n")) {
+  const lines = input.split("\n");
+  if (live) {
+    // The last row may still be in flight, and reclamation can cut an older row.
+    lines.pop();
+  }
+  for (const line of lines) {
     if (!line) {
       continue;
     }
-    const row = JSON.parse(line);
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch (error) {
+      if (!live || !(error instanceof SyntaxError)) {
+        throw error;
+      }
+      continue;
+    }
     if (row?.type !== "span" || !knownPhases.has(row.name)) {
       continue;
     }
@@ -112,17 +126,36 @@ function project(input, origin) {
 
 export async function createNativeSdkTiming(scratch) {
   const origin = Date.now();
+  const started = performance.now();
   const directory = await mkdtemp(join(scratch, "alcove-sdk-"));
   const filePath = join(directory, "trace.jsonl");
   const unavailable = { status: "unavailable" };
   return {
     telemetry: { exporterType: "file", filePath, captureContent: false },
     startSend() {
-      return Date.now() - origin;
+      return Math.round(performance.now() - started);
     },
-    async report(sendMs, bufferedWarm = false, { sdkSendMs, firstPublicDeltaMs } = {}) {
+    async report(
+      sendMs,
+      bufferedWarm = false,
+      { sdkSendMs, firstPublicDeltaMs, turnWindow = false } = {},
+    ) {
+      const windowStart = turnWindow ? sendMs : 0;
+      const sendOffset = sendMs - windowStart;
+      const boundary = {
+        sendMs: sendOffset,
+        ...(sdkSendMs >= sendMs &&
+          sdkSendMs - windowStart <= maxSdkTimingMs && {
+            sdkSendMs: sdkSendMs - windowStart,
+            ...(firstPublicDeltaMs >= sdkSendMs &&
+              firstPublicDeltaMs - windowStart <= maxSdkTimingMs && {
+                firstPublicDeltaMs: firstPublicDeltaMs - windowStart,
+              }),
+          }),
+      };
+      const noSpans = turnWindow ? { status: "boundaries", ...boundary, spans: [] } : unavailable;
       try {
-        if (!(sendMs >= 0 && sendMs <= maxSdkTimingMs)) {
+        if (!(sendMs >= 0 && sendOffset <= maxSdkTimingMs)) {
           return unavailable;
         }
         const file = await open(
@@ -132,11 +165,11 @@ export async function createNativeSdkTiming(scratch) {
         let input = "";
         try {
           const info = await file.stat();
-          if (!info.isFile() || info.size > maxTraceBytes) {
-            return unavailable;
+          if (!info.isFile() || info.size === 0 || info.size > maxTraceBytes) {
+            return noSpans;
           }
           const stream = file.createReadStream({
-            end: maxTraceBytes,
+            end: info.size - 1,
             autoClose: false,
             encoding: "utf8",
           });
@@ -146,22 +179,14 @@ export async function createNativeSdkTiming(scratch) {
         } finally {
           await file.close();
         }
-        const spans = project(input, origin);
+        const spans = project(input, origin + windowStart, turnWindow);
         if (!spans.length) {
-          return unavailable;
+          return noSpans;
         }
         const bounded = spans.slice(0, maxSdkTimingSpans);
         return {
           status: spans.length > maxSdkTimingSpans ? "truncated" : "recorded",
-          sendMs,
-          ...(sdkSendMs >= sendMs &&
-            sdkSendMs <= maxSdkTimingMs && {
-              sdkSendMs,
-              ...(firstPublicDeltaMs >= sdkSendMs &&
-                firstPublicDeltaMs <= maxSdkTimingMs && {
-                  firstPublicDeltaMs,
-                }),
-            }),
+          ...boundary,
           spans: bufferedWarm
             ? bounded.map(({ phase, startMs, durationMs }) => ({
                 phase,
@@ -173,7 +198,24 @@ export async function createNativeSdkTiming(scratch) {
         };
       } catch {
         // The export can contain metadata even with content capture disabled.
-        return unavailable;
+        return noSpans;
+      }
+    },
+    async discard() {
+      const file = await open(
+        filePath,
+        constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      ).catch((error) => {
+        if (error.code !== "ENOENT") {
+          throw error;
+        }
+      });
+      if (file) {
+        try {
+          await file.truncate(0);
+        } finally {
+          await file.close();
+        }
       }
     },
     async dispose() {

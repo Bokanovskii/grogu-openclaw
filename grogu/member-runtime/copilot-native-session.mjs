@@ -417,7 +417,10 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
   };
 }
 
-export async function runNativeCopilotSocket(socket, traceSdk = false, retainedState = undefined) {
+export async function runNativeCopilotSocket(
+  socket,
+  { traceSdk, retainedState, timingScratch } = {},
+) {
   const bufferedWarm = traceSdk === "buffer";
   const lifetime = new AbortController();
   const cancel = () => lifetime.abort();
@@ -454,11 +457,11 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
       return;
     }
     const directory = process.cwd();
-    if (traceSdk) {
-      const { createNativeSdkTiming } = await import("./copilot-sdk-timing.mjs");
+    const { createNativeSdkTiming, slowSdkFirstOutputMs } =
+      await import("./copilot-sdk-timing.mjs");
+    if (timingScratch) {
       try {
-        // Docker gives each job its own memory-backed /dev/shm, outside the reusable workspace.
-        sdkTiming = await createNativeSdkTiming("/dev/shm");
+        sdkTiming = await createNativeSdkTiming(timingScratch);
       } catch {
         process.stderr.write("Native SDK timing scratch is unavailable.\n");
       }
@@ -685,12 +688,30 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
       const sendMs = sdkTiming?.startSend();
       let sdkSendMs;
       let firstPublicDeltaMs;
+      let failureTiming;
       const markPublicDelta = (text) => {
         if (sdkTiming && firstPublicDeltaMs === undefined && text.trim()) {
           firstPublicDeltaMs = sdkTiming.startSend();
         }
       };
-      const finishTiming = async () => {
+      const readSlowTiming = () => {
+        if (
+          sdkTiming &&
+          !lifetime.signal.aborted &&
+          (firstPublicDeltaMs ?? sdkTiming.startSend()) - sendMs >= slowSdkFirstOutputMs
+        ) {
+          return sdkTiming.report(sendMs, false, {
+            sdkSendMs,
+            firstPublicDeltaMs,
+            turnWindow: true,
+          });
+        }
+      };
+      const publishTiming = (report) => {
+        lifetime.signal.throwIfAborted();
+        writeFrame(socket, { type: "sdkTiming", turnId: accepted.id, report });
+      };
+      const finishOwnerTiming = async () => {
         tracingSettled = true;
         let report;
         try {
@@ -700,12 +721,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
         } catch {
           report = undefined;
         }
-        lifetime.signal.throwIfAborted();
-        writeFrame(socket, {
-          type: "sdkTiming",
-          turnId: accepted.id,
-          report: report ?? { status: "unavailable" },
-        });
+        publishTiming(report ?? { status: "unavailable" });
       };
       const publishActivity = observeTools(
         accepted.id,
@@ -725,6 +741,12 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           attachments,
           signal: lifetime.signal,
           tools: bindTools(frame.tools, accepted, socket),
+          ...(!traceSdk &&
+            sdkTiming && {
+              async onBeforeFailureClose() {
+                failureTiming = await readSlowTiming();
+              },
+            }),
           onToolExposure(phase) {
             const entry = { phase, tools: null };
             exposure.push(entry);
@@ -774,7 +796,15 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
             // The SDK can finish at [DONE] before the host ends its bound response.
             await sparky?.waitForEnd(accepted.id);
             if (traceSdk) {
-              await finishTiming();
+              await finishOwnerTiming();
+            } else if (sdkTiming) {
+              const report = await readSlowTiming();
+              if (report) {
+                publishTiming(report);
+              }
+              await sdkTiming.discard().catch(() => {
+                process.stderr.write("Native SDK timing window could not be reclaimed.\n");
+              });
             }
             lifetime.signal.throwIfAborted();
             turn = undefined;
@@ -783,11 +813,13 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           },
           async (error) => {
             accepted.acceptingTools = false;
-            if (traceSdk && !lifetime.signal.aborted) {
-              await finishTiming();
-            }
             if (lifetime.signal.aborted) {
               throw error;
+            }
+            if (traceSdk) {
+              await finishOwnerTiming();
+            } else if (failureTiming) {
+              publishTiming(failureTiming);
             }
             const failure = error instanceof NativeCopilotRequestFailure ? error : undefined;
             turn = undefined;
@@ -844,13 +876,14 @@ if (import.meta.main) {
       throw new Error("Invalid native SDK cache mode.");
     }
     const timingMode = process.env.GROGU_NATIVE_SDK_TIMING;
-    await runNativeCopilotSocket(
-      createConnection("/run/grogu-copilot-session.sock"),
-      timingMode === "buffer" ? "buffer" : timingMode === "1",
-      cacheMode === undefined
-        ? undefined
-        : { directory: "/run/grogu-copilot-state", resume: cacheMode === "resume" },
-    );
+    await runNativeCopilotSocket(createConnection("/run/grogu-copilot-session.sock"), {
+      traceSdk: timingMode === "buffer" ? "buffer" : timingMode === "1",
+      retainedState:
+        cacheMode === undefined
+          ? undefined
+          : { directory: "/run/grogu-copilot-state", resume: cacheMode === "resume" },
+      timingScratch: "/run/grogu-sdk-timing",
+    });
   } catch {
     process.stderr.write("Native Copilot session did not settle normally.\n");
     process.exitCode = 1;

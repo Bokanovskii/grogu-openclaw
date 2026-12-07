@@ -702,6 +702,7 @@ export async function createNativeCopilotSession({
       contextSize,
       contextTier,
       onToolExposure,
+      onBeforeFailureClose,
       tools = [],
       ...turn
     }) {
@@ -858,7 +859,11 @@ export async function createNativeCopilotSession({
             : nativeRequestFailure(error, false);
         currentTurn.abort();
         // A timeout does not stop SDK work. Retire before installing new tools.
-        await close();
+        try {
+          await onBeforeFailureClose?.();
+        } finally {
+          await close();
+        }
         throw failure;
       } finally {
         currentTurn.abort();

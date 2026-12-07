@@ -363,6 +363,9 @@ class FramingTest(unittest.TestCase):
                     self.assertIn(f"--cgroup-parent=/grogu-jobs/{name}", args)
                     display_mount = "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777"
                     self.assertEqual(display_mount in args, op == "native.start")
+                    timing_mount = ("--tmpfs=/run/grogu-sdk-timing:rw,nosuid,nodev,noexec,"
+                                    "size=4m,mode=0700,uid=10001,gid=10001")
+                    self.assertEqual(timing_mount in args, op == "native.start")
                     if expected == "elastic":
                         self.assertEqual(memory_max.read_text(), "max")
                         self.assertFalse(any(arg.startswith("--memory") for arg in args))

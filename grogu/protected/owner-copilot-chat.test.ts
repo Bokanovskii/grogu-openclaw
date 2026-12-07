@@ -2434,7 +2434,12 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
         if (input.model === luna) {
           assert.equal(input.provider, "github-copilot");
           assert.equal(input.baseUrl, copilotBase);
-          assert.equal(await input.resolveCredential(invocation.signal), token);
+          const expectedCredential =
+            invocation.memberId === fixture.id("development") ? delegationToken : token;
+          assert.ok(
+            (await input.resolveCredential(invocation.signal)) === expectedCredential,
+            "Inference must use the credential admitted for this member.",
+          );
           assert.equal(input.reasoningEffort, "medium");
           assert.ok(input.onReasoningSummary);
           await input.onReasoningSummary("Checking the answer.");
@@ -2773,7 +2778,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   await fixture.restart({ ownerCopilotChat: chat.id, copilotTestSubject: subjects.development });
   const revoked = await call("development", `/chats/${testChat.id}/turns`, delegated, delegation);
   assert.equal(revoked.status, 403);
-  assert.equal(await fixture.errorCode(revoked), "model_account_grant_unavailable");
+  assert.equal(await fixture.errorCode(revoked), "model_account_grant_revoked");
   assert.equal(prompts.length, 6);
   assert.deepEqual(embeddedProviders, []);
 

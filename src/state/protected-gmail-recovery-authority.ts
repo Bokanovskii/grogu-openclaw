@@ -23,11 +23,6 @@ export class ProtectedGmailAuthorityError extends Error {
   override name = "ProtectedGmailAuthorityError";
 }
 
-export function protectedGmailFileStamp(databasePath: string) {
-  const { ctimeNs, mtimeNs, size } = fs.statSync(databasePath, { bigint: true });
-  return `${ctimeNs}:${mtimeNs}:${size}`;
-}
-
 export function protectedGmailAuthorityPath(env: NodeJS.ProcessEnv) {
   const keyFile = env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
   const stateDir = env.OPENCLAW_STATE_DIR;

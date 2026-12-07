@@ -43,6 +43,10 @@ export function hasExactGmailScopes(scope: string, rejectDuplicates = false) {
   );
 }
 
+export function hasGmailReadScope(scope: string) {
+  return scope.split(" ").includes(GMAIL_SCOPE);
+}
+
 function unavailable() {
   return new Error("Gmail sign-in is no longer available. Start again.");
 }

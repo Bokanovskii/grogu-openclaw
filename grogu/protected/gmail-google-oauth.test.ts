@@ -198,8 +198,6 @@ test("offline sign-in passes only an exact, bound refresh token to custody", asy
     "missing refresh token": { token: { refresh_token: undefined } },
     "refresh token reuses the bearer": { token: { refresh_token: accessToken } },
     "malformed refresh token": { token: { refresh_token: "not a token" } },
-    "extra token": { token: { extra_token: "other-token" } },
-    "time-limited refresh token": { token: { refresh_token_expires_in: 60 } },
     "ambiguous aliases": { token: { scope: `${gmail} openid email ${emailAlias}` } },
     invalid_grant: {
       status: 400,
@@ -214,7 +212,8 @@ test("offline sign-in passes only an exact, bound refresh token to custody", asy
       assert.deepEqual(f.writes, []);
     });
   }
-  const f = await fixture(t, { offline: true });
+  // Google adds refresh_token_expires_in for time-limited grants, such as apps in Testing status.
+  const f = await fixture(t, { offline: true, token: { refresh_token_expires_in: 604_799 } });
   assert.equal(f.url.searchParams.get("access_type"), "offline");
   assert.equal(f.url.searchParams.get("prompt"), "consent");
   assert.equal(f.url.searchParams.get("include_granted_scopes"), "false");

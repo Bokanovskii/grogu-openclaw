@@ -5330,11 +5330,17 @@ that already took place.
 Sign-in requests offline access (`access_type=offline`, `prompt=consent`), and
 the exchange must return a refresh token bound to the verified grant. The
 refresh token stays in the encrypted owner slot and is never returned by a read.
-When the access token expires, a status check or read renews it through Google's
-token and `tokeninfo` endpoints. Renewal runs once per grant version and commits
-any rotated refresh token with the new access token. Gateway restarts and
-releases keep the grant, so the owner does not sign in again. A rejected refresh,
-such as a revoked grant, reports `reauthorization_required`.
+When the access token expires, a status check or read renews it with one
+standard Google token refresh. The reply must grant the Gmail read scope; extra
+fields and scopes, such as `refresh_token_expires_in`, are accepted. Renewal
+runs once per grant version and commits any rotated refresh token with the new
+access token. Gateway restarts and releases keep the grant, so the owner does
+not sign in again. A rejected refresh, such as a revoked grant, reports
+`reauthorization_required`. Each failed refresh writes one
+`protected-gmail-refresh` event to the runtime stderr log with `outcome`,
+`phase` (`material`, `token-request`, or `token-response`), `reason` (for
+example `none`, `invalid_grant`, `timeout`, or `malformed`), and the Google
+HTTP status when there is one. The event never includes tokens.
 
 Run the fake-network HTTP boundary proof with
 `bash grogu/protected/test-http-isolated.sh --file owner-gmail.test.ts`. Set

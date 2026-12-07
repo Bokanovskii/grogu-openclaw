@@ -15,7 +15,6 @@ import type {
 import {
   ProtectedGmailAuthorityError,
   protectedGmailAuthorityPath,
-  protectedGmailFileStamp,
   requireSettledProtectedGmailAuthority,
 } from "../../src/state/protected-gmail-recovery-authority.js";
 import type { createGmailCredentialCustody } from "./gmail-credential-custody.js";
@@ -30,7 +29,7 @@ type Member = { slots: Map<string, Slot>; removing: boolean };
 type Members = Map<string, Member>;
 type StoreOwner = {
   members: Members;
-  verified?: { generation: string; head: string; fileStamp: string };
+  verified?: { generation: string; head: string };
   recoveryRequired?: true;
 };
 const owners = new Map<string, StoreOwner>();
@@ -124,21 +123,18 @@ export function createProtectedGmailCredentialStore(
       !fact ||
       fact.generation !== authority.generation ||
       owner.verified?.generation !== authority.generation ||
-      owner.verified.head !== authority.head ||
-      owner.verified.fileStamp !== authority.fileStamp
+      owner.verified.head !== authority.head
     ) {
       throw new Error("Protected Gmail credential authority is unavailable.");
     }
     return fact;
   }
 
-  const readAuthority = () => ({
-    ...requireSettledProtectedGmailAuthority(
+  const readAuthority = () =>
+    requireSettledProtectedGmailAuthority(
       protectedGmailAuthorityPath(context.environment),
       databasePath,
-    ),
-    fileStamp: protectedGmailFileStamp(databasePath),
-  });
+    );
 
   async function compareAndSet(write: ProtectedGmailWrite, assertCurrent: () => undefined) {
     const entry = locate(write.slot);
@@ -260,7 +256,6 @@ export function createProtectedGmailCredentialStore(
         entry.pending ||
         after.generation !== authority.generation ||
         after.head !== authority.head ||
-        after.fileStamp !== authority.fileStamp ||
         (before !== entry.fact && entry.fact?.version !== (stored?.version ?? null))
       ) {
         throw new Error("Protected Gmail credential state changed during read.");

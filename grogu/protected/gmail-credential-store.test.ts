@@ -221,7 +221,8 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   } finally {
     checkpointer.close();
   }
-  // Only a fresh worker read can refresh authority after file-stamp drift.
+  // Ordinary checkpoints by other writers do not invalidate the verified grant.
+  store.assertCurrent(first, version);
   assert.deepEqual(await store.read(first), { ...grant, version });
   store.assertCurrent(first, version);
   assert.throws(() => store.assertCurrent(first, null), /obsolete/u);
@@ -236,8 +237,6 @@ test("the protected Gmail worker preserves encrypted grants across restart but n
   assert.equal(drifted.ino, databaseStat.ino);
   assert.equal(drifted.birthtimeNs, databaseStat.birthtimeNs);
   assert.notEqual(drifted.mtimeNs, databaseStat.mtimeNs);
-  assert.throws(() => store.assertCurrent(first, version), /authority is unavailable/u);
-  assert.deepEqual(await store.read(first), { ...grant, version });
   store.assertCurrent(first, version);
   assert.equal(await store.read(second), undefined);
   store.assertCurrent(second, null);

@@ -2666,7 +2666,7 @@ void test("protected topics and result posts bind ordinary and side turns to the
   assert.deepEqual(await ok(await invoke("owner", "/research/topics")), ownerTopics);
 });
 
-void test("protected producers admit bounded intake into separate native Research lanes", async (t) => {
+void test("member automation checks its followed Research topic on Run now", async (t) => {
   const factory = memberResearchFactory();
   const observed = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
   const schedule = GatewayScheduler.prototype.schedule;
@@ -2696,7 +2696,13 @@ void test("protected producers admit bounded intake into separate native Researc
   let offset = 0;
   t.mock.method(Date, "now", () => wallNow() + offset);
   const found = new Map<string, unknown>();
+  const manualCheck = createDeferredCore<void>();
   const fixture = await createSharingFixture(t, async (turn) => {
+    if (turn.automationContextAccess === "isolated") {
+      assert.equal(turn.researchTopics, undefined);
+      assert.doesNotMatch(turn.input.text, /Followed Research topics/u);
+      return;
+    }
     assert.equal(turn.researchTopics?.producer, true);
     assert.equal(turn.researchPass, undefined);
     assert.equal(turn.researchTopics?.conversation, undefined);
@@ -2708,34 +2714,56 @@ void test("protected producers admit bounded intake into separate native Researc
       toolRuntimeBindings: { "research-topics": turn.researchTopics },
     });
     assert.ok(tool && !Array.isArray(tool));
-    const lane = turn.automationContextAccess === "isolated" ? "isolated" : "member";
+    if (found.has("member")) {
+      try {
+        assert.match(turn.input.text, /Followed Research topics .*"id":"producer-goal"/u);
+        assert.match(
+          turn.input.text,
+          /Before your final answer, call research_topics action=record_check/u,
+        );
+        assert.match(turn.input.text, /even if nothing changed/u);
+        const selected = (await tool.execute("get-linked", { action: "get", id: "producer-goal" }))
+          .details;
+        assert.ok(isRecord(selected) && typeof selected.revision === "number");
+        const checked = (
+          await tool.execute("check-linked", {
+            action: "record_check",
+            id: "producer-goal",
+            expectedRevision: selected.revision,
+            operationId: "manual-check",
+            observation: "The source result did not change.",
+          })
+        ).details;
+        assert.ok(isRecord(checked));
+        assert.equal(checked.serviceCount, 1);
+        manualCheck.resolve();
+      } catch (error) {
+        manualCheck.reject(error);
+        throw error;
+      }
+      return;
+    }
     await tool.execute("intake", {
       action: "add",
       id: "producer-goal",
-      title: `${lane} source evidence`,
+      title: "member source evidence",
     });
     for (const request of [
       { action: "due" },
-      {
-        action: "record_check",
-        id: "producer-goal",
-        expectedRevision: 1,
-        operationId: "forged-check",
-      },
       { action: "source_set", id: "provider", minimumIntervalMinutes: 1 },
     ]) {
       assert.equal(Value.Check(tool.parameters, request), false);
       await assert.rejects(
         tool.execute("denied", request),
-        /producer admits source and topic intake only/,
+        /Leave Research delivery, retirement, and due-queue selection/u,
       );
     }
     const details = (await tool.execute("read", { action: "get", id: "producer-goal" })).details;
-    found.set(lane, details);
+    found.set("member", details);
   });
   const { app, call, ok, id, restart } = fixture;
   const capabilities =
-    "profile-v1, agents-v1, automations-context-v1, automation-runs-v1, automation-conversations-v1";
+    "profile-v1, agents-v1, automations-context-v1, automation-runs-v1, automation-conversations-v1, automation-research-topics-v1";
   const invoke = (
     member: Member,
     route: string,
@@ -2777,7 +2805,7 @@ void test("protected producers admit bounded intake into separate native Researc
   assert.equal(afterChoice.thinking, "low");
   assert.equal(afterChoice.name, beforeChoice.name);
   const catalog = await ok(await invoke("owner", "/automations/catalog"));
-  for (const lane of ["member", "isolated"] as const) {
+  for (const lane of ["isolated", "member"] as const) {
     const { automation } = await ok(
       await invoke("owner", "/automations", {
         method: "POST",
@@ -2816,20 +2844,21 @@ void test("protected producers admit bounded intake into separate native Researc
         body: { enabled: false },
       }),
     );
-    const topic = found.get(lane);
-    assert.ok(isRecord(topic));
-    assert.equal(topic.title, `${lane} source evidence`);
-    assert.equal(topic.serviceCount, 0);
-    assert.equal(topic.origin, "automation");
-    assert.deepEqual(topic.sessionRefs, []);
+    if (lane === "member") {
+      const topic = found.get(lane);
+      assert.ok(isRecord(topic));
+      assert.deepEqual(saved.automation.researchTopicIds, ["producer-goal"]);
+      assert.equal(topic.serviceCount, 0);
+      assert.equal(topic.origin, "automation");
+      assert.deepEqual(topic.sessionRefs, []);
+      await ok(await invoke("owner", `/automations/${automation.id}/run`, { method: "POST" }), 202);
+      await manualCheck.promise;
+    }
   }
   const topics = await ok(await invoke("owner", "/research/topics"));
   assert.deepEqual(
     topics.topics.map((topic: { lane: string; title: string }) => [topic.lane, topic.title]),
-    [
-      ["member", "member source evidence"],
-      ["isolated", "isolated source evidence"],
-    ],
+    [["member", "member source evidence"]],
   );
   assert.deepEqual(await ok(await invoke("recipient", "/research/topics")), { topics: [] });
   assert.notEqual(id("owner"), id("recipient"));

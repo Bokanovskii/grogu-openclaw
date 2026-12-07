@@ -1304,28 +1304,51 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     },
   });
 
-  const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
+  const invalidZone = await call(
+    "admin",
+    "/first-turns",
+    {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "First synthetic question.",
+        requestId: randomUUID(),
+        timeZone: "Nowhere/Unknown",
+      },
+    },
+    "first-turn-v1",
+  );
+  assert.equal(invalidZone.status, 400);
+  assert.equal(await fixture.errorCode(invalidZone), "invalid_time_zone");
+  let timedChatId: string | undefined;
   for (const text of ["First synthetic question.", "What was the first question?"]) {
+    const first = !timedChatId;
     const response = await call(
       "admin",
-      `/chats/${chat.id}/turns`,
+      first ? "/first-turns" : `/chats/${timedChatId}/turns`,
       {
         method: "POST",
         body: {
           provider: model.provider,
           model: model.id,
           text,
+          ...(first ? { timeZone: "Pacific/Auckland" } : {}),
           thinking: "low",
           requestId: randomUUID(),
         },
       },
-      "activity-details-v1",
+      first ? "activity-details-v1,first-turn-v1" : "activity-details-v1",
     );
     assert.equal(response.status, 200);
     const events = (await response.text())
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+    if (first) {
+      timedChatId = events.find(({ type }) => type === "start")?.chatId;
+      assert.ok(timedChatId);
+    }
     assert.ifError(failure);
     assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
     assert.ok(
@@ -1349,6 +1372,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       ],
     );
   }
+  assert.ok(timedChatId);
+  const chat = { id: timedChatId };
   assert.equal(interactiveMessagesRead, true);
   assert.equal(messagesReads, 1);
   assert.equal(interactiveCalendarRead, true);
@@ -1367,8 +1392,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const oldClient = await ok(await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1"));
   assert.ok(oldClient.chat.messages.every((message: ProtectedMessage) => !message.activityOrder));
   assert.equal(prompts.length, 2);
+  assert.match(prompts[0] ?? "", /local time zone for this turn is Pacific\/Auckland/u);
   const secondPrompt = prompts[1];
   assert.ok(secondPrompt);
+  assert.doesNotMatch(secondPrompt, /Pacific\/Auckland/u);
   assert.match(secondPrompt, /saved home area is "Porto, Portugal"/u);
   assert.doesNotMatch(secondPrompt, /Private note/u);
   assert.match(secondPrompt, /First synthetic question\./u);

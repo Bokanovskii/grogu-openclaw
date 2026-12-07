@@ -1374,6 +1374,12 @@ with the current `X-Grogu-Profile`. Use the usual turn fields, a required
 UUID v4 `requestId`, and optional `title` and `selectedAgentId`. Attachments
 also require `chat-attachments-v1`.
 
+Browser clients can include `timeZone` from
+`Intl.DateTimeFormat().resolvedOptions().timeZone` on first turns and on
+`POST /chats/:id/turns`, including side chats and authoring turns. The server
+rejects invalid zone names. It uses this context only for the current turn and
+does not save it as the member's home location.
+
 Do not call `POST /chats` first. The server saves the chat and its first
 message in one transaction. A rejection before that transaction leaves no
 saved chat. The `start` event includes `chatId`, `runId`, and `requestId`.

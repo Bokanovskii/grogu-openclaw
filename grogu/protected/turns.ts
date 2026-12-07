@@ -221,6 +221,7 @@ const memberMemoryGuidance =
   "Use memory_search before answering questions about the member's prior preferences or decisions. Use memory_get to read relevant excerpts. Usually save nothing. Use memory_store only for a short explicit or well-supported durable personal preference that helps future conversations. Search first and do not duplicate existing memories. Do not save chat summaries, itineraries, automation instructions, or run details. This memory belongs only to the current member.";
 export type TurnInput = {
   text: string;
+  timeZone?: string;
   account?: "server";
   accountGrantId?: string;
   requestId?: string;
@@ -433,11 +434,20 @@ function turnAgentTools(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
 }
 
 function turnAgentPrompt(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
-  const prompt =
-    turn.automationContextAccess === "isolated" ? agent.isolatedSystemPrompt : agent.systemPrompt;
-  return turn.automationDraft
-    ? `${prompt}\n\nSeats.aero is not available while editing a draft. Use a live chat to look up awards now.`
-    : prompt;
+  const parts = [
+    turn.automationContextAccess === "isolated" ? agent.isolatedSystemPrompt : agent.systemPrompt,
+  ];
+  if (turn.automationDraft) {
+    parts.push(
+      "Seats.aero is not available while editing a draft. Use a live chat to look up awards now.",
+    );
+  }
+  if (turn.input.timeZone) {
+    parts.push(
+      `The client's local time zone for this turn is ${turn.input.timeZone}. This does not establish the member's location.`,
+    );
+  }
+  return parts.join("\n\n");
 }
 
 function widgetDraftEvent(data: Record<string, unknown>, draftBytes: Map<string, number>) {

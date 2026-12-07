@@ -145,6 +145,9 @@ export const ProtectedTurnRequestSchema = node({
   account: Type.Optional(Type.Literal("server")),
   accountGrantId: Type.Optional(id),
   text: Type.String({ maxLength: 16000 }),
+  timeZone: Type.Optional(
+    Type.String({ minLength: 1, maxLength: 64, pattern: "^[A-Za-z][A-Za-z0-9_+/-]*$" }),
+  ),
   requestId: Type.Optional(ProtectedAutomationIdSchema),
   attachments: Type.Optional(
     Type.Array(ProtectedAttachmentInputSchema, { minItems: 1, maxItems: 10 }),

@@ -34,6 +34,7 @@ import type {
 import { parseRequest, researchAutomationEndRule } from "../plugins/research-topics/schema.js";
 import { listProtectedAdmissions } from "./admission-store.js";
 import { protectedAutomationStorageLeases } from "./automation-storage-leases.js";
+import { listOwnedProtectedAutomationStorageRecords } from "./automations-store.js";
 import { storageEntryOverheadBytes, type StorageAdmission } from "./capacity.js";
 import { protectedConversationId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
@@ -236,7 +237,12 @@ export async function readProtectedResearchTopics(
 /** Member-safe detail of one open topic; session keys and private delivery state stay native. */
 export async function readProtectedResearchTopic(
   stateDir: string,
-  input: { id: string; lane: ProtectedTopicOutcomeLane; expiry?: boolean },
+  input: {
+    id: string;
+    lane: ProtectedTopicOutcomeLane;
+    expiry?: boolean;
+    history?: { readChatName(id: string): Promise<string | undefined> };
+  },
   authority: Authority,
 ): Promise<{ topic: ProtectedResearchTopicDetail }> {
   await authority.revalidate();
@@ -258,6 +264,55 @@ export async function readProtectedResearchTopic(
   authority.assertCurrent();
   if (!record || (record.status === "expired" && !input.expiry)) {
     throw new ProtectedError(404, "topic_unavailable", "This topic is unavailable.");
+  }
+  let history: Pick<
+    ProtectedResearchTopicDetail,
+    "history" | "relatedAutomations" | "learnedFetchFlow"
+  > = {};
+  if (input.history) {
+    const { readChatName } = input.history;
+    const names = new Map<string, string | undefined>();
+    for (const { source } of record.observations) {
+      if (source.kind === "chat" && !names.has(source.sessionId)) {
+        await authority.revalidate();
+        names.set(source.sessionId, (await readChatName(source.sessionId))?.trim().slice(0, 160));
+      }
+    }
+    const related =
+      input.lane === "member"
+        ? await listOwnedProtectedAutomationStorageRecords(stateDir, authority)
+        : [];
+    await authority.revalidate();
+    authority.assertCurrent();
+    const learned = record.brief
+      .match(
+        /^#{1,6}[ \t]+Fetch and continue[ \t]*\r?\n([\s\S]*?)(?=^#{1,6}[ \t]|(?![\s\S]))/imu,
+      )?.[1]
+      ?.trim()
+      .slice(0, 4_000);
+    history = {
+      ...(learned && { learnedFetchFlow: learned }),
+      relatedAutomations: related
+        .filter(({ definition }) => definition.researchTopicIds?.includes(record.id))
+        .slice(0, 50)
+        .map(({ id, definition }) => ({ id, name: definition.name })),
+      history: record.observations.map(({ source, atMs, text }) => ({
+        atMs,
+        text,
+        source:
+          source.kind === "automation"
+            ? {
+                kind: source.kind,
+                id: source.automationId,
+                ...(source.automationName && { name: source.automationName }),
+              }
+            : {
+                kind: source.kind,
+                id: source.sessionId,
+                ...(names.get(source.sessionId) && { name: names.get(source.sessionId) }),
+              },
+      })),
+    };
   }
   const topic: ProtectedResearchTopicDetail = {
     id: record.id,
@@ -285,6 +340,7 @@ export async function readProtectedResearchTopic(
     lastNotifiedAtMs: record.lastNotifiedAtMs,
     serviceCount: record.serviceCount,
     linkedConversationCount: new Set(record.sessionRefs.map((ref) => ref.sessionKey)).size,
+    ...history,
   };
   if (!isProtectedResearchTopicDetail(topic)) {
     throw new Error("The native Research topic does not match the member detail contract.");

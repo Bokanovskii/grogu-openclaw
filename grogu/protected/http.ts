@@ -119,6 +119,7 @@ import {
 import {
   protectedConversationsCapability,
   protectedResearchTopicDetailCapability,
+  PROTECTED_RESEARCH_TOPIC_HISTORY_CAPABILITY,
   isProtectedAutomationStartRequest,
   isProtectedAutomationReplyRequest,
   isProtectedCloseTopicRequest,
@@ -10524,6 +10525,23 @@ export function createProtectedHttp(options: {
               id: topicDetail[1]!,
               lane,
               expiry: hasClientCapability(request.headers, "research-topic-expiry-v1"),
+              ...(hasClientCapability(
+                request.headers,
+                PROTECTED_RESEARCH_TOPIC_HISTORY_CAPABILITY,
+              ) && {
+                history: {
+                  async readChatName(id: string) {
+                    try {
+                      return (await chats.readEntry(authority, id)).displayName;
+                    } catch (error) {
+                      if (!(error instanceof ProtectedError) || error.status !== 404) {
+                        throw error;
+                      }
+                      return undefined;
+                    }
+                  },
+                },
+              }),
             },
             { ...authority, revalidate },
           ),

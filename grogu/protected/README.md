@@ -2487,7 +2487,9 @@ Clients opt in with `x-alcove-capabilities: activity-details-v1`. Main-run
 activity items can then include:
 
 - `tool`: a reviewed display name such as "Web search" or "Memory search". It
-  appears on running and finished steps. Tools without a reviewed name have none.
+  appears on running and finished steps. In owned chats, a native tool without
+  a reviewed display name uses its safe tool identifier. A script refusal shows
+  its specific reason when the broker returns a recognized error code.
 - `finishedAt`: epoch milliseconds when the tool's result was recorded. Live
   events use the runtime clock at the result. Saved reads use the transcript's
   tool result timestamp. A placeholder result for a tool that never finished has

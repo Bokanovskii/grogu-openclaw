@@ -13,7 +13,7 @@ import { Value } from "typebox/value";
 import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
 import { isSeatsAeroOperationName, seatsAeroToolName } from "../plugins/travel/index.js";
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
-import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
+import { SCRIPT_TOOL_NAMES, scriptRefusalText } from "./script-tools/contract.js";
 
 export type Source = { url: string; title: string };
 export type Widget = { id: string; title: string; replaces?: string };
@@ -101,6 +101,16 @@ export function projectScriptActivity(
   if (!SCRIPT_TOOL_NAMES.some((tool) => tool === name)) {
     return undefined;
   }
+  const refusal = isRecord(details) ? scriptRefusalText(details.error) : undefined;
+  if (refusal) {
+    return { kind: "error", text: refusal };
+  }
+  if (isProtectedScriptActivity(details) && details.kind === "error" && details.text.trim()) {
+    return {
+      kind: "error",
+      text: redactSensitiveText(details.text, { mode: "tools" }).slice(0, 2000),
+    };
+  }
   if (errorContent !== undefined) {
     const text =
       typeof errorContent === "string"
@@ -183,6 +193,32 @@ export const activityFilesCapability = "activity-files-v1";
 /** The member-facing tool name; tools without a reviewed name have none. */
 export function activityToolName(name: unknown): string | undefined {
   return typeof name === "string" ? toolPresentation[name]?.tool : undefined;
+}
+
+const nativeToolName = /^[a-zA-Z0-9_.:-]{1,128}$/u;
+
+export function projectNativeToolActivity(
+  name: unknown,
+  toolCallId: unknown,
+  status: ProtectedActivity["status"],
+  args?: unknown,
+): ProtectedActivity | undefined {
+  const browser = projectNativeBrowserActivity(
+    name,
+    toolCallId,
+    status,
+    isRecord(args) ? args.target : undefined,
+  );
+  if (browser) {
+    return browser;
+  }
+  const activity = projectActivity(name, toolCallId, status, args);
+  if (activity && typeof name === "string" && nativeToolName.test(name)) {
+    const safe = redactSensitiveText(name, { mode: "tools" });
+    activity.tool ??=
+      activityToolName(name) ?? (nativeToolName.test(safe) ? safe.slice(0, 64) : undefined);
+  }
+  return activity;
 }
 
 const fileActions = new Set<ProtectedActivityDetail["action"]>([
@@ -407,6 +443,9 @@ export function mergeActivityDetail(
 
 /** Shared recipients see which tools ran, not the owner's inputs, results or times. */
 export function withoutOwnerActivityDetails(activity: ProtectedActivity) {
+  if (activity.label === "Using a tool") {
+    delete activity.tool;
+  }
   delete activity.finishedAt;
   delete activity.detail;
 }

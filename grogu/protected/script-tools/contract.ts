@@ -22,6 +22,17 @@ export const SCRIPT_TOOL_NAMES = [
 export const SCRIPT_BROWSER_SOURCE_UNREADABLE = "script_browser_source_unreadable";
 export const SCRIPT_WORKSPACE_BUSY = "script_workspace_busy";
 
+export function scriptRefusalText(code: unknown): string | undefined {
+  switch (code) {
+    case SCRIPT_WORKSPACE_BUSY:
+      return "The script workspace is busy. This tool did not run. Wait and try again, or use another tool.";
+    case SCRIPT_BROWSER_SOURCE_UNREADABLE:
+      return "No script ran. Use temporary_file_write with a fresh relative path in this run, then call script_execute with that exact path.";
+    default:
+      return undefined;
+  }
+}
+
 const node = <T extends import("typebox").TProperties>(properties: T) =>
   Type.Object(properties, { additionalProperties: false });
 const path = Type.String({

@@ -577,6 +577,42 @@ class FramingTest(unittest.TestCase):
             self.assertEqual(relay.dispatch(warm)["error"], "not-ready")
             self.assertEqual(relay.dispatch(next_warm)["error"], "capacity")
 
+    def test_foreground_open_waits_for_reclaimed_workspace_on_the_same_exchange(self):
+        teardown_started = threading.Event()
+        teardown_can_finish = threading.Event()
+        result = []
+        engine = SimpleNamespace(available=True, native_network="fixture")
+        policy = SimpleNamespace(admit=lambda held, _opening, **_kwargs: not list(held))
+        relay = relay_module.Relay(engine, memory_admission=policy)
+
+        def tear_down():
+            teardown_started.set()
+            if not teardown_can_finish.wait(2):
+                raise OSError("synthetic teardown did not finish")
+
+        warm = SimpleNamespace(identity=WORKSPACE_ID, job=None, closing=False, close=tear_down)
+        foreground = SimpleNamespace(identity=TRANSFER_ID, job=None, closing=False)
+        warm_request = request("workspace.open", workspaceId=WORKSPACE_ID,
+                               memberKey=REQUEST_ID, priority="warm")
+        send = request("workspace.open", workspaceId=TRANSFER_ID, memberKey=REQUEST_ID)
+        exchange = threading.Thread(target=lambda: result.append(relay.dispatch(send)))
+
+        with patch.object(relay_module, "Workspace", side_effect=[warm, foreground]):
+            self.assertTrue(relay.dispatch(warm_request)["opened"])
+            exchange.start()
+            try:
+                self.assertTrue(teardown_started.wait(2))
+                with relay.lock:
+                    self.assertIn(WORKSPACE_ID, relay.workspaces)
+                    self.assertNotIn(TRANSFER_ID, relay.opening)
+            finally:
+                teardown_can_finish.set()
+                exchange.join(2)
+            self.assertFalse(exchange.is_alive())
+            self.assertTrue(result and result[0].get("opened"), result)
+            self.assertNotIn(WORKSPACE_ID, relay.workspaces)
+            self.assertIs(relay.workspaces[TRANSFER_ID], foreground)
+
     def test_pressure_preempts_warm_construction_only_after_a_valid_sample(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
         refresh = MagicMock(side_effect=[OSError("synthetic PSI read failure"), None])

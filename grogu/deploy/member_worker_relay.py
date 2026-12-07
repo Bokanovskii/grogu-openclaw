@@ -32,6 +32,7 @@ PRODUCTION_PINS = {
 }
 LOG = logging.getLogger("member-relay")
 WARM_SECONDS = 15
+FOREGROUND_RECLAIM_SECONDS = 0.5
 
 
 @dataclass
@@ -73,6 +74,7 @@ class Relay:
         self.preempted_warm_opening = False
         self.warm = {}
         self.lock = threading.RLock()
+        self.capacity_changed = threading.Condition(self.lock)
         self.stopping = False
         self.maintaining_images = False
 
@@ -423,46 +425,23 @@ class Relay:
         parent = request.get("parentWorkspaceId")
         warm = request.get("priority") == "warm"
         opened_at = time.monotonic()
-        with self.lock:
-            if self.stopping or not self.engine.available:
-                raise Refused("not-ready")
-            if self.maintaining_images:
-                raise Refused("capacity")
-            if identity in self.workspaces or identity in self.closed or identity in self.opening:
-                raise Refused("conflict")
-            if warm:
-                if self.memory_admission is None or not self.engine.native_network:
-                    raise Refused("not-ready")
-                if self.warm_opening is not None or self.warm:
-                    raise Refused("capacity")
-            held = self.workspaces.keys() | self.opening
-            custody = MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2
-            if len(held) + int(warm) >= custody:
-                if not warm and self.memory_admission is not None:
-                    self.reclaim_idle()
-                raise Refused("capacity")
-            if parent is not None and (parent in self.paired.values()
-                                       or not self.live_parent(parent, request["memberKey"])):
-                raise Refused("not-ready")
-            if not warm:
-                if self.warm_opening is not None:
-                    self.preempted_warm_opening = True
-                for candidate in self.warm:
-                    self.begin_close(self.workspaces[candidate])
-            if self.memory_admission is not None:
+        reclaim_deadline = opened_at + FOREGROUND_RECLAIM_SECONDS
+        with self.capacity_changed:
+            while True:
                 try:
-                    admitted = self.memory_admission.admit(self.workspaces.values(), self.opening,
-                                                            reserve_foreground_disk=warm)
-                except (OSError, ValueError):
-                    LOG.warning("Workspace admission refused: guest memory measurements unavailable")
-                    raise Refused("not-ready") from None
-                if not admitted:
-                    if not warm:
-                        self.reclaim_idle()
-                    raise Refused("capacity")
-            if warm:
-                self.warm_opening = identity
-            self.opening.add(identity)
+                    self._reserve_workspace(request, identity, parent, warm)
+                    break
+                except Refused as error:
+                    remaining = reclaim_deadline - time.monotonic()
+                    if (error.code != "capacity" or warm or parent is not None
+                            or self.memory_admission is None or remaining <= 0
+                            or not (self.preempted_warm_opening
+                                    or any(item.closing for item in self.workspaces.values()))):
+                        raise
+                    # Recheck the real admission budget after cleanup; never spend capacity
+                    # based on an eviction request or make the host poll for completion.
+                    if not self.capacity_changed.wait(remaining):
+                        raise
         try:
             try:
                 workspace = Workspace(identity, request["memberKey"])
@@ -483,11 +462,53 @@ class Relay:
                     raise Refused("not-ready")
             return {"opened": True}
         finally:
-            with self.lock:
+            with self.capacity_changed:
                 self.opening.remove(identity)
                 if self.warm_opening == identity:
                     self.warm_opening = None
                     self.preempted_warm_opening = False
+                self.capacity_changed.notify_all()
+
+    def _reserve_workspace(self, request, identity, parent, warm):
+        if self.stopping or not self.engine.available:
+            raise Refused("not-ready")
+        if self.maintaining_images:
+            raise Refused("capacity")
+        if identity in self.workspaces or identity in self.closed or identity in self.opening:
+            raise Refused("conflict")
+        if warm:
+            if self.memory_admission is None or not self.engine.native_network:
+                raise Refused("not-ready")
+            if self.warm_opening is not None or self.warm:
+                raise Refused("capacity")
+        held = self.workspaces.keys() | self.opening
+        custody = MAX_WORKSPACE_CUSTODY if self.memory_admission is not None else 2
+        if len(held) + int(warm) >= custody:
+            if not warm and self.memory_admission is not None:
+                self.reclaim_idle()
+            raise Refused("capacity")
+        if parent is not None and (parent in self.paired.values()
+                                   or not self.live_parent(parent, request["memberKey"])):
+            raise Refused("not-ready")
+        if not warm:
+            if self.warm_opening is not None:
+                self.preempted_warm_opening = True
+            for candidate in self.warm:
+                self.begin_close(self.workspaces[candidate])
+        if self.memory_admission is not None:
+            try:
+                admitted = self.memory_admission.admit(self.workspaces.values(), self.opening,
+                                                        reserve_foreground_disk=warm)
+            except (OSError, ValueError):
+                LOG.warning("Workspace admission refused: guest memory measurements unavailable")
+                raise Refused("not-ready") from None
+            if not admitted:
+                if not warm:
+                    self.reclaim_idle()
+                raise Refused("capacity")
+        if warm:
+            self.warm_opening = identity
+        self.opening.add(identity)
 
     def reclaim_idle(self):
         residents = [
@@ -524,7 +545,7 @@ class Relay:
             if workspace.job is not None and not workspace.job.wait_for_settlement():
                 raise Refused("not-ready")
             workspace.close()
-            with self.lock:
+            with self.capacity_changed:
                 job = workspace.job
                 status = job.status() if job is not None else None
                 if status is not None:
@@ -536,9 +557,12 @@ class Relay:
                 self.workspaces.pop(workspace.identity, None)
                 self.warm.pop(workspace.identity, None)
                 self.paired.pop(workspace.identity, None)
+                self.capacity_changed.notify_all()
         except (OSError, ValueError, Refused):
             LOG.error("Workspace cleanup did not settle")
-            self.engine.available = False
+            with self.capacity_changed:
+                self.engine.available = False
+                self.capacity_changed.notify_all()
 
     def prepare_memory_budget(self, budget, total):
         with self.lock:
@@ -592,8 +616,9 @@ class Relay:
                 self.maintaining_images = False
 
     def shutdown(self):
-        with self.lock:
+        with self.capacity_changed:
             self.stopping = True
+            self.capacity_changed.notify_all()
             workspaces = list(self.workspaces.values())
             for workspace in workspaces:
                 workspace.closing = True

@@ -161,6 +161,11 @@ The worker frees speculative warm sessions before it frees hot sessions left
 idle by a saved reply. It frees the least recently used hot session first.
 Status reads do not renew an idle session. Capacity stays charged until cleanup
 settles. A cold chat has no live workspace and takes the normal Send path.
+If capacity is tight and cleanup is in progress, the guest can hold a
+foreground workspace request for up to half a second. It wakes the request
+when cleanup settles and measures capacity again before it admits the
+workspace. When nothing can free capacity or cleanup exceeds that bound, the
+ordinary capacity refusal and retry still apply.
 The worker uses its existing guest pressure and available-memory thresholds.
 Admission counts measured use and expected growth against a shared ceiling.
 
@@ -3577,8 +3582,9 @@ measures the host FIFO wait. When capacity is refused, `nativeWorkspaceCapacityR
 marks the first refusal; the gap from there to `nativeWorkspaceOpenDispatched`
 includes retry delays and any further refused attempts. `nativeWorkspaceOpenDispatched`
 is the dispatch time of the successful `workspace.open` RPC. The gap to
-`nativeWorkspaceReady` includes guest provisioning, control transport, and the
-host's final authority check; it is not an isolated guest timer.
+`nativeWorkspaceReady` includes guest provisioning, any wait for reclaimed
+capacity in the guest, control transport, and the host's final authority check;
+it is not an isolated guest timer.
 These setup marks describe only the first open attempt in a turn, even
 if a cache miss or provider fallback triggers another open.
 Native turns with a configured provider reuse the confined model runtime

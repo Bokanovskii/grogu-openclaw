@@ -8274,6 +8274,34 @@ export function createProtectedHttp(options: {
           ownerPushTestPending = false;
         }
       }
+      if (pathname === "/push/receipt" && method === "POST") {
+        if (identity.kind !== "human") {
+          return notFound();
+        }
+        const input = await body(request, false, 256);
+        const { receiptToken, receivedAtMs, shownAtMs } = input;
+        if (
+          Object.keys(input).length !== 3 ||
+          typeof receiptToken !== "string" ||
+          !/^[A-Za-z0-9_-]{32}$/u.test(receiptToken) ||
+          typeof receivedAtMs !== "number" ||
+          !Number.isSafeInteger(receivedAtMs) ||
+          typeof shownAtMs !== "number" ||
+          !Number.isSafeInteger(shownAtMs)
+        ) {
+          return invalid();
+        }
+        const push = await loadProtectedPush();
+        await revalidate();
+        assertCurrent();
+        push.recordProtectedAutomationPushReceipt({
+          profileId: profile.id,
+          receiptToken,
+          receivedAtMs,
+          shownAtMs,
+        });
+        return noContent();
+      }
       const pushRoute = /^\/(admin\/)?push\/(key|subscribe|unsubscribe|status)$/u.exec(pathname);
       if (pushRoute && method === (pushRoute[2] === "key" ? "GET" : "POST")) {
         if (

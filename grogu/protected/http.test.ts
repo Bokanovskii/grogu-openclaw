@@ -1841,11 +1841,12 @@ void test(
         assert.ok(pushDeliveries.length > 0, "eligible HTTP runs start owner push delivery");
         for (const delivery of pushDeliveries) {
           assert.deepEqual(delivery.subscription, pushSubscription);
-          const { body, title, url: link, ...payload } = JSON.parse(delivery.payload);
+          const { body, title, receiptToken, url: link, ...payload } = JSON.parse(delivery.payload);
           assert.deepEqual(payload, {
             tag: `automation-alert:${decodeURIComponent(link.split("/").at(-1))}`,
           });
           assert.match(title, /^Grogu · (?:Synthetic|Temporary) /u);
+          assert.match(receiptToken, /^[A-Za-z0-9_-]{32}$/u);
           assert.match(link, /^\/#main\/[^/]+\/[^/]+$/u);
           assert.match(body, /^(?:Synthetic|Temporary) /u);
           assert.ok(!body.startsWith(`${title.slice("Grogu · ".length)}: `));

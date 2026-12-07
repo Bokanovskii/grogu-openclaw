@@ -3754,6 +3754,7 @@ void test("quiet decisions retain results without owner or follower notification
   });
   t.after(() => stderr.mock.restore());
   let rejection: number | undefined;
+  let beforeProviderAcceptance: (payload: string) => void = () => {};
   const mocked = mock.module("web-push", {
     exports: {
       default: {
@@ -3764,6 +3765,7 @@ void test("quiet decisions retain results without owner or follower notification
         setVapidDetails() {},
         async sendNotification(subscription: unknown, payload: string) {
           sends.push({ subscription, payload });
+          beforeProviderAcceptance(payload);
           if (rejection !== undefined) {
             throw Object.assign(new Error("Private provider error with endpoint and credentials"), {
               statusCode: rejection,
@@ -3775,7 +3777,11 @@ void test("quiet decisions retain results without owner or follower notification
     },
   });
   t.after(() => mocked.restore());
-  const { subscribeProtectedPush, notifyProtectedAutomationAlert } = await import("./push.js");
+  const {
+    subscribeProtectedPush,
+    notifyProtectedAutomationAlert,
+    recordProtectedAutomationPushReceipt,
+  } = await import("./push.js");
   const r = await receiptFixture(t, "isolated");
   const follower = await r.newFollower();
   await r.follow(follower, true);
@@ -3840,7 +3846,27 @@ void test("quiet decisions retain results without owner or follower notification
   assert.deepEqual(await r.deliver(alert), { status: "committed" });
   assert.deepEqual(await r.inbox(r.f.ownerId), [alert.runId]);
   assert.deepEqual(await r.inbox(follower.id), [alert.runId]);
+  const workerReceivedAt = Date.now();
+  beforeProviderAcceptance = (payload) => {
+    const { receiptToken } = JSON.parse(payload);
+    recordProtectedAutomationPushReceipt({
+      profileId: follower.id,
+      receiptToken,
+      receivedAtMs: workerReceivedAt,
+      shownAtMs: workerReceivedAt,
+    });
+    recordProtectedAutomationPushReceipt({
+      profileId: r.f.ownerId,
+      receiptToken,
+      receivedAtMs: workerReceivedAt,
+      shownAtMs: workerReceivedAt + 1,
+    });
+    assert.ok(
+      !diagnostics.some((line) => line.includes('"event":"automation-alert-push-receipt"')),
+    );
+  };
   await push(alert.runId);
+  beforeProviderAcceptance = () => {};
   assert.deepEqual(outcomes().at(-1), {
     event: "automation-alert-push",
     runId: alert.runId,
@@ -3851,17 +3877,46 @@ void test("quiet decisions retain results without owner or follower notification
     failed: 0,
     statusCodes: [201],
   });
-  assert.deepEqual(sends, [
-    {
-      subscription,
-      payload: JSON.stringify({
-        title: "Grogu · Rain watch",
-        body: "🌧️ Rain threshold met now",
-        tag: "automation-alert:synthetic-message",
-        url: "/#main/synthetic-main/synthetic-message",
-      }),
-    },
-  ]);
+  assert.equal(sends.length, 1);
+  const [sent] = sends;
+  assert.ok(sent);
+  const { receiptToken, ...notification } = JSON.parse(sent.payload);
+  assert.match(receiptToken, /^[A-Za-z0-9_-]{32}$/u);
+  assert.deepEqual(sent.subscription, subscription);
+  assert.deepEqual(notification, {
+    title: "Grogu · Rain watch",
+    body: "🌧️ Rain threshold met now",
+    tag: "automation-alert:synthetic-message",
+    url: "/#main/synthetic-main/synthetic-message",
+  });
+  const accepted = diagnostics
+    .filter((line) => line.includes('"event":"automation-alert-push-accepted"'))
+    .map((line) => JSON.parse(line));
+  assert.equal(accepted.length, 1);
+  assert.equal(accepted[0].runId, alert.runId);
+  assert.equal(accepted[0].statusCode, 201);
+  const receivedAtMs = accepted[0].acceptedAtMs;
+  const shownAtMs = receivedAtMs + 1;
+  const acknowledge = (profileId: string) =>
+    recordProtectedAutomationPushReceipt({ profileId, receiptToken, receivedAtMs, shownAtMs });
+  const receipts = () =>
+    diagnostics.filter((line) => line.includes('"event":"automation-alert-push-receipt"'));
+  acknowledge(follower.id);
+  acknowledge(r.f.ownerId);
+  acknowledge(r.f.ownerId);
+  assert.equal(receipts().length, 1);
+  const [receiptLine] = receipts();
+  assert.ok(receiptLine);
+  const { serverReceivedAtMs, ...observed } = JSON.parse(receiptLine);
+  assert.ok(Number.isSafeInteger(serverReceivedAtMs));
+  assert.deepEqual(observed, {
+    event: "automation-alert-push-receipt",
+    runId: alert.runId,
+    provider: "other",
+    acceptedAtMs: receivedAtMs,
+    workerReceivedAtMs: workerReceivedAt,
+    workerShownAtMs: workerReceivedAt + 1,
+  });
   await notifyProtectedAutomationAlert({
     stateDir: r.f.stateDir,
     issuer,

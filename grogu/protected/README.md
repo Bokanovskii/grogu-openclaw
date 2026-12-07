@@ -3167,6 +3167,12 @@ line. The same rule applies to the message in an automation's staged Main post.
 Main and push previews use only the marked report. Missing, empty, or duplicate
 markers prevent a new Main post. The markers do not appear in the visible report
 or run history. Text outside the markers stays in run history.
+Automation push titles use `Grogu · <automation name>`. The body uses the
+one-line headline. The host logs when each push provider accepts a request.
+The service worker can POST `receiptToken`, `receivedAtMs`, and `shownAtMs` to
+`/api/protected/v1/push/receipt` after `showNotification` resolves. The host
+matches the receipt to the signed-in member and one accepted send. This records
+the service worker's acknowledgement, not when the phone displayed a banner.
 Runs of an automation with `doneWhen` also get the run-bound `automation_complete`
 tool, which takes only a `reason` of at most 500 characters. The call records the
 intent for the running automation only. After the run saves its result, the host

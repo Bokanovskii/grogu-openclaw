@@ -984,6 +984,16 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                 };
               }
               if (scheduleMessagesRead) {
+                const researchTool = frame.tools.find(({ name }) => name === "research_topics");
+                assert.ok(researchTool);
+                const { parameters } = researchTool;
+                assert.ok("properties" in parameters);
+                const { properties } = parameters;
+                assert.ok(properties && typeof properties === "object");
+                assert.match(JSON.stringify(properties), /"record_check"/u);
+                for (const field of ["id", "expectedRevision", "operationId"]) {
+                  assert.ok(Object.hasOwn(properties, field), field);
+                }
                 scheduledWorkspace = request.workspaceId;
                 return {
                   ...base,
@@ -1089,7 +1099,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               frame?.type === "toolResult" &&
               frame.callId === "scheduled-research-invalid-check"
             ) {
-              assert.match(frame.text, /Invalid Research tool arguments/u);
+              assert.match(frame.text, /Missing: expectedRevision, operationId/u);
               scheduledResearchTurn = frame.turnId;
               return {
                 ...base,
@@ -1935,7 +1945,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     ({ result }) => result?.toolCallId === "scheduled-research-invalid-check",
   );
   assert.equal(refusal?.result?.isError, true);
-  assert.match(JSON.stringify(refusal?.result?.content), /Invalid Research tool arguments/u);
+  assert.match(JSON.stringify(refusal?.result?.content), /Missing: expectedRevision, operationId/u);
 
   scheduleMessagesRead = false;
   await ok(

@@ -36,6 +36,7 @@ import { createProtectedAutomationStorageRecoveryOwner } from "./automation-stor
 import { createStorageAdmission } from "./capacity.js";
 import { ProtectedError } from "./errors.js";
 import { maintainLunaTestGrant } from "./maintain-luna-test-grant.js";
+import { managedResearchId } from "./managed-research.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import {
@@ -700,7 +701,11 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     { after: (callback) => cleanup.defer(callback) },
     undefined,
     undefined,
-    { stateDir, ownerCopilotDelegation: { kind: "delegated-copilot", token: delegationPat } },
+    {
+      stateDir,
+      maxChatsPerUser: 10,
+      ownerCopilotDelegation: { kind: "delegated-copilot", token: delegationPat },
+    },
   );
   const { call, ok } = fixture;
   const accounts = createProtectedModelAccounts(stateDir, () => {});
@@ -817,6 +822,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   let scheduledMessagesRead = false;
   let scheduledResearchTurn: string | undefined;
   let sawIsolatedTurn = false;
+  let activeResearchPass = false;
+  let sawManagedResearchTurn = false;
   let expectDelegatedGithub = false;
   const scriptOutput = "42\n";
   const oversizedScriptMessage =
@@ -1063,11 +1070,39 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                 "script_execute",
                 "temporary_file_write",
                 "travel_awards",
+                "skills_read",
               ]) {
                 assert.ok(
                   frame.tools.some((tool) => tool.name === name),
                   `${name} is missing`,
                 );
+              }
+              if (frame.prompt.includes("Read the Travel dashboard skill in this side chat.")) {
+                assert.match(frame.prompt, /Travel dashboard: Plan a trip/u);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "native-travel-skill",
+                    name: "skills_read",
+                    arguments: { name: "Travel dashboard" },
+                  },
+                };
+              }
+              if (activeResearchPass) {
+                assert.ok(frame.tools.some(({ name }) => name === "research_topics"));
+                sawManagedResearchTurn = true;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "complete",
+                    turnId: frame.turnId,
+                    text: "Synthetic research reply.",
+                  },
+                };
               }
               assert.deepEqual(
                 frame.tools
@@ -1190,6 +1225,32 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                       name: "script_output",
                       status: "done",
                     },
+              };
+            }
+            if (frame?.type === "toolResult" && frame.callId === "native-travel-skill") {
+              assert.match(frame.text, /Work like a careful travel planner/u);
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "tool",
+                  turnId: frame.turnId,
+                  callId: "native-research-topic",
+                  name: "research_topics",
+                  arguments: {
+                    action: "add",
+                    id: "native-research",
+                    title: "Synthetic native research",
+                  },
+                },
+              };
+            }
+            if (frame?.type === "toolResult" && frame.callId === "native-research-topic") {
+              assert.match(frame.text, /"id":"native-research"/u);
+              return {
+                ...base,
+                admitted: true,
+                frame: { type: "complete", turnId: frame.turnId, text: "Read the travel skill." },
               };
             }
             if (frame?.type === "toolResult" && frame.callId === "scheduled-private-request") {
@@ -1453,11 +1514,14 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   fixture.useCanonicalTurns({
     ...turns,
     async run(turn) {
+      activeResearchPass = turn.researchPass !== undefined;
       try {
         return await turns.run(turn);
       } catch (error) {
         failure = error;
         throw error;
+      } finally {
+        activeResearchPass = false;
       }
     },
   });
@@ -2001,12 +2065,17 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     201,
   );
   const scheduled = new Map<string, Parameters<GatewayScheduler["schedule"]>[0]>();
+  const researchId = managedResearchId(fixture.id("admin"));
   const originalSchedule = GatewayScheduler.prototype.schedule;
   t.mock.method(
     GatewayScheduler.prototype,
     "schedule",
     function (this: GatewayScheduler, input: Parameters<GatewayScheduler["schedule"]>[0]) {
-      if (![automation.id, isolated.id].some((id) => input.id === `protected-automation:${id}`)) {
+      if (
+        ![automation.id, isolated.id, researchId].some(
+          (id) => input.id === `protected-automation:${id}`,
+        )
+      ) {
         return originalSchedule.call(this, input);
       }
       scheduled.set(input.id, input);
@@ -2050,11 +2119,11 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   );
   assert.ok(
     trace.some(({ calls }) =>
-      calls?.some((call) => JSON.stringify(call).includes('"action":"record_check"')),
+      calls?.some((toolCall) => JSON.stringify(toolCall).includes('"action":"record_check"')),
     ),
   );
   const refusal = trace.find(
-    ({ result }) => result?.toolCallId === "scheduled-research-invalid-check",
+    (entry) => entry.result?.toolCallId === "scheduled-research-invalid-check",
   );
   assert.equal(refusal?.result?.isError, true);
   assert.match(JSON.stringify(refusal?.result?.content), /Missing: expectedRevision, operationId/u);
@@ -2073,6 +2142,59 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   await isolatedRun.run();
   assert.ifError(failure);
   assert.equal(sawIsolatedTurn, true);
+  const { chat: skillSide } = await ok(
+    await call(
+      "admin",
+      `/chats/${chat.id}/side`,
+      { method: "POST", body: { requestId: randomUUID() } },
+      "side-chats-v1",
+    ),
+    201,
+  );
+  const skillTurn = await call(
+    "admin",
+    `/chats/${skillSide.id}/turns`,
+    {
+      method: "POST",
+      body: {
+        provider: model.provider,
+        model: model.id,
+        text: "Read the Travel dashboard skill in this side chat.",
+      },
+    },
+    "side-chats-v1,activity-details-v1",
+  );
+  assert.equal(skillTurn.status, 200);
+  const skillStream = await skillTurn.text();
+  assert.ifError(failure);
+  assert.match(skillStream, /"type":"done"/u);
+  const {
+    automationId,
+    version: researchVersion,
+    enabled: researchEnabled,
+  } = await ok(await call("admin", "/research", {}, capabilities));
+  assert.equal(automationId, researchId);
+  const patchResearch = (version: string, enabled: boolean) =>
+    call(
+      "admin",
+      `/automations/${researchId}`,
+      { method: "PATCH", headers: { "if-match": version }, body: { enabled } },
+      capabilities,
+    ).then(ok);
+  const pausedVersion = researchEnabled
+    ? (await patchResearch(researchVersion, false)).automation.version
+    : researchVersion;
+  await patchResearch(pausedVersion, true);
+  const researchRun = scheduled.get(`protected-automation:${researchId}`);
+  assert.ok(researchRun && "atMs" in researchRun);
+  await researchRun.run();
+  assert.ifError(failure);
+  if (!sawManagedResearchTurn) {
+    const { runs } = await ok(
+      await call("admin", `/automations/${researchId}/run-history`, {}, capabilities),
+    );
+    assert.fail(`Research did not reach the worker: ${JSON.stringify(runs)}`);
+  }
 
   const partialRunId = randomUUID();
   const { chat: partialChat } = await ok(

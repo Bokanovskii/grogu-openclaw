@@ -5601,9 +5601,11 @@ Agent-specific skills live in `grogu/protected/agent-skills/<id>/SKILL.md`.
 Skill frontmatter supplies `name` and `description`. The catalog replaces a
 `{{template}}` marker with that directory's `template.html`. The prompt lists skill names
 and descriptions; `skills_read` loads the selected skill's complete guidance
-on request without granting general filesystem reads. The runtime archive must
-include the declared skill assets. The catalog fails to load without them. The
-service owner can add agents through the `agentExtensions` option to
+on request without granting general filesystem reads. Native chat, side chat,
+automation, and Research turns register this reader through the host's admitted
+skill catalog. They do not install a second copy of the skills in the VM.
+The runtime archive must include the declared skill assets. The catalog fails
+to load without them. The service owner can add agents through the `agentExtensions` option to
 `createProtectedHttp`. Extension IDs must be unique.
 
 `GET /api/protected/v1/agents` returns the catalog. Its shape depends on the

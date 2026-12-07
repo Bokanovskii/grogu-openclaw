@@ -1888,12 +1888,14 @@ export function createCanonicalProtectedTurns(options: {
             { acquireAgentRunPreparedModelRuntime },
             { createOpenClawCodingToolsInternalAsync },
             { applyEmbeddedAttemptToolsAllow },
+            { prepareInstalledSkillCatalog },
             { getPluginToolMeta },
             { runNativeProtectedTurn },
           ] = await Promise.all([
             import("../../src/agents/prepared-model-runtime.js"),
             import("../../src/agents/agent-tools.js"),
             import("../../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js"),
+            import("../../src/agents/installed-skill-runtime.js"),
             import("../../src/plugins/tool-metadata.js"),
             import("./native-protected-turn.js"),
           ]);
@@ -1940,6 +1942,13 @@ export function createCanonicalProtectedTurns(options: {
                       abortSignal: turn.signal,
                       disableMessageTool: true,
                       includeToolSearchControls: false,
+                      installedSkills: names.includes("skills_read")
+                        ? prepareInstalledSkillCatalog({
+                            snapshot: turn.agent.skillsSnapshot,
+                            workspaceDir: options.workspaceDir,
+                            assertCurrent: turn.assertCurrent,
+                          })
+                        : [],
                       memoryAudience: memberMemory?.binding.audience,
                       userFileScope,
                       assertInvocationCurrent: turn.assertCurrent,

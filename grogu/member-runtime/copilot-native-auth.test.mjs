@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import {
   appendFile,
   copyFile,
@@ -17,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
+import { chromium } from "playwright";
 import { createNativeSdkTiming } from "./copilot-sdk-timing.mjs";
 
 test("native SDK timing releases only fixed phases and removes its raw export", async (t) => {
@@ -1763,7 +1765,13 @@ test("native image chunks reach the SDK as one attachment on only their bound tu
 test("the native SDK dispatches an exposed browser click and reports failures through the socket", async (t) => {
   const sdkFinished = Promise.withResolvers();
   const createSession = CopilotClient.prototype.createSession;
-  const chromium = process.env.ALCOVE_TEST_CHROMIUM;
+  const browserOverride = process.env.ALCOVE_TEST_CHROMIUM;
+  const localChromium = process.platform !== "linux" ? chromium.executablePath() : undefined;
+  if (!browserOverride && localChromium && !existsSync(localChromium)) {
+    t.skip("Chromium is not installed; set ALCOVE_TEST_CHROMIUM or install Playwright Chromium.");
+    return;
+  }
+  const executable = browserOverride ?? localChromium;
   const browserDir = await mkdtemp("/tmp/grogu-pw-");
   t.after(() => rm(browserDir, { recursive: true, force: true, maxRetries: 3 }));
   const githubFixture = join(browserDir, "github-catalog.mjs");
@@ -1820,8 +1828,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         browser.command = process.execPath;
         browser.args = [...browser.args.slice(node + 1), "--headless"];
       }
-      if (chromium) {
-        browser.args[browser.args.indexOf("--executable-path") + 1] = chromium;
+      if (executable) {
+        browser.args[browser.args.indexOf("--executable-path") + 1] = executable;
       }
       browser.args.push("--output-dir", browserDir);
       browser.env.PWTEST_SOCKETS_DIR = browserDir;
@@ -2010,31 +2018,28 @@ for await (const line of createInterface({ input: process.stdin })) {
   const targetKey = Object.hasOwn(click.function.parameters.properties, "target")
     ? "target"
     : "ref";
-  let next = navigated;
-  if (chromium || statuses("nav-call").at(-1) === "done") {
-    assert.deepEqual(statuses("nav-call"), ["running", "done"], navigation);
-    const snapshot = (await readdir(browserDir)).find((name) => name.endsWith(".yml"));
-    assert.ok(snapshot, navigation);
-    const target = /link "Fixture link" \[ref=(e\d+)\]/u.exec(
-      await readFile(join(browserDir, snapshot), "utf8"),
-    )?.[1];
-    assert.ok(target, "The synthetic link must have a Playwright reference.");
-    callTool(next.requestId, "click-call", click.function.name, {
-      [targetKey]: target,
-      element: "Fixture link",
-    })();
-    next = await readRequest();
-    const clicked = toolResult(next, "click-call");
-    assert.deepEqual(statuses("click-call"), ["running", "done"]);
-    assert.ok(
-      activities.some(({ name, callId }) => name === "browser_click" && callId === "click-call"),
-    );
-    const after = (await readdir(browserDir)).find(
-      (name) => name.endsWith(".yml") && name !== snapshot,
-    );
-    assert.ok(after, clicked);
-    assert.match(await readFile(join(browserDir, after), "utf8"), /heading "Reached target"/u);
-  }
+  assert.deepEqual(statuses("nav-call"), ["running", "done"], navigation);
+  const navigationSnapshot = (await readdir(browserDir)).find((name) => name.endsWith(".yml"));
+  assert.ok(navigationSnapshot, navigation);
+  const target = /link "Fixture link" \[ref=(e\d+)\]/u.exec(
+    await readFile(join(browserDir, navigationSnapshot), "utf8"),
+  )?.[1];
+  assert.ok(target, "The synthetic link must have a Playwright reference.");
+  callTool(navigated.requestId, "click-call", click.function.name, {
+    [targetKey]: target,
+    element: "Fixture link",
+  })();
+  const next = await readRequest();
+  const clicked = toolResult(next, "click-call");
+  assert.deepEqual(statuses("click-call"), ["running", "done"]);
+  assert.ok(
+    activities.some(({ name, callId }) => name === "browser_click" && callId === "click-call"),
+  );
+  const after = (await readdir(browserDir)).find(
+    (name) => name.endsWith(".yml") && name !== navigationSnapshot,
+  );
+  assert.ok(after, clicked);
+  assert.match(await readFile(join(browserDir, after), "utf8"), /heading "Reached target"/u);
   callTool(next.requestId, "failed-click", click.function.name, {
     [targetKey]: "e999999",
     element: "Missing link",

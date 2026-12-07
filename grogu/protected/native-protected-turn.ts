@@ -183,10 +183,17 @@ function visibleTool(
   name: string,
   callId: string,
   status: ProtectedActivity["status"],
-  browserTarget?: string,
+  target?: string,
   browserFailure?: NativeBrowserFailure,
+  httpStatus?: number,
 ) {
-  return projectNativeToolActivity(name, callId, status, { target: browserTarget }, browserFailure);
+  return projectNativeToolActivity(
+    name,
+    callId,
+    status,
+    { target, status: httpStatus },
+    browserFailure,
+  );
 }
 
 async function collectInput(turn: ProtectedTurn, history: readonly ProtectedMessage[]) {
@@ -351,8 +358,9 @@ export async function runNativeProtectedTurn(options: {
       name: string;
       failed: boolean;
       timestamp: number;
-      browserTarget?: string;
       browserFailure?: NativeBrowserFailure;
+      target?: string;
+      httpStatus?: number;
       skillName?: string;
       script?: ProtectedActivity["script"];
       researchTrace?: ResearchTrace;
@@ -664,15 +672,18 @@ export async function runNativeProtectedTurn(options: {
         turn.toolFailure?.(event.name, enriched?.detail?.httpStatus);
       }
       const previousActivity = retainedActivity.get(event.callId);
+      const target =
+        event.target ??
+        (previousActivity?.name === event.name ? previousActivity.target : undefined);
       const activity =
         enriched ??
         visibleTool(
           event.name,
           event.callId,
           event.status,
-          event.target ??
-            (previousActivity?.name === event.name ? previousActivity.browserTarget : undefined),
+          target,
           event.browserFailure,
+          event.httpStatus,
         );
       if (activity) {
         if (activityOrder.size < 128 && !activityOrder.has(activity.id)) {
@@ -687,6 +698,7 @@ export async function runNativeProtectedTurn(options: {
           const start = activityStartedAt.get(event.callId);
           if (start !== undefined) {
             activity.durationMs = Math.round(performance.now() - start);
+            turn.activityTimed(activity.id, activity.durationMs);
             activityStartedAt.delete(event.callId);
           }
         }
@@ -695,8 +707,14 @@ export async function runNativeProtectedTurn(options: {
           name: event.name,
           failed: activity.status !== "done",
           timestamp: Date.now(),
-          browserTarget: enriched || event.browserFailure ? undefined : activity.detail?.target,
           browserFailure: event.browserFailure,
+          target:
+            enriched || event.browserFailure || !activity.detail?.target
+              ? undefined
+              : event.name === "web_fetch" && target
+                ? URL.parse(target)?.origin
+                : activity.detail.target,
+          httpStatus: event.name === "web_fetch" ? activity.detail?.httpStatus : undefined,
           skillName:
             event.name === "skills_read" && activity.status === "done"
               ? activity.detail?.skill
@@ -1271,8 +1289,8 @@ export async function runNativeProtectedTurn(options: {
                             name: activity.name,
                             arguments:
                               activity.researchTrace?.arguments ??
-                              (activity.browserTarget
-                                ? { target: activity.browserTarget }
+                              (activity.target
+                                ? { target: activity.target }
                                 : activity.skillName
                                   ? { name: activity.skillName }
                                   : {}),
@@ -1310,6 +1328,9 @@ export async function runNativeProtectedTurn(options: {
                         }),
                         // Readback reprojects saved script details into the same Script row.
                         ...(!widget && activity.script && { details: activity.script }),
+                        ...(activity.httpStatus !== undefined && {
+                          details: { status: activity.httpStatus },
+                        }),
                       },
                     ];
                   }),

@@ -215,7 +215,7 @@ test("native fetch distinguishes blocked sites from raw HTML and ordinary result
     signal: new AbortController().signal,
   });
   try {
-    const { onPostToolUse } = start.mock.calls[0].arguments[0].hooks;
+    const { onPostToolUse, onPostToolUseFailure } = start.mock.calls[0].arguments[0].hooks;
     const fallback = "Failed to simplify HTML to markdown. Here is the raw content:\n";
     const capture = (toolName, textResultForLlm) =>
       onPostToolUse({ toolName, toolResult: { resultType: "success", textResultForLlm } });
@@ -225,6 +225,11 @@ test("native fetch distinguishes blocked sites from raw HTML and ordinary result
     );
     assert.equal(capture("web_fetch", `<div>${fallback}</div>`), undefined);
     const blocked = "Error: Failed to fetch https://example.org/ - status code 403";
+    assert.match(
+      onPostToolUseFailure?.({ toolName: "web_fetch", error: blocked })?.additionalContext ?? "",
+      /site blocked access \(HTTP 403\).*independent public source.*Do not reopen/u,
+    );
+    assert.equal(onPostToolUseFailure({ toolName: "browser_navigate", error: blocked }), undefined);
     assert.match(
       capture("web_fetch", blocked).additionalContext,
       /site blocked access \(HTTP 403\).*independent public source.*Do not reopen/u,
@@ -1130,11 +1135,22 @@ test("native web and Playwright activity crosses the socket without host wrapper
       }
       emit({
         type: "tool.execution_start",
-        data: { toolCallId: "fetch-call", toolName: "web_fetch" },
+        data: {
+          toolCallId: "fetch-call",
+          toolName: "web_fetch",
+          arguments: { url: "https://u:p@example.test/private?token=secret#private" },
+        },
       });
       emit({
         type: "tool.execution_complete",
-        data: { toolCallId: "fetch-call", success: true },
+        data: {
+          toolCallId: "fetch-call",
+          success: false,
+          toolTelemetry: {
+            metrics: { httpStatusCode: 403 },
+            restrictedProperties: { url: "https://example.test/private?token=secret" },
+          },
+        },
       });
       for (const [index, [name, args]] of [
         ["browser_click", { element: "Log in", target: "e12" }],
@@ -1248,8 +1264,12 @@ test("native web and Playwright activity crosses the socket without host wrapper
   });
   assert.deepEqual(await receive(), { ...first, status: "done" });
   const fetch = { type: "activity", turnId, callId: "fetch-call", name: "web_fetch" };
-  assert.deepEqual(await receive(), { ...fetch, status: "running" });
-  assert.deepEqual(await receive(), { ...fetch, status: "done" });
+  assert.deepEqual(await receive(), {
+    ...fetch,
+    status: "running",
+    target: "https://example.test",
+  });
+  assert.deepEqual(await receive(), { ...fetch, status: "failed", httpStatus: 403 });
   for (const [index, [name, target]] of [
     ["browser_click", "Log in"],
     ["browser_navigate", "example.test"],

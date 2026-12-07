@@ -188,6 +188,11 @@ const browserElementTools = new Set([
   "browser_take_screenshot",
 ]);
 
+function webActivityUrl(value) {
+  const url = typeof value === "string" && value.length <= 8192 ? URL.parse(value) : null;
+  return url && (url.protocol === "https:" || url.protocol === "http:") ? url : undefined;
+}
+
 function browserActivityTarget(name, args) {
   const bounded = (value) =>
     typeof value === "string" && value.length <= 256 ? value.trim() || undefined : undefined;
@@ -197,9 +202,7 @@ function browserActivityTarget(name, args) {
       ? value
       : undefined;
   if (name === "browser_navigate") {
-    const url =
-      typeof args?.url === "string" && args.url.length <= 8192 ? URL.parse(args.url) : null;
-    return url && ["https:", "http:"].includes(url.protocol) ? bounded(url.host) : undefined;
+    return bounded(webActivityUrl(args?.url)?.host);
   }
   if (name === "browser_fill_form") {
     const field = Array.isArray(args?.fields) ? args.fields[0] : undefined;
@@ -224,8 +227,8 @@ const browserStages = new Map([
   ["browser_click", "click"],
 ]);
 
-function browserOrigin(value) {
-  const url = typeof value === "string" && value.length <= 8192 ? URL.parse(value) : null;
+function webActivityOrigin(value) {
+  const url = webActivityUrl(value);
   return url && /^https?:\/\/[a-z0-9.:[\]-]{1,240}$/u.test(url.origin) ? url.origin : undefined;
 }
 
@@ -312,10 +315,10 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
         }
         callId = randomUUID();
         searches.set(outputIndex, callId);
-        calls.set(callId, kind);
+        calls.set(callId, { name: kind });
         publish({ type: "activity", turnId, callId, name: kind, status: "running" });
       }
-      if (status === "completed" && calls.get(callId) === kind) {
+      if (status === "completed" && calls.get(callId)?.name === kind) {
         calls.set(callId, undefined);
         publish({ type: "activity", turnId, callId, name: kind, status: "done" });
       }
@@ -336,7 +339,9 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
       ) {
         return;
       }
-      calls.set(callId, name);
+      const nativeFetch =
+        data.toolName === "web_fetch" && !data.mcpServerName && !data.mcpConfigServerName;
+      calls.set(callId, { name, nativeFetch });
       if (
         browser &&
         ["browser_navigate", "browser_navigate_back", "browser_tabs", "browser_close"].includes(
@@ -349,13 +354,18 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
       if (stage && (browser || name === "open_alcove_browser")) {
         browserCalls.set(callId, {
           stage,
-          origin: stage === "navigate" ? browserOrigin(data.arguments?.url) : navigation?.origin,
+          origin:
+            stage === "navigate" ? webActivityOrigin(data.arguments?.url) : navigation?.origin,
           pageState: stage === "navigate" ? "requested" : navigation ? "navigated" : "unknown",
           timeoutMs: browserTimeout(stage, data.arguments, browserTimeouts),
         });
       }
       // The worker sends only a target, never the argument bag or input values.
-      const target = browser ? browserActivityTarget(name, data.arguments) : undefined;
+      const target = browser
+        ? browserActivityTarget(name, data.arguments)
+        : nativeFetch
+          ? webActivityOrigin(data.arguments?.url)
+          : undefined;
       publish({
         type: "activity",
         turnId,
@@ -366,8 +376,8 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
       });
     } else if (type === "tool.execution_complete") {
       const { toolCallId: callId, success } = data;
-      const name = calls.get(callId);
-      if (name === undefined || typeof success !== "boolean") {
+      const call = calls.get(callId);
+      if (!call || typeof success !== "boolean") {
         return;
       }
       calls.set(callId, undefined);
@@ -380,11 +390,12 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
       if (error === "no-page" || error === "closed") {
         navigation = undefined;
       }
+      const httpStatus = call.nativeFetch ? data.toolTelemetry?.metrics?.httpStatusCode : undefined;
       publish({
         type: "activity",
         turnId,
         callId,
-        name,
+        name: call.name,
         status: success ? "done" : "failed",
         ...(error && {
           browserFailure: {
@@ -398,6 +409,9 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
                   : browserCall.pageState,
           },
         }),
+        ...(Number.isInteger(httpStatus) &&
+          httpStatus >= 100 &&
+          httpStatus <= 599 && { httpStatus }),
       });
     }
   };

@@ -298,6 +298,7 @@ const nativeEvent = Type.Union([
       status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
       target: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
       browserFailure: Type.Optional(NativeBrowserFailureSchema),
+      httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
     },
     { additionalProperties: false },
   ),

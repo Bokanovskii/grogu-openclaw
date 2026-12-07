@@ -2547,6 +2547,11 @@ activity items can then include:
   | `skills_read`                      | `skill`                                                                               |
   | `file`                             | `action`, and `file` (the base name) after a create, update, rename, attach or detach |
 
+  Native `web_fetch` records the requested host and any HTTP status the SDK
+  reports, including on a failed call. It does not keep the URL path, query,
+  fragment, or raw error. A failed call without an observed status has no HTTP
+  status, and successful browser navigation does not imply HTTP 200.
+
   Any tool that never finished gets `failure: "interrupted"`. `count` is the exact
   number of results the tool returned and is left out above 1,000. A saved step
   names its file only while the owner still has it: owner reads check each named
@@ -2554,8 +2559,8 @@ activity items can then include:
   `file` also needs `activity-files-v1`, because clients that negotiated only
   `activity-details-v1` validate `detail` strictly.
 
-Every field comes from the run's tool events or its existing transcript, so older
-chats get them too and no new data is stored.
+Every field comes from the run's tool events or its existing transcript. Older
+chats show only the facts they recorded.
 
 Main connector reads show fixed labels in live activity and saved chats:
 "Reading Messages", "Searching Gmail", and "Reading calendar events". With

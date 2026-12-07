@@ -532,6 +532,8 @@ count, so deduplication does not reset that history.
 `record_check` checks the content revision, increments service count once, records
 `lastCheckedAtMs`, and puts unfinished work back in `ready` unless the caller
 explicitly supplies monitoring or waiting fields. It never replaces the brief.
+For a topic already in monitoring, send `workState: "monitoring"` to keep
+its saved reason and due time. To start monitoring, provide both fields.
 Use one `operationId` per completed unit. Replaying the **last** operation with
 the same facts returns `replayed:true` without another count; changed facts fail.
 There is no operation history, so reread after uncertainty once later work has

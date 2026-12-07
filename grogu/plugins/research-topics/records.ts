@@ -5,7 +5,7 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { topicDeliveryContextId } from "./member-publication.schema.js";
 import type { LedgerDatabase, SessionRef, Topic } from "./schema.js";
-import { readTopicObservations, requireResearchTopic } from "./schema.js";
+import { readTopicObservations, requireResearchTopic, researchCheckRefusals } from "./schema.js";
 
 type TopicLinks = {
   aliases: string[];
@@ -176,7 +176,7 @@ export class Records {
 
   expectRevision(topic: { revision: number }, expected: number | undefined) {
     if (topic.revision !== expected) {
-      throw new Error("Research ledger revision changed. Reread and reconcile before editing.");
+      throw new Error(researchCheckRefusals.revision);
     }
   }
 

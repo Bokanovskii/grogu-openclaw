@@ -194,6 +194,14 @@ export const memberToolSchema = Type.Intersect(
 );
 
 export type Request = Static<typeof requestSchema>;
+export const researchCheckRefusals = {
+  revision: "Research ledger revision changed. Reread and reconcile before editing.",
+  operation:
+    "Research operationId was already used with different check facts. Reread the topic before recording another check.",
+  monitoringState:
+    'A due time or monitoringReason needs workState "monitoring" in the same call. Add workState monitoring to schedule a recheck, or remove nextDueAtMs and monitoringReason.',
+  monitoringFields: "Monitoring/retry requires an actual monitoringReason and nextDueAtMs.",
+};
 export const producerActions: ReadonlySet<Request["action"]> = new Set([
   "get",
   "lookup",
@@ -736,7 +744,7 @@ const personalSessionsDescription =
 const sharedSchedulingDescription = (observationActions: string) =>
   "due orders least-served first, then priority and oldest waiting. record_check uses expectedRevision " +
   "and a unique operationId per completed unit; it preserves content and keeps unfinished work ready. " +
-  "Monitoring is workState monitoring with an actual monitoringReason and nextDueAtMs in the same call; other states take neither, and there is no default timer. " +
+  "To start monitoring, set workState monitoring with an actual monitoringReason and nextDueAtMs. To keep a topic's existing monitoring schedule in record_check, set workState monitoring without those two fields. Other states take neither, and there is no default timer. " +
   "When creating or reviewing a time-bound goal, set expiresAtMs to the actual natural deadline (for a one-day follow-up, about 24 hours); leave durable goals without an expiry. " +
   `Use observation on ${observationActions} to record what this source checked or found and any next useful step. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
   "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. ";
@@ -793,6 +801,7 @@ export const memberProducerToolDescription =
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
   "Set expiresAtMs for goals with a natural deadline, and leave open-ended goals without a deadline. " +
   "Use observation to record what this run checked, what it found, and when Research might usefully check again. The host records the automation identity and time. " +
+  "To record a check, send action, id, current expectedRevision, a unique operationId, and an observation. If get shows workState monitoring, send workState monitoring to keep its schedule. Do not send monitoringReason or nextDueAtMs unless changing the schedule. " +
   "Use the shared web tools directly for public search and fetch. " +
   sourceBudgetDescription +
   "Record actual outcomes, never invent evidence. " +

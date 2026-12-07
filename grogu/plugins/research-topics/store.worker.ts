@@ -25,6 +25,7 @@ import {
   parseRequest,
   parseLedgerRequest,
   researchReadActions,
+  researchCheckRefusals,
   researchReadResult,
   readTopicObservations,
   recordTopicObservations,
@@ -42,17 +43,14 @@ function schedule(topic: Schedule, changes: Partial<Schedule>): Schedule {
   const state = changes.workState ?? topic.workState;
   if (state !== "monitoring") {
     if (changes.nextDueAtMs != null || (changes.monitoringReason ?? "").trim()) {
-      throw new Error(
-        'A due time or monitoringReason needs workState "monitoring" in the same call. ' +
-          "Add workState monitoring to schedule a recheck, or remove nextDueAtMs and monitoringReason.",
-      );
+      throw new Error(researchCheckRefusals.monitoringState);
     }
     return { workState: state, monitoringReason: "", nextDueAtMs: null };
   }
   const reason = changes.monitoringReason ?? topic.monitoringReason;
   const due = changes.nextDueAtMs === undefined ? topic.nextDueAtMs : changes.nextDueAtMs;
   if (!reason.trim() || due === null) {
-    throw new Error("Monitoring/retry requires an actual monitoringReason and nextDueAtMs.");
+    throw new Error(researchCheckRefusals.monitoringFields);
   }
   return { workState: state, monitoringReason: reason, nextDueAtMs: due };
 }
@@ -621,7 +619,7 @@ class Ledger {
         ]);
         if (topic.lastCheckOperationId === request.operationId) {
           if (topic.lastCheckFingerprint !== signature) {
-            throw new Error("Research operationId was already used with different check facts.");
+            throw new Error(researchCheckRefusals.operation);
           }
           return { ...r.get(topic.id), replayed: true };
         }
@@ -630,7 +628,9 @@ class Ledger {
           return expireResearchTopic(r, topic, now);
         }
         const next = schedule(
-          { workState: "ready", monitoringReason: "", nextDueAtMs: null },
+          request.workState === "monitoring" && topic.workState === "monitoring"
+            ? topic
+            : { workState: "ready", monitoringReason: "", nextDueAtMs: null },
           request,
         );
         executeSqliteQuerySync(

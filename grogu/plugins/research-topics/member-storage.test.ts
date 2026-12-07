@@ -222,8 +222,20 @@ describe("encrypted MEMBER research owner", () => {
       observation: "Confirmed the application deadline.",
     };
     expect(Check(producer.parameters, check)).toBe(true);
-    await expect(producer.execute("check", check)).resolves.toMatchObject({
-      details: { id: target.id, serviceCount: 1 },
+    await expect(
+      producer.execute("incomplete-monitoring", { ...check, workState: "monitoring" }),
+    ).rejects.toThrow(/requires an actual monitoringReason and nextDueAtMs/u);
+    const nextDueAtMs = Date.now() + 60_000;
+    await producer.execute("monitor", {
+      action: "update",
+      id: target.id,
+      expectedRevision: 1,
+      changes: { workState: "monitoring", monitoringReason: "Check the schedule.", nextDueAtMs },
+    });
+    await expect(
+      producer.execute("check", { ...check, expectedRevision: 2, workState: "monitoring" }),
+    ).resolves.toMatchObject({
+      details: { id: target.id, serviceCount: 1, nextDueAtMs, workState: "monitoring" },
     });
     await expect(
       producer.execute("complete", {

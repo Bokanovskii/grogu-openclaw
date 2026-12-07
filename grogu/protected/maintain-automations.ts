@@ -60,7 +60,9 @@ const inputSchema = Type.Union([
       email: emailSchema,
       automationId: ProtectedAutomationIdSchema,
       expectedVersion: Type.String({ pattern: "^[1-9][0-9]*$", maxLength: 16 }),
-      patch: ProtectedAutomationPatchRequestSchema,
+      patch: Type.Omit(ProtectedAutomationPatchRequestSchema, ["contextAccess"], {
+        additionalProperties: false,
+      }),
     },
     { additionalProperties: false },
   ),

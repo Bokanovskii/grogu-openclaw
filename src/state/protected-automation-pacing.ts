@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type {
   ProtectedAutomationDraft,
@@ -6,7 +7,12 @@ import type {
 } from "../../packages/gateway-protocol/src/protected.js";
 import { DEFAULT_ERROR_BACKOFF_SCHEDULE_MS, errorBackoffMs } from "../cron/error-backoff.js";
 import { resolvePacedNextRunAtMs } from "../cron/pacing.js";
-import type { ProtectedAutomationLifecycleCommand } from "./protected-automation-lifecycle.types.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import type {
+  ProtectedAutomationLifecycleCommand,
+  ProtectedAutomationLifecycleDatabase,
+} from "./protected-automation-lifecycle.types.js";
 
 export type ProtectedAutomationCheckDecision = {
   version: string;
@@ -23,6 +29,29 @@ export type ProtectedAutomationCheckColumns = {
 };
 
 const reasonCodes = { model: 1, fallback: 2, backoff: 3 } as const;
+
+export function carryProtectedAutomationCheck(
+  db: DatabaseSync,
+  input: { automationId: string; profileId: string; expectedRevision: number },
+  nextRevision: number,
+) {
+  if (!db.isTransaction) {
+    throw new Error("Carrying an automation check requires the definition transaction.");
+  }
+  if (!getAdmittedSqliteSchemaFacts(db)?.tables.has("protected_automation_run_chats")) {
+    return;
+  }
+  const lifecycle = getNodeSqliteKysely<ProtectedAutomationLifecycleDatabase>(db);
+  executeSqliteQuerySync(
+    db,
+    lifecycle
+      .updateTable("protected_automation_run_chats")
+      .set({ pacing_revision: nextRevision })
+      .where("automation_id", "=", input.automationId)
+      .where("profile_id", "=", input.profileId)
+      .where("pacing_revision", "=", input.expectedRevision),
+  );
+}
 
 export function readProtectedAutomationCheck(
   row?: ProtectedAutomationCheckColumns,

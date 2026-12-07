@@ -206,6 +206,7 @@ export const ProtectedAutomationPatchRequestSchema = node({
   fallbackModel: Type.Optional(Type.Union([fallbackModel, Type.Null()])),
   thinking: Type.Optional(Type.Union([ProtectedThinkLevelSchema, Type.Null()])),
   contextSize: Type.Optional(Type.Union([contextSize, Type.Null()])),
+  contextAccess: Type.Optional(Type.Literal("member")),
   researchTopicIds: protectedAutomationDraftFields.researchTopicIds,
   schedule: Type.Optional(ProtectedAutomationScheduleSchema),
   pacing: Type.Optional(Type.Union([protectedAutomationPacing, Type.Null()])),

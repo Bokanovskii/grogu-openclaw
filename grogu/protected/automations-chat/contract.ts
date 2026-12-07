@@ -2,13 +2,11 @@ import {
   ProtectedAutomationDraftSchema,
   ProtectedAutomationIdSchema,
   ProtectedAutomationPatchRequestSchema,
+  type ProtectedAutomationCreationReceipt,
   type ProtectedAutomationDraft,
   type ProtectedAutomationDraftValidation,
   type ProtectedAutomationRecord,
-} from "@openclaw/gateway-protocol/protected";
-import type {
-  ProtectedAutomationCreationReceipt,
-  ProtectedAutomationStartRequest,
+  type ProtectedAutomationStartRequest,
 } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -92,14 +90,14 @@ export const AutomationsChatProposeCreateParametersSchema = node({
 });
 export const AutomationsChatProposalPatchSchema = Type.Omit(
   ProtectedAutomationPatchRequestSchema,
-  ["enabled", "quietHours"],
+  ["enabled", "quietHours", "contextAccess"],
   { additionalProperties: false },
 );
 export const AutomationsChatUpdateParametersSchema = node({
   automationId: ProtectedAutomationIdSchema,
   expectedVersion: Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" }),
   // Omit drops the source's closed shape, so restate it.
-  patch: Type.Omit(ProtectedAutomationPatchRequestSchema, ["quietHours"], {
+  patch: Type.Omit(ProtectedAutomationPatchRequestSchema, ["quietHours", "contextAccess"], {
     additionalProperties: false,
     minProperties: 1,
   }),
@@ -156,7 +154,7 @@ export type AutomationsChatProposeCreateParameters = Static<
 >;
 export type AutomationsChatProposalPatch = Omit<
   Static<typeof ProtectedAutomationPatchRequestSchema>,
-  "enabled" | "quietHours"
+  "enabled" | "quietHours" | "contextAccess"
 >;
 export type AutomationsChatProposePatchParameters = Static<
   typeof AutomationsChatProposePatchParametersSchema

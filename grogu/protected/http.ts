@@ -6492,6 +6492,7 @@ export function createProtectedHttp(options: {
     expectedVersion: string;
     patch: ProtectedAutomationPatchRequest;
     expectedResearchTopicIds?: readonly string[];
+    authorizeContextChange?: () => void;
     catalog: AutomationValidationCatalog;
     authority: Parameters<typeof saveProtectedAutomationPatch>[2];
     revalidate: () => Promise<void>;
@@ -6520,6 +6521,7 @@ export function createProtectedHttp(options: {
       input.authority,
       {
         revalidate: input.revalidate,
+        authorizeContextChange: input.authorizeContextChange,
         scheduledRead: scheduledPersonalRead,
         schedulerAvailable:
           automationMemberReady(profileId) &&
@@ -12582,6 +12584,15 @@ export function createProtectedHttp(options: {
         if (!isProtectedAutomationPatchRequest(patch) || Object.keys(patch).length === 0) {
           return invalid();
         }
+        if (patch.contextAccess !== undefined) {
+          if (
+            !hasClientCapability(request.headers, automationContextCapability) ||
+            identity.kind !== "human"
+          ) {
+            return notFound();
+          }
+          requireProfile("Reload the automation before changing its access.");
+        }
         assertQuietHoursAvailable(automationCatalog, patch);
         const version = request.headers.get("if-match");
         if (!version) {
@@ -12602,6 +12613,14 @@ export function createProtectedHttp(options: {
           assertCurrent,
           storageLimit,
           clientRunsScheduler: hasClientCapability(request.headers, automationRunsCapability),
+          ...(patch.contextAccess === "member"
+            ? {
+                authorizeContextChange() {
+                  assertCurrent();
+                  requireProfile("Reload the automation before changing its access.");
+                },
+              }
+            : {}),
         });
         switch (saved.status) {
           case "updated": {
@@ -12625,6 +12644,12 @@ export function createProtectedHttp(options: {
               409,
               "automation_busy",
               "This automation is running. Try again after its run finishes.",
+            );
+          case "context_change_unavailable":
+            throw new ProtectedError(
+              409,
+              "context_change_unavailable",
+              "Only private automations without a delegated model account can switch to member access.",
             );
           case "scheduler_required":
             throw new ProtectedError(

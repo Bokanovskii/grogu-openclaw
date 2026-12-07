@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { sql } from "kysely";
 import { Value } from "typebox/value";
 import {
@@ -43,6 +44,46 @@ export function storedDefinition(db: DatabaseSync, id: string, draft: ProtectedA
       pacing_max_ms: pacing?.maxMs ?? null,
     },
     bytes: Buffer.byteLength(value) + (pacing ? 2 * boundBytes : 0),
+  };
+}
+
+export function planProtectedAutomationDefinitionEdit(
+  current: {
+    definition: ProtectedAutomationDraft;
+    visibility: "private" | "shared";
+    enabled: boolean;
+  },
+  input: {
+    definition: ProtectedAutomationDraft;
+    expectedResearchTopicIds?: readonly string[];
+    enabled?: boolean;
+  },
+) {
+  const contextAccess = input.definition.contextAccess ?? current.definition.contextAccess;
+  const contextChanged =
+    (contextAccess ?? "member") !== (current.definition.contextAccess ?? "member");
+  if (
+    contextChanged &&
+    (contextAccess !== "member" ||
+      current.visibility !== "private" ||
+      input.definition.model.accountGrantId ||
+      input.definition.fallbackModel?.accountGrantId)
+  ) {
+    return undefined;
+  }
+  return {
+    definition: {
+      ...input.definition,
+      contextAccess,
+      researchTopicIds: input.expectedResearchTopicIds
+        ? input.definition.researchTopicIds
+        : current.definition.researchTopicIds,
+    },
+    preserveSchedule:
+      contextChanged &&
+      isDeepStrictEqual(input.definition.schedule, current.definition.schedule) &&
+      isDeepStrictEqual(input.definition.pacing, current.definition.pacing) &&
+      (input.enabled ?? current.enabled) === current.enabled,
   };
 }
 

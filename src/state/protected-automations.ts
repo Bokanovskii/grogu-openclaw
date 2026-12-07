@@ -24,11 +24,13 @@ import {
   assertIsolatedAutomationCreation,
   automationHasActiveRun,
 } from "./protected-automation-lifecycle-retention.js";
+import { carryProtectedAutomationCheck } from "./protected-automation-pacing.js";
 import { retireProtectedAutomationPersonalReadGrants } from "./protected-automation-personal-read-grants.js";
 import {
   assertValidDraft,
   assertStoredDefinitionBytes,
   parseProtectedAutomationDefinition,
+  planProtectedAutomationDefinitionEdit,
   storedDefinition,
   storedDefinitionBytes,
   storedDefinitionCharge,
@@ -448,11 +450,11 @@ export function patchProtectedAutomation(
       if (input.definition && activeRun && current.definition.contextAccess === "isolated") {
         return { status: "automation_busy" as const };
       }
-      if (
-        input.definition?.contextAccess !== undefined &&
-        input.definition.contextAccess !== (current.definition.contextAccess ?? "member")
-      ) {
-        throw new TypeError("An automation's context access cannot be changed.");
+      const edit =
+        input.definition &&
+        planProtectedAutomationDefinitionEdit(current, { ...input, definition: input.definition });
+      if (input.definition && !edit) {
+        return { status: "context_change_unavailable" as const };
       }
       const currentBinding = executeSqliteQuerySync(
         db,
@@ -464,15 +466,7 @@ export function patchProtectedAutomation(
       if (currentBinding) {
         return { status: "scheduler_required" as const };
       }
-      const nextDefinition = input.definition
-        ? {
-            ...input.definition,
-            contextAccess: current.definition.contextAccess,
-            researchTopicIds: input.expectedResearchTopicIds
-              ? input.definition.researchTopicIds
-              : current.definition.researchTopicIds,
-          }
-        : undefined;
+      const nextDefinition = edit?.definition;
       const definition = nextDefinition
         ? storedDefinition(db, input.automationId, nextDefinition)
         : undefined;
@@ -530,12 +524,15 @@ export function patchProtectedAutomation(
             ...definition?.columns,
             definition_revision: nextRevision,
             enabled: (input.enabled ?? current.enabled) ? 1 : 0,
-            updated_at: topicsOnly ? current.updatedAt : input.now,
+            updated_at: topicsOnly || edit?.preserveSchedule ? current.updatedAt : input.now,
           })
           .where("id", "=", input.automationId)
           .where("central_owner_profile_id", "=", input.profileId)
           .where("definition_revision", "=", input.expectedRevision),
       );
+      if (edit?.preserveSchedule && current.definition.pacing) {
+        carryProtectedAutomationCheck(db, input, nextRevision);
+      }
       if (!topicsOnly) {
         retireProtectedAutomationPersonalReadGrants(db, input.automationId);
       }

@@ -1,5 +1,9 @@
 # Research Topics
 
+Member topics keep up to eight recent observations. The worker records their
+time and source from the admitted chat or automation. If a check supplies no
+description, the history records that a check ran without claiming a finding.
+
 ## Host-admitted MEMBER storage
 
 Personal mode keeps its existing SQLite schema, FTS, paths, and migrations.

@@ -78,6 +78,19 @@ export const ProtectedResearchTopicsResponseSchema = node({
   nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
 });
 const nullableTimestamp = Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]);
+export const PROTECTED_RESEARCH_TOPIC_HISTORY_CAPABILITY = "research-topic-history-v1";
+const topicHistorySource = Type.Union([
+  node({
+    kind: Type.Literal("automation"),
+    id: Type.String({ minLength: 1, maxLength: 128 }),
+    name: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),
+  }),
+  node({
+    kind: Type.Union([Type.Literal("chat"), Type.Literal("scheduled-session")]),
+    id: Type.String({ minLength: 1, maxLength: 128 }),
+    name: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),
+  }),
+]);
 export const ProtectedResearchTopicDetailSchema = node({
   id: topicId,
   title: Type.String({ minLength: 1, maxLength: 240 }),
@@ -112,6 +125,26 @@ export const ProtectedResearchTopicDetailSchema = node({
   lastNotifiedAtMs: nullableTimestamp,
   serviceCount: Type.Integer({ minimum: 0 }),
   linkedConversationCount: Type.Integer({ minimum: 0 }),
+  learnedFetchFlow: Type.Optional(Type.String({ minLength: 1, maxLength: 4_000 })),
+  relatedAutomations: Type.Optional(
+    Type.Array(
+      node({
+        id: Type.String({ minLength: 1, maxLength: 128 }),
+        name: Type.String({ minLength: 1, maxLength: 160 }),
+      }),
+      { maxItems: 50 },
+    ),
+  ),
+  history: Type.Optional(
+    Type.Array(
+      node({
+        atMs: Type.Integer({ minimum: 0 }),
+        source: topicHistorySource,
+        text: Type.String({ minLength: 1, maxLength: 1_000 }),
+      }),
+      { maxItems: 8 },
+    ),
+  ),
 });
 export const ProtectedResearchTopicDetailResponseSchema = node({
   topic: ProtectedResearchTopicDetailSchema,

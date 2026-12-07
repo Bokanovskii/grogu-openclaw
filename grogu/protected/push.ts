@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   isWithinProtectedAutomationQuietHours,
   type ProtectedAutomationQuietHours,
 } from "../../packages/gateway-protocol/src/protected-automation.js";
+import { LruCache } from "../../src/infra/lru-cache.js";
 import type { WebPushMutationGuard } from "../../src/infra/push-web-store.records.js";
 import {
   clearBoundWebPushSubscription,
@@ -18,6 +19,63 @@ import { listProtectedAutomationOwnerInbox } from "./automation-lifecycle-store.
 
 // High urgency asks push services not to defer delivery to idle devices.
 const ownerDeliveryOptions = { TTL: 86_400, urgency: "high", timeout: 10_000 } as const;
+type AutomationPushReceipt = {
+  profileId: string;
+  runId: string;
+  provider: ReturnType<typeof pushProvider>;
+  sentAtMs: number;
+  acceptedAtMs?: number;
+  worker?: { receivedAtMs: number; shownAtMs: number; serverReceivedAtMs: number };
+};
+const automationPushReceipts = new LruCache<AutomationPushReceipt>(2_048);
+
+function finishAutomationPushReceipt(token: string, receipt: AutomationPushReceipt) {
+  if (!receipt.worker || receipt.acceptedAtMs === undefined) {
+    return;
+  }
+  automationPushReceipts.delete(token);
+  process.stderr.write(
+    `${JSON.stringify({
+      event: "automation-alert-push-receipt",
+      runId: receipt.runId,
+      provider: receipt.provider,
+      acceptedAtMs: receipt.acceptedAtMs,
+      workerReceivedAtMs: receipt.worker.receivedAtMs,
+      workerShownAtMs: receipt.worker.shownAtMs,
+      serverReceivedAtMs: receipt.worker.serverReceivedAtMs,
+    })}\n`,
+  );
+}
+
+export function recordProtectedAutomationPushReceipt(input: {
+  profileId: string;
+  receiptToken: string;
+  receivedAtMs: number;
+  shownAtMs: number;
+}) {
+  const now = Date.now();
+  const receipt = automationPushReceipts.peek(input.receiptToken);
+  if (!receipt || receipt.profileId !== input.profileId || receipt.worker) {
+    return;
+  }
+  if (now - receipt.sentAtMs > ownerDeliveryOptions.TTL * 1_000) {
+    automationPushReceipts.delete(input.receiptToken);
+    return;
+  }
+  if (
+    input.receivedAtMs < receipt.sentAtMs - 5 * 60_000 ||
+    input.shownAtMs < input.receivedAtMs ||
+    input.shownAtMs > now + 5 * 60_000
+  ) {
+    return;
+  }
+  receipt.worker = {
+    receivedAtMs: input.receivedAtMs,
+    shownAtMs: input.shownAtMs,
+    serverReceivedAtMs: now,
+  };
+  finishAutomationPushReceipt(input.receiptToken, receipt);
+}
 
 function pushProvider(endpoint: string) {
   const host = new URL(endpoint).hostname;
@@ -244,6 +302,7 @@ async function notifyProtectedOwner(params: {
       return;
     }
     const ownerProfileId = owner.profileId;
+    const receiptTokens = new Map<string, string>();
     if (params.automation && params.automation.profileId !== owner.profileId) {
       outcome = "not-service-owner";
       return;
@@ -302,8 +361,49 @@ async function notifyProtectedOwner(params: {
             automation?.assertCurrent();
             return send({
               subscriptions: targets,
-              payload: params.payload,
+              payload: automation
+                ? (target) => {
+                    const token = randomBytes(24).toString("base64url");
+                    receiptTokens.set(target.subscriptionId, token);
+                    automationPushReceipts.set(token, {
+                      profileId: ownerProfileId,
+                      runId: automation.runId,
+                      provider: pushProvider(target.endpoint),
+                      sentAtMs: Date.now(),
+                    });
+                    return { ...params.payload, receiptToken: token };
+                  }
+                : params.payload,
               deliveryOptions: ownerDeliveryOptions,
+              ...(automation && {
+                onResult(result, acceptedAtMs) {
+                  const token = receiptTokens.get(result.subscriptionId);
+                  const receipt = token && automationPushReceipts.peek(token);
+                  if (!token || !receipt) {
+                    return;
+                  }
+                  if (!result.ok) {
+                    automationPushReceipts.delete(token);
+                    return;
+                  }
+                  const { provider } = receipt;
+                  const { statusCode } = result;
+                  const { runId } = automation;
+                  receipt.acceptedAtMs = acceptedAtMs;
+                  process.stderr.write(
+                    `${JSON.stringify({
+                      event: "automation-alert-push-accepted",
+                      runId,
+                      provider,
+                      acceptedAtMs,
+                      statusCode,
+                      ttlSeconds: ownerDeliveryOptions.TTL,
+                      urgency: ownerDeliveryOptions.urgency,
+                    })}\n`,
+                  );
+                  finishAutomationPushReceipt(token, receipt);
+                },
+              }),
             });
           },
         };

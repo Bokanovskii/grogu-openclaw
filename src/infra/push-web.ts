@@ -169,6 +169,7 @@ type WebPushPayload = {
   renotify?: boolean;
   tag?: string;
   url?: string;
+  receiptToken?: string;
 };
 
 async function sendPreparedWebPushNotification(
@@ -217,8 +218,9 @@ async function sendPreparedWebPushNotification(
 async function sendPreparedWebPushNotifications(params: {
   webPush: WebPushRuntime;
   subscriptions: readonly WebPushSubscription[];
-  payload: WebPushPayload;
+  payload: WebPushPayload | ((subscription: WebPushSubscription) => WebPushPayload);
   deliveryOptions?: WebPushDeliveryOptions;
+  onResult?: (result: WebPushSendResult, settledAtMs: number) => void;
   baseDir?: string;
 }): Promise<WebPushSendResult[]> {
   const { subscriptions, webPush } = params;
@@ -227,14 +229,16 @@ async function sendPreparedWebPushNotifications(params: {
   }
 
   const mapped: WebPushSendResult[] = await Promise.all(
-    subscriptions.map((subscription) =>
-      sendPreparedWebPushNotification(
+    subscriptions.map(async (subscription) => {
+      const result = await sendPreparedWebPushNotification(
         webPush,
         subscription,
-        params.payload,
+        typeof params.payload === "function" ? params.payload(subscription) : params.payload,
         params.deliveryOptions,
-      ),
-    ),
+      );
+      params.onResult?.(result, Date.now());
+      return result;
+    }),
   );
 
   // Clean up expired subscriptions (HTTP 410 Gone or 404 Not Found) per Web Push spec.

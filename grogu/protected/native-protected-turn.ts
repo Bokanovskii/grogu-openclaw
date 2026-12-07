@@ -23,7 +23,10 @@ import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pric
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
-import { describeInvalidRequest } from "../plugins/research-topics/schema.js";
+import {
+  describeInvalidRequest,
+  researchCheckRefusals,
+} from "../plugins/research-topics/schema.js";
 import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
 import { ProtectedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
@@ -437,13 +440,29 @@ export async function runNativeProtectedTurn(options: {
     if (trace) {
       researchTrace.set(event.callId, trace);
       if (isRecord(event.arguments)) {
-        const { action, id, expectedRevision, operationId } = event.arguments;
+        const {
+          action,
+          id,
+          expectedRevision,
+          operationId,
+          workState,
+          monitoringReason,
+          nextDueAtMs,
+        } = event.arguments;
         trace.arguments = {
           ...(typeof action === "string" && /^[a-z_]{1,32}$/u.test(action) ? { action } : {}),
           ...(Value.Check(ProtectedResearchTopicIdSchema, id) ? { id } : {}),
           ...(Number.isSafeInteger(expectedRevision) ? { expectedRevision } : {}),
           ...(action === "record_check"
-            ? { hasOperationId: typeof operationId === "string" && Boolean(operationId.trim()) }
+            ? {
+                hasOperationId: typeof operationId === "string" && Boolean(operationId.trim()),
+                ...(workState === "ready" || workState === "waiting" || workState === "monitoring"
+                  ? { workState }
+                  : {}),
+                hasMonitoringReason:
+                  typeof monitoringReason === "string" && Boolean(monitoringReason.trim()),
+                hasDueTime: Number.isSafeInteger(nextDueAtMs),
+              }
             : {}),
         };
       }
@@ -499,12 +518,15 @@ export async function runNativeProtectedTurn(options: {
       turn.assertCurrent();
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
       if (research) {
+        const message = Object.values(researchCheckRefusals).find(
+          (refusal) => error instanceof Error && refusal === error.message,
+        );
+        if (message) {
+          turn.nativeErrorDiagnostic?.(`Research tool refused: ${message}`);
+        }
         return failResearch(
-          error instanceof Error &&
-            error.message ===
-              "Research ledger revision changed. Reread and reconcile before editing."
-            ? error.message
-            : "The Research tool could not confirm the operation. Read the topic before retrying a write.",
+          message ??
+            "The Research tool could not confirm the operation. Read the topic before retrying a write.",
         );
       }
       const scriptError =

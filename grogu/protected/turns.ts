@@ -801,6 +801,7 @@ async function runMentionedAgent(
                           ? { label: prior.label, tool: prior.tool }
                           : {}),
                         ...(script ? { script } : {}),
+                        ...(script?.kind === "error" ? { status: "failed" as const } : {}),
                         ...(durationMs === undefined ? {} : { durationMs }),
                       };
                       await turn.activity(item);
@@ -2332,6 +2333,9 @@ export function createCanonicalProtectedTurns(options: {
               : undefined;
           if (activity && script) {
             activity.script = script;
+            if (script.kind === "error") {
+              activity.status = "failed";
+            }
           }
           if (activity) {
             updates = updates

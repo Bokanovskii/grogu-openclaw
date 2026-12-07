@@ -37,10 +37,8 @@ import {
 } from "./member-worker-native-session.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import {
-  activityToolName,
   mergeActivityDetail,
-  projectActivity,
-  projectNativeBrowserActivity,
+  projectNativeToolActivity,
   projectToolInput,
   projectToolOutcome,
   projectToolResult,
@@ -176,15 +174,7 @@ function visibleTool(
   status: ProtectedActivity["status"],
   browserTarget?: string,
 ) {
-  const browser = projectNativeBrowserActivity(name, callId, status, browserTarget);
-  if (browser) {
-    return browser;
-  }
-  const activity = projectActivity(name, callId, status);
-  if (activity) {
-    activity.tool = activityToolName(name) ?? name;
-  }
-  return activity;
+  return projectNativeToolActivity(name, callId, status, { target: browserTarget });
 }
 
 async function collectInput(turn: ProtectedTurn, history: readonly ProtectedMessage[]) {
@@ -497,6 +487,9 @@ export async function runNativeProtectedTurn(options: {
       const script = projectScriptActivity(event.name, result.details);
       if (script) {
         activity.script = script;
+        if (script.kind === "error") {
+          activity.status = "failed";
+        }
       }
       hostActivity.set(event.callId, activity);
     }

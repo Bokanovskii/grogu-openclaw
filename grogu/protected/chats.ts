@@ -150,7 +150,7 @@ import {
   createWidgetChain,
   mergeActivityDetail,
   projectActivity,
-  projectNativeBrowserActivity,
+  projectNativeToolActivity,
   projectConnectorFailure,
   projectFileOutcome,
   projectToolCallId,
@@ -1153,7 +1153,8 @@ export function createProtectedChats(options: {
           const failure = interrupted
             ? "interrupted"
             : projectConnectorFailure(message.toolName, message.details);
-          const failed = Boolean(message.isError) || failure !== undefined;
+          const failed =
+            Boolean(message.isError) || failure !== undefined || script?.kind === "error";
           const detail = mergeActivityDetail(
             prior.detail,
             failed ? undefined : projectToolOutcome(message.toolName, message.details),
@@ -1397,26 +1398,19 @@ export function createProtectedChats(options: {
             reasoning.push(block.thinking.trim());
           }
           if (block.type === "toolCall") {
-            if (
+            const native =
               message.excludeFromContext === true &&
               typeof message.idempotencyKey === "string" &&
-              message.idempotencyKey.startsWith("protected-native:")
-            ) {
-              const browser = projectNativeBrowserActivity(
-                block.name,
-                block.id,
-                "running",
-                isRecord(block.arguments) ? block.arguments.target : undefined,
-              );
-              if (browser) {
-                activity.set(browser.id, browser);
-                continue;
-              }
-            }
-            const item = projectActivity(block.name, block.id, "running", block.arguments);
+              message.idempotencyKey.startsWith("protected-native:");
+            const item = (native ? projectNativeToolActivity : projectActivity)(
+              block.name,
+              block.id,
+              "running",
+              block.arguments,
+            );
             if (item) {
-              const tool = activityToolName(block.name);
-              const detail = projectToolInput(block.name, block.arguments);
+              const tool = item.tool ?? activityToolName(block.name);
+              const detail = item.detail ?? projectToolInput(block.name, block.arguments);
               activity.set(item.id, {
                 ...item,
                 ...(tool ? { tool } : {}),

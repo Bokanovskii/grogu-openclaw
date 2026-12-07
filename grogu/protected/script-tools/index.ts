@@ -5,10 +5,9 @@ import {
 import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import {
-  SCRIPT_BROWSER_SOURCE_UNREADABLE,
   SCRIPT_PLUGIN_ID,
   SCRIPT_TOOL_NAMES,
-  SCRIPT_WORKSPACE_BUSY,
+  scriptRefusalText,
   ScriptEmptySchema,
   ScriptExecuteSchema,
   ScriptBrowserExecuteSchema,
@@ -42,16 +41,12 @@ function createTools(context: OpenClawPluginToolContext<2>) {
       result = await run();
     } catch (error) {
       const code = error instanceof Error && "code" in error ? error.code : undefined;
-      if (code !== SCRIPT_WORKSPACE_BUSY && code !== SCRIPT_BROWSER_SOURCE_UNREADABLE) {
+      const text = scriptRefusalText(code);
+      if (!text) {
         throw error;
       }
       context.assertInvocationCurrent();
-      return textResult(
-        code === SCRIPT_WORKSPACE_BUSY
-          ? "The script workspace is busy. This tool did not run. Wait and try again, or use another tool."
-          : "No script ran. Use temporary_file_write with a fresh relative path in this run, then call script_execute with that exact path.",
-        { error: code },
-      );
+      return textResult(text, { error: code });
     }
     context.assertInvocationCurrent();
     const text =

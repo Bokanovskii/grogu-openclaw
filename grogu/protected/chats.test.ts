@@ -1716,6 +1716,39 @@ void test("saved native fallback metadata works without an artifact and yields t
   assert.deepEqual(artifact?.requestedModel, requestedModel);
 });
 
+void test("saved native tools retain their names and script refusal messages after reload", async (t) => {
+  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
+  const call = (name: string, id: string) => ({
+    ...assistant(""),
+    content: [{ type: "toolCall", id, name, arguments: {} }],
+    stopReason: "toolUse",
+    excludeFromContext: true,
+    idempotencyKey: `protected-native:${id}:call`,
+  });
+  await append(parent.id, [
+    user("Run a synthetic check"),
+    call("bash", "call-bash"),
+    { role: "toolResult", toolName: "bash", toolCallId: "call-bash", content: [] },
+    call("script_execute", "call-script"),
+    {
+      role: "toolResult",
+      toolName: "script_execute",
+      toolCallId: "call-script",
+      content: [],
+      details: { error: "script_workspace_busy" },
+    },
+    assistant("The synthetic check finished."),
+  ]);
+  const { messages } = await chats.reopen().read(authority, parent.id);
+  const [bash, script] = messages.find(({ role }) => role === "assistant")?.activity ?? [];
+  assert.equal(bash?.tool, "bash");
+  assert.equal(bash?.label, "Using a tool");
+  assert.equal(script?.tool, "Script");
+  assert.equal(script?.status, "failed");
+  assert.equal(script?.script?.kind, "error");
+  assert.match(script?.script?.text ?? "", /script workspace is busy/u);
+});
+
 void test("Research cards preserve native receipt time on replay without replacing model usage", async (t) => {
   const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
   await append(parent.id, [

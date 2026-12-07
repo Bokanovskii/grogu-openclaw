@@ -1,6 +1,8 @@
 """Staged read dispatcher for the native Seaglass companion; not a CLI."""
 
 import json as _json
+import os as _os
+import sqlite3 as _sqlite3
 import sys as _sys
 from sqlite3 import Connection as _Connection
 
@@ -66,15 +68,93 @@ def _size(value):
     return _encoded(_json.dumps(value, separators=(",", ":")))
 
 
+_CHAT_DB_SUFFIX = _os.path.join("Library", "Messages", "chat.db")
+_ADDRESS_BOOK_FILE = "AddressBook-v22.abcddb"
+
+
+def _contact_key(handle):
+    handle = handle.strip()
+    if "@" in handle:
+        return handle.lower()
+    digits = "".join(character for character in handle if "0" <= character <= "9")
+    # North American numbers appear both with and without the country code.
+    if len(digits) == 11 and digits[0] == "1":
+        digits = digits[1:]
+    return digits or None
+
+
+def _address_books(connection):
+    for _, name, path in connection.execute("PRAGMA database_list"):
+        if name == "im" and path.endswith(_os.sep + _CHAT_DB_SUFFIX):
+            root = _os.path.join(
+                path[: -len(_CHAT_DB_SUFFIX)], "Library", "Application Support", "AddressBook",
+            )
+            sources = _os.path.join(root, "Sources")
+            found = [_os.path.join(root, _ADDRESS_BOOK_FILE)]
+            if _os.path.isdir(sources):
+                found += [
+                    _os.path.join(sources, source, _ADDRESS_BOOK_FILE) for source in sorted(_os.listdir(sources))
+                ]
+            return [book for book in found if _os.path.isfile(book)]
+    return []
+
+
+def _contacts(connection):
+    """Owner contact names by normalized handle, read from the Contacts databases beside chat.db.
+
+    The launcher's Full Disk Access covers these files. Any unreadable book is skipped and the
+    reply keeps raw handles.
+    """
+    names = {}
+    try:
+        books = _address_books(connection)
+    except (OSError, _sqlite3.Error):
+        return names
+    for book in books:
+        uri = "file:" + book.replace("%", "%25").replace("?", "%3F").replace("#", "%23") + "?mode=ro"
+        try:
+            contacts = _sqlite3.connect(uri, uri=True)
+        except _sqlite3.Error:
+            continue
+        try:
+            records = {
+                key: (nickname or f"{first or ''} {last or ''}".strip() or organization or "").strip()
+                for key, first, last, nickname, organization in contacts.execute(
+                    "SELECT Z_PK, ZFIRSTNAME, ZLASTNAME, ZNICKNAME, ZORGANIZATION FROM ZABCDRECORD"
+                )
+            }
+            for owner, handle in contacts.execute(
+                "SELECT ZOWNER, ZFULLNUMBER FROM ZABCDPHONENUMBER WHERE ZFULLNUMBER IS NOT NULL "
+                "UNION ALL SELECT ZOWNER, ZADDRESS FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL"
+            ):
+                key = _contact_key(str(handle))
+                if key and records.get(owner):
+                    names.setdefault(key, records[owner][:256])
+        except _sqlite3.Error:
+            continue
+        finally:
+            contacts.close()
+    return names
+
+
+def _sender(contacts, handle):
+    if handle is None:
+        return None
+    return contacts.get(_contact_key(handle) or "")
+
+
 def _messages(connection, name, arguments, chat_id, handle):
     window = _resolve_window(
         day=arguments.get("day"), since=arguments.get("since"), until=arguments.get("until"),
     )
     if name == "count_messages":
-        return {
+        reply = {
             "since": window.since, "until": window.until,
             **_count(connection, window, chat_id=chat_id, handle=handle),
         }
+        if handle is not None:
+            reply["contact"] = {"handle": handle, "name": _sender(_contacts(connection), handle)}
+        return reply
     limit = _integer(arguments.get("limit", MAX_ROWS if name == "recent_messages" else 20), 1, MAX_ROWS)
     cursor = arguments.get("cursor")
     if cursor is not None:
@@ -93,6 +173,7 @@ def _messages(connection, name, arguments, chat_id, handle):
         connection, window, limit=limit, cursor=cursor, chat_id=chat_id, handle=handle,
         contains=query, include_text=include_text,
     )
+    contacts = _contacts(connection)
     reply = {"since": window.since, "until": window.until, "limit": limit, "next_cursor": None, "messages": []}
     if name == "recent_messages":
         reply = {"source": "live_chat_db", "newest_source_ts": newest, **reply}
@@ -104,6 +185,8 @@ def _messages(connection, name, arguments, chat_id, handle):
             "message_id": row.rowid, "chat_id": row.chat_id, "ts": row.ts,
             "is_from_me": row.is_from_me, "handle": row.handle, "has_attachment": row.has_attachment,
         }
+        if row.handle is not None:
+            message["sender"] = _sender(contacts, row.handle)
         if include_text:
             message["text"], truncated = _text(row.text)
             if truncated:
@@ -144,6 +227,7 @@ def read(connection: _Connection, name: str, arguments: dict[str, object]) -> di
     payload = _fetch_conversation(
         connection, chat_id, around_ts=_timestamp(arguments.get("around_ts")), limit=limit,
     )
+    contacts = _contacts(connection)
     messages = []
     used = 64
     # Newest rows matter most; drop the oldest if the reply would be too large.
@@ -154,6 +238,8 @@ def read(connection: _Connection, name: str, arguments: dict[str, object]) -> di
             "handle": row["sender"], "text": text,
             "has_attachment": row["has_attachment"], "attachment_kind": row["attachment_kind"],
         }
+        if row["sender"] is not None:
+            message["sender"] = _sender(contacts, row["sender"])
         if truncated:
             message["text_truncated"] = True
         used += _size(message) + 1

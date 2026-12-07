@@ -5,7 +5,7 @@ import { setImmediate as yieldControl, setTimeout as pause } from "node:timers/p
 import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
-import { sleepWithAbort } from "../../packages/retry/src/index.js";
+import { raceWithTimeout, sleepWithAbort } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
 import { wrapExternalContent } from "../../src/security/external-content.js";
@@ -142,10 +142,14 @@ type NativeInvocation = Pick<
 type NativeOpening = Parameters<typeof openMemberWorkerNativeSession>[0]["opening"];
 type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "start-failed";
 const HOT_LEASE_MS = 30_000;
+// The guest expires a spare after 15 s. Bound foreground waiting below that window.
+const HOT_HANDOFF_MS = 10_000;
 const HOT_RETRY_MS = 250;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
+  started?: true;
+  waiting?: true;
   refill(): void;
   retire(): void;
   disarm(): void;
@@ -1510,7 +1514,11 @@ export function createProtectedScriptBroker(options: {
             traceSdk,
           },
           sparky,
-          undefined,
+          (mark) => {
+            if (mark === "nativeStartAccepted") {
+              lease.started = true;
+            }
+          },
           randomUUID(),
         );
       warming = openSpare()
@@ -1585,9 +1593,31 @@ export function createProtectedScriptBroker(options: {
       if (lease.key !== key) {
         return { outcome: "binding-mismatch" };
       }
-      if (!lease.session) {
-        lease.retire();
+      if (lease.waiting) {
         return { outcome: "pending" };
+      }
+      if (!lease.session) {
+        if (!lease.started || !warming) {
+          lease.retire();
+          return { outcome: "pending" };
+        }
+        invocation.signal.throwIfAborted();
+        invocation.assertCurrent();
+        lease.waiting = true;
+        try {
+          await raceWithTimeout(warming, HOT_HANDOFF_MS, () => undefined, {
+            signal: invocation.signal,
+            ref: false,
+          });
+          invocation.signal.throwIfAborted();
+          invocation.assertCurrent();
+          if (hotLeases.get(target) !== lease || !lease.session) {
+            lease.retire();
+            return { outcome: "pending" };
+          }
+        } finally {
+          lease.waiting = undefined;
+        }
       }
       hotLeases.delete(target);
       lease.disarm();

@@ -283,7 +283,7 @@ test("a new focus hint prepares a lease after the worker recovers without a fore
   assert.notEqual(starts[0], starts[1]);
 });
 
-test("interactive spare claims never wait for preparation and refill after a guest claim", async (t) => {
+test("interactive spare claims skip unadmitted work and refill after a guest claim", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { scope } = invocation();
   const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
@@ -517,6 +517,75 @@ test("interactive spare claims never wait for preparation and refill after a gue
       await setImmediate();
       assert.equal(calls.filter(({ op }) => op === "workspace.close").length, closeCount + 1);
     }
+  }
+});
+
+test("Send reserves one admitted focus spare while it finishes SDK preparation", async (t) => {
+  for (const outcome of ["ready", "timeout", "cancelled"] as const) {
+    await t.test(outcome, async (child) => {
+      child.mock.timers.enable({ apis: ["setTimeout"] });
+      const { scope } = invocation();
+      const cancel = new AbortController();
+      const openDispatched = Promise.withResolvers<void>();
+      const allowSdkReady = Promise.withResolvers<void>();
+      const { broker, calls } = fixture(async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            return { ready: true, warmAdmission: true };
+          case "native.start":
+            return { accepted: true };
+          case "native.exchange":
+            if (request.frame?.type === "open") {
+              openDispatched.resolve();
+              await allowSdkReady.promise;
+              return { admitted: true, frame: { type: "ready", prepareSdk: true } };
+            }
+            return { admitted: true, frame: null };
+          case "native.claim":
+            return { claimed: true };
+          default:
+            return undefined;
+        }
+      });
+      child.after(async () => {
+        allowSdkReady.resolve();
+        await broker.shutdown();
+      });
+      const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+      const take = (current = scope) => broker.takeReadyHot(current, "binding", "fixture", github);
+      broker.requestHot(scope, "binding", "fixture", github);
+      await openDispatched.promise;
+      assert.deepEqual(await broker.takeReadyHot(scope, "different", "fixture", github), {
+        outcome: "binding-mismatch",
+      });
+      const first = take({ ...scope, signal: cancel.signal });
+      assert.deepEqual(await take(), { outcome: "pending" });
+      if (outcome === "timeout") {
+        child.mock.timers.tick(10_000);
+        assert.deepEqual(await first, { outcome: "pending" });
+        allowSdkReady.resolve();
+        await setImmediate();
+        assert.deepEqual(await take(), { outcome: "no-lease" });
+        return;
+      }
+      if (outcome === "cancelled") {
+        const cancelled = assert.rejects(first, { name: "AbortError" });
+        cancel.abort();
+        await cancelled;
+      }
+      const selected = outcome === "ready" ? first : take();
+      allowSdkReady.resolve();
+      const result = await selected;
+      assert.equal(result.outcome, "ready");
+      const firstStart = calls.find(({ op }) => op === "native.start");
+      assert.ok(firstStart?.op === "native.start");
+      assert.equal(await result.session.claim(scope), true);
+      const claim = calls.find(({ op }) => op === "native.claim");
+      assert.ok(claim?.op === "native.claim");
+      assert.equal(claim.workspaceId, firstStart.workspaceId);
+      assert.equal(claim.jobId, firstStart.jobId);
+      await result.session.close();
+    });
   }
 });
 

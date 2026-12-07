@@ -563,7 +563,7 @@ export class MemberWorkerFailure extends ProtectedError {
 
 export class MemberWorkerAdmissionFailure extends Error {
   constructor(
-    readonly phase: "native-readiness" | "browser-module",
+    readonly phase: "native-readiness",
     cause: unknown,
   ) {
     super("Private worker admission failed.", { cause });
@@ -617,7 +617,6 @@ export type MemberWorkerAdmissionCode =
   | "unknown"
   | "script_unavailable"
   | "script_transport_unavailable"
-  | "script_browser_unavailable"
   | "invalid-request"
   | "capacity"
   | "not-found"
@@ -643,7 +642,6 @@ export function memberWorkerAdmissionCode(error: unknown): MemberWorkerAdmission
     switch (error.code) {
       case "script_unavailable":
       case "script_transport_unavailable":
-      case "script_browser_unavailable":
         return error.code;
     }
   }

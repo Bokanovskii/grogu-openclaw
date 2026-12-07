@@ -850,7 +850,9 @@ test("native provider exceptions reach the bound turn without exposing credentia
 async function checkNativeToolCatalog(t, provider) {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const tools = Array.from({ length: 48 }, (_, index) => ({
-    name: `catalog_tool_${index}`,
+    name:
+      ["notification_decision", "sessions_send", "automation_complete", "next_check"][index] ??
+      `catalog_tool_${index}`,
     description: "Synthetic host tool.",
     parameters: { type: "object", additionalProperties: false },
   }));
@@ -927,6 +929,16 @@ async function checkNativeToolCatalog(t, provider) {
     assert.deepEqual(
       registered.filter(({ name }) => name !== "open_alcove_browser").map(({ name }) => name),
       tools.map(({ name }) => name),
+    );
+    assert.deepEqual(
+      registered.filter(({ defer }) => defer === "never").map(({ name }) => name),
+      [
+        "open_alcove_browser",
+        "notification_decision",
+        "sessions_send",
+        "automation_complete",
+        "next_check",
+      ],
     );
     send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });
     assert.deepEqual(await receiveWhileRunning(), {

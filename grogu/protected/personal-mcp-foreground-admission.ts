@@ -32,6 +32,7 @@ export type ConnectorReadStage =
   | "reader-binding-mismatch"
   | "retire-unconfirmed"
   | "read-failed"
+  | "refresh-failed"
   | "read-error-result"
   | "read-unsupported-content"
   | "read-too-large";

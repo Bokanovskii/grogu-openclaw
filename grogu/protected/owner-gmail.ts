@@ -29,6 +29,28 @@ function unavailable() {
   return new Error("Owner Gmail is unavailable. Try again or start sign-in again.");
 }
 
+type RefreshFailure = Readonly<{
+  outcome: "reauthorization_required" | "unavailable";
+  phase: string;
+  reason: string;
+  httpStatus?: number;
+}>;
+
+function reportRefresh(failure: RefreshFailure) {
+  process.stderr.write(`${JSON.stringify({ event: "protected-gmail-refresh", ...failure })}\n`);
+}
+
+/** A plain reason built only from fixed refresh codes, never from provider text. */
+export function ownerGmailRefreshFailureMessage({ outcome, reason, httpStatus }: RefreshFailure) {
+  if (reason === "none") {
+    return "Gmail has no saved Google sign-in to renew. Reconnect Gmail in Alcove Settings.";
+  }
+  const detail = httpStatus === undefined ? reason : `${reason}, HTTP ${httpStatus}`;
+  return outcome === "reauthorization_required"
+    ? `Google would not renew the Gmail sign-in (${detail}). Reconnect Gmail in Alcove Settings.`
+    : `Google could not renew the Gmail sign-in right now (${detail}). Try again.`;
+}
+
 type GmailReadRecord = ReturnType<
   ReturnType<ReturnType<typeof createGmailSearchDiagnostics>>["finish"]
 >;
@@ -79,43 +101,42 @@ export function createOwnerGmail({
   }
   const redirectUri = `${origin}${PROTECTED_OWNER_GMAIL_CALLBACK_PATH}`;
   const google = createGmailGoogleOAuth({ ...operator, redirectUri });
+  const refreshOffline = createGmailGoogleOfflineRefresh({
+    clientId: operator.clientId,
+    clientSecret: operator.clientSecret,
+    fetchImpl: fetch,
+  });
+  // Custody hides refresh errors behind a fixed message; keep the last fixed reason for the reader.
+  let lastRefreshFailure: { at: number; failure: RefreshFailure } | undefined;
+  const refreshFailed = (failure: RefreshFailure) => {
+    reportRefresh(failure);
+    lastRefreshFailure = { at: Date.now(), failure };
+  };
   const custody = createGmailCredentialCustody({
     store,
     enrollment: operator.enrollOnFirstSignIn
       ? { expectedGoogleAddress: operator.expectedGoogleAddress }
       : undefined,
     verifyGoogleAccount: google.verifyGoogleAccount,
-    async refresh({ connection: bound, version, signal, assertCurrent }) {
+    async refresh({ connection: bound, version, signal }) {
       const refreshToken = store.refreshToken(bound, version);
       if (!refreshToken) {
+        refreshFailed({ outcome: "reauthorization_required", phase: "material", reason: "none" });
         return null;
       }
-      const owner = {
-        profileId: bound.profileId,
-        googleAccountId: bound.googleAccountId,
-        clientId: operator.clientId,
+      const result = await refreshOffline({ refreshToken, signal });
+      if (result.outcome !== "refreshed") {
+        refreshFailed(result);
+        if (result.outcome === "unavailable") {
+          // A temporary failure keeps the grant; only Google's rejection needs a new sign-in.
+          throw new Error("Gmail access could not be refreshed.");
+        }
+        return null;
+      }
+      return {
+        credential: result.credential,
+        ...(result.rotatedRefreshToken ? { refreshToken: result.rotatedRefreshToken } : {}),
       };
-      let verified:
-        | { credential: { accessToken: string; expiresAt: number }; refreshToken?: string }
-        | undefined;
-      const outcome = await createGmailGoogleOfflineRefresh({
-        owner,
-        clientSecret: operator.clientSecret,
-        fetchImpl: fetch,
-      })({
-        grant: { ...owner, connectionId: "owner-gmail", version, refreshToken },
-        revocationSignal: signal,
-        isCurrent: () => assertCurrent() === undefined,
-        hasContinuity: () => true,
-        acceptVerified({ credential, rotatedRefreshToken }) {
-          verified = {
-            credential,
-            ...(rotatedRefreshToken ? { refreshToken: rotatedRefreshToken } : {}),
-          };
-          return true;
-        },
-      });
-      return outcome === "verified" && verified ? verified : null;
     },
     // Revoking the refresh token ends the whole grant, even after its access token expired.
     revoke: ({ credential, ...live }) =>
@@ -189,9 +210,28 @@ export function createOwnerGmail({
         },
       });
       await login.revalidate();
+      const startedAt = Date.now();
+      const refreshFailure = () => {
+        const last = lastRefreshFailure;
+        return last && last.at >= startedAt
+          ? connectorReadFailure("refresh-failed", ownerGmailRefreshFailureMessage(last.failure))
+          : undefined;
+      };
+      let version: string | undefined;
+      try {
+        version = await custody.currentGrant(login);
+      } catch (error) {
+        throw refreshFailure() ?? error;
+      }
+      if (!version) {
+        const failure = refreshFailure();
+        if (failure) {
+          throw failure;
+        }
+        return undefined;
+      }
       // Only offline grants record this operator's OAuth client, so only they are credited.
-      const version = await custody.currentGrant(login);
-      if (!version || !store.refreshToken(connection, version)) {
+      if (!store.refreshToken(connection, version)) {
         return undefined;
       }
       const assertCurrent = await custody.pinAccessGrant(login, version);

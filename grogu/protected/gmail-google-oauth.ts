@@ -4,9 +4,12 @@ import {
   cancelUnreadResponseBody,
   readResponseWithLimit,
 } from "../../src/infra/http-response-body.js";
-import type { ProtectedGmailOfflineOwner } from "../../src/state/protected-gmail-credentials.js";
 import type { createGmailCredentialCustody } from "./gmail-credential-custody.js";
-import { hasExactGmailScopes, type createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
+import {
+  hasExactGmailScopes,
+  hasGmailReadScope,
+  type createGmailOAuthAdmission,
+} from "./gmail-oauth-admission.js";
 
 type Exchange = Parameters<typeof createGmailOAuthAdmission>[0]["exchange"];
 type VerifyAccount = Parameters<typeof createGmailCredentialCustody>[0]["verifyGoogleAccount"];
@@ -20,17 +23,8 @@ type GoogleTransportOptions = Omit<Client, "redirectUri"> & {
 type VerifiedBearer = Parameters<VerifyAccount>[0]["credential"];
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
-const TOKEN_INFO_URL = "https://oauth2.googleapis.com/tokeninfo";
 const KEYS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 const REVOCATION_URL = "https://oauth2.googleapis.com/revoke";
-const OFFLINE_TOKEN_FIELDS = new Set([
-  "access_token",
-  "expires_in",
-  "scope",
-  "token_type",
-  "id_token",
-  "refresh_token",
-]);
 
 function decode(segment: string): unknown {
   return JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
@@ -56,7 +50,7 @@ function createGoogleTransport(params: GoogleTransportOptions) {
   }
 
   async function requestJson(
-    url: typeof TOKEN_URL | typeof KEYS_URL | typeof TOKEN_INFO_URL,
+    url: typeof TOKEN_URL | typeof KEYS_URL,
     live: LiveOperation & { strictResponse?: true },
     init?: RequestInit,
   ): Promise<unknown> {
@@ -161,7 +155,6 @@ function createGoogleTransport(params: GoogleTransportOptions) {
         return grant;
       }
       if (
-        Object.keys(payload).some((field) => !OFFLINE_TOKEN_FIELDS.has(field)) ||
         typeof refreshToken !== "string" ||
         !/^[\x21-\x7e]{1,4096}$/u.test(refreshToken) ||
         refreshToken === grant.accessToken ||
@@ -272,100 +265,48 @@ function createGoogleTransport(params: GoogleTransportOptions) {
     }
   }
 
-  return { exchangeCode, exchange, requestJson, revoke, verifyGoogleAccount, verifyIdToken };
+  return { exchange, revoke, verifyGoogleAccount };
 }
 
-type OfflineRefreshBinding = ProtectedGmailOfflineOwner &
-  Readonly<{ connectionId: "owner-gmail"; version: string }>;
-type OfflineRefreshGrant = OfflineRefreshBinding & Readonly<{ refreshToken: string }>;
-const REAUTHORIZE = "personal_read_reauthorization_required";
+const REFRESH_ERRORS = new Set([
+  "invalid_grant",
+  "invalid_client",
+  "unauthorized_client",
+  "invalid_request",
+  "invalid_scope",
+]);
 
-function googleEpochMilliseconds(value: unknown): number {
-  // Tokeninfo can encode epoch seconds as a decimal string. Do not coerce other shapes.
-  const seconds =
-    typeof value === "string" && /^[1-9]\d{0,15}$/u.test(value) ? Number(value) : value;
-  return typeof seconds === "number" &&
-    seconds > 0 &&
-    Number.isSafeInteger(seconds * 1000) &&
-    Number.isSafeInteger(seconds)
-    ? seconds * 1000
-    : 0;
-}
+export type GmailOfflineRefreshResult =
+  | Readonly<{
+      outcome: "refreshed";
+      credential: VerifiedBearer;
+      rotatedRefreshToken?: string;
+    }>
+  | Readonly<{
+      outcome: "reauthorization_required" | "unavailable";
+      phase: "token-request" | "token-response";
+      reason: string;
+      httpStatus?: number;
+    }>;
 
-/** The owner Gmail refresh path supplies a versioned offline grant, never a store lookup. */
+/** Exchange the owner's stored offline refresh token for a fresh Gmail access token. */
 export function createGmailGoogleOfflineRefresh(params: {
-  owner: ProtectedGmailOfflineOwner;
+  clientId: string;
   clientSecret: string;
   fetchImpl: typeof fetch;
 }) {
-  const { profileId, googleAccountId, clientId } = params.owner;
-  const { clientSecret, fetchImpl } = params;
-  let inFlight = false;
-
-  return async function refresh(input: {
-    grant: OfflineRefreshGrant;
-    revocationSignal: AbortSignal;
-    // Both checks must synchronously read live owner-held facts, not an admission-time snapshot.
-    isCurrent: (binding: OfflineRefreshBinding) => boolean;
-    hasContinuity: () => boolean;
-    // Private synchronous handoff only. Any future writer must recheck the fence at its CAS.
-    acceptVerified: (input: {
-      binding: OfflineRefreshBinding;
-      credential: VerifiedBearer;
-      rotatedRefreshToken?: string;
-      assertCurrent: () => undefined;
-    }) => boolean;
-  }): Promise<"verified" | typeof REAUTHORIZE> {
-    if (inFlight) {
-      return REAUTHORIZE;
-    }
-    inFlight = true;
+  const { clientId, clientSecret, fetchImpl } = params;
+  return async function refresh({
+    refreshToken,
+    signal,
+  }: {
+    refreshToken: string;
+    signal: AbortSignal;
+  }): Promise<GmailOfflineRefreshResult> {
+    const startedAt = Date.now();
+    let response: Response;
     try {
-      const { grant, revocationSignal: signal, isCurrent, hasContinuity, acceptVerified } = input;
-      const { refreshToken } = grant;
-      const binding: OfflineRefreshBinding = Object.freeze({
-        profileId: grant.profileId,
-        googleAccountId: grant.googleAccountId,
-        clientId: grant.clientId,
-        connectionId: grant.connectionId,
-        version: grant.version,
-      });
-      if (
-        !profileId ||
-        binding.profileId !== profileId ||
-        !/^[\x21-\x7e]{1,255}$/u.test(googleAccountId) ||
-        binding.googleAccountId !== googleAccountId ||
-        clientId.length > 255 ||
-        !/^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$/u.test(clientId) ||
-        binding.clientId !== clientId ||
-        binding.connectionId !== "owner-gmail" ||
-        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(binding.version) ||
-        typeof fetchImpl !== "function" ||
-        !/^[\x21-\x7e]{1,4096}$/u.test(clientSecret) ||
-        typeof refreshToken !== "string" ||
-        !/^[\x21-\x7e]{1,4096}$/u.test(refreshToken)
-      ) {
-        return REAUTHORIZE;
-      }
-      const assertCurrent = () => {
-        try {
-          if (
-            !signal.aborted &&
-            hasContinuity() === true &&
-            isCurrent(binding) === true &&
-            !signal.aborted
-          ) {
-            return undefined;
-          }
-        } catch {
-          // Owner assertions may throw private diagnostics even when custody reuses this fence.
-        }
-        throw new Error(REAUTHORIZE);
-      };
-      const live = { signal, assertCurrent, strictResponse: true } as const;
-      const google = createGoogleTransport({ clientId, clientSecret, fetchImpl });
-      const startedAt = Date.now();
-      const payload = await google.requestJson(TOKEN_URL, live, {
+      response = await fetchImpl(TOKEN_URL, {
         method: "POST",
         body: new URLSearchParams({
           grant_type: "refresh_token",
@@ -373,114 +314,62 @@ export function createGmailGoogleOfflineRefresh(params: {
           client_secret: clientSecret,
           refresh_token: refreshToken,
         }),
+        credentials: "omit",
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
       });
-      assertCurrent();
-      // Google supplies access-token lifetime in seconds and reports granted scopes separately.
-      // Do not assume omitted scope or accept a time-limited replacement we cannot represent.
-      if (
-        !isRecord(payload) ||
-        Object.keys(payload).some((field) => !OFFLINE_TOKEN_FIELDS.has(field)) ||
-        payload.token_type !== "Bearer" ||
-        typeof payload.access_token !== "string" ||
-        payload.access_token.length > 4096 ||
-        !/^[A-Za-z0-9._~+/-]+=*$/u.test(payload.access_token) ||
-        payload.access_token === refreshToken ||
-        typeof payload.expires_in !== "number" ||
-        !Number.isSafeInteger(payload.expires_in) ||
-        payload.expires_in <= 0 ||
-        typeof payload.scope !== "string" ||
-        !hasExactGmailScopes(payload.scope, true) ||
-        (payload.id_token !== undefined &&
-          (typeof payload.id_token !== "string" ||
-            !payload.id_token ||
-            payload.id_token.length > 16 * 1024)) ||
-        (payload.refresh_token !== undefined &&
-          (typeof payload.refresh_token !== "string" ||
-            !/^[\x21-\x7e]{1,4096}$/u.test(payload.refresh_token) ||
-            payload.refresh_token === payload.access_token ||
-            payload.refresh_token === payload.id_token))
-      ) {
-        return REAUTHORIZE;
-      }
-      const accessToken = payload.access_token;
-      const responseExpiry = startedAt + payload.expires_in * 1000;
-      if (!Number.isSafeInteger(responseExpiry) || responseExpiry <= Date.now()) {
-        return REAUTHORIZE;
-      }
-      const info = await google.requestJson(TOKEN_INFO_URL, live, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-          Authorization: `Bearer ${accessToken}`,
-        },
-      });
-      assertCurrent();
-      if (
-        !isRecord(info) ||
-        info.error !== undefined ||
-        info.aud !== clientId ||
-        (info.azp !== undefined && info.azp !== clientId) ||
-        info.sub !== googleAccountId ||
-        typeof info.scope !== "string" ||
-        !hasExactGmailScopes(info.scope, true)
-      ) {
-        return REAUTHORIZE;
-      }
-      const credential = Object.freeze({
-        accessToken,
-        expiresAt: Math.min(responseExpiry, googleEpochMilliseconds(info.exp)),
-      });
-      const assertVerifiedCurrent = () => {
-        assertCurrent();
-        if (credential.expiresAt <= Date.now()) {
-          throw new Error(REAUTHORIZE);
-        }
-        return undefined;
+    } catch (error) {
+      return {
+        outcome: "unavailable",
+        phase: "token-request",
+        reason: error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network",
       };
-      assertVerifiedCurrent();
-      if (payload.id_token !== undefined) {
-        const { claims, subject } = await google.verifyIdToken(payload.id_token, credential, {
-          ...live,
-          assertCurrent: assertVerifiedCurrent,
-        });
-        assertVerifiedCurrent();
-        const now = Date.now();
-        const issuedAt = googleEpochMilliseconds(claims.iat);
-        const expiresAt = googleEpochMilliseconds(claims.exp);
-        const notBefore = googleEpochMilliseconds(claims.nbf);
-        const authTime = googleEpochMilliseconds(claims.auth_time);
-        // A refresh did not request a fresh nonce and has no interactive nonce to compare.
-        if (
-          subject !== googleAccountId ||
-          claims.nonce !== undefined ||
-          typeof claims.iat !== "number" ||
-          !issuedAt ||
-          issuedAt > now ||
-          expiresAt <= now ||
-          issuedAt >= expiresAt ||
-          (claims.nbf !== undefined &&
-            (typeof claims.nbf !== "number" || !notBefore || notBefore > now)) ||
-          (claims.auth_time !== undefined &&
-            (typeof claims.auth_time !== "number" || !authTime || authTime > issuedAt))
-        ) {
-          return REAUTHORIZE;
-        }
-      }
-      const verified = {
-        binding,
-        credential,
-        ...(payload.refresh_token === undefined
-          ? {}
-          : { rotatedRefreshToken: payload.refresh_token }),
-        assertCurrent: assertVerifiedCurrent,
-      };
-      assertVerifiedCurrent();
-      return acceptVerified(verified) === true ? "verified" : REAUTHORIZE;
-    } catch {
-      // Provider, abort and custody diagnostics can contain tokens. Expose only the private outcome.
-      return REAUTHORIZE;
-    } finally {
-      inFlight = false;
     }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(
+        (await readResponseWithLimit(response, 128 * 1024, { signal })).toString("utf8"),
+      );
+    } catch {
+      payload = undefined;
+    } finally {
+      void cancelUnreadResponseBody(response);
+    }
+    const httpStatus = response.status;
+    if (!response.ok) {
+      const error = isRecord(payload) && typeof payload.error === "string" ? payload.error : "";
+      // Google answers invalid_grant when the refresh token was revoked, expired or replaced.
+      return {
+        outcome: error === "invalid_grant" ? "reauthorization_required" : "unavailable",
+        phase: "token-request",
+        reason: REFRESH_ERRORS.has(error) ? error : "http-error",
+        httpStatus,
+      };
+    }
+    const invalid = (reason: string) =>
+      ({ outcome: "unavailable", phase: "token-response", reason, httpStatus }) as const;
+    if (
+      !isRecord(payload) ||
+      typeof payload.access_token !== "string" ||
+      !payload.access_token ||
+      typeof payload.expires_in !== "number" ||
+      !(payload.expires_in > 0)
+    ) {
+      return invalid("malformed");
+    }
+    // Google reports every scope granted to this client; only the Gmail read scope is required.
+    if (typeof payload.scope === "string" && !hasGmailReadScope(payload.scope)) {
+      return { ...invalid("gmail-scope-missing"), outcome: "reauthorization_required" };
+    }
+    return {
+      outcome: "refreshed",
+      credential: Object.freeze({
+        accessToken: payload.access_token,
+        expiresAt: startedAt + Math.floor(payload.expires_in) * 1000,
+      }),
+      ...(typeof payload.refresh_token === "string" && payload.refresh_token
+        ? { rotatedRefreshToken: payload.refresh_token }
+        : {}),
+    };
   };
 }

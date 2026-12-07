@@ -89,6 +89,7 @@ async function exerciseOwnerGmail(
   const bearer = "synthetic-private-bearer";
   const refreshToken = "synthetic-private-refresh";
   let refreshFails = false;
+  let refreshUnavailable = false;
   let refreshes = 0;
   const scopes = "openid email https://www.googleapis.com/auth/gmail.messages.readonly";
   let googleSub = pinnedSub;
@@ -122,14 +123,16 @@ async function exerciseOwnerGmail(
         assert.equal(form.get("refresh_token"), refreshToken);
         refreshes += 1;
         return withUrl(
-          refreshFails
-            ? Response.json({ error: "invalid_grant" }, { status: 400 })
-            : Response.json({
-                access_token: bearer,
-                expires_in: 120,
-                scope: scopes,
-                token_type: "Bearer",
-              }),
+          refreshUnavailable
+            ? Response.json({ error: "backend_error" }, { status: 503 })
+            : refreshFails
+              ? Response.json({ error: "invalid_grant" }, { status: 400 })
+              : Response.json({
+                  access_token: bearer,
+                  expires_in: 120,
+                  scope: scopes,
+                  token_type: "Bearer",
+                }),
           resource,
         );
       }
@@ -166,18 +169,6 @@ async function exerciseOwnerGmail(
     }
     if (resource === "https://www.googleapis.com/oauth2/v3/certs") {
       return Response.json({ keys: [jwk] });
-    }
-    if (resource === "https://oauth2.googleapis.com/tokeninfo") {
-      assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${bearer}`);
-      return withUrl(
-        Response.json({
-          aud: operator.clientId,
-          sub: googleSub,
-          scope: scopes,
-          exp: String(Math.floor(Date.now() / 1000) + 3600),
-        }),
-        resource,
-      );
     }
     assert.equal(resource, "https://oauth2.googleapis.com/revoke");
     const form = init?.body;
@@ -607,7 +598,32 @@ async function exerciseOwnerGmail(
   t.mock.timers.tick(121_000);
   await status("reauthorization_required");
   assert.equal(refreshes, 2);
-  refreshFails = false;
+  // Owner chat reads name the exact refresh failure instead of a generic sign-in message.
+  const prepareMainRead = () => {
+    assert.ok(ownerGmail);
+    return ownerGmail.prepareMainInboxRead({
+      profileId,
+      sessionHash: "synthetic-main-session",
+      runId: "synthetic-main-run",
+      signal: new AbortController().signal,
+      expiresAt: Date.now() + 60_000,
+      assertCurrent: () => undefined,
+      revalidate: async () => undefined,
+    });
+  };
+  await assert.rejects(prepareMainRead(), {
+    connectorReadStage: "refresh-failed",
+    message:
+      "Google would not renew the Gmail sign-in (invalid_grant, HTTP 400). Reconnect Gmail in Alcove Settings.",
+  });
+  refreshUnavailable = true;
+  await assert.rejects(prepareMainRead(), {
+    connectorReadStage: "refresh-failed",
+    message:
+      "Google could not renew the Gmail sign-in right now (http-error, HTTP 503). Try again.",
+  });
+  refreshUnavailable = false;
+  assert.equal(refreshes, 4);
   await start();
   const expiredCallback = callback();
   const beforeExpired = calls.length;
@@ -624,6 +640,7 @@ async function exerciseOwnerGmail(
   tokenHash = "mismatched-hash";
   await finish("callback-wrong-token-binding", callback(), "failed");
   tokenHash = originalHash;
+  refreshFails = false;
   const disconnect = await record("disconnect", await send(route, "DELETE"), 200);
   assert.ok(Value.Check(ProtectedOwnerGmailDisconnectSchema, disconnect));
   assert.equal(disconnect.providerRevocation, "confirmed");

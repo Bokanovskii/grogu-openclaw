@@ -197,21 +197,37 @@ export type Request = Static<typeof requestSchema>;
 export const producerActions: ReadonlySet<Request["action"]> = new Set([
   "get",
   "lookup",
+  "list",
   "add",
   "update",
+  "record_check",
   "source_list",
   "source_attempt",
   "source_result",
 ]);
-export const producerToolSchema = Type.Intersect(
-  [
-    Type.Object({}),
-    Type.Union(
-      requestSchema.anyOf.filter((schema) => producerActions.has(schema.properties.action.const)),
-    ),
-  ],
-  { type: "object" },
-);
+const topicFollowRequest = object({
+  action: Type.Union([Type.Literal("follow"), Type.Literal("unfollow")]),
+  id,
+});
+export function parseTopicFollowRequest(value: unknown) {
+  return Check(topicFollowRequest, value) ? value : undefined;
+}
+export function producerToolSchema(canComplete: boolean, canFollow: boolean) {
+  return Type.Intersect(
+    [
+      Type.Object({}),
+      Type.Union([
+        ...requestSchema.anyOf.filter(
+          ({ properties }) =>
+            producerActions.has(properties.action.const) ||
+            (canComplete && properties.action.const === "complete"),
+        ),
+        ...(canFollow ? [topicFollowRequest] : []),
+      ]),
+    ],
+    { type: "object" },
+  );
+}
 export const researchReadActions: ReadonlySet<Request["action"]> = new Set([
   "get",
   "lookup",
@@ -766,13 +782,13 @@ export const memberToolDescription =
   "No archives, source fetches, or per-topic jobs are created.";
 
 export const memberProducerToolDescription =
-  "Bounded intake into this member's encrypted Research lane. Use lookup/get for likely matching goals, then add a distinct goal or update its current revision with new evidence, sources, and uncertainty. " +
+  "Bounded intake into this member's encrypted Research lane. Use list or lookup to find goals, then get, add, or update with new evidence, sources, and uncertainty. " +
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
   "Set expiresAtMs for goals with a natural deadline, and leave open-ended goals without a deadline. " +
   "Use observation to record what this run checked, what it found, and when Research might usefully check again. The host records the automation identity and time. " +
   "Use the shared web tools directly for public search and fetch. " +
   sourceBudgetDescription +
   "Record actual outcomes, never invent evidence. " +
-  "Leave unfinished goals ready for managed Research. This producer cannot select the Research queue, record useful-work counters, change source budgets, complete goals, or retire topics. " +
+  "Leave unfinished goals ready for managed Research. This producer cannot select the Research queue, change source budgets, or retire topics. " +
   "When supplied, sessions_send mode=post requests host-owned Main or linked delivery without granting these Research actions. " +
   "Make one bounded source-intake pass, not another deep research loop. Native automation settlement owns the run result and any alert.";

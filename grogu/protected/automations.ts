@@ -133,7 +133,7 @@ export function validateProtectedAutomationDraft(
   input: unknown,
   catalog: AutomationValidationCatalog,
   retainedAgent?: Pick<ProtectedAgentCatalogDto["agents"][number], "id">,
-  options?: { intraday?: boolean },
+  options?: { intraday?: boolean; defaultContextAccess?: "isolated" | "member" },
 ): ProtectedAutomationDraftValidation {
   if (!catalog.models[0]?.thinking) {
     return {
@@ -151,6 +151,9 @@ export function validateProtectedAutomationDraft(
   const candidate: Record<string, unknown> = { ...input };
   if (candidate.agentId === undefined) {
     candidate.agentId = protectedAutomationAgentId;
+  }
+  if (Array.isArray(candidate.researchTopicIds) && candidate.researchTopicIds.length === 0) {
+    delete candidate.researchTopicIds;
   }
   if (
     typeof candidate.doneWhen === "string" &&
@@ -201,6 +204,18 @@ export function validateProtectedAutomationDraft(
         catalogModel.accountGrantId === draft.model.accountGrantId,
     );
   if (draft) {
+    if (
+      (draft.contextAccess ?? options?.defaultContextAccess) === "isolated" &&
+      draft.researchTopicIds?.length
+    ) {
+      errors.push(
+        error(
+          "researchTopicIds",
+          "requires_member_context",
+          "Isolated automations cannot follow Research topics.",
+        ),
+      );
+    }
     if (
       !catalog.agents.some((agent) => agent.id === draft.agentId) &&
       retainedAgent?.id !== draft.agentId

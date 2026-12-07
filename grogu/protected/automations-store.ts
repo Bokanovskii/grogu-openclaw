@@ -343,6 +343,8 @@ async function patchProtectedAutomationRecord(
     automationId: string;
     expectedRevision: number;
     definition?: ProtectedAutomationDraft;
+    expectedResearchTopicIds?: readonly string[];
+    topicsOnly?: boolean;
     enabled?: boolean;
     now: number;
   },
@@ -440,7 +442,7 @@ async function patchProtectedAutomationRecord(
 }
 
 export type SaveProtectedAutomationPatchResult =
-  | { status: "updated"; automation: StoredAutomationRecord }
+  | { status: "updated"; automation: StoredAutomationRecord; topicsOnly?: true }
   | { status: "not_found" }
   | { status: "version_mismatch"; currentVersion?: string }
   | { status: "automation_busy" }
@@ -456,6 +458,7 @@ export async function saveProtectedAutomationPatch(
     automationId: string;
     expectedVersion: string;
     patch: ProtectedAutomationPatchRequest;
+    expectedResearchTopicIds?: readonly string[];
     catalog: AutomationValidationCatalog;
     retainedAgent: (agentId: string) => { id: string } | undefined;
   },
@@ -522,6 +525,8 @@ export async function saveProtectedAutomationPatch(
         }
       : input.catalog;
   const pauseOnly = input.patch.enabled === false && Object.keys(input.patch).length === 1;
+  const topicsOnly =
+    input.patch.researchTopicIds !== undefined && Object.keys(input.patch).length === 1;
   let definition: ProtectedAutomationDraft | undefined;
   // Pausing preserves the stored definition, even if its model or schedule is no longer selectable.
   if (!pauseOnly) {
@@ -556,16 +561,27 @@ export async function saveProtectedAutomationPatch(
         automationId: input.automationId,
         expectedRevision: Number(input.expectedVersion),
         ...(definition ? { definition } : {}),
+        ...(input.patch.researchTopicIds !== undefined
+          ? {
+              expectedResearchTopicIds:
+                input.expectedResearchTopicIds ?? current.researchTopicIds ?? [],
+            }
+          : {}),
+        ...(topicsOnly ? { topicsOnly: true } : {}),
         enabled: input.patch.enabled ?? current.enabled,
         now: Date.now(),
       },
       authority,
       storage,
-      deps.scheduledRead,
+      topicsOnly ? undefined : deps.scheduledRead,
     );
     if (!("status" in updated)) {
       authority.assertCurrent();
-      return { status: "updated", automation: updated };
+      return {
+        status: "updated",
+        automation: updated,
+        ...(topicsOnly ? { topicsOnly: true } : {}),
+      };
     }
     switch (updated.status) {
       case "member_inactive":

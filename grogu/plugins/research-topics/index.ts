@@ -19,6 +19,7 @@ import {
   memberProducerToolDescription,
   memberToolSchema,
   parseRequest,
+  parseTopicFollowRequest,
   producerActions,
   producerToolSchema,
   researchReadActions,
@@ -203,20 +204,27 @@ export function createResearchTopicsTool(
   const selectedDelivery = "member" in binding ? binding.member.delivery : binding.delivery;
   const ledger = "member" in binding ? () => binding.member.ledger : binding.personal;
   const resultScope = member?.resultScope;
+  const canComplete = Boolean(member?.producerMainSession);
   return {
     name: "research_topics",
     label: "Research topics",
     description: member
       ? member.producer
-        ? memberProducerToolDescription
+        ? memberProducerToolDescription +
+          (canComplete
+            ? " Complete a topic when its goal is met. Completion awaits the existing host receipts; this tool does not send an alert."
+            : "")
         : memberToolDescription +
           (resultScope
             ? " This invocation can request goal completion. The host commits its native source before sessions_send result delivery and receipt-bound finalization."
             : "")
       : toolDescription,
-    parameters: member?.producer ? producerToolSchema : member ? memberToolSchema : toolSchema,
+    parameters: member?.producer
+      ? producerToolSchema(canComplete, Boolean(member.changeTopicFollow))
+      : member
+        ? memberToolSchema
+        : toolSchema,
     execute: async (_callId, value) => {
-      let request = parseRequest(value);
       const assertCurrent = () => {
         assertActive();
         context.assertInvocationCurrent();
@@ -224,15 +232,36 @@ export function createResearchTopicsTool(
         member?.assertCurrent();
       };
       assertCurrent();
+      const follow = member?.changeTopicFollow && parseTopicFollowRequest(value);
+      if (follow) {
+        if (follow.action === "follow") {
+          const { topic } = await ledger().run(
+            (scope) => scope.execute({ type: "memberTopic", input: { id: follow.id } }),
+            assertCurrent,
+            false,
+          );
+          if (!topic) {
+            throw new Error("Follow a Research topic from this member's topic list.");
+          }
+        }
+        assertCurrent();
+        if (!member.changeTopicFollow?.(follow.id, follow.action === "follow")) {
+          throw new Error("Unfollow a topic before adding another to this automation.");
+        }
+        const details = { status: "pending-run-commit", id: follow.id };
+        return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+      }
+      let request = parseRequest(value);
       if (
         member &&
         ["prepare_text", "confirm_completion", "finalize", "forget"].includes(request.action)
       ) {
         throw new Error("Member receipts and topic retirement are owned by the host.");
       }
-      if (member?.producer && !producerActions.has(request.action)) {
+      const producerCompletion = request.action === "complete" && canComplete;
+      if (member?.producer && !producerActions.has(request.action) && !producerCompletion) {
         throw new Error(
-          "This producer admits source and topic intake only. Leave Research checks, completion, delivery, and retirement to managed Research.",
+          "Leave Research delivery, retirement, and due-queue selection to managed Research.",
         );
       }
       const caller = member
@@ -282,7 +311,7 @@ export function createResearchTopicsTool(
           "Managed Research completion receipts are recorded by the host after native delivery.",
         );
       }
-      if (needsDelivery && !resultScope) {
+      if (needsDelivery && !resultScope && !producerCompletion) {
         requireDelivery();
       }
       if (
@@ -299,7 +328,9 @@ export function createResearchTopicsTool(
         request.action === "complete" || (resultScope && request.action === "notify_main")
           ? managedMain
             ? { sessionKey: managedMain.sessionKey, sessionId: managedMain.sessionId }
-            : await requireDelivery().mainSession(assertCurrent)
+            : producerCompletion
+              ? await member?.producerMainSession?.(assertCurrent)
+              : await requireDelivery().mainSession(assertCurrent)
           : undefined;
       const publicationDestination =
         managedMain ??
@@ -433,7 +464,19 @@ export function createResearchTopicsTool(
       ) {
         recordMainPost?.();
       }
-      return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+      const result =
+        request.action === "add" &&
+        member?.changeTopicFollow &&
+        details &&
+        typeof details === "object"
+          ? {
+              ...details,
+              followStatus: member.changeTopicFollow(request.id, true)
+                ? "pending-run-commit"
+                : "limit-reached",
+            }
+          : details;
+      return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
     },
   };
 }

@@ -3164,8 +3164,10 @@ delivery that cannot fit remains pending for retry.
 Every new run gets the run-bound `notification_decision` tool. A successful
 scheduled user automation alerts by default, including when it omits that
 decision. It may decline when the member's notification rule says to stay
-quiet. Manual runs require a positive decision. The encrypted result retains
-the decision and the full report. Quiet runs do not create inbox entries.
+quiet. Manual runs follow the member's notification rule and require a positive
+decision. An explicit request to report every run applies even when the result
+is routine or could not be verified. The encrypted result retains the decision
+and the full report. Quiet runs do not create inbox entries.
 Older results without a decision are unclassified and excluded from
 Notifications, but remain readable in Results. No historical prose is interpreted
 as a decision and no retroactive phone pushes are sent. Empty results and exact
@@ -3178,6 +3180,8 @@ preamble, signoff, or audit footer.
 When an automation notifies, the final answer encloses one report between
 `[[GROGU_NOTIFICATION]]` and `[[/GROGU_NOTIFICATION]]`. Each marker is on its own
 line. The same rule applies to the message in an automation's staged Main post.
+If background work finishes after a draft, a manual run that notifies must
+include the full marked report in its final answer, not a reference to the draft.
 Main and push previews use only the marked report. Missing, empty, or duplicate
 markers prevent a new Main post. The markers do not appear in the visible report
 or run history. Text outside the markers stays in run history.

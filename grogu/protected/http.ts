@@ -5893,9 +5893,16 @@ export function createProtectedHttp(options: {
       `Notification intent: ${definition.whenToNotify}`,
       alertByDefault
         ? "A successful scheduled report alerts by default, even with no change. Call notification_decision with notify:false only if this member's explicit notification intent says not to alert on this result. Never suppress a report simply because it is routine. The host enforces quiet hours."
-        : "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main.",
+        : managed
+          ? "Call notification_decision with notify:true only when the member has something new and useful to know: a material finding, a decision, a needed action, or a completed goal. Otherwise call notify:false and keep the result in run history. Do not post a routine check, no-change result, or status update to Main."
+          : "For Run now, follow the member's notification intent, including explicit requests for a report every run or when verification fails. If the intent leaves this result unspecified, notify only for a useful update. Call notification_decision with notify:true to deliver the report or notify:false to keep it in run history.",
       "Record a positive decision before calling sessions_send mode=post to Main.",
       `When notifying, enclose only the member-facing report in your final answer between ${automationNoticeOpen} and ${automationNoticeClose}, each on its own line. Use the same markers around the message argument of any Main post. Include one nonempty marked report, never a second pair. Text outside the pair is not delivered. Keep run summaries, completion status, scheduling, source budgets, and notification or delivery decisions out of that report.`,
+      ...(!managed && trigger === "manual"
+        ? [
+            "If a background result arrives after you drafted the report, include the complete marked report again in your final answer, updated if needed. Never replace it with a status update or a reference to the earlier draft.",
+          ]
+        : []),
       'Write any Main post or alert as short, self-contained Markdown. Start with one emoji and a short headline that names the specific subject and what happened. Make it clear without previous chats. State why it matters to the member. Use a short paragraph, and use bullets only for distinct supporting facts. Explain unfamiliar names or acronyms on first use and distinguish confirmed facts from reported claims. Add a useful source or next action when available. The host labels the automation and Research topic; don\'t repeat that label. Omit internal budgets, retry schedules, access rules, staging, and delivery failures. Never use a generic heading like "Result ready".',
       ...(definition.doneWhen
         ? [

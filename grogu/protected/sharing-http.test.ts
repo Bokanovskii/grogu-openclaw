@@ -7951,9 +7951,16 @@ void test("report lists and descriptions hold the exact chat through HTTP cancel
 void test("Main inbox copies hold the exact target through HTTP and Web Push settlement", async (t) => {
   const entry = createProtectedEntryDisclosures();
   const generation = "synthetic-runtime";
+  const prompts: string[] = [];
+  const notificationRule = "Notify every run, even when the count cannot be verified.";
   const { app, call, ok, id } = await createSharingFixture(
     t,
-    async (turn) => turn.decideNotification?.(true),
+    async (turn) => {
+      if (turn.decideNotification) {
+        prompts.push(turn.input.text);
+        turn.decideNotification(true);
+      }
+    },
     undefined,
     {
       proxyDisclosures: (request) => {
@@ -8011,7 +8018,7 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
           body: {
             name,
             instructions: "Summarize synthetic material.",
-            whenToNotify: "Only when useful.",
+            whenToNotify: notificationRule,
             agentId: catalog.defaultAgentId,
             model: { provider: "sparky", id: "synthetic" },
             schedule: { kind: "every", everyMs: 60_000 },
@@ -8112,8 +8119,15 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
   try {
     const firstRun = await run(first);
     const payload = JSON.parse(await started.promise);
+    const [prompt] = prompts;
+    assert.ok(prompt);
+    assert.ok(prompt.includes(notificationRule));
+    assert.doesNotMatch(prompt, /notify:true only when the member has something new/u);
+    assert.match(prompt, /For Run now, follow the member's notification intent/u);
+    assert.match(prompt, /complete marked report again in your final answer/u);
+    assert.equal(payload.title, "Grogu · First synthetic alert");
     assert.match(payload.url, new RegExp(`^/#main/${chatId}/`));
-    assert.match(payload.body, /^First synthetic alert: /u);
+    assert.equal(payload.body, "Synthetic reply for the automation.");
     const pushActive = app.chatDisclosures.hasActive(target);
     for (const index of [0, 1]) {
       const response = await remote("owner", index);

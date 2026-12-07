@@ -878,6 +878,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     { name: "script_output", arguments: {} },
   ];
   const scriptCompletions = new Map<string, string>();
+  const skillCompletions = new Map<string, string>();
   const scriptWriteRefused = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
   const sdkTimeoutPrompt = "Synthetic worker SDK idle timeout.";
@@ -1268,12 +1269,28 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             }
             if (frame?.type === "toolResult" && frame.callId === "native-travel-skill") {
               assert.match(frame.text, /Work like a careful travel planner/u);
+              skillCompletions.set(request.jobId, frame.turnId);
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "activity",
+                  turnId: frame.turnId,
+                  callId: frame.callId,
+                  name: "skills_read",
+                  status: "done",
+                },
+              };
+            }
+            const completedSkill = skillCompletions.get(request.jobId);
+            if (completedSkill && frame === null) {
+              skillCompletions.delete(request.jobId);
               return {
                 ...base,
                 admitted: true,
                 frame: {
                   type: "tool",
-                  turnId: frame.turnId,
+                  turnId: completedSkill,
                   callId: "native-research-topic",
                   name: "research_topics",
                   arguments: {
@@ -2207,6 +2224,14 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const skillStream = await skillTurn.text();
   assert.ifError(failure);
   assert.match(skillStream, /"type":"done"/u);
+  const { chat: reloadedSkillSide } = await ok(
+    await call("admin", `/chats/${skillSide.id}`, {}, "side-chats-v1,activity-details-v1"),
+  );
+  const savedSkill = reloadedSkillSide.messages
+    .at(-1)
+    ?.activity?.find(({ id }: { id: string }) => id === "native-travel-skill");
+  assert.equal(savedSkill?.status, "done");
+  assert.equal(savedSkill?.detail?.skill, "Travel dashboard");
   const {
     automationId,
     version: researchVersion,

@@ -135,6 +135,7 @@ export async function openMemberWorkerNativeSession(options: {
   relayContextTiers?: boolean;
   authority: Authority;
   markSetup?: ProtectedTurnTimer["at"];
+  noteSetup?: ProtectedTurnTimer["note"];
   settleWorkspace(): Promise<void>;
   onCleanupError(error: unknown): void;
 }): Promise<NativeSession> {
@@ -189,6 +190,7 @@ export async function openMemberWorkerNativeSession(options: {
     current: Authority,
     signal: AbortSignal,
     turnId: string | null,
+    onDispatch?: () => void,
   ) {
     signal.throwIfAborted();
     const admitted = exchangeAuthority;
@@ -204,7 +206,7 @@ export async function openMemberWorkerNativeSession(options: {
       admitted.assertCurrent();
       current.assertCurrent();
     };
-    const response = await control.exchange(request, assertCurrent, signal);
+    const response = await control.exchange(request, assertCurrent, signal, onDispatch);
     signal.throwIfAborted();
     assertCurrent();
     return parseNativeSessionExchange(request, response, turnId);
@@ -273,18 +275,25 @@ export async function openMemberWorkerNativeSession(options: {
       await pause(50, undefined, { signal: startSignal });
     }
     options.markSetup?.("nativeWorkerReady");
+    options.markSetup?.("nativeSdkOpenExchangeStarted");
     let event = (
       await exchange(
         { ...opening, sparky: options.sparky ? { model: options.sparky.model } : null },
         authority,
         startSignal,
         null,
+        options.markSetup && (() => options.markSetup?.("nativeSdkOpenDispatched")),
       )
     ).frame;
+    options.markSetup?.("nativeSdkOpenAcknowledged");
+    if (!event) {
+      options.markSetup?.("nativeSdkOpenPollingStarted");
+    }
     while (!event) {
       await pause(50, undefined, { signal: startSignal });
       event = (await exchange(null, authority, startSignal, null)).frame;
     }
+    options.markSetup?.("nativeSdkOpenReceipt");
     if (event.type === "githubToolsUnavailable" && opening.github && options.sparky) {
       throw new NativeGithubToolsUnavailable();
     }
@@ -308,6 +317,12 @@ export async function openMemberWorkerNativeSession(options: {
     reasoningSummaries = event.reasoningSummaries === true;
     streamReasoningAvailable = event.streamReasoning === true;
     contextTiersAvailable = options.relayContextTiers === true && event.contextTiers === true;
+    if (event.openTiming) {
+      options.noteSetup?.("nativeSdkRuntimeStartMs", event.openTiming.runtimeStartMs);
+      options.noteSetup?.("nativeSdkRuntimeWaitMs", event.openTiming.runtimeWaitMs);
+      options.noteSetup?.("nativeSdkSessionOpenMs", event.openTiming.sessionMs);
+      options.noteSetup?.("nativeSdkGuestOpenMs", event.openTiming.guestOpenMs);
+    }
     options.markSetup?.("nativeSdkReady");
   } catch (error) {
     return retireAfterError(error);

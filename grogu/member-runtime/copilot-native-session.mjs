@@ -333,6 +333,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
         throw new Error("The native session could not open.");
       }
       if (!session) {
+        const openReceivedAt = performance.now();
         if (
           frame.type !== "open" ||
           !isId(frame.sessionId) ||
@@ -354,6 +355,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
             },
           });
         }
+        let openTiming;
         const admit = () =>
           createNativeCopilotSession({
             directory,
@@ -369,6 +371,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
             runtime,
             prepareSdk: frame.prepareSdk,
             retainedState,
+            onOpenTiming: frame.prepareSdk ? undefined : (timing) => (openTiming = timing),
           });
         try {
           session = await admit();
@@ -401,6 +404,14 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           reasoningSummaries: true,
           streamReasoning: true,
           contextTiers: true,
+          ...(openTiming && {
+            openTiming: {
+              runtimeStartMs: Math.round(openTiming.runtimeStartMs),
+              runtimeWaitMs: Math.round(openTiming.runtimeWaitMs),
+              sessionMs: Math.round(openTiming.sessionMs),
+              guestOpenMs: Math.round(performance.now() - openReceivedAt),
+            },
+          }),
           ...(frame.prepareSdk && { prepareSdk: true }),
           ...(traceSdk && { traceSdk: true }),
           ...(retainedState && { retainedState: true }),

@@ -3642,6 +3642,15 @@ workspace and worker socket are ready, and when the SDK session acknowledges
 open. `nativeStartAccepted` marks the worker's acknowledgement of the start
 request, after any capacity retries. The next gap, to `nativeWorkerReady`,
 includes waiting for worker admission and polling the control channel.
+For a cold SDK open, the `nativeSdkOpen` marks distinguish preparing the host
+exchange, dispatch, its first acknowledgement, polling (when required), and
+receiving the terminal open frame. `nativeSdkReady` follows receipt validation.
+The guest reports its own numeric durations: `nativeSdkRuntimeStartMs` is
+the full in-process SDK startup, `nativeSdkRuntimeWaitMs` is only the portion
+awaited after open delivery, and `nativeSdkSessionOpenMs` is session creation
+or resume. The last two are included in `nativeSdkGuestOpenMs`; full runtime
+startup can overlap host work and must not be added to the guest open total.
+The private `turn-timings` reader exposes these values without SDK tracing.
 For a foreground workspace open, `nativeReadinessStarted` → `nativeReadinessReady`
 measures readiness checks, and `nativeWorkspaceQueued` → `nativeWorkspaceDequeued`
 measures the host FIFO wait. When capacity is refused, `nativeWorkspaceCapacityRefused`

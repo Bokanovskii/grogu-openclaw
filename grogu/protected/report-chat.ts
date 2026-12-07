@@ -105,9 +105,11 @@ export function captureProtectedReportChatReference(
   files: ProtectedReportChatReference["files"],
   capturedAt: number,
   title: string,
+  source?: ProtectedReportChatReference["source"],
 ): ProtectedReportChatReference {
   return {
     title,
+    ...(source && { source }),
     eventCount: events.length,
     digest: digestTranscriptRecords(events),
     files,

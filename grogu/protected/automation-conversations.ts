@@ -11,6 +11,7 @@ import type {
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import type { CompletionReceipt, ResearchPublication } from "../plugins/research-topics/schema.js";
 import { withoutAutomationNoticeMarkers } from "./automation-notification-text.js";
+import type { StorageAdmission } from "./capacity.js";
 import type {
   createProtectedChatDisclosures,
   ProtectedChatWriteAdmission,
@@ -51,9 +52,15 @@ export function createProtectedAutomationConversations(input: {
   withStorage<T>(
     authority: ConversationAdmission,
     kind: "create" | "turn",
-    operation: () => Promise<T>,
+    operation: (storage?: StorageAdmission) => Promise<T>,
     createdChatId?: string,
   ): Promise<T>;
+  appendJournal?(
+    authority: ConversationAdmission,
+    chatId: string,
+    message: Parameters<Chats["appendConversationMessage"]>[2],
+    storage: StorageAdmission,
+  ): Promise<{ messageId: string; completedAtMs: number; text: string }>;
   assertIdle(profileId: string, chatId: string, turnRunId?: string): void;
   linkReplyTopic?(
     authority: ConversationAdmission,
@@ -183,10 +190,19 @@ export function createProtectedAutomationConversations(input: {
       input.assertIdle(authority.profileId, chatId, authority.turnRunId);
     };
     assertCurrent();
-    return input.withStorage(authority, "turn", async () => {
+    return input.withStorage(authority, "turn", async (storage) => {
       const admission = { ...authority, assertCurrent };
       const prepared = typeof message === "function" ? await message(admission) : message;
       assertCurrent();
+      if (chatId === mainId(authority)) {
+        const entry = await input.chats.readEntry(admission, chatId);
+        if (isExactProtectedMainChat(entry, authority.profileId) && entry.protectedSdkJournal) {
+          if (!storage || !input.appendJournal) {
+            throw new ProtectedError(503, "unavailable", "Main journal storage is unavailable.");
+          }
+          return input.appendJournal(admission, chatId, prepared, storage);
+        }
+      }
       return input.chats.appendConversationMessage(
         admission,
         chatId,

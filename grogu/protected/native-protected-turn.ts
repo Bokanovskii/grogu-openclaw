@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import {
+  ProtectedModelFallbackReasonSchema,
   ProtectedResearchTopicIdSchema,
   type ProtectedActivity,
   type ProtectedMessage,
@@ -328,7 +329,8 @@ export async function runNativeProtectedTurn(options: {
   resolveSparkyKey(): Promise<string>;
 }) {
   const { turn, scriptBroker } = options;
-  const { images, messages } = await collectInput(turn, options.history);
+  const journalRequestId = turn.prepareMainJournal && (turn.input.requestId ?? turn.runId);
+  const { images, messages } = await collectInput(turn, journalRequestId ? [] : options.history);
   const recorder = turn.userTurnTranscriptRecorder;
   const admitted = recorder?.getAdmissionReceipt();
   const firstAdmission =
@@ -392,6 +394,7 @@ export async function runNativeProtectedTurn(options: {
     }
   >();
   const retainedWidgets = new Map<string, { id: string; title: string }>();
+  const journalActivity = new Map<string, ProtectedActivity>();
   const activityOrder = new Map<string, number>();
   let reasoningOffset = 0;
   const hostActivity = new Map<string, ProtectedActivity>();
@@ -728,6 +731,9 @@ export async function runNativeProtectedTurn(options: {
           }
         }
         await turn.activity(activity);
+        if (journalRequestId) {
+          journalActivity.set(event.callId, structuredClone(activity));
+        }
         retainedActivity.set(event.callId, {
           name: event.name,
           failed: activity.status !== "done",
@@ -807,8 +813,9 @@ export async function runNativeProtectedTurn(options: {
     const starts = messages.flatMap((message, index) =>
       message.role === "user" || index === 0 ? [index] : [],
     );
-    const id = randomUUID();
-    const traceSdk = turn.traceNativeSdk && selected === selection ? true : undefined;
+    const sizeProbeId = randomUUID();
+    const traceSdk =
+      !journalRequestId && turn.traceNativeSdk && selected === selection ? true : undefined;
     let input: Send | undefined;
     let selectedStart: number | undefined;
     let low = 0;
@@ -832,21 +839,29 @@ export async function runNativeProtectedTurn(options: {
         ...(streamReasoning && { streamReasoning: true }),
         ...(contextTier && { contextTier }),
         ...(sparky && { contextSize: selected.contextSize }),
-        prompt: `${options.systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}`,
+        ...(journalRequestId
+          ? {
+              prompt: turn.input.text,
+              clientTurnId: journalRequestId,
+              promptContext: options.systemPrompt,
+            }
+          : {
+              prompt: `${options.systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}`,
+            }),
         tools: definitions,
       };
       const bytes = Buffer.byteLength(
         JSON.stringify({
           version: MEMBER_WORKER_VERSION,
-          requestId: id,
+          requestId: sizeProbeId,
           op: "native.exchange",
-          workspaceId: id,
-          jobId: id,
+          workspaceId: sizeProbeId,
+          jobId: sizeProbeId,
           frame: {
             ...request,
             ...(turnImages.length > 0 && { imageCount: turnImages.length }),
             type: "turn",
-            turnId: id,
+            turnId: sizeProbeId,
           },
         }),
       );
@@ -897,6 +912,7 @@ export async function runNativeProtectedTurn(options: {
     };
     const cacheable =
       allowCache &&
+      !journalRequestId &&
       !traceSdk &&
       !turn.automationContextAccess &&
       (!recorder || firstAdmission) &&
@@ -943,6 +959,8 @@ export async function runNativeProtectedTurn(options: {
               : options.resolveSparkyKey,
           }
         : undefined;
+    let journal: Awaited<ReturnType<NonNullable<ProtectedTurn["prepareMainJournal"]>>> | undefined;
+    const prepareJournal = turn.prepareMainJournal;
     const openSession = (sessionId: string, sdkCache?: string) => {
       const markSetup = firstOpenMark;
       firstOpenMark = undefined;
@@ -961,6 +979,11 @@ export async function runNativeProtectedTurn(options: {
         markSetup,
         undefined,
         markSetup ? turn.noteTiming : undefined,
+        prepareJournal &&
+          (async (worker, readWorkerFence) => {
+            journal = await prepareJournal({ worker, readWorkerFence });
+            return journal.opening;
+          }),
       );
     };
     if (
@@ -1015,6 +1038,74 @@ export async function runNativeProtectedTurn(options: {
       }
     }
     retirePrevious();
+    if (journalRequestId) {
+      const session = await openSession(randomUUID());
+      const admittedJournal = journal;
+      if (!admittedJournal) {
+        await session.close();
+        throw new Error("Main did not admit an SDK journal.");
+      }
+      input.commitJournal = async (sealed, answer) => {
+        const pendingScripts = [...currentScriptRows].filter((id) => {
+          const script = journalActivity.get(id)?.script;
+          return script?.kind === "status" && !script.executionSettled;
+        });
+        if (pendingScripts.length && options.scriptSession) {
+          const saved = await options.scriptSession.settleForTranscript();
+          await turn.revalidate();
+          if (saved?.executionSettled) {
+            for (const id of pendingScripts) {
+              const activity = journalActivity.get(id);
+              if (activity) {
+                const settled = { ...activity, script: { ...saved, kind: "status" as const } };
+                journalActivity.set(id, settled);
+                await turn.activity(settled);
+              }
+            }
+          }
+        }
+        const activity = [...journalActivity.values()];
+        const widgets = [...retainedWidgets].flatMap(([id, widget]) =>
+          retainedActivity.get(id)?.failed ? [] : [widget],
+        );
+        const activityOrderForJournal = activity.flatMap(({ id }) => {
+          const offset = activityOrder.get(id);
+          return offset === undefined ? [] : [{ activityId: id, reasoningOffset: offset }];
+        });
+        const fallbackReason =
+          reason && Value.Check(ProtectedModelFallbackReasonSchema, reason) ? reason : undefined;
+        await admittedJournal.publish(sealed.manifest, sealed.source.read, {
+          requestId: journalRequestId,
+          runId: turn.runId,
+          creationIntents: turn.mainCreationIntents?.(),
+          userText: turn.input.text,
+          answer,
+          attachments: turn.input.attachments?.map(({ metadata }) => metadata),
+          reply: {
+            answeringModel: {
+              provider: selected.provider,
+              id: selected.model,
+              accountGrantId: selected.accountGrantId,
+            },
+            ...(fallbackReason && {
+              fallbackReason,
+              requestedModel: {
+                provider: turn.input.provider,
+                id: turn.input.model,
+                accountGrantId: turn.input.accountGrantId,
+              },
+            }),
+            ...(activity.length && { activity }),
+            ...(activityOrderForJournal.length === activity.length &&
+              activity.length && {
+                activityOrder: activityOrderForJournal,
+              }),
+            ...(widgets.length && { widgets }),
+          },
+        });
+      };
+      return { session, input, binding: undefined, sessionId: session.sessionId };
+    }
     const hot =
       selected === selection && turn.nativeHotBinding
         ? await scriptBroker.takeReadyHot(
@@ -1078,7 +1169,9 @@ export async function runNativeProtectedTurn(options: {
   let parkPrimary = false;
   let keptResident = false;
   try {
-    await turn.saveUserMessage();
+    if (!journalRequestId) {
+      await turn.saveUserMessage();
+    }
     if (selection.accountGrantId) {
       turn.checkDelegatedModel?.(
         selection.accountGrantId,
@@ -1216,6 +1309,18 @@ export async function runNativeProtectedTurn(options: {
         turn.markTiming("firstProviderOutputMs");
       }
       await turn.delta(reply.text);
+    }
+    if (journalRequestId) {
+      turn.usage(metered ? computeUsageTokenTotals(usage).totalTokens : null);
+      turn.answeringModel?.(
+        {
+          provider: selection.provider,
+          id: selection.model,
+          accountGrantId: selection.accountGrantId,
+        },
+        reason,
+      );
+      return undefined;
     }
     const pendingScriptRows = [...currentScriptRows].filter((id) => {
       const script = retainedActivity.get(id)?.script;

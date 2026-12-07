@@ -334,6 +334,7 @@ import {
   firstTurnChatId,
   hasMemberFacingMainAlert,
   isProtectedMainChat,
+  mainJournalPost,
   protectedConversationId,
   readAuthoringDraft,
   tracksProtectedChatAdmission,
@@ -919,6 +920,7 @@ export function createProtectedHttp(options: {
   const mainMessagesConsent = createMainMessagesConsent(options.stateDir);
   const chats = createProtectedChats({
     ...options,
+    encryption,
     agentCatalog,
     chatDisclosures,
     retireIdleNativeChat: options.turns.retireIdleNativeChat,
@@ -1753,9 +1755,66 @@ export function createProtectedHttp(options: {
     }
     return source;
   };
+  const appendMainJournal = async (
+    authority: ConversationAdmission,
+    chatId: string,
+    edit: Extract<Parameters<typeof chats.editMainSdkJournal>[0]["edit"], { type: "append" }>,
+    storage: StorageAdmission,
+    signal = shutdown.signal,
+  ) => {
+    const scripts = options.turns.mainJournalWorker;
+    if (!scripts) {
+      throw new ProtectedError(503, "unavailable", "This Main journal update is unavailable.");
+    }
+    return await withProtectedFiles(
+      authority.profileId,
+      async (owned) => {
+        await chats.editMainSdkJournal({
+          authority: { ...authority, signal },
+          chatId,
+          files: storage.files(owned),
+          scripts,
+          admittedTurn: authority.chatWrite,
+          retainForRecovery() {
+            process.stderr.write("Main journal delivery settlement requires reconciliation.\n");
+          },
+          edit,
+        });
+        const receipt = await chats.readMainJournalReceipt(authority, chatId, edit.operationId);
+        if (!receipt) {
+          throw new ProtectedError(409, "delivery_pending", "The Main update was not confirmed.");
+        }
+        return receipt;
+      },
+      authority.assertCurrent,
+      signal,
+    );
+  };
   const conversations = createProtectedAutomationConversations({
     chats,
     chatDisclosures,
+    appendJournal(authority, chatId, message, storage) {
+      return appendMainJournal(
+        authority,
+        chatId,
+        {
+          type: "append",
+          operationId: message.operationId,
+          expectedLifecycleRevision: message.expectedLifecycleRevision,
+          message: mainJournalPost({
+            ...message,
+            operation: message.binding
+              ? { kind: "binding", ...message.binding }
+              : message.creationIntent
+                ? { kind: "creationIntent", request: message.creationIntent }
+                : message.creationReceipt
+                  ? { kind: "creationReceipt", receipt: message.creationReceipt }
+                  : undefined,
+          }),
+        },
+        storage,
+      );
+    },
     async linkReplyTopic(authority, automationId, request, chatId) {
       if (!researchStorage) {
         return;
@@ -2074,7 +2133,10 @@ export function createProtectedHttp(options: {
           kind,
           await grant.storageLimit(authority.assertCurrent),
         );
-        const result = await withTranscriptWriteBudget(storage.charge, operation);
+        const admittedStorage = storage;
+        const result = await withTranscriptWriteBudget(storage.charge, () =>
+          operation(admittedStorage),
+        );
         if (kind === "create" && createdChatId) {
           storage.recordCreatedChat(
             createdChatId,
@@ -3599,6 +3661,9 @@ export function createProtectedHttp(options: {
           receipt: import("../../packages/gateway-protocol/src/protected-conversations.js").ProtectedAutomationCreationReceipt,
         ) => void)
       | undefined;
+    type MainStartRequest =
+      import("../../packages/gateway-protocol/src/protected-conversations.js").ProtectedAutomationStartRequest;
+    const mainCreationIntents = new Map<string, MainStartRequest>();
     let checkpointUpdates = durableDraft;
     const automationDraft = authoring
       ? createProtectedAutomationAuthoringBindings({
@@ -3688,6 +3753,33 @@ export function createProtectedHttp(options: {
                     await checkRun();
                     if (!publishCreation) {
                       throw new ProtectedError(409, "busy", "This turn has not started.");
+                    }
+                    if (sessionEntry.protectedSdkJournal && isProtectedMainChat(sessionEntry)) {
+                      const previous = mainCreationIntents.get(startRequest.requestId);
+                      if (previous && !isDeepStrictEqual(previous, startRequest)) {
+                        throw new ProtectedError(
+                          409,
+                          "request_conflict",
+                          "This request already describes another automation.",
+                        );
+                      }
+                      if (!previous && mainCreationIntents.size >= 8) {
+                        throw new ProtectedError(
+                          409,
+                          "creation_pending",
+                          "Finish these automation requests before starting another.",
+                        );
+                      }
+                      mainCreationIntents.set(
+                        startRequest.requestId,
+                        structuredClone(startRequest),
+                      );
+                      return {
+                        status: "queued",
+                        requestId: startRequest.requestId,
+                        writeApplied: false,
+                        note: "Nothing is saved or started yet. Main will show the result after this reply is saved.",
+                      } as const;
                     }
                     const result = await conversations.start(
                       { ...runAuthority, revalidate: checkRun, turnRunId: run.id, chatWrite },
@@ -4213,6 +4305,9 @@ export function createProtectedHttp(options: {
             const before = firstRecorder
               ? { messages: [], modelHistory: [] }
               : await chats.readForTurn(runAuthority, id);
+            const mainJournalGeneration = isProtectedMainChat(sessionEntry)
+              ? sessionEntry.protectedSdkJournal?.generation
+              : undefined;
             const availableAttachments = [
               ...before.messages.flatMap((message) => message.attachments ?? []),
               ...(input.attachments ?? []).map(({ metadata }) => metadata),
@@ -4308,6 +4403,30 @@ export function createProtectedHttp(options: {
                         }
                       : {}),
                     nativeHistory: context.automationRunId ? [] : before.modelHistory,
+                    ...(mainJournalGeneration && {
+                      mainCreationIntents: () => [...mainCreationIntents.values()],
+                      prepareMainJournal: (fence) => {
+                        if (!storageFiles) {
+                          throw new ProtectedError(
+                            503,
+                            "unavailable",
+                            "Main journal storage is unavailable.",
+                          );
+                        }
+                        return chats.prepareMainSdkTurn({
+                          ...fence,
+                          authority: { ...runAuthority, revalidate: checkRun },
+                          chatId: id,
+                          expectedGeneration: mainJournalGeneration,
+                          files: storageFiles,
+                          retainForRecovery() {
+                            process.stderr.write(
+                              "Main journal turn settlement requires reconciliation.\n",
+                            );
+                          },
+                        });
+                      },
+                    }),
                     nativeOwner: context.interactiveOwner ?? context.automationOwner,
                     traceNativeSdk: context.traceNativeSdk,
                     ...(!sessionEntry.protectedSideForkedAt &&
@@ -4686,7 +4805,7 @@ export function createProtectedHttp(options: {
                 "The reply could not be confirmed as saved.",
               );
             }
-            if (responseId !== null) {
+            if (responseId !== null && !mainJournalGeneration) {
               const completedResponseId = responseId;
               const saveUsage = () =>
                 chats.saveRunUsage(runAuthority, id, {
@@ -4701,6 +4820,33 @@ export function createProtectedHttp(options: {
               await checkRun();
             }
             const usageProvider = answeringModel?.provider ?? input.provider;
+            if (mainJournalGeneration && mainCreationIntents.size) {
+              const admitted = await chats.readMainCreationIntents(runAuthority, id, run.id);
+              if (!isDeepStrictEqual(admitted, [...mainCreationIntents.values()])) {
+                throw new Error("Main did not commit the queued automation requests.");
+              }
+              for (const startRequest of admitted) {
+                try {
+                  const result = await conversations.start(
+                    { ...runAuthority, revalidate: checkRun, turnRunId: run.id, chatWrite },
+                    startRequest,
+                  );
+                  await checkRun();
+                  publishCreation?.(result.receipt);
+                } catch (error) {
+                  recordWriteFailure(error);
+                  degradedIssue = turnErrorIssue(publicError(error), "persistence", error);
+                  process.stderr.write(
+                    `Main automation creation is pending (${publicError(error).code}).\n`,
+                  );
+                  if (hasSqliteWorkerOutcomeUnknown(error) || signal.aborted) {
+                    break;
+                  }
+                }
+              }
+              ({ chat } = await chats.readWithUsage(runAuthority, id));
+              await checkRun();
+            }
             const usageModel = answeringModel?.id ?? input.model;
             if (
               contextBudget !== undefined &&
@@ -7988,7 +8134,7 @@ export function createProtectedHttp(options: {
                         )
                       : responseIds,
                   ),
-                  ...(ownerSource
+                  ...(ownerSource?.transcript
                     ? { toolEvents: readReportReaderToolEvents(ownerSource.transcript, from, to) }
                     : {}),
                 });
@@ -13540,6 +13686,88 @@ export function createProtectedHttp(options: {
       }
       await revalidate();
       timing.at("routeGrantChecked");
+      if (rest === "journal/import" && method === "POST") {
+        requireProfile();
+        const scripts = options.turns.mainJournalWorker;
+        if (
+          !isOwner ||
+          identity.kind !== "human" ||
+          identity.ownerTestLane ||
+          !isProtectedMainChat(chatEntry) ||
+          !scripts ||
+          !admitStorage
+        ) {
+          return notFound();
+        }
+        const version = request.headers.get("if-match");
+        if (version !== String(chatEntry.updatedAt)) {
+          throw new ProtectedError(
+            412,
+            "version_mismatch",
+            "Reload Main before importing its history.",
+          );
+        }
+        const data = await body(request);
+        if (Object.keys(data).length !== 1 || data.confirm !== true) {
+          return invalid();
+        }
+        if (runs.has(id) || mutations.has(id)) {
+          throw new ProtectedError(409, "chat_busy", "Main is busy. No history was changed.");
+        }
+        mutations.add(id);
+        let storage: StorageAdmission | undefined;
+        try {
+          const linkedMessageTargets = new Set<string>();
+          let cursor: string | undefined;
+          do {
+            await revalidate();
+            request.signal.throwIfAborted();
+            const page = await listProtectedTopicOutcomes(
+              options.stateDir,
+              { filter: "evidence-completed", limit: 50, cursor },
+              { ...authority, revalidate },
+            );
+            for (const outcome of page.outcomes) {
+              if (outcome.main?.chatId === id) {
+                linkedMessageTargets.add(outcome.main.messageId);
+              }
+            }
+            if (page.nextCursor && page.nextCursor === cursor) {
+              throw new Error("Research outcome pagination did not advance.");
+            }
+            cursor = page.nextCursor;
+          } while (cursor);
+          const admitted = await admitStorage(
+            profile.id,
+            assertCurrent,
+            "turn",
+            await storageLimit(assertCurrent),
+          );
+          storage = admitted;
+          await files((owned) =>
+            chats.editMainSdkJournal({
+              authority: { ...authority, revalidate, signal: request.signal },
+              chatId: id,
+              files: admitted.files(owned),
+              scripts,
+              retainForRecovery() {
+                process.stderr.write("Main journal import requires reconciliation.\n");
+              },
+              edit: {
+                type: "import",
+                version,
+                notificationTargets: [],
+                linkedMessageTargets: [...linkedMessageTargets],
+              },
+            }),
+          );
+          await revalidate();
+          return noContent();
+        } finally {
+          storage?.release();
+          mutations.delete(id);
+        }
+      }
       if (rest === "authoring-draft" && method === "PUT") {
         if (
           !supportsDraftRecovery(request) ||
@@ -13821,6 +14049,19 @@ export function createProtectedHttp(options: {
           );
           await revalidate();
           const source = await chats.readReportChatSource(authority, id);
+          if (
+            source.source === "sdk-journal" &&
+            !source.chat.messages.some(
+              ({ id: messageId, role, status }) =>
+                messageId === responseId && role === "assistant" && status === "complete",
+            )
+          ) {
+            throw new ProtectedError(
+              409,
+              "report_chat_unavailable",
+              "The reported Main reply is no longer available.",
+            );
+          }
           await revalidate();
           const capturedAt = Date.now();
           chatReference = captureProtectedReportChatReference(
@@ -13828,6 +14069,7 @@ export function createProtectedHttp(options: {
             artifacts,
             capturedAt,
             source.chat.title,
+            source.source,
           );
         }
         let storage: StorageAdmission | undefined;
@@ -14107,6 +14349,83 @@ export function createProtectedHttp(options: {
           return json(response);
         }
         notFound();
+      }
+      if (rest === "messages/tail" && method === "DELETE") {
+        requireProfile();
+        const scripts = options.turns.mainJournalWorker;
+        const journal = chatEntry.protectedSdkJournal;
+        if (
+          !isOwner ||
+          identity.kind !== "human" ||
+          identity.ownerTestLane ||
+          !isProtectedMainChat(chatEntry) ||
+          !journal ||
+          !scripts ||
+          !admitStorage
+        ) {
+          return notFound();
+        }
+        const version = request.headers.get("if-match");
+        if (version !== String(chatEntry.updatedAt)) {
+          throw new ProtectedError(
+            412,
+            "version_mismatch",
+            "Reload Main before deleting the turn.",
+          );
+        }
+        const data = await body(request);
+        const userMessageId = data.userMessageId;
+        const replyMessageId = data.replyMessageId;
+        if (
+          Object.keys(data).length !== 2 ||
+          typeof userMessageId !== "string" ||
+          !userMessageId.trim() ||
+          userMessageId.length > 200 ||
+          typeof replyMessageId !== "string" ||
+          !replyMessageId.trim() ||
+          replyMessageId.length > 200 ||
+          userMessageId === replyMessageId
+        ) {
+          return invalid();
+        }
+        if (runs.has(id) || mutations.has(id)) {
+          throw new ProtectedError(409, "chat_busy", "Main is busy. No history was changed.");
+        }
+        mutations.add(id);
+        let storage: StorageAdmission | undefined;
+        try {
+          await revalidate();
+          const admitted = await admitStorage(
+            profile.id,
+            assertCurrent,
+            "turn",
+            await storageLimit(assertCurrent),
+          );
+          storage = admitted;
+          await files((owned) =>
+            chats.editMainSdkJournal({
+              authority: { ...authority, revalidate, signal: request.signal },
+              chatId: id,
+              files: admitted.files(owned),
+              scripts,
+              retainForRecovery() {
+                process.stderr.write("Main journal truncation requires reconciliation.\n");
+              },
+              edit: {
+                type: "truncate",
+                generation: journal.generation,
+                version,
+                userMessageId,
+                replyMessageId,
+              },
+            }),
+          );
+          await revalidate();
+          return noContent();
+        } finally {
+          storage?.release();
+          mutations.delete(id);
+        }
       }
       if (!rest && method === "DELETE") {
         if (isProtectedMainChat(chatEntry)) {
@@ -14389,6 +14708,32 @@ export function createProtectedHttp(options: {
                   : append());
               } finally {
                 storage?.release();
+              }
+            },
+            async (chatId, edit, chatWrite) => {
+              if (!admitStorage) {
+                throw new ProtectedError(
+                  503,
+                  "unavailable",
+                  "Main journal storage is unavailable.",
+                );
+              }
+              const storage = await admitStorage(
+                profile.id,
+                assertCurrent,
+                "turn",
+                await storageLimit(assertCurrent),
+              );
+              try {
+                return await appendMainJournal(
+                  { ...authority, revalidate, chatWrite },
+                  chatId,
+                  { ...edit, type: "append" },
+                  storage,
+                  request.signal,
+                );
+              } finally {
+                storage.release();
               }
             },
           );

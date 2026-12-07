@@ -6,7 +6,8 @@ import os
 import stat
 
 from member_worker_relay_protocol import (
-    CHUNK_BYTES, SCRATCH_BYTES, TEXT_BYTES, Refused, decode_chunk, handle, relative_path,
+    CHUNK_BYTES, SCRATCH_BYTES, TEXT_BYTES, Refused, decode_chunk, handle, journal_offset,
+    relative_path, validate_journal_chunk,
 )
 
 
@@ -19,6 +20,145 @@ BROWSER_MODULE_SHA256 = "5e9499b4c5b29ee7dcec82d433d060ef81c3abe6582919475b36df8
 def file_identity(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
             info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+class NativeJournalTransfer:
+    """Custody for one allocated job's two fixed SDK journal files."""
+
+    names = frozenset(("events.jsonl", "workspace.yaml"))
+
+    def __init__(self, root, journal):
+        self.root = root
+        self.session_id = handle(journal["sessionId"])
+        self.lease_id = handle(journal["leaseId"])
+        state = root / "session-state"
+        for path in (root, state, state / self.session_id):
+            path.mkdir(mode=0o700)
+            os.chown(path, UID, GID)
+        self.phase = "restore" if journal["restore"] else "waiting"
+        self.restored = {}
+        self.sealed = {}
+
+    def _admit(self, request, phase):
+        if self.phase != phase or request["leaseId"] != self.lease_id:
+            raise Refused("not-ready")
+        name = request["name"]
+        if name not in self.names:
+            raise Refused("invalid_path")
+        return name, journal_offset(request["offset"])
+
+    def _file(self, name, flags):
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        parent = os.open(self.root, directory_flags)
+        try:
+            for part in ("session-state", self.session_id):
+                child = os.open(part, directory_flags, dir_fd=parent)
+                os.close(parent)
+                parent = child
+            fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
+        finally:
+            os.close(parent)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            os.close(fd)
+            raise Refused("invalid_path")
+        return fd, info
+
+    def restore(self, request):
+        name, offset = self._admit(request, "restore")
+        chunk = request["chunk"]
+        data = validate_journal_chunk(chunk, offset)
+        total = chunk["totalBytes"]
+        previous = self.restored.get(name)
+        if (previous is None and offset != 0
+                or previous is not None and (previous != (offset, total) or offset >= total)
+                or total + sum(size for other, (_, size) in self.restored.items() if other != name)
+                   > SCRATCH_BYTES):
+            raise Refused("invalid_range")
+        flags = os.O_WRONLY if offset else os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        fd, info = self._file(name, flags)
+        try:
+            if info.st_size != offset:
+                raise Refused("invalid_range")
+            if offset == 0:
+                os.fchown(fd, UID, GID)
+            os.lseek(fd, offset, os.SEEK_SET)
+            written = 0
+            while written < len(data):
+                count = os.write(fd, data[written:])
+                if not count:
+                    raise Refused("file_write_failed")
+                written += count
+        finally:
+            os.close(fd)
+        end = offset + len(data)
+        self.restored[name] = (end, total)
+        return {"nextOffset": end, "complete": end == total}
+
+    def begin(self):
+        if self.ready():
+            self.phase = "running"
+            return
+        raise Refused("not-ready")
+
+    def ready(self):
+        return (self.phase == "waiting" or self.phase == "restore"
+                and self.restored.keys() == self.names
+                and all(offset == total for offset, total in self.restored.values()))
+
+    def seal(self):
+        # The native job calls this only after its SDK writer settles.
+        if self.phase != "running":
+            raise Refused("not-ready")
+        sealed = {}
+        for name in self.names:
+            fd, info = self._file(name, os.O_RDONLY)
+            try:
+                if not 0 < info.st_size <= SCRATCH_BYTES:
+                    raise Refused("invalid_range")
+                digest = hashlib.sha256()
+                remaining = info.st_size
+                while remaining:
+                    data = os.read(fd, min(remaining, CHUNK_BYTES))
+                    if not data:
+                        raise Refused("conflict")
+                    digest.update(data)
+                    remaining -= len(data)
+                identity = file_identity(info)
+                if identity != file_identity(os.fstat(fd)):
+                    raise Refused("conflict")
+                sealed[name] = identity, info.st_size, digest.hexdigest()
+            finally:
+                os.close(fd)
+        if sum(size for _, size, _ in sealed.values()) > SCRATCH_BYTES:
+            raise Refused("invalid_range")
+        self.sealed = sealed
+        self.phase = "sealed"
+
+    def manifest(self, request):
+        if self.phase != "sealed" or request["leaseId"] != self.lease_id:
+            raise Refused("not-ready")
+        return {"leaseId": self.lease_id, "sdkSessionId": self.session_id,
+                "files": [{"name": name, "bytes": size, "sha256": sha}
+                          for name, (_, size, sha) in sorted(self.sealed.items())]}
+
+    def read(self, request):
+        name, offset = self._admit(request, "sealed")
+        identity, total, _ = self.sealed[name]
+        count = min(CHUNK_BYTES, total - offset)
+        if not 0 < count <= request["limit"] <= CHUNK_BYTES:
+            raise Refused("invalid_range")
+        fd, info = self._file(name, os.O_RDONLY)
+        try:
+            if file_identity(info) != identity:
+                raise Refused("conflict")
+            data = os.pread(fd, count, offset)
+            if len(data) != count or file_identity(os.fstat(fd)) != identity:
+                raise Refused("conflict")
+        finally:
+            os.close(fd)
+        return {"data": base64.b64encode(data).decode("ascii"), "totalBytes": total,
+                "eof": offset + count == total}
 
 
 def browser_paths(identity):

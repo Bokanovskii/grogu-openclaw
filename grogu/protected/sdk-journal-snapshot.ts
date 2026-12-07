@@ -9,6 +9,7 @@ import {
   parseMemberWorkerResponse,
   type MemberWorkerControl,
 } from "./member-worker-contract.js";
+import type { SdkJournalImportedMessage } from "./sdk-journal-projection.js";
 
 const uuid = Type.String({ pattern: "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" });
 export type SdkJournalGeneration = {
@@ -61,7 +62,10 @@ const manifestSchema = Type.Object(
   { additionalProperties: false },
 );
 export type SdkJournalSnapshotManifest = Static<typeof manifestSchema>;
-export type StoredSdkJournal = SdkJournalGeneration & Pick<SdkJournalSnapshotManifest, "files">;
+export type StoredSdkJournal = SdkJournalGeneration &
+  Pick<SdkJournalSnapshotManifest, "files"> & {
+    importedIdentities?: readonly (readonly [string, SdkJournalImportedMessage])[];
+  };
 type JournalName = Static<typeof journalFile>["name"];
 
 export function parseSdkJournalSnapshot(
@@ -141,6 +145,15 @@ export function bindSdkJournalWorkerTransfer(options: {
       leaseId,
     }) as const;
   return {
+    assertCurrent,
+    async manifest(sdkSessionId: string) {
+      const request = { ...envelope(), op: "native.journal.manifest" } as const;
+      assertCurrent();
+      const response = await options.exchange(request, assertCurrent, signal);
+      assertCurrent();
+      const manifest = parseMemberWorkerResponse(request, manifestSchema.properties, response);
+      return parseSdkJournalSnapshot(manifest, { leaseId, sdkSessionId });
+    },
     async restore(
       files: SdkJournalSnapshotManifest["files"],
       read: Parameters<typeof stageSdkJournalSnapshotFile>[1]["read"],

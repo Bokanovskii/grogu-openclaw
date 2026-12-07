@@ -18,6 +18,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(library))
 
 from member_worker_relay_engine import MAX_WORKSPACE_CUSTODY, Job, Workspace
+from member_worker_relay_files import NativeJournalTransfer
 from member_worker_relay_protocol import (
     BOOT_FRAME_BYTES, ERROR_CODES, FRAME_SECONDS, IDLE_SECONDS, PORT, Refused,
     receive, response, send, validate_boot_request, validate_boot_response, validate_request,
@@ -100,7 +101,7 @@ class Relay:
         if op == "native.exchange":
             return self.native_exchange(request)
         with self.lock:
-            if op in ("readiness.native", "native.start") and not self.engine.native_network:
+            if op in ("readiness.native", "readiness.nativeJournal", "native.start") and not self.engine.native_network:
                 raise Refused("not-ready")
             orchestration = op in ("readiness.orchestration", "orchestration.start",
                                    "orchestration.exchange")
@@ -122,7 +123,7 @@ class Relay:
                         **({"residentAdmission": True}
                            if self.memory_admission is not None and self.sdk_idle is not None else {}),
                         **({"sdkCache": True} if self.sdk_idle is not None else {})}
-            if op in ("readiness", "readiness.networkless", "readiness.orchestration",
+            if op in ("readiness", "readiness.networkless", "readiness.orchestration", "readiness.nativeJournal",
                       "readiness.owner", "readiness.ownerScripts", "readiness.ownerSkills",
                       "readiness.ownerScheduled", "readiness.ownerResearch", "readiness.ownerMemberContext",
                       "readiness.ownerDocuments", "readiness.ownerWeb", "readiness.ownerFetch"):
@@ -173,6 +174,20 @@ class Relay:
             if "jobId" in request and not execution:
                 if job is None or job.identity != request["jobId"]:
                     raise Refused("not-found")
+                if op in ("native.journal.restore", "native.journal.read", "native.journal.manifest"):
+                    with job.lock:
+                        if job.journal is None or job.cancel.is_set():
+                            raise Refused("not-ready")
+                        if op != "native.journal.restore":
+                            if not job.settled or job.state != "exited" or job.exit_code != 0:
+                                raise Refused("not-ready")
+                            return (job.journal.read(request) if op == "native.journal.read"
+                                    else job.journal.manifest(request))
+                        job._require_current(workspace, request["jobId"])
+                        result = job.journal.restore(request)
+                        if job.journal.ready():
+                            job.journal_ready.set()
+                        return result
                 if op == "orchestration.exchange":
                     if not job.copilot_proof or workspace.closing:
                         raise Refused("not-ready")
@@ -231,6 +246,10 @@ class Relay:
                 if sdk_cache is not None and self.sdk_idle is None:
                     raise Refused("not-ready")
                 job = Job(self.engine, workspace, request, networkless=op != "workspace.execute")
+                if "journal" in request:
+                    job.journal = NativeJournalTransfer(workspace.mount / "stage" / "sdk", request["journal"])
+                    if job.journal.ready():
+                        job.journal_ready.set()
                 job.warm_sdk_timing = warm is not None and request.get("traceSdk") is True
                 if sdk_cache is not None and sdk_cache != "seed":
                     path = self.sdk_idle.take(workspace.member_key, sdk_cache, time.monotonic())
@@ -322,6 +341,18 @@ class Relay:
                     return {"admitted": False, "frame": None}
                 outbound = request["frame"]
                 warm = self.warm.get(workspace.identity)
+                if (job.journal is None and outbound is not None and
+                        (outbound["type"] in ("historyImport", "historyTruncate")
+                         or "historyOnly" in outbound or "clientTurnId" in outbound)):
+                    raise Refused("not-ready")
+                if job.journal is not None and outbound is not None:
+                    kind = outbound["type"]
+                    if (kind == "park" or kind == "open" and
+                            (outbound["sessionId"] != job.journal.session_id
+                             or outbound.get("prepareSdk") is True)):
+                        raise Refused("not-ready")
+                    if kind == "close":
+                        job.journal_close_requested = True
                 if job.sdk_park_resident and job.sdk_parked:
                     raise Refused("not-ready")
                 if job.sdk_park_turn is not None and not job.sdk_parked and outbound is not None:

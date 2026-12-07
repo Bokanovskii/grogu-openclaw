@@ -8,6 +8,70 @@ import { basename, dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
+test("SDK imports Main history and truncates the exact inclusive native boundary", async () => {
+  const root = await mkdtemp(join(tmpdir(), "alcove-main-history-"));
+  const sessionId = randomUUID();
+  const earlier = "Synthetic retained automation result.";
+  const prompt = "Synthetic disposable Main request.";
+  const reply = "Synthetic disposable Main reply.";
+  const importedId = randomUUID();
+  const client = new CopilotClient({
+    mode: "empty",
+    runtime: RuntimeConnection.forInProcess({ baseDirectory: root }),
+    github: { useLoggedInUser: false },
+  });
+  try {
+    const session = await client.createSession({
+      sessionId,
+      workingDirectory: root,
+      configDirectory: root,
+      enableConfigDiscovery: false,
+      github: { capi: { enabled: false }, telemetryEnabled: false },
+      model: "fixture-model",
+      inference: {
+        defaultProvider: "fixture",
+        providers: [
+          {
+            name: "fixture",
+            type: "openai",
+            wireApi: "completions",
+            baseUrl: "http://127.0.0.1:1/v1",
+            bearerTokenProvider: async () => "synthetic-fixture",
+          },
+        ],
+      },
+      state: { enableCrossSessionStore: false, skipEmbeddingRetrieval: true },
+      tools: { availableTools: [] },
+    });
+    await session.rpc.history.importConversation({
+      events: [
+        { type: "assistant.message", data: { messageId: importedId, content: earlier } },
+        { type: "user.message", data: { content: prompt } },
+        { type: "assistant.message", data: { messageId: randomUUID(), content: reply } },
+      ],
+    });
+    const before = await session.getEvents();
+    const boundary = before.find((event) => event.data?.content === prompt);
+    assert.ok(boundary);
+    assert.equal(boundary.type, "user.message");
+    assert.equal(boundary.data.clientTurnId, undefined);
+    const retained = before.find((event) => event.data?.content === earlier);
+    assert.ok(retained);
+    assert.equal(retained.data.messageId, importedId);
+    assert.ok(before.some((event) => event.data?.content === reply));
+    assert.ok((await session.rpc.history.truncate({ eventId: boundary.id })).eventsRemoved > 0);
+    const after = await session.getEvents();
+    assert.ok(after.some((event) => event.data?.content === earlier));
+    assert.ok(
+      !after.some((event) => event.data?.content === prompt || event.data?.content === reply),
+    );
+    await session.disconnect();
+  } finally {
+    await client.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test(
   "restores member-scoped SDK history, including image blobs, across journal generations",
   { timeout: 30_000 },

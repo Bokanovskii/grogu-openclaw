@@ -2782,6 +2782,29 @@ to 15 seconds. An explicit capacity refusal at job start can be retried
 within the existing native startup deadline. A refused or canceled
 wait never stops another chat, and an unconfirmed start is not replayed.
 
+The private journal transport requires the host and guest to report the same
+boot generation. The worker restores `events.jsonl` and `workspace.yaml`
+before it opens the SDK session. It exposes the two files only after the SDK
+closes and the worker seals their checksums. A missing capability or an
+unconfirmed close leaves the committed generation unchanged.
+
+The owner can import Main once with `POST /chats/:id/journal/import`.
+Send `{"confirm":true}` and the current `If-Match` version after the
+worker release is qualified. The import verifies every saved message,
+notification target, and linked Research outcome before changing Main.
+The route returns `204` after commit. It does not run a model.
+
+If a Main reply asks to create an automation, the tool returns a queued
+result. The service saves the request with the reply before it creates or
+starts the automation. The final receipt appears in Main. If the operation
+does not settle, retry with the same request ID.
+
+When Main has a committed SDK journal, `DELETE /chats/:id/messages/tail`
+requires the current `If-Match` version and a JSON body with `userMessageId`
+and `replyMessageId`. It removes the named user message and everything after
+it only if the named pair still forms the tail. A newer post or a busy chat
+leaves the journal unchanged. The route returns `204` after commit.
+
 If a host tool throws and the turn still has permission to continue, the model
 gets a tool error. The runtime does not repeat the tool call. A Main post can
 omit `operationId`. The runtime uses the admitted tool call ID instead.

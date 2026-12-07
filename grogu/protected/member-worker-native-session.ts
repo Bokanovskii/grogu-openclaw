@@ -25,6 +25,10 @@ import {
   prepareNativeSparkyRelay,
   type NativeSparkyRoute,
 } from "./member-worker-native-sparky.js";
+import {
+  bindSdkJournalWorkerTransfer,
+  type SdkJournalSnapshotManifest,
+} from "./sdk-journal-snapshot.js";
 import type { ProtectedTurnTimer } from "./turn-timing.js";
 
 export async function retryNativeWorkerCapacity<T>(
@@ -64,15 +68,21 @@ type RequestFailure = Pick<
   Extract<NativeSessionEvent, { type: "requestFailed" }>,
   "reason" | "status" | "diagnostic" | "timeoutMs"
 >;
+type NativeImages = readonly { mimeType: string; bytes: Uint8Array }[];
+type SealedSdkJournal = {
+  manifest: SdkJournalSnapshotManifest;
+  source: ReturnType<typeof bindSdkJournalWorkerTransfer>;
+};
 type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
-  images?: readonly { mimeType: string; bytes: Uint8Array }[];
+  images?: NativeImages;
   authority: Authority;
   onFrame?(type: NativeSessionEvent["type"], tool?: string): void;
   onToolExposure?(
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
   ): void;
   onEvent(event: Output): void | Promise<void>;
+  commitJournal?(sealed: SealedSdkJournal, text: string): Promise<void>;
   onTool(
     event: Tool,
     signal: AbortSignal,
@@ -97,6 +107,13 @@ export type NativeSession = {
   close(): Promise<void>;
   park?(): Promise<string | undefined>;
   holdResident?(): Promise<boolean>;
+  sealJournal?(): Promise<SealedSdkJournal>;
+  importHistoryMessage?(
+    input:
+      | { role: "user"; text: string; images?: NativeImages }
+      | { role: "assistant"; text: string; messageId: string },
+  ): Promise<void>;
+  truncateHistory?(eventId: string): Promise<void>;
   send(input: TurnInput, fallback?: Fallback): Promise<TurnResult>;
 };
 
@@ -137,20 +154,35 @@ export async function openMemberWorkerNativeSession(options: {
   warm?: true;
   residentAdmission?: true;
   relayContextTiers?: boolean;
+  journal?: {
+    jobId: string;
+    leaseId: string;
+    restore?: {
+      files: SdkJournalSnapshotManifest["files"];
+      read: Parameters<ReturnType<typeof bindSdkJournalWorkerTransfer>["restore"]>[1];
+    };
+  };
   authority: Authority;
   markSetup?: ProtectedTurnTimer["at"];
   noteSetup?: ProtectedTurnTimer["note"];
   settleWorkspace(): Promise<void>;
   onCleanupError(error: unknown): void;
 }): Promise<NativeSession> {
-  const { control, workspaceId, settleWorkspace, warm, residentAdmission, onCleanupError } =
-    options;
+  const {
+    control,
+    workspaceId,
+    settleWorkspace,
+    warm,
+    residentAdmission,
+    journal,
+    onCleanupError,
+  } = options;
   let openingAuthority: Authority | undefined = options.authority;
   let exchangeAuthority: Authority | undefined = openingAuthority;
   const { traceSdk, sdkCache, ...opening } = options.opening;
   let sparky: ReturnType<typeof prepareNativeSparkyRelay> | undefined;
   let resolveCredential = options.sparky?.resolveCredential;
-  const jobId = randomUUID();
+  const jobId = journal?.jobId ?? randomUUID();
   const lifetime = new AbortController();
   const startSignal = AbortSignal.any([
     openingAuthority.signal,
@@ -163,6 +195,7 @@ export async function openMemberWorkerNativeSession(options: {
   let completedTurnId: string | undefined;
   let parking = false;
   let active = false;
+  let sealing = false;
   let claimed = !warm;
   let claiming = false;
   let reasoningSummaries = false;
@@ -215,8 +248,85 @@ export async function openMemberWorkerNativeSession(options: {
     assertCurrent();
     return parseNativeSessionExchange(request, response, turnId);
   }
+  async function transferImages(
+    images: NativeImages,
+    turnId: string,
+    current: Authority,
+    signal: AbortSignal,
+  ) {
+    const policy = protectedAttachmentPolicy(null);
+    let imageBytes = 0;
+    if (
+      images.length > policy.maxAttachments ||
+      images.some(({ mimeType, bytes }) => {
+        imageBytes += bytes.byteLength;
+        return (
+          !policy.imageMimeTypes.includes(mimeType) ||
+          bytes.byteLength === 0 ||
+          bytes.byteLength > policy.maxImageBytes ||
+          imageBytes > policy.maxTotalBytes
+        );
+      })
+    ) {
+      throw unexpected();
+    }
+    for (const { mimeType, bytes } of images) {
+      for (let offset = 0; offset < bytes.byteLength; offset += MEMBER_WORKER_CHUNK_BYTES) {
+        const end = Math.min(offset + MEMBER_WORKER_CHUNK_BYTES, bytes.byteLength);
+        const { admitted, frame } = await exchange(
+          {
+            type: "imageChunk",
+            turnId,
+            mimeType,
+            data: Buffer.from(bytes.subarray(offset, end)).toString("base64"),
+            last: end === bytes.byteLength,
+          },
+          current,
+          signal,
+          turnId,
+        );
+        if (!admitted || frame) {
+          throw unexpected();
+        }
+      }
+    }
+  }
+  async function mutateHistory(
+    frame: Extract<NativeSessionFrame, { type: "historyImport" | "historyTruncate" }>,
+    images: NativeImages = [],
+  ) {
+    const current = openingAuthority;
+    if (!journal || !opening.historyOnly || !current || active || sealing || closing || !claimed) {
+      throw unexpected();
+    }
+    active = true;
+    const signal = AbortSignal.any([current.signal, lifetime.signal, AbortSignal.timeout(30_000)]);
+    try {
+      await transferImages(images, frame.turnId, current, signal);
+      let result = (await exchange(frame, current, signal, frame.turnId)).frame;
+      while (!result) {
+        await pause(25, undefined, { signal });
+        result = (await exchange(null, current, signal, frame.turnId)).frame;
+      }
+      if (
+        result.type !== (frame.type === "historyImport" ? "historyImported" : "historyTruncated")
+      ) {
+        throw unexpected();
+      }
+    } catch (error) {
+      return retireAfterError(error);
+    } finally {
+      active = false;
+    }
+  }
   try {
     const authority = openingAuthority;
+    if (
+      (opening.historyOnly && !journal) ||
+      (journal && (warm || opening.prepareSdk || residentAdmission || traceSdk || sdkCache))
+    ) {
+      throw unexpected();
+    }
     if ((options.sparky?.model ?? null) !== (opening.sparky?.model ?? null)) {
       throw unexpected();
     }
@@ -240,6 +350,13 @@ export async function openMemberWorkerNativeSession(options: {
         op: "native.start" as const,
         ...(traceSdk && { traceSdk }),
         ...(sdkCache && { sdkCache }),
+        ...(journal && {
+          journal: {
+            sessionId: opening.sessionId,
+            leaseId: journal.leaseId,
+            restore: Boolean(journal.restore),
+          },
+        }),
       };
       try {
         parseMemberWorkerResponse(
@@ -268,6 +385,17 @@ export async function openMemberWorkerNativeSession(options: {
       await retryNativeWorkerCapacity(start, startSignal);
     }
     options.markSetup?.("nativeStartAccepted");
+    if (journal?.restore) {
+      const transfer = bindSdkJournalWorkerTransfer({
+        workspaceId,
+        jobId,
+        leaseId: journal.leaseId,
+        signal: startSignal,
+        assertCurrent: authority.assertCurrent,
+        exchange: control.exchange,
+      });
+      await transfer.restore(journal.restore.files, journal.restore.read);
+    }
     for (;;) {
       const { admitted, frame } = await exchange(null, authority, startSignal, null);
       if (frame) {
@@ -310,7 +438,8 @@ export async function openMemberWorkerNativeSession(options: {
     if (
       event.type !== "ready" ||
       event.prepareSdk !== opening.prepareSdk ||
-      event.traceSdk !== traceSdk
+      event.traceSdk !== traceSdk ||
+      (journal && !event.retainedState)
     ) {
       throw unexpected();
     }
@@ -378,8 +507,82 @@ export async function openMemberWorkerNativeSession(options: {
       }
     }
   }
+  async function closeAndWait(current: Authority, signal: AbortSignal) {
+    const acknowledged = await exchange({ type: "close" }, current, signal, null);
+    if (!acknowledged.admitted || acknowledged.frame) {
+      throw unexpected();
+    }
+    for (;;) {
+      await current.revalidate();
+      signal.throwIfAborted();
+      const request = { ...envelope(), op: "workspace.status" as const };
+      const status = parseMemberWorkerResponse(
+        request,
+        { ...statusFields, sdkCacheReceipt: Type.Optional(Type.String({ format: "uuid" })) },
+        await control.exchange(request, current.assertCurrent, signal),
+      );
+      current.assertCurrent();
+      if (status.settled) {
+        if (status.state !== "exited" || status.exitCode !== 0 || !status.executionSettled) {
+          throw unexpected();
+        }
+        return status;
+      }
+      await pause(25, undefined, { signal });
+    }
+  }
+  const sealJournal = !journal
+    ? undefined
+    : async () => {
+        const current = openingAuthority;
+        if (!current || active || closing || sealing) {
+          throw unexpected();
+        }
+        sealing = true;
+        const lifetimeSignal = AbortSignal.any([current.signal, lifetime.signal]);
+        const status = await closeAndWait(
+          current,
+          AbortSignal.any([lifetimeSignal, AbortSignal.timeout(30_000)]),
+        );
+        if (status.workspaceClosed || status.sdkCacheReceipt) {
+          throw unexpected();
+        }
+        const source = bindSdkJournalWorkerTransfer({
+          workspaceId,
+          jobId,
+          leaseId: journal.leaseId,
+          signal: lifetimeSignal,
+          assertCurrent: current.assertCurrent,
+          exchange: control.exchange,
+        });
+        return { manifest: await source.manifest(opening.sessionId), source };
+      };
   return {
     sessionId: opening.sessionId,
+    ...(sealJournal && { sealJournal }),
+    ...(journal &&
+      opening.historyOnly && {
+        async importHistoryMessage(
+          input: Parameters<NonNullable<NativeSession["importHistoryMessage"]>>[0],
+        ) {
+          const images = input.role === "user" ? (input.images ?? []) : [];
+          await mutateHistory(
+            {
+              type: "historyImport",
+              turnId: randomUUID(),
+              text: input.text,
+              message:
+                input.role === "user"
+                  ? { role: "user", ...(images.length && { imageCount: images.length }) }
+                  : { role: "assistant", messageId: input.messageId },
+            },
+            images,
+          );
+        },
+        async truncateHistory(eventId: string) {
+          await mutateHistory({ type: "historyTruncate", turnId: randomUUID(), eventId });
+        },
+      }),
     ...(!traceSdk &&
       residentAdmission && {
         async holdResident() {
@@ -392,32 +595,7 @@ export async function openMemberWorkerNativeSession(options: {
         if (!parked) {
           return;
         }
-        const { current, signal } = parked;
-        const closed = await exchange({ type: "close" }, current, signal, null);
-        if (!closed.admitted || closed.frame) {
-          throw unexpected();
-        }
-        for (;;) {
-          await current.revalidate();
-          signal.throwIfAborted();
-          const request = { ...envelope(), op: "workspace.status" as const };
-          const status = parseMemberWorkerResponse(
-            request,
-            {
-              ...statusFields,
-              sdkCacheReceipt: Type.Optional(Type.String({ format: "uuid" })),
-            },
-            await control.exchange(request, current.assertCurrent, signal),
-          );
-          current.assertCurrent();
-          if (status.settled) {
-            if (status.state !== "exited" || status.exitCode !== 0 || !status.executionSettled) {
-              throw unexpected();
-            }
-            return status.sdkCacheReceipt;
-          }
-          await pause(25, undefined, { signal });
-        }
+        return (await closeAndWait(parked.current, parked.signal)).sdkCacheReceipt;
       },
     }),
     async claim(current, resolveSparkyCredential) {
@@ -477,6 +655,9 @@ export async function openMemberWorkerNativeSession(options: {
       return completedClose;
     },
     async send(input, fallback) {
+      if (opening.historyOnly || Boolean(input.commitJournal) !== Boolean(journal)) {
+        throw unexpected();
+      }
       if (input.turn.contextTier !== undefined && !contextTiersAvailable) {
         throw new MemberWorkerFailure("not-ready", "native.exchange");
       }
@@ -487,7 +668,7 @@ export async function openMemberWorkerNativeSession(options: {
       }
       const signal = AbortSignal.any([admitted.signal, current.signal, lifetime.signal]);
       signal.throwIfAborted();
-      if (active || parking || !claimed) {
+      if (active || parking || sealing || !claimed) {
         throw new MemberWorkerFailure("conflict");
       }
       active = true;
@@ -522,42 +703,7 @@ export async function openMemberWorkerNativeSession(options: {
         turnId,
       };
       try {
-        const policy = protectedAttachmentPolicy(null);
-        let imageBytes = 0;
-        if (
-          images.length > policy.maxAttachments ||
-          images.some(({ mimeType, bytes }) => {
-            imageBytes += bytes.byteLength;
-            return (
-              !policy.imageMimeTypes.includes(mimeType) ||
-              bytes.byteLength === 0 ||
-              bytes.byteLength > policy.maxImageBytes ||
-              imageBytes > policy.maxTotalBytes
-            );
-          })
-        ) {
-          throw unexpected();
-        }
-        for (const { mimeType, bytes } of images) {
-          for (let offset = 0; offset < bytes.byteLength; offset += MEMBER_WORKER_CHUNK_BYTES) {
-            const end = Math.min(offset + MEMBER_WORKER_CHUNK_BYTES, bytes.byteLength);
-            const { admitted: accepted, frame } = await exchange(
-              {
-                type: "imageChunk",
-                turnId,
-                mimeType,
-                data: Buffer.from(bytes.subarray(offset, end)).toString("base64"),
-                last: end === bytes.byteLength,
-              },
-              current,
-              signal,
-              turnId,
-            );
-            if (!accepted || frame) {
-              throw unexpected();
-            }
-          }
-        }
+        await transferImages(images, turnId, current, signal);
         for (;;) {
           if (!outbound && sparkyOutput) {
             if (!sparkyRead) {
@@ -648,6 +794,10 @@ export async function openMemberWorkerNativeSession(options: {
             case "complete":
               if (sparkyInput || sparkyOutput) {
                 throw unexpected();
+              }
+              if (input.commitJournal && sealJournal) {
+                active = false;
+                await input.commitJournal(await sealJournal(), event.text);
               }
               replyComplete = true;
               completedTurnId = turnId;

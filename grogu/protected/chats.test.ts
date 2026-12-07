@@ -35,7 +35,7 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
-import { protectedUserMessage } from "./attachments.js";
+import { protectedUserMessage, storeTurnAttachments } from "./attachments.js";
 import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { chatWorkingFiles } from "./chat-files.js";
@@ -96,6 +96,482 @@ function holdNextNativeAppendReply(t: TestContext, chatId: string) {
       command.input.options.expectedSessionId === chatId,
   );
 }
+
+test("Main journal import must resolve stored notification targets before publishing", async (t) => {
+  const chats = await createChats(t);
+  const authority = {
+    profileId: "migration-owner",
+    assertCurrent() {},
+    async revalidate() {},
+    signal: new AbortController().signal,
+  };
+  const chatId = protectedConversationId(authority.profileId, "main");
+  await chats.create(authority, "Main", "grogu", undefined, undefined, { chatId, kind: "main" });
+  const alert = await chats.appendConversationMessage(authority, chatId, {
+    operationId: "test:main-alert",
+    text: "[[GROGU_NOTIFICATION]]\nThe synthetic trail forecast changed.\n[[/GROGU_NOTIFICATION]]",
+    allowRoutineAlert: true,
+    alert: {
+      automationId: randomUUID(),
+      resultId: randomUUID(),
+      runId: randomUUID(),
+      audience: "owner",
+    },
+  });
+  const replyRequestId = randomUUID();
+  const resultId = randomUUID();
+  const binding = {
+    requestId: replyRequestId,
+    request: {
+      requestId: replyRequestId,
+      resultId,
+      destination: "main" as const,
+      mainMessageId: alert.messageId,
+    },
+    context: { bindingId: randomUUID(), automationId: randomUUID(), resultId },
+  };
+  await chats.appendConversationMessage(authority, chatId, {
+    operationId: `protected-reply-binding:${replyRequestId}`,
+    text: "",
+    binding,
+  });
+  const files = await createAuthorizedUserFiles({
+    usersRoot: chats.usersRoot,
+    ...authority,
+    maxBytes: 64_000,
+  });
+  t.after(() => files.dispose());
+  const image = {
+    metadata: {
+      id: `${chatId}~attachment-${randomUUID()}.png`,
+      name: "Fixture.png",
+      kind: "image" as const,
+      mimeType: "image/png",
+      size: 68,
+    },
+    bytes: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=",
+      "base64",
+    ),
+  };
+  assert.equal(image.bytes.length, image.metadata.size);
+  await storeTurnAttachments(files, [image], authority.revalidate);
+  const beforeImport = await chats.readEntry(authority, chatId);
+  const userText = "Synthetic Main question with an image.";
+  await chats.saveUserMessage(authority, chatId, {
+    runId: randomUUID(),
+    text: userText,
+    requestId: randomUUID(),
+    timestamp: Date.now(),
+    parentLifecycleRevision: beforeImport.lifecycleRevision ?? null,
+    attachments: [image],
+  });
+  const legacyUser = (await chats.read(authority, chatId)).messages.at(-1);
+  assert.equal(legacyUser?.text, userText);
+  let workerOpens = 0;
+  const runEdit = (edit: Parameters<typeof chats.editMainSdkJournal>[0]["edit"]) =>
+    chats.editMainSdkJournal({
+      authority,
+      chatId,
+      files,
+      edit,
+      retainForRecovery: () =>
+        assert.fail("Unambiguous fixture must not retain an extra generation."),
+      scripts: {
+        async openNativeCopilot(_invocation, opening, _sparky, _mark, _warm, _note, prepare) {
+          workerOpens++;
+          const worker = {
+            bootGeneration: randomUUID(),
+            workspaceId: randomUUID(),
+            jobId: randomUUID(),
+          };
+          const admission = await prepare!(worker, () => worker);
+          const sessionId = admission.sdkSessionId ?? opening.sessionId;
+          const restored =
+            admission.restore &&
+            (await admission.restore.read("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES));
+          const contents = {
+            "events.jsonl": restored ? Buffer.from(restored.data) : Buffer.alloc(0),
+            "workspace.yaml": Buffer.from("fixture: true\n"),
+          };
+          const source = {
+            assertCurrent: authority.assertCurrent,
+            async read(name: keyof typeof contents, offset: number, limit: number) {
+              const file = contents[name];
+              const data = file.subarray(offset, offset + limit);
+              return { data, totalBytes: file.length, eof: offset + data.length === file.length };
+            },
+            async manifest() {
+              return {
+                leaseId: admission.leaseId,
+                sdkSessionId: sessionId,
+                files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
+                  name,
+                  bytes: contents[name].length,
+                  sha256: createHash("sha256").update(contents[name]).digest("hex"),
+                })),
+              };
+            },
+            async restore() {
+              assert.fail("An initial import cannot restore a previous journal.");
+            },
+          };
+          return {
+            sessionId,
+            async truncateHistory(eventId) {
+              const lines = contents["events.jsonl"].toString("utf8").trimEnd().split("\n");
+              const boundary = lines.findIndex((line) => JSON.parse(line).id === eventId);
+              assert.ok(boundary >= 0);
+              contents["events.jsonl"] = Buffer.from(`${lines.slice(0, boundary).join("\n")}\n`);
+            },
+            async importHistoryMessage(message) {
+              contents["events.jsonl"] = Buffer.concat([
+                contents["events.jsonl"],
+                Buffer.from(
+                  `${JSON.stringify({
+                    id: randomUUID(),
+                    type: `${message.role}.message`,
+                    data:
+                      message.role === "assistant"
+                        ? { messageId: message.messageId, content: message.text }
+                        : {
+                            content: message.text,
+                            attachments: message.images?.map(({ bytes, mimeType }) => ({
+                              type: "blob",
+                              mimeType,
+                              data: Buffer.from(bytes).toString("base64"),
+                            })),
+                          },
+                  })}\n`,
+                ),
+              ]);
+            },
+            async sealJournal() {
+              return { manifest: await source.manifest(), source };
+            },
+            async claim() {
+              assert.fail("A history editor cannot claim a parked chat.");
+            },
+            async send() {
+              assert.fail("Main history import cannot run a model.");
+            },
+            async close() {},
+          };
+        },
+      },
+    });
+  const runImport = (notificationTargets: string[]) =>
+    runEdit({ type: "import", notificationTargets });
+  const competing = chats.disclosures.admitTranscriptWrite({
+    ownerProfileId: authority.profileId,
+    chatId,
+  });
+  try {
+    await assert.rejects(runImport([alert.messageId]), { code: "chat_busy" });
+  } finally {
+    competing.release();
+  }
+  await assert.rejects(runImport(["missing-target"]), /notification target/u);
+  assert.equal((await chats.readEntry(authority, chatId)).protectedSdkJournal, undefined);
+  const next = await runImport([alert.messageId]);
+  const reopened = chats.reopen();
+  assert.equal(
+    (await reopened.readEntry(authority, chatId)).protectedSdkJournal?.generation,
+    next.generation,
+  );
+  assert.equal(
+    (await reopened.readSdkJournalProjection(authority, chatId, files))?.messages[0]?.id,
+    alert.messageId,
+  );
+  assert.equal((await reopened.read(authority, chatId)).messages[0]?.id, alert.messageId);
+  assert.deepEqual(await reopened.conversationBindings(authority, chatId), [binding]);
+  assert.equal((await reopened.read(authority, chatId)).messages.length, 2);
+  assert.deepEqual(await files.list(`chats/${chatId}/sdk-journal`), [next.generation]);
+  const previousWorkerOpens = workerOpens;
+  await assert.rejects(runImport([alert.messageId]), { code: "chat_conflict" });
+  await assert.rejects(
+    runEdit({
+      type: "truncate",
+      generation: randomUUID(),
+      userMessageId: randomUUID(),
+      replyMessageId: randomUUID(),
+    }),
+    { code: "version_mismatch" },
+  );
+  assert.equal(workerOpens, previousWorkerOpens);
+  assert.equal((await reopened.read(authority, chatId)).messages[0]?.id, alert.messageId);
+  const legacyOperation = await chats.readMainJournalReceipt(authority, chatId, "test:main-alert");
+  assert.equal(legacyOperation?.messageId, alert.messageId);
+  const append = {
+    type: "append",
+    operationId: "test:main-append",
+    message: { text: "A second synthetic result.", status: "complete" },
+  } as const;
+  const posted = await runEdit(append);
+  assert.equal((await runEdit(append)).generation, posted.generation);
+  assert.equal(workerOpens, previousWorkerOpens + 1);
+  const receipt = await reopened.readMainJournalReceipt(authority, chatId, append.operationId);
+  assert.deepEqual(
+    (await reopened.read(authority, chatId)).messages.map(({ id }) => id),
+    [alert.messageId, legacyUser?.id, receipt?.messageId],
+  );
+  const report = await reopened.readOwnerReportChat(authority, chatId);
+  assert.equal(report.chat.messages.at(-1)?.id, receipt?.messageId);
+  assert.equal(report.transcript, undefined);
+  const legacy = await loadTranscriptEvents({
+    ...chats.scope(authority, chatId),
+    sessionId: chatId,
+  });
+  assert.ok(!JSON.stringify(legacy).includes(append.message.text));
+  const nextBindingId = randomUUID();
+  const nextBinding = {
+    ...binding,
+    requestId: nextBindingId,
+    request: { ...binding.request, requestId: nextBindingId },
+  };
+  await runEdit({
+    type: "append",
+    operationId: `protected-reply-binding:${nextBindingId}`,
+    message: { text: "", operation: { kind: "binding", ...nextBinding } },
+  });
+  assert.deepEqual(await reopened.conversationBindings(authority, chatId), [binding, nextBinding]);
+  assert.equal((await reopened.read(authority, chatId)).messages.length, 3);
+  const side = await reopened.createSide(authority, chatId, { requestId: randomUUID() });
+  const sideHistory = await reopened.readForTurn(authority, side.chat.id);
+  assert.deepEqual(sideHistory.messages, []);
+  assert.deepEqual(
+    sideHistory.modelHistory.map(({ id, text }) => ({ id, text })),
+    [
+      { id: alert.messageId, text: alert.text },
+      { id: legacyUser?.id, text: userText },
+      { id: receipt?.messageId, text: append.message.text },
+    ],
+  );
+  assert.deepEqual(sideHistory.modelHistory[1]?.attachments, [image.metadata]);
+  const current = (await reopened.readEntry(authority, chatId)).protectedSdkJournal;
+  assert.ok(current);
+  const requestId = randomUUID();
+  const nativeRunId = randomUUID();
+  const newUser = randomUUID();
+  const newReply = randomUUID();
+  const turnId = "fixture-turn";
+  const worker = { bootGeneration: randomUUID(), workspaceId: randomUUID(), jobId: randomUUID() };
+  const custody = await reopened.prepareMainSdkTurn({
+    authority,
+    chatId,
+    files,
+    worker,
+    readWorkerFence: () => worker,
+    expectedGeneration: current.generation,
+    retainForRecovery: () => assert.fail("The test turn must settle."),
+  });
+  const log = await custody.opening.restore.read("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES);
+  const workspace = await custody.opening.restore.read(
+    "workspace.yaml",
+    0,
+    MEMBER_WORKER_CHUNK_BYTES,
+  );
+  const events = Buffer.concat([
+    log.data,
+    Buffer.from(
+      [
+        {
+          type: "user.message",
+          id: newUser,
+          data: { messageId: newUser, clientTurnId: requestId, content: "Disposable." },
+        },
+        { type: "assistant.turn_start", id: randomUUID(), data: { turnId } },
+        {
+          type: "assistant.message",
+          id: newReply,
+          data: { turnId, originatingMessageId: newUser, content: "Synthetic reply." },
+        },
+        { type: "assistant.turn_end", id: randomUUID(), data: { turnId } },
+      ]
+        .map((event) => `${JSON.stringify(event)}\n`)
+        .join(""),
+    ),
+  ]);
+  const saved = await custody.publish(
+    {
+      leaseId: custody.opening.leaseId,
+      sdkSessionId: custody.opening.sdkSessionId,
+      files: current.files.map((file) =>
+        file.name === "events.jsonl"
+          ? {
+              name: file.name,
+              bytes: events.length,
+              sha256: createHash("sha256").update(events).digest("hex"),
+            }
+          : file,
+      ),
+    },
+    async (name, offset, limit) => {
+      if (name !== "events.jsonl") {
+        return workspace;
+      }
+      const data = events.subarray(offset, offset + limit);
+      return { data, totalBytes: events.length, eof: offset + data.length === events.length };
+    },
+    {
+      requestId,
+      runId: nativeRunId,
+      userText: "Disposable.",
+      answer: "Synthetic reply.",
+      reply: { answeringModel: { provider: "github-copilot", id: "fixture" } },
+    },
+  );
+  assert.deepEqual((await reopened.read(authority, chatId)).messages.at(-1)?.answeringModel, {
+    provider: "github-copilot",
+    id: "fixture",
+  });
+  const afterSend = await reopened.readEntry(authority, chatId);
+  assert.ok(afterSend.lifecycleRevision);
+  const sharePin = await reopened.withRefreshedSharePin(
+    authority,
+    chatId,
+    afterSend.lifecycleRevision,
+    authority.signal,
+    async (pin) => pin,
+  );
+  assert.equal(sharePin.source, "sdk-journal");
+  assert.equal(
+    (await reopened.readPinnedSharedChat(authority, chatId, sharePin))?.messages.at(-1)?.id,
+    newReply,
+  );
+  const journalReport = await reopened.readReportChatSource(authority, chatId);
+  const reportPin = captureProtectedReportChatReference(
+    journalReport.events,
+    [],
+    Date.now(),
+    journalReport.chat.title,
+    journalReport.source,
+  );
+  assert.equal(
+    (await reopened.readRetainedReportChatSource(authority, chatId, reportPin))?.chat.messages.at(
+      -1,
+    )?.id,
+    newReply,
+  );
+  const researchSource = {
+    sessionKey: reopened.scope(authority, chatId).sessionKey,
+    sessionId: chatId,
+    lifecycleRevision: afterSend.lifecycleRevision ?? null,
+    runId: nativeRunId,
+  };
+  assert.deepEqual(await reopened.readRunSource(authority, researchSource), {
+    responseId: newReply,
+  });
+  await assert.rejects(
+    reopened.readRunSource(authority, { ...researchSource, boundResponseId: randomUUID() }),
+    { code: "delivery_pending" },
+  );
+  const oldVersion = String(afterSend.updatedAt);
+  await reopened.rename(authority, chatId, oldVersion, "Updated Main");
+  await assert.rejects(
+    runEdit({
+      type: "truncate",
+      version: oldVersion,
+      generation: saved.generation,
+      userMessageId: newUser,
+      replyMessageId: newReply,
+    }),
+    { code: "version_mismatch" },
+  );
+  const truncated = await runEdit({
+    type: "truncate",
+    generation: saved.generation,
+    userMessageId: newUser,
+    replyMessageId: newReply,
+  });
+  assert.equal(
+    truncated.importedIdentities?.some(
+      ([, entry]) => entry.id === newUser || entry.id === newReply,
+    ),
+    false,
+  );
+  assert.deepEqual(
+    (await reopened.read(authority, chatId)).messages.map(({ id }) => id),
+    [alert.messageId, legacyUser?.id, receipt?.messageId],
+  );
+  assert.deepEqual(await reopened.conversationBindings(authority, chatId), [binding, nextBinding]);
+  assert.equal(await reopened.readPinnedSharedChat(authority, chatId, sharePin), undefined);
+  assert.equal(
+    await reopened.readRetainedReportChatSource(authority, chatId, reportPin),
+    undefined,
+  );
+  const queued = {
+    requestId: randomUUID(),
+    start: false,
+    draft: {
+      name: "Synthetic trail watch",
+      instructions: "Check the synthetic trail conditions.",
+      whenToNotify: "Only on a change.",
+      agentId: "grogu",
+      model: { provider: "github-copilot", id: "fixture" },
+      schedule: { kind: "every", everyMs: 3_600_000 },
+    },
+  } as const;
+  const queuedRun = randomUUID();
+  const staged = await reopened.prepareMainSdkTurn({
+    authority,
+    chatId,
+    files,
+    worker,
+    readWorkerFence: () => worker,
+    expectedGeneration: truncated.generation,
+    retainForRecovery: () => assert.fail("The test turn must settle."),
+  });
+  assert.deepEqual(await reopened.readMainCreationIntents(authority, chatId, queuedRun), []);
+  await staged.publish(
+    {
+      leaseId: staged.opening.leaseId,
+      sdkSessionId: staged.opening.sdkSessionId,
+      files: truncated.files.map((file) =>
+        file.name === "events.jsonl"
+          ? {
+              name: file.name,
+              bytes: events.length,
+              sha256: createHash("sha256").update(events).digest("hex"),
+            }
+          : file,
+      ),
+    },
+    async (name, offset, limit) => {
+      if (name !== "events.jsonl") {
+        return workspace;
+      }
+      const data = events.subarray(offset, offset + limit);
+      return { data, totalBytes: events.length, eof: offset + data.length === events.length };
+    },
+    {
+      requestId,
+      runId: queuedRun,
+      userText: "Disposable.",
+      answer: "Synthetic reply.",
+      creationIntents: [queued],
+    },
+  );
+  const reopenedAfterQueue = chats.reopen();
+  assert.deepEqual(await reopenedAfterQueue.readMainCreationIntents(authority, chatId, queuedRun), [
+    queued,
+  ]);
+  assert.deepEqual(await reopenedAfterQueue.creationOperations(authority, chatId), [
+    { request: queued },
+  ]);
+  const queuedGeneration = (await reopenedAfterQueue.readEntry(authority, chatId))
+    .protectedSdkJournal?.generation;
+  assert.ok(queuedGeneration);
+  await assert.rejects(
+    runEdit({
+      type: "truncate",
+      generation: queuedGeneration,
+      userMessageId: newUser,
+      replyMessageId: newReply,
+    }),
+    { code: "main_tail_changed" },
+  );
+});
 
 test("publishes an SDK journal only under the current chat and worker lease", async (t) => {
   const chats = await createChats(t);
@@ -184,11 +660,13 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     fence: typeof worker,
     expected: SdkJournalGeneration | null = null,
     loseAcknowledgedReply = false,
+    verify?: Parameters<typeof publishSdkJournalSnapshot>[0]["verify"],
   ) =>
     publishSdkJournalSnapshot({
       lease: { ...lease, expected },
       manifest,
       files,
+      verify,
       source: {
         assertCurrent: authority.assertCurrent,
         async read(name, offset, limit) {
@@ -229,6 +707,19 @@ test("publishes an SDK journal only under the current chat and worker lease", as
     lifecycleRevision: entry.lifecycleRevision,
   });
   assert.ok(journal);
+  await assert.rejects(
+    publish(worker, next, false, async (staged) => {
+      const stagedRead = openCommittedSdkJournal({ chatId: chat.id, journal: staged, files });
+      const chunk = await stagedRead("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES);
+      assert.ok(chunk.data.includes(Buffer.from("system.message")));
+      throw new Error("A saved Main notification target did not resolve.");
+    }),
+    /notification target did not resolve/u,
+  );
+  assert.equal(
+    (await chats.readEntry(authority, chat.id)).protectedSdkJournal?.generation,
+    next.generation,
+  );
   await assert.rejects(publish(worker), /no longer current/u);
   assert.deepEqual(await files.list(`chats/${chat.id}/sdk-journal`), [next.generation]);
   const working = chatWorkingFiles(files);
@@ -369,14 +860,30 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   );
   const restartedWorker = { ...worker, bootGeneration: randomUUID(), jobId: randomUUID() };
   let currentWorker = restartedWorker;
-  const custody = await chats.prepareSdkJournal({
+  const acquisition = {
     authority,
     chatId: chat.id,
     worker: restartedWorker,
     readWorkerFence: () => currentWorker,
     files,
     retainForRecovery: () => assert.fail("The fixture write should settle."),
-  });
+  };
+  const target = { userMessageId: "missing-user", replyMessageId: "missing-reply" };
+  await assert.rejects(
+    chats.prepareSdkJournal({
+      ...acquisition,
+      truncateTail: { ...target, generation: randomUUID() },
+    }),
+    { code: "version_mismatch" },
+  );
+  await assert.rejects(
+    chats.prepareSdkJournal({
+      ...acquisition,
+      truncateTail: { ...target, generation: acknowledged.generation },
+    }),
+    { code: "main_tail_changed" },
+  );
+  const custody = await chats.prepareSdkJournal(acquisition);
   assert.equal(custody.admission.expectedGeneration, acknowledged.generation);
   assert.equal(custody.admission.sdkSessionId, manifest.sdkSessionId);
   assert.deepEqual(custody.snapshot, manifest.files);

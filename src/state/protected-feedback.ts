@@ -157,6 +157,7 @@ export type ProtectedProducedFile = {
 };
 
 export type ProtectedReportChatReference = {
+  source?: "sdk-journal";
   title: string;
   eventCount: number;
   digest: string;

@@ -46,6 +46,7 @@ FIELDS = {
     "readiness.orchestration": set(),
     "readiness.owner": set(),
     "readiness.native": set(),
+    "readiness.nativeJournal": set(),
     "workspace.open": {"workspaceId", "memberKey"},
     "workspace.write": {
         "workspaceId", "path", "transferId", "offset", "totalBytes", "sha256", "data",
@@ -71,6 +72,7 @@ FIELDS = {
     "native.exchange": {"workspaceId", "jobId", "frame"},
     "native.journal.restore": {"workspaceId", "jobId", "leaseId", "name", "offset", "chunk"},
     "native.journal.read": {"workspaceId", "jobId", "leaseId", "name", "offset", "limit"},
+    "native.journal.manifest": {"workspaceId", "jobId", "leaseId"},
     "workspace.status": {"workspaceId", "jobId"},
     "workspace.cancel": {"workspaceId", "jobId"},
     "workspace.output": {"workspaceId", "jobId", "offset", "limit"},
@@ -163,6 +165,15 @@ def validate_request(value):
         if value["sdkCache"] != "seed":
             handle(value["sdkCache"])
         optional.add("sdkCache")
+    if op == "native.start" and "journal" in value:
+        journal = value["journal"]
+        if ("sdkCache" in value or "traceSdk" in value or not isinstance(journal, dict)
+                or set(journal) != {"sessionId", "leaseId", "restore"}
+                or type(journal["restore"]) is not bool):
+            raise Refused("invalid-request")
+        handle(journal["sessionId"])
+        handle(journal["leaseId"])
+        optional.add("journal")
     if op == "owner.start" and "scriptTools" in value:
         optional.add("scriptTools")
         tools = value["scriptTools"]
@@ -263,14 +274,20 @@ def validate_request(value):
                 "imageChunk": {"turnId", "mimeType", "data", "last"},
                 "sparkyResponse": {"turnId", "requestId", "phase"},
                 "toolResult": {"turnId", "callId", "text"},
+                "historyImport": {"turnId", "text", "message"},
+                "historyTruncate": {"turnId", "eventId"},
                 "park": {"turnId"},
                 "close": set(),
             }.get(frame["type"])
             optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "contextTier",
-                         "imageCount", "traceWarmSdk"} if frame["type"] == "turn" else set())
+                         "imageCount", "traceWarmSdk", "clientTurnId", "promptContext"}
+                        if frame["type"] == "turn" else set())
             if frame["type"] == "open":
-                optional = {"prepareSdk"}
+                optional = {"prepareSdk", "historyOnly"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
+                    raise Refused("invalid-request")
+                if "historyOnly" in frame and (frame["historyOnly"] is not True or "prepareSdk" in frame
+                        or frame.get("github") is not None or frame.get("sparky") is not None):
                     raise Refused("invalid-request")
             if frame["type"] == "park" and frame.get("resident") is True:
                 optional.add("resident")
@@ -294,8 +311,29 @@ def validate_request(value):
             required = {"type"} | (fields or set())
             if fields is None or not required <= set(frame) <= required | optional:
                 raise Refused("invalid-request")
-            if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "park"):
+            if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "park",
+                                 "historyImport", "historyTruncate"):
                 handle(frame["turnId"])
+            if frame["type"] == "historyTruncate":
+                handle(frame["eventId"])
+            if frame["type"] == "historyImport":
+                message = frame["message"]
+                if not isinstance(frame["text"], str) or not isinstance(message, dict):
+                    raise Refused("invalid-request")
+                if message.get("role") == "user" and set(message) <= {"role", "imageCount"}:
+                    if "imageCount" in message:
+                        integer(message["imageCount"], 1, 10)
+                elif message.get("role") == "assistant" and set(message) == {"role", "messageId"}:
+                    handle(message["messageId"])
+                else:
+                    raise Refused("invalid-request")
+            if "clientTurnId" in frame:
+                handle(frame["clientTurnId"])
+            if "promptContext" in frame and (
+                "clientTurnId" not in frame or not isinstance(frame["promptContext"], str)
+                or not 0 < len(frame["promptContext"].encode()) <= 64 * 1024
+            ):
+                raise Refused("invalid-request")
             if "contextTier" in frame and (
                 frame["contextTier"] not in ("default", "long_context") or "contextSize" in frame
             ):

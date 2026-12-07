@@ -278,7 +278,7 @@ struct ControlRequest {
     "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
     "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
     "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-    "readiness.ownerFetch", "readiness.native", "readiness.disk",
+    "readiness.ownerFetch", "readiness.native", "readiness.nativeJournal", "readiness.disk",
   ]
   let object: [String: Any]
   let op: String
@@ -312,7 +312,8 @@ struct ControlRequest {
     }
     if let include = object.removeValue(forKey: "includeBootGeneration") {
       try require(
-        op == "readiness.native" && boolean(include), "Invalid boot generation probe.")
+        ["readiness.native", "readiness.nativeJournal"].contains(op) && boolean(include),
+        "Invalid boot generation probe.")
       includeBootGeneration = true
     } else {
       includeBootGeneration = false
@@ -329,7 +330,8 @@ struct ControlRequest {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
       "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
       "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-      "readiness.ownerFetch", "readiness.native", "readiness.disk", "workspace.close": break
+      "readiness.ownerFetch", "readiness.native", "readiness.nativeJournal", "readiness.disk",
+      "workspace.close": break
     case "workspace.open":
       keys.insert("memberKey")
       try require(canonicalUUID(object["memberKey"]), "An opaque scheduling UUID is required.")
@@ -360,6 +362,27 @@ struct ControlRequest {
       keys.formUnion(["path", "offset", "limit"])
       _ = try boundedInteger(object["offset"], maximum: workspaceLimit)
       _ = try boundedInteger(object["limit"], maximum: chunkLimit, minimum: 1)
+    case "native.journal.manifest":
+      keys.formUnion(["jobId", "leaseId"])
+      try require(canonicalUUID(object["jobId"]) && canonicalUUID(object["leaseId"]),
+        "A bound SDK journal job and lease are required.")
+    case "native.journal.read", "native.journal.restore":
+      keys.formUnion(["jobId", "leaseId", "name", "offset"])
+      try require(canonicalUUID(object["jobId"]) && canonicalUUID(object["leaseId"]),
+        "A bound SDK journal job and lease are required.")
+      try require(["events.jsonl", "workspace.yaml"].contains(object["name"] as? String ?? ""),
+        "Invalid SDK journal file name.")
+      let offset = try journalOffset(object["offset"])
+      if op == "native.journal.read" {
+        keys.insert("limit")
+        _ = try boundedInteger(object["limit"], maximum: chunkLimit, minimum: 1)
+      } else {
+        keys.insert("chunk")
+        guard let record = object["chunk"] as? [String: Any],
+          Set(record.keys) == ["data", "eof", "totalBytes"]
+        else { throw WorkerError.refused("Invalid SDK journal restore chunk.") }
+        _ = try journalChunkEnd(record, offset: offset, limit: chunkLimit)
+      }
     case "workspace.edit":
       keys.formUnion(["path", "start", "end", "data"])
       let start = try boundedInteger(object["start"], maximum: 2 * 1024 * 1024)
@@ -383,6 +406,17 @@ struct ControlRequest {
         try require(object["traceSdk"] == nil
           && (cache as? String == "seed" || canonicalUUID(cache)), "Invalid native idle cache request.")
       }
+      if op == "native.start", let journal = object["journal"] {
+        keys.insert("journal")
+        guard let fields = journal as? [String: Any] else {
+          throw WorkerError.refused("Invalid native journal request.")
+        }
+        try require(object["sdkCache"] == nil && object["traceSdk"] == nil
+          && Set(fields.keys) == Set(["sessionId", "leaseId", "restore"])
+          && canonicalUUID(fields["sessionId"]) && canonicalUUID(fields["leaseId"]),
+          "Invalid native journal request.")
+        _ = try boolean(fields["restore"])
+      }
     case "native.exchange":
       keys.formUnion(["jobId", "frame"])
       if !(object["frame"] is NSNull) {
@@ -394,6 +428,8 @@ struct ControlRequest {
             "imageChunk": ["turnId", "mimeType", "data", "last"],
             "sparkyResponse": ["turnId", "requestId", "phase"],
             "toolResult": ["turnId", "callId", "text"],
+            "historyImport": ["turnId", "text", "message"],
+            "historyTruncate": ["turnId", "eventId"],
             "park": ["turnId"],
             "close": [],
           ][type]
@@ -403,12 +439,28 @@ struct ControlRequest {
           keys.insert("prepareSdk")
           try require(try boolean(prepare), "Invalid native SDK preparation flag.")
         }
+        if type == "open", let history = frame["historyOnly"] {
+          keys.insert("historyOnly")
+          try require(try boolean(history) && frame["prepareSdk"] == nil
+            && frame["github"] is NSNull && frame["sparky"] is NSNull,
+            "Invalid model-free SDK journal open.")
+        }
         if type == "park", let resident = frame["resident"] {
           keys.insert("resident")
           try require(try boolean(resident), "Invalid native SDK resident retention flag.")
         }
         if type == "turn" {
-          keys.formUnion(["reasoningEffort", "contextSize", "imageCount"].filter { frame[$0] != nil })
+          keys.formUnion(["reasoningEffort", "contextSize", "imageCount", "clientTurnId"]
+            .filter { frame[$0] != nil })
+          if let promptContext = frame["promptContext"] {
+            keys.insert("promptContext")
+            try require(canonicalUUID(frame["clientTurnId"])
+              && (promptContext as? String).map { !$0.isEmpty && $0.utf8.count <= 64 * 1024 } == true,
+              "Invalid native SDK prompt context.")
+          }
+          if let client = frame["clientTurnId"] {
+            try require(canonicalUUID(client), "Invalid logical SDK turn ID.")
+          }
           if let tier = frame["contextTier"] {
             keys.insert("contextTier")
             try require(["default", "long_context"].contains(tier as? String ?? "")
@@ -450,6 +502,26 @@ struct ControlRequest {
         try require(Set(frame.keys) == keys, "Unexpected native session frame fields.")
         if type == "park" {
           try require(canonicalUUID(frame["turnId"]), "Invalid native idle retention binding.")
+        }
+        if type == "historyTruncate" {
+          try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["eventId"]),
+            "Invalid native journal truncate binding.")
+        }
+        if type == "historyImport" {
+          guard canonicalUUID(frame["turnId"]), frame["text"] is String,
+            let message = frame["message"] as? [String: Any]
+          else { throw WorkerError.refused("Invalid native journal import.") }
+          if message["role"] as? String == "user" {
+            try require(Set(message.keys).isSubset(of: ["role", "imageCount"]),
+              "Invalid imported native user message.")
+            if let count = message["imageCount"] {
+              _ = try boundedInteger(count, maximum: 10, minimum: 1)
+            }
+          } else {
+            try require(message["role"] as? String == "assistant"
+              && Set(message.keys) == ["role", "messageId"] && canonicalUUID(message["messageId"]),
+              "Invalid imported native assistant message.")
+          }
         }
         if type == "imageChunk" {
           try require(try !chunk(frame["data"]).isEmpty, "Empty native image chunk.")
@@ -629,7 +701,7 @@ struct ControlRequest {
       case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
         "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
         "readiness.ownerResearch", "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",
-        "readiness.ownerFetch", "readiness.native":
+        "readiness.ownerFetch", "readiness.native", "readiness.nativeJournal":
         keys.insert("ready")
         try require(try boolean(result["ready"]), "Production guest relay is not ready.")
         if op == "readiness.native", let sdkCache = result["sdkCache"] {
@@ -672,6 +744,37 @@ struct ControlRequest {
           data.count <= limit && offset + data.count <= total
             && (eof ? atEnd : op == "workspace.output" || !atEnd),
           "Invalid returned file chunk.")
+      case "native.journal.read":
+        keys.formUnion(["data", "eof", "totalBytes"])
+        let offset = try journalOffset(object["offset"])
+        let limit = try boundedInteger(object["limit"], maximum: chunkLimit, minimum: 1)
+        _ = try journalChunkEnd(result, offset: offset, limit: limit)
+      case "native.journal.manifest":
+        keys.formUnion(["leaseId", "sdkSessionId", "files"])
+        guard let files = result["files"] as? [[String: Any]],
+          result["leaseId"] as? String == object["leaseId"] as? String,
+          canonicalUUID(result["sdkSessionId"]), files.count == 2,
+          Set(files.compactMap { $0["name"] as? String }) == ["events.jsonl", "workspace.yaml"]
+        else { throw WorkerError.refused("Invalid SDK journal manifest.") }
+        var extent = 0
+        for file in files {
+          let digest = file["sha256"] as? String ?? ""
+          try require(Set(file.keys) == ["name", "bytes", "sha256"] && digest.utf8.count == 64
+            && digest.allSatisfy({ "0123456789abcdef".contains($0) }),
+            "Invalid SDK journal file manifest.")
+          extent += try boundedInteger(file["bytes"], maximum: workspaceLimit, minimum: 1)
+        }
+        try require(extent <= workspaceLimit, "SDK journal manifest exceeds scratch capacity.")
+      case "native.journal.restore":
+        keys.formUnion(["nextOffset", "complete"])
+        guard let record = object["chunk"] as? [String: Any]
+        else { throw WorkerError.refused("Invalid SDK journal restore chunk.") }
+        let offset = try journalOffset(object["offset"])
+        let end = try journalChunkEnd(record, offset: offset, limit: chunkLimit)
+        let next = try boundedInteger(result["nextOffset"], maximum: workspaceLimit)
+        let complete = try boolean(result["complete"])
+        try require(next == end && complete == boolean(record["eof"]),
+          "Guest did not acknowledge the exact SDK journal bytes.")
       case "workspace.edit":
         keys.insert("writtenBytes")
         _ = try boundedInteger(result["writtenBytes"], maximum: 2 * 1024 * 1024 + chunkLimit)
@@ -686,11 +789,21 @@ struct ControlRequest {
             let type = frame["type"] as? String,
             ["ready", "delta", "reasoning", "usage", "activity", "tool", "complete",
               "requestFailed", "sparkyRequest", "sdkTiming", "parked", "parkSkipped",
-              "resumeMiss", "githubToolsUnavailable", "prepareFailed"].contains(type)
+              "resumeMiss", "githubToolsUnavailable", "prepareFailed", "historyImported",
+              "historyTruncated"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
           if type == "parked" || type == "parkSkipped" {
             try require(Set(frame.keys) == ["type", "turnId"] && canonicalUUID(frame["turnId"]),
               "Invalid native idle retention receipt.")
+          }
+          if type == "historyImported" || type == "historyTruncated" {
+            var fields: Set<String> = ["type", "turnId"]
+            if type == "historyTruncated" {
+              fields.insert("eventsRemoved")
+              _ = try boundedInteger(frame["eventsRemoved"], maximum: Int.max, minimum: 1)
+            }
+            try require(Set(frame.keys) == fields && canonicalUUID(frame["turnId"]),
+              "Invalid native journal mutation receipt.")
           }
           if type == "resumeMiss" {
             try require(Set(frame.keys) == ["type"], "Invalid native SDK cache miss.")
@@ -816,6 +929,24 @@ func boolean(_ value: Any?) throws -> Bool {
     throw WorkerError.refused("Private Boolean must not be a numeric alias.")
   }
   return number.boolValue
+}
+
+private func journalOffset(_ value: Any?) throws -> Int {
+  let offset = try boundedInteger(value, maximum: workspaceLimit - 1)
+  try require(offset % chunkLimit == 0, "Invalid SDK journal chunk offset.")
+  return offset
+}
+
+private func journalChunkEnd(
+  _ object: [String: Any], offset: Int, limit: Int
+) throws -> Int {
+  let total = try boundedInteger(object["totalBytes"], maximum: workspaceLimit, minimum: offset + 1)
+  let count = try chunk(object["data"]).count
+  let expected = min(chunkLimit, total - offset)
+  let end = offset + count
+  try require(expected <= limit && count == expected && boolean(object["eof"]) == (end == total),
+    "Invalid SDK journal chunk extent.")
+  return end
 }
 
 func chunk(_ value: Any?) throws -> Data {

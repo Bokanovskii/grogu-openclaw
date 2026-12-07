@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { createSdkJournalProjectionCache, projectSdkJournal } from "./sdk-journal-projection.js";
+import {
+  createSdkJournalProjectionCache,
+  projectSdkJournal,
+  sdkJournalTailBoundary,
+  verifySdkJournalImport,
+} from "./sdk-journal-projection.js";
 
 const chatId = "fixture-chat";
 const project = (events: unknown[]) =>
@@ -8,6 +14,113 @@ const project = (events: unknown[]) =>
     chatId,
     events.map((event) => ({ event })),
   );
+
+test("import keeps Main message targets and the native cut boundary without reading the old transcript", async () => {
+  const legacy = [
+    {
+      id: "old-alert",
+      role: "assistant",
+      text: "Earlier result",
+      automationAlert: {
+        automationId: "automation",
+        resultId: "result",
+        runId: "run",
+        audience: "owner",
+      },
+    },
+    {
+      id: "old-request",
+      role: "user",
+      text: "Disposable request",
+      requestId: "original-request-id",
+    },
+    { id: "old-reply", role: "assistant", text: "Disposable answer", status: "complete" },
+  ] as const;
+  const native = [
+    { type: "assistant.message", id: "native-alert", data: { content: legacy[0].text } },
+    { type: "user.message", id: "native-boundary", data: { content: legacy[1].text } },
+    { type: "assistant.message", id: "native-reply", data: { content: legacy[2].text } },
+  ];
+  const records = native.map((event) => ({ event }));
+  await assert.rejects(
+    verifySdkJournalImport(chatId, legacy, records.toReversed(), []),
+    /changed/u,
+  );
+  const identities = new Map(await verifySdkJournalImport(chatId, legacy, records, ["old-alert"]));
+  await assert.rejects(
+    verifySdkJournalImport(chatId, legacy, records, ["missing-alert"]),
+    /target/u,
+  );
+  const read = (events: unknown[]) =>
+    projectSdkJournal(
+      chatId,
+      events.map((event) => ({ event })),
+      identities,
+    );
+  const before = await read(native);
+  assert.deepEqual(before.messages, legacy);
+  assert.equal(before.userEventByMessageId.get("old-request"), "native-boundary");
+  assert.equal(sdkJournalTailBoundary(before, "old-request", "old-reply"), undefined);
+  assert.equal(
+    sdkJournalTailBoundary(
+      {
+        ...before,
+        messages: [...before.messages, { ...before.messages[0]!, id: "new-alert" }],
+      },
+      "old-request",
+      "old-reply",
+    ),
+    undefined,
+  );
+  const after = await read(native.slice(0, 1));
+  assert.deepEqual(after.messages, [legacy[0]]);
+  assert.equal(after.userEventByMessageId.has("old-request"), false);
+});
+
+test("import refuses changed image bytes while retaining the original public attachment", async () => {
+  const attachment = {
+    id: "old-file",
+    kind: "image" as const,
+    name: "Image",
+    mimeType: "image/png",
+    size: 3,
+  };
+  const original = Buffer.from([1, 2, 3]);
+  const source = [
+    {
+      id: "legacy-request",
+      role: "user",
+      text: "Attached image",
+      attachments: [attachment],
+      nativeImages: [
+        {
+          mimeType: attachment.mimeType,
+          sha256: createHash("sha256").update(original).digest("hex"),
+        },
+      ],
+    },
+  ] as const satisfies Parameters<typeof verifySdkJournalImport>[1];
+  const image = (bytes: Buffer) => ({
+    type: "user.message",
+    id: "native-request",
+    data: {
+      content: source[0].text,
+      attachments: [
+        { type: "blob", mimeType: attachment.mimeType, data: bytes.toString("base64") },
+      ],
+    },
+  });
+  const records = [{ event: image(original) }];
+  const identities = await verifySdkJournalImport(chatId, source, records, []);
+  assert.deepEqual(
+    (await projectSdkJournal(chatId, records, new Map(identities))).messages[0]?.attachments,
+    [attachment],
+  );
+  await assert.rejects(
+    verifySdkJournalImport(chatId, source, [{ event: image(Buffer.from([1, 2, 4])) }], []),
+    /changed a source image/u,
+  );
+});
 
 test("projects visible SDK turns and stable fork anchors without replay checkpoints", async () => {
   const user = {
@@ -61,6 +174,29 @@ test("projects visible SDK turns and stable fork anchors without replay checkpoi
     },
   ]);
   assert.deepEqual([...result.userEventByMessageId], [["member-message", "root-event"]]);
+  const exact = await project([
+    user,
+    { type: "assistant.turn_start", id: "active", data: { turnId: "3" } },
+    {
+      type: "assistant.message",
+      id: "paired",
+      data: {
+        turnId: "3",
+        originatingMessageId: "member-message",
+        content: "An exact reply.",
+      },
+    },
+    { type: "assistant.turn_end", id: "ended", data: { turnId: "3" } },
+  ]);
+  assert.equal(sdkJournalTailBoundary(exact, "member-message", "paired"), "root-event");
+  assert.equal(
+    sdkJournalTailBoundary(
+      { ...exact, lastMessageId: "later-hidden-binding" },
+      "member-message",
+      "paired",
+    ),
+    undefined,
+  );
   const failed = await project([
     user,
     {

@@ -415,6 +415,9 @@ class Job:
         self.native_failed = False
         self.warm_sdk_timing = False
         self.sdk_state = None
+        self.journal = None
+        self.journal_ready = threading.Event()
+        self.journal_close_requested = False
         self.sdk_park_turn = None
         self.sdk_park_resident = False
         self.sdk_parked = False
@@ -455,6 +458,7 @@ class Job:
             self.cancel.set()
         if self.activate is not None:
             self.activate.set()
+        self.journal_ready.set()
         if self.network is not None:
             self.network.close()
         if self.inference is not None:
@@ -612,6 +616,12 @@ class Job:
 
         try:
             browser = self.request.get("language") == "browser"
+            if self.journal is not None:
+                if not self.journal_ready.wait(max(0, self.started + EXECUTION_SECONDS - time.monotonic())):
+                    raise Refused("not-ready")
+                with self.lock:
+                    self._require_current(self.workspace, self.identity)
+                    self.journal.begin()
             if self.copilot_proof:
                 if not self.activate.wait(max(0, self.started + EXECUTION_SECONDS - time.monotonic())):
                     raise Refused("not-ready")
@@ -648,6 +658,10 @@ class Job:
                     _, path = self.sdk_state
                     args += ["--mount", f"type=bind,src={path},dst=/run/grogu-copilot-state",
                              "--env=GROGU_NATIVE_SDK_CACHE=" + ("seed" if seed else "resume")]
+                if self.journal is not None:
+                    mode = "resume" if self.request["journal"]["restore"] else "seed"
+                    args += ["--mount", f"type=bind,src={self.journal.root},dst=/run/grogu-copilot-state",
+                             "--env=GROGU_NATIVE_SDK_JOURNAL=" + mode]
             if self.owner_turn:
                 from member_worker_owner_inference import OwnerInference
 
@@ -813,7 +827,16 @@ class Job:
                         raise Refused("not-ready")
                 with self.lock:
                     self._restore_task_budget()
-                if self.owner_turn or self.copilot_proof or self.native_session:
+                keep_journal = (self.journal is not None and self.journal_close_requested
+                                and not failed and not self.cancel.is_set() and self.exit_code == 0)
+                if keep_journal:
+                    try:
+                        self.journal.seal()
+                    except (OSError, Refused) as error:
+                        logging.getLogger(__name__).error("Native journal did not seal: %s", error)
+                        keep_journal = False
+                        failed = True
+                if (self.owner_turn or self.copilot_proof or self.native_session) and not keep_journal:
                     # These workspaces are single-use. Keep only bounded output in memory
                     # so the caller can finish draining it after the disk is released.
                     self.workspace.release_scratch()

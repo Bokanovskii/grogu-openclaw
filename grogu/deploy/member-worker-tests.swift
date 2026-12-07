@@ -418,6 +418,67 @@ for (field, value): (String, Any) in [
 expectRefusal {
   _ = try nativeExchange(["type": "close", "streamReasoning": true])
 }
+let journalRead: [String: Any] = [
+  "version": workerVersion, "op": "native.journal.read", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "leaseId": requestID,
+  "name": "events.jsonl", "offset": 0, "limit": 3,
+]
+let readJournal = try ControlRequest(json(journalRead))
+var journalReply = journalRead.filter { ["version", "op", "requestId", "workspaceId", "jobId"].contains($0.key) }
+journalReply["data"] = "YWJj"
+journalReply["totalBytes"] = 3
+journalReply["eof"] = true
+try readJournal.validateResponse(json(journalReply))
+expectRefusal {
+  var wrong = journalRead
+  wrong["name"] = "../events.jsonl"
+  _ = try ControlRequest(json(wrong))
+}
+expectRefusal {
+  var wrong = journalRead
+  wrong["offset"] = 1
+  _ = try ControlRequest(json(wrong))
+}
+expectRefusal {
+  var wrong = journalReply
+  wrong["eof"] = false
+  try readJournal.validateResponse(json(wrong))
+}
+var journalRestore = journalRead
+journalRestore["op"] = "native.journal.restore"
+journalRestore.removeValue(forKey: "limit")
+journalRestore["chunk"] = ["data": "YWJj", "totalBytes": 3, "eof": true]
+let restoreJournal = try ControlRequest(json(journalRestore))
+let restoredJournal = journalReply.filter { ["version", "requestId", "workspaceId", "jobId"].contains($0.key) }
+try restoreJournal.validateResponse(json(restoredJournal.merging([
+  "op": "native.journal.restore", "nextOffset": 3, "complete": true,
+]) { _, new in new }))
+expectRefusal {
+  try restoreJournal.validateResponse(json(restoredJournal.merging([
+    "op": "native.journal.restore", "nextOffset": 2, "complete": true,
+  ]) { _, new in new }))
+}
+let manifestRequest = restoredJournal.merging([
+  "op": "native.journal.manifest", "leaseId": requestID,
+]) { _, new in new }
+let sealedJournal = try ControlRequest(json(manifestRequest))
+let journalFiles: [[String: Any]] = ["events.jsonl", "workspace.yaml"].map {
+  ["name": $0, "bytes": 3, "sha256": String(repeating: "a", count: 64)]
+}
+let sealedReply = manifestRequest.merging([
+  "sdkSessionId": jobID, "files": journalFiles,
+]) { _, new in new }
+try sealedJournal.validateResponse(json(sealedReply))
+expectRefusal {
+  try sealedJournal.validateResponse(json(sealedReply.merging([
+    "leaseId": jobID,
+  ]) { _, new in new }))
+}
+expectRefusal {
+  try sealedJournal.validateResponse(json(sealedReply.merging([
+    "files": [journalFiles[0], journalFiles[0]],
+  ]) { _, new in new }))
+}
 let executeObject: [String: Any] = [
   "version": workerVersion, "op": "workspace.execute", "requestId": requestID,
   "workspaceId": workspaceID, "jobId": jobID, "language": "python", "path": "test.py",

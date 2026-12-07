@@ -38,7 +38,11 @@ import { ProtectedError } from "./errors.js";
 import { maintainLunaTestGrant } from "./maintain-luna-test-grant.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
-import type { MemberWorkerRequest } from "./member-worker-contract.js";
+import {
+  MemberWorkerConnectionLost,
+  MemberWorkerFailure,
+  type MemberWorkerRequest,
+} from "./member-worker-contract.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import { runNativeProtectedTurn } from "./native-protected-turn.js";
 import type {
@@ -46,6 +50,7 @@ import type {
   SyntheticForegroundRecentMessages,
 } from "./personal-mcp.js";
 import { readReportReaderToolEvents } from "./report-chat.js";
+import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import { createProtectedResearchStorage } from "./research-storage.js";
 import { parseRuntimeSettings, protectedOpenClawConfig, sparkyRef } from "./settings.js";
 import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";
@@ -152,6 +157,8 @@ test("native idle cache uses only exact saved chat history and falls back before
   let failHostTool = false;
   const toolAdmissions: boolean[] = [];
   let nativeReady = true;
+  let startFailure: "terminated" | "disconnected" | undefined;
+  let closeRefusals = 0;
   const setupMarks: string[] = [];
   const reply = (request: MemberWorkerRequest) => {
     switch (request.op) {
@@ -168,9 +175,22 @@ test("native idle cache uses only exact saved chat history and falls back before
         workspaces.set(request.workspaceId, request.memberKey);
         return { opened: true };
       case "workspace.close":
+        if (startFailure === "disconnected") {
+          closeRefusals++;
+          return { error: "not-found" };
+        }
         assert.ok(workspaces.delete(request.workspaceId));
         return { closing: true, settled: true };
       case "native.start": {
+        if (startFailure === "terminated") {
+          return {
+            error: "execution-failed",
+            termination: { exitCode: 70, errorClass: "boot_clock_outside_interval" },
+          };
+        }
+        if (startFailure === "disconnected") {
+          throw new MemberWorkerConnectionLost("Synthetic private socket details");
+        }
         attempts.push(request.sdkCache);
         if (cacheCapable) {
           assert.ok(request.sdkCache);
@@ -279,7 +299,15 @@ test("native idle cache uses only exact saved chat history and falls back before
   };
   const scripts = createProtectedScriptBroker({
     enabled: true,
-    onCleanupError: (error) => assert.fail(String(error)),
+    onCleanupError(error) {
+      assert.ok(
+        startFailure === "disconnected" &&
+          error instanceof MemberWorkerFailure &&
+          error.operation === "workspace.close" &&
+          error.reason === "not-found",
+        String(error),
+      );
+    },
     control: {
       async exchange(request, assertCurrent, _signal, onDispatch) {
         assertCurrent();
@@ -296,11 +324,20 @@ test("native idle cache uses only exact saved chat history and falls back before
     },
   });
   cleanup.defer(() => scripts.shutdown());
+  const testClientId = "d".repeat(32) + ".access";
+  const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
   const { call, ok, useCanonicalTurns, chats, id, databasePath } = await createSharingFixture(
     { after: (callback) => cleanup.defer(callback) },
     undefined,
     undefined,
-    { stateDir },
+    {
+      stateDir,
+      reportReader: createProtectedReportReader({
+        digest,
+        ownerSubject: subjects.admin,
+        testClientId,
+      }),
+    },
   );
   for (const member of ["admin", "recipient"] as const) {
     await createProtectedModelAccounts(stateDir, () => {}).connect(
@@ -538,6 +575,81 @@ test("native idle cache uses only exact saved chat history and falls back before
     diagnostic?.error_diagnostic,
     "Native worker refusal: not-ready (readiness.native).",
   );
+  nativeReady = true;
+  const timingRecords: {
+    failurePhase?: string;
+    failureReason?: string;
+    workerFailure?: unknown;
+  }[] = [];
+  const originalInfo = console.info;
+  t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
+    if (tag === "[protected-turn-timing]" && typeof payload === "string") {
+      timingRecords.push(JSON.parse(payload));
+    } else {
+      originalInfo(tag, payload);
+    }
+  });
+  const telemetry = (query: string) =>
+    call("development", `/report-reader/telemetry?${query}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then(ok);
+  const expected = {
+    terminated: {
+      refusalReason: "execution-failed",
+      errorClass: "boot_clock_outside_interval",
+      exitCode: 70,
+    },
+    disconnected: { refusalReason: "connection-lost", errorClass: "control_disconnected" },
+  };
+  const promptsBeforeFailures = prompts.length;
+  for (const mode of ["terminated", "disconnected"] as const) {
+    startFailure = mode;
+    const response = await call("admin", `/chats/${chat.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: "sparky",
+        text: "Synthetic workspace startup failure.",
+        requestId: randomUUID(),
+      },
+    });
+    assert.equal(response.status, 200);
+    const frames = await response.text();
+    assert.doesNotMatch(
+      frames,
+      /workerFailure|boot_clock_outside_interval|Synthetic private socket details/u,
+    );
+    const failedEvents = frames
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const failedRunId = failedEvents.find(({ type }) => type === "start")?.runId;
+    const failure = failedEvents.find(({ type }) => type === "error");
+    assert.equal(failure?.code, "script_worker_failed");
+    assert.equal(
+      failure?.message,
+      "Grogu could not start its workspace for your reply. Try again.",
+    );
+    const workerFailure = { operation: "native.start", ...expected[mode] };
+    assert.equal(failure.diagnostics.issue.phase, "worker");
+    assert.equal(timingRecords.at(-1)?.failurePhase, "worker");
+    assert.equal(timingRecords.at(-1)?.failureReason, "worker_died");
+    assert.deepEqual(timingRecords.at(-1)?.workerFailure, workerFailure);
+    const {
+      runs: [run],
+    } = await telemetry(`runId=${failedRunId}`);
+    assert.equal(run.id, failedRunId);
+    assert.equal(run.diagnostics.issue.phase, "worker");
+    assert.deepEqual(run.workerFailure, workerFailure);
+    assert.equal(run.errorDiagnostic, undefined);
+    const byChat = await telemetry(`chatId=${chat.id}`);
+    assert.deepEqual(
+      byChat.runs.find((row: { id: string }) => row.id === failedRunId)?.workerFailure,
+      workerFailure,
+    );
+  }
+  assert.equal(closeRefusals, 3);
+  assert.equal(prompts.length, promptsBeforeFailures);
+  startFailure = undefined;
 });
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {

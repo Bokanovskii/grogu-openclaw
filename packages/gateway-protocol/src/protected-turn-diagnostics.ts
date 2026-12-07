@@ -2,6 +2,55 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { id, node } from "./protected-fields.js";
 
+export const ProtectedWorkerRefusalSchema = Type.Union([
+  Type.Literal("invalid-request"),
+  Type.Literal("capacity"),
+  Type.Literal("not-found"),
+  Type.Literal("conflict"),
+  Type.Literal("not-ready"),
+  Type.Literal("execution-failed"),
+  Type.Literal("internal-error"),
+]);
+export const ProtectedWorkerTerminationSchema = node({
+  exitCode: Type.Integer({ minimum: 1, maximum: 255 }),
+  errorClass: Type.Union([
+    Type.Literal("boot_clock_outside_interval"),
+    Type.Literal("guest_exchange_unconfirmed"),
+  ]),
+});
+// Report-reader evidence, separate from the member-facing issue schema.
+const protectedWorkerStartFailureSchema = Type.Union([
+  node({
+    operation: Type.Literal("native.start"),
+    refusalReason: Type.Literal("execution-failed"),
+    ...ProtectedWorkerTerminationSchema.properties,
+  }),
+  node({
+    operation: Type.Literal("native.start"),
+    refusalReason: ProtectedWorkerRefusalSchema,
+    errorClass: Type.Literal("worker_refusal"),
+  }),
+  node({
+    operation: Type.Literal("native.start"),
+    refusalReason: Type.Literal("connection-lost"),
+    errorClass: Type.Literal("control_disconnected"),
+  }),
+]);
+export type ProtectedWorkerStartFailure = Static<typeof protectedWorkerStartFailureSchema>;
+const workerStartFailurePrefix = "worker-start:";
+export const serializeProtectedWorkerStartFailure = (value: ProtectedWorkerStartFailure) =>
+  `${workerStartFailurePrefix}${JSON.stringify(value)}`;
+export function parseProtectedWorkerStartFailure(value: string | null) {
+  if (!value?.startsWith(workerStartFailurePrefix)) {
+    return undefined;
+  }
+  const failure: unknown = JSON.parse(value.slice(workerStartFailurePrefix.length));
+  if (!Value.Check(protectedWorkerStartFailureSchema, failure)) {
+    throw new Error("Stored protected worker start failure is invalid.");
+  }
+  return failure;
+}
+
 export const ProtectedTurnIssueSchema = node({
   phase: Type.Union([
     Type.Literal("admission"),

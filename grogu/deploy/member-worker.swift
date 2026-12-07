@@ -12,9 +12,12 @@ let response = Data("noble-arm64-networkless-v1\n".utf8)
 
 enum WorkerError: Error, LocalizedError {
   case refused(String)
+  case bootClockOutsideInterval
   var errorDescription: String? {
     switch self {
     case .refused(let message): return message
+    case .bootClockOutsideInterval:
+      return "Guest clock readback is outside the measured boot interval."
     }
   }
 }

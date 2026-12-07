@@ -549,10 +549,27 @@ struct ControlRequest {
   }
 
   func notReady() throws -> Data {
-    var result: [String: Any] = ["version": workerVersion, "error": "not-ready"]
+    try JSONSerialization.data(withJSONObject: refusal("not-ready"), options: [.sortedKeys])
+  }
+
+  private func refusal(_ reason: String) -> [String: Any] {
+    var result: [String: Any] = ["version": workerVersion, "error": reason]
     for key in ["requestId", "op", "workspaceId", "jobId", "channelId", "networkVersion"] {
       if let value = object[key] { result[key] = value }
     }
+    return result
+  }
+
+  func nativeStartTermination(_ error: Error, exitCode: Int32) throws -> Data {
+    try require(op == "native.start", "Termination details require a native start request.")
+    let errorClass: String
+    if case WorkerError.bootClockOutsideInterval = error {
+      errorClass = "boot_clock_outside_interval"
+    } else {
+      errorClass = "guest_exchange_unconfirmed"
+    }
+    var result = refusal("execution-failed")
+    result["termination"] = ["exitCode": exitCode, "errorClass": errorClass]
     return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
   }
 
@@ -1309,8 +1326,18 @@ final class WorkerService: VMOwner {
             // Never replay a possibly executed job. Destroy the VM on uncertain settlement.
             let reason = error.localizedDescription
             DispatchQueue.main.async {
+              guard !self.finishing else { return }
+              let exitCode: Int32 = 70
+              if request.op == "native.start" {
+                do {
+                  let reply = try request.nativeStartTermination(error, exitCode: exitCode)
+                  try FramedSocket(client, seconds: 1).writeFrame(reply)
+                } catch {
+                  workerLog.notice("Native start termination could not be delivered to its host client.")
+                }
+              }
               self.finish(
-                code: 70,
+                code: exitCode,
                 message: "Guest exchange or job settlement is unconfirmed (\(request.op)): \(reason)")
             }
           }

@@ -12811,24 +12811,41 @@ export function createProtectedHttp(options: {
           const assertWarmCurrent =
             account?.assertCurrent ?? githubTools?.assertCurrent ?? assertGrant;
           assertWarmCurrent();
+          const revalidateWarm = async () => {
+            if (account?.grant) {
+              await account.revalidate();
+              delegatedLimits.assertAvailable(
+                { ...account.grant, profileId: profile.id },
+                account.limits,
+              );
+            } else {
+              await checkGrant();
+              await account?.revalidateOwnSelection();
+              githubTools?.assertCurrent();
+            }
+          };
+          if (account) {
+            void track(
+              fetchProtectedCopilotModels.warm(account.credential, {
+                profileId: account.requestProfileId,
+                signal: shutdown.signal,
+                assertCurrent: assertWarmCurrent,
+                revalidate: revalidateWarm,
+                invalidate: account.invalidate,
+              }),
+            ).catch((error: unknown) => {
+              console.warn(
+                "[protected-copilot-catalog-warm]",
+                error instanceof ProtectedError ? error.status : "failed",
+              );
+            });
+          }
           warm(
             {
               memberId: profile.id,
               sessionId: id,
               assertCurrent: assertWarmCurrent,
-              revalidate: async () => {
-                if (account?.grant) {
-                  await account.revalidate();
-                  delegatedLimits.assertAvailable(
-                    { ...account.grant, profileId: profile.id },
-                    account.limits,
-                  );
-                } else {
-                  await checkGrant();
-                  await account?.revalidateOwnSelection();
-                  githubTools?.assertCurrent();
-                }
-              },
+              revalidate: revalidateWarm,
             },
             chatWarmBinding(
               session.sessionHash,

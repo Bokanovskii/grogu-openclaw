@@ -1919,6 +1919,38 @@ class IdleLifecycleTest(unittest.TestCase):
 
 
 class WorkspaceCustodyTest(unittest.TestCase):
+    def test_boot_warmup_settles_when_boot_authority_is_revoked_after_create(self):
+        engine = sys.modules["member_worker_relay_engine"]
+        worker = engine.Engine.__new__(engine.Engine)
+        worker.image = "docker.io/library/grogu-runtime@sha256:" + "a" * 64
+        worker.seccomp = Path("/private/fixture/seccomp.json")
+        daemon = set()
+
+        def command(args, **_):
+            op = args[3]
+            if op == "create":
+                self.assertIn("--network=none", args)
+                self.assertIn("--read-only", args)
+                daemon.add(args[args.index("--name") + 1])
+            elif op == "ps":
+                return "\n".join(daemon).encode()
+            elif op == "rm":
+                daemon.remove(args[-1])
+            else:
+                self.fail(f"Revoked boot attempted Docker {op}")
+            return b""
+
+        with tempfile.TemporaryDirectory() as temp:
+            cgroups = Path(temp)
+            with patch.object(engine, "CGROUP", cgroups), \
+                    patch.object(engine, "create_leaf",
+                                 side_effect=lambda name: (cgroups / name).mkdir()), \
+                    patch.object(engine, "wait_empty"), \
+                    patch.object(engine, "command", side_effect=command):
+                worker.warm_native_runtime(lambda: not daemon, time.monotonic() + 10)
+            self.assertEqual(daemon, set())
+            self.assertEqual(list(cgroups.iterdir()), [])
+
     def test_sdk_cache_mount_refusal_leaves_no_slot_in_use(self):
         engine = sys.modules["member_worker_relay_engine"]
         with tempfile.TemporaryDirectory() as directory:

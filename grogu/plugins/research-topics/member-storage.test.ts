@@ -155,8 +155,18 @@ describe("encrypted MEMBER research owner", () => {
       throw new Error("Expected the registered Research tool");
     }
 
-    const target = { action: "add", id: "registration", title: "Course registration" };
-    const duplicate = { action: "add", id: "course-watch", title: "Course registration watch" };
+    const target = {
+      action: "add",
+      id: "registration",
+      title: "Course registration",
+      completionRule: "A provider lists an open place in the course.",
+    };
+    const duplicate = {
+      action: "add",
+      id: "course-watch",
+      title: "Course registration watch",
+      expiresAtMs: Date.now() + 86_400_000,
+    };
     await tool.execute("add-target", target);
     await tool.execute("add-duplicate", duplicate);
     const merge = {
@@ -206,6 +216,14 @@ describe("encrypted MEMBER research owner", () => {
       producer.execute("follow", { action: "follow", id: "different-member" }),
     ).rejects.toThrow(/from this member's topic list/u);
     await producer.execute("follow", { action: "follow", id: target.id });
+    await expect(
+      producer.execute("clear-end", {
+        action: "update",
+        id: target.id,
+        expectedRevision: 1,
+        changes: { completionRule: null },
+      }),
+    ).rejects.toThrow(/concrete completionRule/u);
     await producer.execute("unfollow", { action: "unfollow", id: target.id });
     await producer.execute("add-goal", {
       action: "add",
@@ -245,6 +263,57 @@ describe("encrypted MEMBER research owner", () => {
         reason: "Registration opened.",
       }),
     ).resolves.toMatchObject({ details: { status: "completion_pending" } });
+  });
+
+  it("closes an open-ended member goal on inactivity, not after routine checks", async () => {
+    const owner = open(path.join(path.dirname(databasePath), "topic-inactivity.sqlite"));
+    const id = "watch-availability";
+    const span = 14 * 24 * 60 * 60 * 1000;
+    const source = { kind: "chat", sessionId: "synthetic-owner-session" } as const;
+    const write = (request: unknown, at: number) =>
+      owner.run(
+        (scope) =>
+          scope.execute({
+            type: "request",
+            input: { request: parseRequest(request), now: at, observationSource: source },
+          }),
+        () => {},
+        true,
+        admit,
+      );
+    const check = { action: "record_check", id, expectedRevision: 1 };
+    await expect(
+      write(
+        {
+          action: "add",
+          id,
+          title: "Watch availability",
+          completionRule: "Waiting for an update.",
+        },
+        now,
+      ),
+    ).resolves.toMatchObject({
+      completionRule: "Close after 14 days without new information.",
+      expiresAtMs: now + span,
+    });
+    await expect(
+      write({ ...check, operationId: "routine", observation: "No change." }, now + 1),
+    ).resolves.toMatchObject({ expiresAtMs: now + span });
+    await expect(
+      write(
+        {
+          ...check,
+          operationId: "finding",
+          observation: "Provider announced a new location.",
+          newInformation: true,
+        },
+        now + 2,
+      ),
+    ).resolves.toMatchObject({ expiresAtMs: now + 2 + span });
+    await expect(write({ ...check, operationId: "later" }, now + 2 + span)).resolves.toMatchObject({
+      status: "expired",
+      completionReason: "Closed after 14 days without new information.",
+    });
   });
 
   it("retains topic-local observations stamped by chat and automation authority", async () => {

@@ -34,6 +34,36 @@ import type { SyntheticScheduledPersonalReadOwner } from "./personal-mcp-schedul
 import { captureProtectedStateWorkerContext } from "./state-worker-context.js";
 
 type SyntheticPatch = NonNullable<ReturnType<SyntheticScheduledPersonalReadOwner["beginPatch"]>>;
+
+async function requireNewResearchFollowEnds(
+  stateDir: string,
+  previous: readonly string[],
+  next: readonly string[],
+  authority: Pick<ProtectedAutomationMutationAuthority, "profileId" | "assertCurrent">,
+  revalidate: () => Promise<void>,
+) {
+  const additions = next.filter((id) => !previous.includes(id));
+  if (!additions.length) {
+    return;
+  }
+  const { readProtectedResearchTopic } = await import("./research-storage.js");
+  const { hasTopicEnd, topicEndRequiredText } =
+    await import("../plugins/research-topics/schema.js");
+  for (const id of additions) {
+    const { topic } = await readProtectedResearchTopic(
+      stateDir,
+      { id, lane: "member", expiry: true },
+      { ...authority, revalidate },
+    );
+    if (topic.status !== "active") {
+      throw new ProtectedError(409, "topic_unavailable", "Follow an active Research topic.");
+    }
+    if (!hasTopicEnd(topic)) {
+      throw new ProtectedError(422, "topic_end_required", topicEndRequiredText);
+    }
+  }
+}
+
 type ScheduledReadPatchOwner = {
   beginPatch(
     profileId: string,
@@ -184,6 +214,13 @@ export async function createProtectedAutomationRecord(
   safety?: ProtectedAutomationCreationSafety,
 ): Promise<StoredAutomationRecord | undefined> {
   const workerContext = context(stateDir);
+  await requireNewResearchFollowEnds(
+    stateDir,
+    [],
+    input.definition.researchTopicIds ?? [],
+    authority,
+    async () => authority.assertCurrent(),
+  );
   if (input.definition.contextAccess !== "isolated") {
     const result = await createProtectedAutomationWithAdmission(workerContext, input, {
       ...authority,
@@ -559,6 +596,15 @@ export async function saveProtectedAutomationPatch(
   }
   if (!deps.admitStorage) {
     return { status: "storage_unavailable" };
+  }
+  if (input.patch.researchTopicIds !== undefined) {
+    await requireNewResearchFollowEnds(
+      stateDir,
+      current.researchTopicIds ?? [],
+      input.patch.researchTopicIds,
+      authority,
+      revalidate,
+    );
   }
   const storage = await deps.admitStorage();
   try {

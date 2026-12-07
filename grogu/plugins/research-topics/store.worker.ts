@@ -29,6 +29,11 @@ import {
   researchReadResult,
   readTopicObservations,
   recordTopicObservations,
+  requireTopicEnd,
+  readResearchAutomationEndId,
+  hasTopicEnd,
+  researchInactivityMs,
+  researchInactivityRule,
   type LedgerOperations,
   type Request,
   type SessionRef,
@@ -144,15 +149,33 @@ class Ledger {
   }
 
   memberTopics(input: LedgerOperations["memberTopics"]["input"]) {
-    parseRequest({ action: "list", ...input });
+    const { automationEnd, ...paging } = input;
+    parseRequest({ action: "list", ...paging });
+    const query = this.listing(paging).select([
+      "id",
+      "title",
+      "revision",
+      "status",
+      "workState",
+      "updatedAtMs",
+    ]);
     const rows = executeSqliteQuerySync(
       this.records.db,
-      this.listing(input)
-        .select(["id", "title", "revision", "status", "workState", "updatedAtMs"])
-        .limit(input.limit + 1),
+      (automationEnd
+        ? query
+            .where("status", "=", "active")
+            .where("completionRule", "like", "Close when automation % completes or is deleted.")
+            .select("completionRule")
+        : query.select((eb) => eb.val(null).as("completionRule"))
+      ).limit(input.limit + 1),
     ).rows;
     return {
-      topics: rows.slice(0, input.limit),
+      topics: rows.slice(0, input.limit).map(({ completionRule, ...topic }) => {
+        const automationEndId = automationEnd
+          ? readResearchAutomationEndId(completionRule)
+          : undefined;
+        return automationEndId ? Object.assign(topic, { automationEndId }) : topic;
+      }),
       nextCursor: rows.length > input.limit ? rows[input.limit - 1]!.id : null,
     };
   }
@@ -447,6 +470,7 @@ class Ledger {
         if (r.findTopic(request.id)) {
           throw new Error("Research topic already exists. Use get/update; add never overwrites.");
         }
+        const defaultEnd = r.member && evidence.observationSource && !hasTopicEnd(request);
         const row: Topic = {
           id: request.id,
           title: request.title,
@@ -458,8 +482,8 @@ class Ledger {
           purpose: request.purpose ?? "decision",
           ...schedule({ workState: "ready", monitoringReason: "", nextDueAtMs: null }, request),
           status: "active",
-          completionRule: request.completionRule ?? null,
-          expiresAtMs: request.expiresAtMs ?? null,
+          completionRule: defaultEnd ? researchInactivityRule : (request.completionRule ?? null),
+          expiresAtMs: defaultEnd ? now + researchInactivityMs : (request.expiresAtMs ?? null),
           observationsJson: recordTopicObservations(
             now,
             evidence.observationSource,
@@ -498,7 +522,37 @@ class Ledger {
         const topic = r.topic(request.id);
         r.expectRevision(topic, request.expectedRevision);
         r.active(topic);
-        const { aliases, tags, sourceIds, sessionRefs, observation, ...changes } = request.changes;
+        const { aliases, tags, sourceIds, sessionRefs, observation, newInformation, ...changes } =
+          request.changes;
+        if (newInformation && !observation) {
+          throw new Error(
+            "Describe the new information in observation before extending inactivity.",
+          );
+        }
+        if (
+          topic.completionRule === researchInactivityRule &&
+          changes.completionRule !== undefined &&
+          changes.completionRule !== researchInactivityRule &&
+          changes.expiresAtMs === undefined
+        ) {
+          changes.expiresAtMs = null;
+        }
+        if (
+          (changes.completionRule === undefined ? topic.completionRule : changes.completionRule) ===
+          researchInactivityRule
+        ) {
+          if (newInformation) {
+            changes.expiresAtMs = now + researchInactivityMs;
+          } else if (changes.expiresAtMs === null) {
+            throw new Error("The inactivity policy must keep its deadline.");
+          }
+        }
+        if (
+          r.member &&
+          (changes.completionRule !== undefined || changes.expiresAtMs !== undefined)
+        ) {
+          requireTopicEnd({ ...topic, ...changes });
+        }
         const existing = r.links(topic.id);
         let links = { aliases, tags, sourceIds, sessionRefs };
         let merged: Topic | undefined;
@@ -552,12 +606,30 @@ class Ledger {
       case "reopen": {
         const topic = r.topic(request.id);
         r.expectRevision(topic, request.expectedRevision);
+        const completionRule =
+          request.completionRule === undefined ? topic.completionRule : request.completionRule;
+        const expiry =
+          request.expiresAtMs === undefined
+            ? topic.status === "expired"
+              ? completionRule === researchInactivityRule
+                ? now + researchInactivityMs
+                : null
+              : topic.expiresAtMs
+            : request.expiresAtMs;
+        if (r.member) {
+          requireTopicEnd({ completionRule, expiresAtMs: expiry });
+          if (expiry !== null && expiry <= now) {
+            throw new Error("Set a future natural deadline before reopening this topic.");
+          }
+        }
         if (topic.status !== "completion_pending") {
           if (topic.status === "expired") {
             return r.bump(topic, now, {
               status: "active",
               workState: "ready",
-              expiresAtMs: null,
+              expiresAtMs: expiry,
+              completionRule,
+              completionReason: null,
               completedAtMs: null,
               waitingSinceMs: now,
             });
@@ -570,6 +642,8 @@ class Ledger {
         );
         return r.bump(topic, now, {
           status: "active",
+          expiresAtMs: expiry,
+          completionRule,
           workState: "ready",
           monitoringReason: "",
           nextDueAtMs: null,
@@ -585,6 +659,9 @@ class Ledger {
         r.active(topic);
         if (!caller) {
           throw new Error("link_session needs a conversation session.");
+        }
+        if (r.member) {
+          requireTopicEnd(topic);
         }
         const { sessionRefs } = r.links(topic.id);
         if (
@@ -617,6 +694,7 @@ class Ledger {
           request.monitoringReason ?? null,
           request.nextDueAtMs === undefined ? "unset" : request.nextDueAtMs,
           ...(request.observation ? [request.observation] : []),
+          ...(request.newInformation ? [true] : []),
         ]);
         if (topic.lastCheckOperationId === request.operationId) {
           if (topic.lastCheckFingerprint !== signature) {
@@ -625,6 +703,11 @@ class Ledger {
           return { ...r.get(topic.id), replayed: true };
         }
         r.expectRevision(topic, request.expectedRevision);
+        if (request.newInformation && !request.observation) {
+          throw new Error(
+            "Describe the new information in observation before extending inactivity.",
+          );
+        }
         if (topic.expiresAtMs !== null && topic.expiresAtMs <= now) {
           return expireResearchTopic(r, topic, now);
         }
@@ -640,6 +723,9 @@ class Ledger {
             .updateTable("topics")
             .set({
               ...next,
+              ...(request.newInformation && topic.completionRule === researchInactivityRule
+                ? { expiresAtMs: now + researchInactivityMs }
+                : {}),
               ...(request.observation || evidence.observationSource
                 ? {
                     observationsJson: recordTopicObservations(

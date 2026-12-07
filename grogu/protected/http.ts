@@ -6997,17 +6997,22 @@ export function createProtectedHttp(options: {
           if (finished.status !== "created" && finished.status !== "duplicate") {
             throw new ProtectedError(500, "result_failed", "The result could not be saved.");
           }
+          let automationCompleted = false;
           if (turn.completed) {
             // Pausing before the finish write keeps the lifecycle owner from planning a next check.
-            await pauseCompletedProtectedAutomation(
+            automationCompleted = await pauseCompletedProtectedAutomation(
               member,
               { automationId: automation.id, runId, version: admission.definitionRevision },
               runAuthority,
-            ).catch((error: unknown) => {
-              process.stderr.write(
-                `Protected automation completion could not pause the automation (${publicError(error).code}).\n`,
-              );
-            });
+            ).then(
+              () => true,
+              (error: unknown) => {
+                process.stderr.write(
+                  `Protected automation completion could not pause the automation (${publicError(error).code}).\n`,
+                );
+                return false;
+              },
+            );
           }
           const completed = await writeProtectedAutomationLifecycle(
             options.stateDir,
@@ -7021,6 +7026,7 @@ export function createProtectedHttp(options: {
                 status: "succeeded",
                 resultId: finished.id,
                 proposedDelayMs: turn.proposedDelayMs,
+                ...(automationCompleted && { automationCompleted: true as const }),
               },
             },
             lifecycle,

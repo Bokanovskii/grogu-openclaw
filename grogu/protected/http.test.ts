@@ -12447,6 +12447,30 @@ void test("automation authoring chats hold a server binding and save only the se
         },
       ],
       async run(turn) {
+        if (turn.input.text === "Seed the Research topic.") {
+          const research = turn.researchTopics;
+          assert.ok(research);
+          await research.withMutationAdmission((assertAdmission, admission) =>
+            research.ledger.run(
+              (scope) =>
+                scope.execute({
+                  type: "request",
+                  input: {
+                    request: {
+                      action: "add",
+                      id: "course-watch",
+                      title: "Course watch",
+                      completionRule: "The provider publishes an open seat.",
+                    },
+                    now: Date.now(),
+                  },
+                }),
+              assertAdmission,
+              true,
+              admission,
+            ),
+          );
+        }
         const tools = turn.automationDraft;
         if (tools) {
           const current = turn.input.text.includes("update") ? await tools.read() : undefined;
@@ -12696,6 +12720,7 @@ void test("automation authoring chats hold a server binding and save only the se
     (await turn("alice", chat.id, "Hello", { draft, draftRevision: "7" })).code,
     "version_required",
   );
+  assert.equal((await turn("alice", ordinary.id, "Seed the Research topic.")).status, 200);
   const researchDraft = { ...draft, researchTopicIds: ["course-watch"] };
   const researchCapabilities = `${negotiated}, automation-research-topics-v1`;
   const resaved = await turn(

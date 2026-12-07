@@ -23,6 +23,7 @@ import {
   producerActions,
   producerToolSchema,
   researchReadActions,
+  requireTopicEnd,
   toolSchema,
   toolDescription,
 } from "./schema.js";
@@ -235,14 +236,11 @@ export function createResearchTopicsTool(
       const follow = member?.changeTopicFollow && parseTopicFollowRequest(value);
       if (follow) {
         if (follow.action === "follow") {
-          const { topic } = await ledger().run(
-            (scope) => scope.execute({ type: "memberTopic", input: { id: follow.id } }),
-            assertCurrent,
-            false,
-          );
-          if (!topic) {
+          const topic = await ledger().readTopicDetail(follow.id, assertCurrent);
+          if (!topic || topic.status !== "active") {
             throw new Error("Follow a Research topic from this member's topic list.");
           }
+          requireTopicEnd(topic);
         }
         assertCurrent();
         if (!member.changeTopicFollow?.(follow.id, follow.action === "follow")) {

@@ -18,7 +18,10 @@ import {
   bindProtectedProfile,
 } from "./admission-store.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
-import { importProtectedResearchTopics } from "./maintain-research-import.js";
+import {
+  backfillProtectedResearchTopicEnds,
+  importProtectedResearchTopics,
+} from "./maintain-research-import.js";
 import {
   createProtectedResearchStorage,
   protectedResearchDatabasePath,
@@ -162,6 +165,7 @@ void test("personal Research import copies only the owner's topics into their me
       expectedRevision: 1,
       reason: "Answered.",
     });
+    await personalRequest({ action: "add", id: "delta", title: "Availability lead" });
     await personalRequest({ action: "add", id: "gamma", title: "Forgotten goal" });
     await personalRequest({ action: "forget", id: "gamma", expectedRevision: 1 });
   } finally {
@@ -191,7 +195,7 @@ void test("personal Research import copies only the owner's topics into their me
   assert.equal(dryRun.status, 0, dryRun.stderr);
   assert.deepEqual(JSON.parse(dryRun.stdout), {
     dryRun: true,
-    imported: ["alpha", "beta"],
+    imported: ["alpha", "beta", "delta"],
     exists: [],
     skipped: [],
   });
@@ -200,15 +204,42 @@ void test("personal Research import copies only the owner's topics into their me
   const input = { email: "owner@example.test", sourceLedger };
   assert.deepEqual(await command(input), {
     dryRun: false,
-    imported: ["alpha", "beta"],
+    imported: ["alpha", "beta", "delta"],
     exists: [],
     skipped: [],
   });
   assert.deepEqual(await command(input), {
     dryRun: false,
     imported: [],
-    exists: ["alpha", "beta"],
+    exists: ["alpha", "beta", "delta"],
     skipped: [],
+  });
+
+  const repair = {
+    email: input.email,
+    endStates: [
+      {
+        lane: "member",
+        id: "delta",
+        expectedRevision: 1,
+        completionRule: "The source confirms whether this lead is available.",
+      },
+    ],
+  };
+  await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(environment));
+  await closeOpenClawAgentDatabasesAsync(stateDir);
+  await assert.rejects(
+    backfillProtectedResearchTopicEnds(settings, {
+      ...repair,
+      endStates: [{ ...repair.endStates[0]!, expectedRevision: 2 }],
+    }),
+    /Reload the active topic/u,
+  );
+  await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(environment));
+  await closeOpenClawAgentDatabasesAsync(stateDir);
+  assert.deepEqual(await backfillProtectedResearchTopicEnds(settings, repair), {
+    dryRun: false,
+    topics: [{ lane: "member", id: "delta", expectedRevision: 1 }],
   });
 
   const readOwner = await acquireProtectedStateOwner(stateDir);
@@ -246,6 +277,7 @@ void test("personal Research import copies only the owner's topics into their me
       [
         ["alpha", 1, "active"],
         ["beta", 1, "active"],
+        ["delta", 2, "active"],
       ],
     );
     const imported = await get("alpha");
@@ -258,6 +290,11 @@ void test("personal Research import copies only the owner's topics into their me
       sources: [],
       destinations: [],
     });
+    assert.equal(
+      (await research.ledger(authority, "member").readTopicDetail("delta", readOwner.assertCurrent))
+        ?.completionRule,
+      repair.endStates[0]!.completionRule,
+    );
     assert.deepEqual(
       await research.ledger(authority, "isolated").listTopics({ limit: 1 }, () => {}),
       { topics: [], nextCursor: null },

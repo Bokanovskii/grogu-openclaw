@@ -1414,6 +1414,26 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.equal(topic.revision, 1);
     assert.equal(topic.brief, opened.topic.brief);
     userLimit = storageLimits.userBytes;
+    await request({
+      action: "add",
+      id: "settled-automation-goal",
+      title: "Synthetic deleted automation goal",
+      workState: "waiting",
+      completionRule: `Close when automation ${randomUUID()} completes or is deleted.`,
+    });
+    await research.eligibleLanes(authority);
+    const ended = await ledger.readTopicDetail("settled-automation-goal", authority.assertCurrent);
+    assert.equal(ended?.status, "expired");
+    assert.equal(
+      ended?.completionReason,
+      "Closed because the linked automation completed or was deleted.",
+    );
+    await research.eligibleLanes(authority);
+    assert.equal(
+      (await ledger.readTopicDetail("settled-automation-goal", authority.assertCurrent))?.revision,
+      ended?.revision,
+    );
+    const storedAfterEnd = await readProtectedResearchStorageUsage(stateDir, () => {});
     const retired = { ...authority, profileId: id("recipient") };
     const oldRecipientLedger = research.ledger(retired, "member");
     for (const lane of ["member", "isolated"] as const) {
@@ -1462,7 +1482,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
     const erasure = research.eraseMember(retired);
     await Promise.all([erasure, research.eraseMember(retired)]);
     await research.eraseMember(retired);
-    assert.deepEqual(await readProtectedResearchStorageUsage(stateDir, () => {}), stored);
+    assert.deepEqual(await readProtectedResearchStorageUsage(stateDir, () => {}), storedAfterEnd);
     for (const lane of ["member", "isolated"] as const) {
       const filename = protectedResearchDatabasePath(stateDir, retired.profileId, lane);
       for (const suffix of ["", "-wal", "-shm"]) {
@@ -1475,7 +1495,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
     );
     userLimit = storageLimits.userBytes;
     await research.close();
-    assert.deepEqual(await readProtectedResearchStorageUsage(stateDir, () => {}), stored);
+    assert.deepEqual(await readProtectedResearchStorageUsage(stateDir, () => {}), storedAfterEnd);
     recovery.assertSettled();
     await app.startAutomations(() => {});
     const main = await ok(

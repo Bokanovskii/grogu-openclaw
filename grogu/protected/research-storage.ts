@@ -31,7 +31,7 @@ import type {
   ResearchPublication,
   TopicRecord,
 } from "../plugins/research-topics/schema.js";
-import { parseRequest } from "../plugins/research-topics/schema.js";
+import { parseRequest, researchAutomationEndRule } from "../plugins/research-topics/schema.js";
 import { listProtectedAdmissions } from "./admission-store.js";
 import { protectedAutomationStorageLeases } from "./automation-storage-leases.js";
 import { listOwnedProtectedAutomationStorageRecords } from "./automations-store.js";
@@ -555,6 +555,55 @@ export function createProtectedResearchStorage(input: {
     return selected;
   };
   const owner = {
+    async endAutomationTopics(
+      authority: Authority,
+      automation: { id: string; researchTopicIds?: readonly string[] },
+    ) {
+      if (!automation.researchTopicIds?.length) {
+        return;
+      }
+      const ledger = owner.ledger(authority, "member");
+      for (const id of automation.researchTopicIds) {
+        await authority.revalidate();
+        await owner.mutate(authority, "member", (assertAdmission, admission) =>
+          ledger.run(
+            async (scope) => {
+              const { topic } = await scope.execute({ type: "memberTopic", input: { id } });
+              if (topic?.status !== "active") {
+                return;
+              }
+              const current = await scope.execute({
+                type: "request",
+                input: { request: { action: "get", id }, now: Date.now() },
+              });
+              if (
+                !isRecord(current) ||
+                current.completionRule !== researchAutomationEndRule(automation.id) ||
+                (typeof current.expiresAtMs === "number" && current.expiresAtMs <= Date.now())
+              ) {
+                return;
+              }
+              const now = Date.now();
+              await scope.execute({
+                type: "request",
+                input: {
+                  request: {
+                    action: "update",
+                    id,
+                    expectedRevision: topic.revision,
+                    changes: { expiresAtMs: now },
+                  },
+                  now,
+                },
+              });
+            },
+            assertAdmission,
+            true,
+            admission,
+          ),
+        );
+      }
+    },
     ledger(authority: Authority, lane: ProtectedTopicOutcomeLane) {
       authority.assertCurrent();
       return slot(authority.profileId, lane).ledger;
@@ -668,6 +717,36 @@ export function createProtectedResearchStorage(input: {
     },
     async eligibleLanes(authority: Authority): Promise<ProtectedTopicOutcomeLane[]> {
       const eligible: ProtectedTopicOutcomeLane[] = [];
+      const linkedLedger = owner.ledger(authority, "member");
+      const linked = new Map<string, string[]>();
+      let after: string | undefined;
+      do {
+        await authority.revalidate();
+        const page = await linkedLedger.listTopics(
+          { limit: 50, after, automationEnd: true },
+          authority.assertCurrent,
+        );
+        for (const { id, automationEndId } of page.topics) {
+          if (automationEndId) {
+            const topicIds = linked.get(automationEndId) ?? [];
+            topicIds.push(id);
+            linked.set(automationEndId, topicIds);
+          }
+        }
+        after = page.nextCursor ?? undefined;
+      } while (after);
+      if (linked.size) {
+        const { listOwnedProtectedAutomationStorageRecords } =
+          await import("./automations-store.js");
+        const current = await listOwnedProtectedAutomationStorageRecords(input.stateDir, authority);
+        const byId = new Map(current.map((automation) => [automation.id, automation]));
+        for (const [id, researchTopicIds] of linked) {
+          const automation = byId.get(id);
+          if (!automation || automation.completedAtMs !== undefined) {
+            await owner.endAutomationTopics(authority, { id, researchTopicIds });
+          }
+        }
+      }
       for (const lane of ["member", "isolated"] as const) {
         const now = Date.now();
         const ledger = owner.ledger(authority, lane);

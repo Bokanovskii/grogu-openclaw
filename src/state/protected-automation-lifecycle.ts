@@ -89,7 +89,11 @@ export function readPrivateScheduledTarget(value: string | null) {
 
 const ensureSchema = createOpenClawStateSchemaEnsurer({
   table: "protected_automation_run_chats",
-  migrateExistingTables: ["protected_automation_run_chats", "protected_automation_run_lifecycle"],
+  migrateExistingTables: [
+    "protected_automation_run_chats",
+    "protected_automation_run_lifecycle",
+    "protected_automations",
+  ],
   additionalTables: ["protected_automation_run_lifecycle", "protected_automation_owner_inbox"],
   indexes: [
     "idx_protected_automation_lifecycle_history",
@@ -801,6 +805,19 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
     );
     if (!row) {
       throw new Error("Protected automation finish lost its admitted run.");
+    }
+    if (command.outcome.status === "succeeded" && command.outcome.automationCompleted) {
+      executeSqliteQuerySync(
+        db,
+        k
+          .updateTable("protected_automations")
+          .set({ completed_at_ms: command.now })
+          .where("id", "=", command.automationId)
+          .where("central_owner_profile_id", "=", command.profileId)
+          .where("definition_revision", "=", row.definition_revision)
+          .where("enabled", "=", 0)
+          .where("completed_at_ms", "is", null),
+      );
     }
     if (write.check) {
       executeSqliteQuerySync(

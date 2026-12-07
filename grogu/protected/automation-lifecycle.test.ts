@@ -500,15 +500,36 @@ void test("isolated automation results require a matching active run", async (t)
   if (saved.status !== "created") {
     throw new Error("Synthetic isolated result was not created.");
   }
+  const mutationAuthority = {
+    profileId: f.ownerId,
+    assertCurrent: () => {},
+    admitStorage: () => {},
+  };
+  const paused = await patchProtectedAutomationWithAdmission(
+    captureProtectedStateWorkerContext(f.stateDir),
+    {
+      profileId: f.ownerId,
+      automationId: f.automationId,
+      expectedRevision: f.revision,
+      enabled: false,
+      now: 15,
+    },
+    mutationAuthority,
+  );
+  assert.equal(paused.status, "updated");
+  const definition = () =>
+    readOwnedProtectedAutomationStorageRecord(f.stateDir, f.automationId, mutationAuthority);
+  assert.equal((await definition())?.completedAtMs, undefined);
   assert.deepEqual(
     await write({
       kind: "finish",
       runId,
       now: 15,
-      outcome: { status: "succeeded", resultId: saved.id },
+      outcome: { status: "succeeded", resultId: saved.id, automationCompleted: true },
     }),
     { status: "committed" },
   );
+  assert.equal((await definition())?.completedAtMs, 15);
   assert.deepEqual(await save({ ...result, runId: randomUUID() }), { status: "conflict" });
   for (let index = 0; index < 50; index++) {
     const now = 100 + index;
@@ -535,6 +556,7 @@ void test("isolated automation results require a matching active run", async (t)
     retained.some((entry) => entry.id === runId),
     false,
   );
+  assert.equal((await definition())?.completedAtMs, 15);
   assert.deepEqual(await readProtectedAutomationResultStorageUsage(f.stateDir, () => {}), []);
   const skipped = retained.find((entry) => entry.status === "skipped");
   assert.ok(skipped);

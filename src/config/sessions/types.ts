@@ -11,7 +11,14 @@ import type {
   SessionRow,
   SessionRunStatus,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type {
+  ProtectedAutomationCreationReceipt,
+  ProtectedAutomationReplyContext,
+  ProtectedAutomationReplyRequest,
+  ProtectedAutomationStartRequest,
+} from "../../../packages/gateway-protocol/src/protected-conversations.js";
 import type { ProtectedTurnDiagnostics } from "../../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import type { ProtectedMessage } from "../../../packages/gateway-protocol/src/protected.js";
 import type { QueueMode } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
@@ -53,6 +60,22 @@ export type { SessionSystemPromptReport } from "./session-system-prompt-report.j
 export type { SessionScope } from "../types.base.js";
 export type SessionChatType = ChatType;
 export type PersistedSessionRunStatus = Exclude<SessionRunStatus, "running" | "queued">;
+
+export type ProtectedSdkJournalOperation =
+  | { kind: "creationIntent"; request: ProtectedAutomationStartRequest }
+  | { kind: "creationReceipt"; receipt: ProtectedAutomationCreationReceipt }
+  | {
+      kind: "binding";
+      requestId: string;
+      request: ProtectedAutomationReplyRequest;
+      context: ProtectedAutomationReplyContext;
+    };
+export type ProtectedSdkJournalMessage = Omit<ProtectedMessage, "text"> & {
+  delivery?: { operationId: string; completedAtMs: number };
+  operation?: ProtectedSdkJournalOperation;
+  creationIntents?: readonly ProtectedAutomationStartRequest[];
+  native?: true;
+};
 export const SESSION_TOTAL_TOKENS_VERSION = 1 as const;
 
 export type SessionOrigin = {
@@ -515,6 +538,7 @@ type SessionEntryCore = SessionRestartRecoveryState &
       sdkSessionId: string;
       lifecycleRevision: string;
       files: { name: "events.jsonl" | "workspace.yaml"; bytes: number; sha256: string }[];
+      importedIdentities?: readonly (readonly [string, ProtectedSdkJournalMessage])[];
     };
     /** Protected side chat: the owner's main chat it was forked from; one level only. */
     protectedSideParentId?: string;

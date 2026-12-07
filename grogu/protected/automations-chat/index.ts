@@ -111,7 +111,7 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
             name: AUTOMATIONS_START_TOOL_NAME,
             label: "Create automation",
             description:
-              "Only for the member's explicit request to create or start an automation: save a complete private definition and activate it when start is true, without a second approval. For draft-only requests use start false. Never invent a location, credential or required context. Retain the same requestId and exact draft after an uncertain result; retry this operation, never create a new one. Return the server receipt's actual status, defaults and next check. This does not authorize publication or deletion.",
+              "Only for the member's explicit request to create or start an automation: save a complete private definition and activate it when start is true, without a second approval. For draft-only requests use start false. Never invent a location, credential or required context. Retain the same requestId and exact draft after an uncertain result; retry this operation, never create a new one. Report the server receipt's actual status, defaults and next check. Queued means nothing is saved or started yet; Main will show the settled receipt. This does not authorize publication or deletion.",
             parameters: ProtectedAutomationStartRequestSchema,
             async execute(_toolCallId: string, params: unknown) {
               return isProtectedAutomationStartRequest(params)

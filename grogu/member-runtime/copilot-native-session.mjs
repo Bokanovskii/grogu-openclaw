@@ -467,11 +467,20 @@ export async function runNativeCopilotSocket(
       }
     }
     runtime = prepareNativeCopilotRuntime(directory, sdkTiming?.telemetry);
+    let journalClosing = false;
+    let historyOnly = false;
     for await (const frame of readFrames(socket)) {
       if (!frame || typeof frame !== "object") {
         throw new Error("Invalid native session request.");
       }
       if (frame.type === "close") {
+        if (retainedState?.journal && (!session || turn || pendingImages)) {
+          throw new Error("The native journal still has unsettled writes.");
+        }
+        if (retainedState?.journal) {
+          await session.flushJournal();
+        }
+        journalClosing = true;
         break;
       }
       if (admissionFailed) {
@@ -483,10 +492,17 @@ export async function runNativeCopilotSocket(
           frame.type !== "open" ||
           !isId(frame.sessionId) ||
           !isModel(frame.model) ||
+          (frame.historyOnly !== undefined &&
+            (frame.historyOnly !== true ||
+              !retainedState?.journal ||
+              frame.github !== null ||
+              frame.sparky !== null ||
+              frame.prepareSdk !== undefined)) ||
           (frame.prepareSdk !== undefined && frame.prepareSdk !== true)
         ) {
           throw new Error("Invalid native session admission.");
         }
+        historyOnly = frame.historyOnly === true;
         githubToken = frame.github?.token;
         if (frame.sparky) {
           sparky = await openNativeSparkyEndpoint({
@@ -516,6 +532,7 @@ export async function runNativeCopilotSocket(
             runtime,
             prepareSdk: frame.prepareSdk,
             retainedState,
+            historyOnly,
             onOpenTiming: frame.prepareSdk ? undefined : (timing) => (openTiming = timing),
           });
         try {
@@ -637,6 +654,42 @@ export async function runNativeCopilotSocket(
         }
         continue;
       }
+      if (frame.type === "historyImport" && historyOnly) {
+        const { message, text, turnId } = frame;
+        const isUser = message?.role === "user";
+        if (
+          !isId(turnId) ||
+          typeof text !== "string" ||
+          (!isUser && (message?.role !== "assistant" || !isId(message.messageId))) ||
+          (isUser ? (message.imageCount ?? 0) : 0) !== (pendingImages?.blobs.length ?? 0) ||
+          (pendingImages && (pendingImages.turnId !== turnId || pendingImages.chunks.length > 0))
+        ) {
+          throw new Error("Invalid native journal import.");
+        }
+        const attachments = pendingImages?.blobs.map((blob, index) => ({
+          ...blob,
+          displayName: `Image ${index + 1}`,
+        }));
+        pendingImages = undefined;
+        await session.importMessage(
+          isUser
+            ? { type: "user.message", data: { content: text, ...(attachments && { attachments }) } }
+            : { type: "assistant.message", data: { messageId: message.messageId, content: text } },
+        );
+        writeFrame(socket, { type: "historyImported", turnId });
+        continue;
+      }
+      if (frame.type === "historyTruncate" && historyOnly) {
+        if (pendingImages || !isId(frame.turnId) || !isId(frame.eventId)) {
+          throw new Error("Invalid native journal truncate.");
+        }
+        const { eventsRemoved } = await session.truncateHistory(frame.eventId);
+        if (!Number.isSafeInteger(eventsRemoved) || eventsRemoved < 1) {
+          throw new Error("The native journal did not truncate a message.");
+        }
+        writeFrame(socket, { type: "historyTruncated", turnId: frame.turnId, eventsRemoved });
+        continue;
+      }
       if (frame.type === "toolResult" && turn?.id === frame.turnId) {
         const resolve = turn.calls.get(frame.callId);
         if (!resolve || typeof frame.text !== "string") {
@@ -648,10 +701,18 @@ export async function runNativeCopilotSocket(
       }
       if (
         frame.type !== "turn" ||
+        historyOnly ||
         turn ||
         tracingSettled ||
         frame.traceWarmSdk !== (bufferedWarm ? true : undefined) ||
         !isId(frame.turnId) ||
+        (frame.clientTurnId !== undefined &&
+          (!retainedState?.journal || !isId(frame.clientTurnId))) ||
+        (frame.promptContext !== undefined &&
+          (!frame.clientTurnId ||
+            typeof frame.promptContext !== "string" ||
+            !frame.promptContext.length ||
+            Buffer.byteLength(frame.promptContext) > 64 * 1024)) ||
         !isModel(frame.model) ||
         (frame.reasoningEffort !== undefined && !isId(frame.reasoningEffort)) ||
         (frame.reasoningSummary !== undefined && frame.reasoningSummary !== "concise") ||
@@ -738,6 +799,8 @@ export async function runNativeCopilotSocket(
           contextSize: frame.contextSize,
           contextTier: frame.contextTier,
           prompt: frame.prompt,
+          clientTurnId: frame.clientTurnId,
+          promptContext: frame.promptContext,
           attachments,
           signal: lifetime.signal,
           tools: bindTools(frame.tools, accepted, socket),
@@ -847,6 +910,9 @@ export async function runNativeCopilotSocket(
           process.exitCode = 1;
         });
     }
+    if (retainedState?.journal && !journalClosing) {
+      throw new Error("The native journal did not receive a close request.");
+    }
   } finally {
     lifetime.abort();
     try {
@@ -872,16 +938,25 @@ export async function runNativeCopilotSocket(
 if (import.meta.main) {
   try {
     const cacheMode = process.env.GROGU_NATIVE_SDK_CACHE;
-    if (cacheMode !== undefined && cacheMode !== "seed" && cacheMode !== "resume") {
-      throw new Error("Invalid native SDK cache mode.");
+    const journalMode = process.env.GROGU_NATIVE_SDK_JOURNAL;
+    const mode = journalMode ?? cacheMode;
+    if (
+      (cacheMode !== undefined && journalMode !== undefined) ||
+      (mode !== undefined && mode !== "seed" && mode !== "resume")
+    ) {
+      throw new Error("Invalid native SDK state mode.");
     }
     const timingMode = process.env.GROGU_NATIVE_SDK_TIMING;
     await runNativeCopilotSocket(createConnection("/run/grogu-copilot-session.sock"), {
       traceSdk: timingMode === "buffer" ? "buffer" : timingMode === "1",
       retainedState:
-        cacheMode === undefined
+        mode === undefined
           ? undefined
-          : { directory: "/run/grogu-copilot-state", resume: cacheMode === "resume" },
+          : {
+              directory: "/run/grogu-copilot-state",
+              resume: mode === "resume",
+              ...(journalMode !== undefined && { journal: true }),
+            },
       timingScratch: "/run/grogu-sdk-timing",
     });
   } catch {

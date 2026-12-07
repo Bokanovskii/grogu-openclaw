@@ -44,8 +44,10 @@ export async function retireSdkJournalGeneration(
 export async function publishSdkJournalSnapshot(options: {
   lease: SdkJournalLease;
   manifest: unknown;
+  importedIdentities?: StoredSdkJournal["importedIdentities"];
   source: SnapshotSource;
   files: Pick<AuthorizedUserFiles, "create" | "remove">;
+  verify?(staged: StoredSdkJournal): Promise<StoredSdkJournal["importedIdentities"]>;
   commit(next: StoredSdkJournal, acknowledge: () => void): Promise<void>;
   retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
 }): Promise<StoredSdkJournal> {
@@ -55,10 +57,11 @@ export async function publishSdkJournalSnapshot(options: {
     leaseId: lease.leaseId,
     sdkSessionId: lease.expected?.sdkSessionId,
   });
-  const next = {
+  let next: StoredSdkJournal = {
     generation: randomUUID(),
     sdkSessionId: manifest.sdkSessionId,
     files: manifest.files,
+    ...(options.importedIdentities && { importedIdentities: options.importedIdentities }),
   };
   const directory = journalDirectory(lease.chatId, next.generation);
   let stagingStarted = false;
@@ -73,6 +76,11 @@ export async function publishSdkJournalSnapshot(options: {
       });
     }
 
+    if (options.verify) {
+      source.assertCurrent();
+      const identities = await options.verify(next);
+      next = { ...next, ...(identities && { importedIdentities: identities }) };
+    }
     source.assertCurrent();
     committing = true;
     await options.commit(next, () => {

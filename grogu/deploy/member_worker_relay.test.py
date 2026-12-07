@@ -42,6 +42,61 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_native_journal_transfers_only_the_bound_job_after_settlement(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(files_module, "UID", os.getuid()), \
+                patch.object(files_module, "GID", os.getgid()), \
+                patch.object(threading.Thread, "start"):
+            mount = Path(temp)
+            (mount / "stage").mkdir()
+            relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True))
+            workspace = SimpleNamespace(identity=WORKSPACE_ID, mount=mount, job=None, closing=False,
+                                        settled=False, used_jobs=set(), file_busy=False)
+            relay.workspaces[WORKSPACE_ID] = workspace
+            scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
+            start = request("native.start", **scope, journal={
+                "sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": True,
+            })
+            self.assertTrue(relay.dispatch(start)["accepted"])
+            job = workspace.job
+            read = request("native.journal.read", **scope, leaseId=TRANSFER_ID, name="events.jsonl",
+                           offset=0, limit=protocol.CHUNK_BYTES)
+            manifest = request("native.journal.manifest", **scope, leaseId=TRANSFER_ID)
+            self.assertEqual(relay.dispatch(read)["error"], "not-ready")
+            self.assertFalse(job.journal_ready.is_set())
+            inputs = {"events.jsonl": b"a" * protocol.CHUNK_BYTES + b"end",
+                      "workspace.yaml": b"fixture: true\n"}
+            for name, data in inputs.items():
+                for offset in range(0, len(data), protocol.CHUNK_BYTES):
+                    chunk = data[offset:offset + protocol.CHUNK_BYTES]
+                    end = offset + len(chunk)
+                    restore = request("native.journal.restore", **scope, leaseId=TRANSFER_ID,
+                                      name=name, offset=offset, chunk={
+                                          "data": base64.b64encode(chunk).decode("ascii"),
+                                          "totalBytes": len(data), "eof": end == len(data),
+                                      })
+                    self.assertEqual(relay.dispatch({**restore, "leaseId": WORKSPACE_ID})["error"],
+                                     "not-ready")
+                    self.assertEqual(relay.dispatch(restore)["nextOffset"], end)
+            self.assertTrue(job.journal_ready.is_set())
+            job.journal.begin()
+            self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
+            job.journal.seal()
+            self.assertEqual(relay.dispatch(read)["error"], "not-ready")
+            job.settled, job.state, job.exit_code = True, "exited", 0
+            self.assertEqual(relay.dispatch(manifest)["files"], [
+                {"name": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                for name, data in inputs.items()
+            ])
+            self.assertEqual(relay.dispatch({**read, "jobId": TRANSFER_ID})["error"], "not-found")
+            final = relay.dispatch({**read, "offset": protocol.CHUNK_BYTES})
+            self.assertEqual(base64.b64decode(final["data"]), b"end")
+            self.assertTrue(final["eof"])
+            state = job.journal.root / "session-state"
+            state.rename(job.journal.root / "unbound")
+            state.symlink_to(job.journal.root / "unbound", target_is_directory=True)
+            self.assertNotIn("data", relay.dispatch(read))
+
     def test_journal_requests_bind_exact_names_and_aligned_ranges(self):
         context = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID, "leaseId": TRANSFER_ID}
         read = request("native.journal.read", **context, name="events.jsonl",

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { appendFile, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { createConnection, createServer as createSocketServer } from "node:net";
@@ -555,6 +555,199 @@ async function nativeSocketFixture(
   };
   return { send, receive, worker, disconnect: () => host.end() };
 }
+
+test("a journal worker restores imported Main history and truncates only the selected native tail", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "native-main-journal-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sessionId = "07aa519e-2baa-4f44-a60c-a432e7c101c9";
+  const retainedId = "c57d4f20-39fa-4f5e-80bb-556465513201";
+  const operationId = "b02fdc9f-1119-4f11-a659-3679815a6389";
+  const first = join(root, "first");
+  const second = join(root, "second");
+  const journalPath = (directory) => join(directory, "session-state", sessionId);
+  const open = {
+    type: "open",
+    sessionId,
+    historyOnly: true,
+    model: "grogu-journal",
+    github: null,
+    sparky: null,
+  };
+  const write = async (directory, resume, mutate) => {
+    const { send, receive, worker } = await nativeSocketFixture(t, {
+      retainedState: { directory, resume, journal: true },
+    });
+    send(open);
+    assert.equal((await receive()).retainedState, true);
+    await mutate(send, receive);
+    send({ type: "close" });
+    await worker;
+  };
+  const read = async (directory) =>
+    (await readFile(join(journalPath(directory), "events.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  await mkdir(journalPath(first), { recursive: true });
+  await write(first, false, async (send, receive) => {
+    for (const [text, message] of [
+      ["Retain this earlier automation alert.", { role: "assistant", messageId: retainedId }],
+      ["Remove this request.", { role: "user", imageCount: 1 }],
+      ["Remove this reply.", { role: "assistant", messageId: operationId }],
+    ]) {
+      if (message.imageCount) {
+        send({
+          type: "imageChunk",
+          turnId: operationId,
+          mimeType: "image/png",
+          last: true,
+          data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=",
+        });
+      }
+      send({ type: "historyImport", turnId: operationId, text, message });
+      assert.deepEqual(await receive(), { type: "historyImported", turnId: operationId });
+    }
+  });
+  const imported = await read(first);
+  const boundary = imported.find((event) => event.data?.content === "Remove this request.");
+  assert.equal(boundary?.type, "user.message");
+  assert.equal(boundary.data.attachments?.[0]?.mimeType, "image/png");
+  assert.equal(
+    boundary.data.attachments[0].data,
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=",
+  );
+  await mkdir(journalPath(second), { recursive: true });
+  for (const name of ["events.jsonl", "workspace.yaml"]) {
+    await writeFile(
+      join(journalPath(second), name),
+      await readFile(join(journalPath(first), name)),
+    );
+  }
+  await write(second, true, async (sendEdit, receiveEdit) => {
+    sendEdit({ type: "historyTruncate", turnId: operationId, eventId: boundary.id });
+    const result = await receiveEdit();
+    assert.equal(result.type, "historyTruncated");
+    assert.equal(result.turnId, operationId);
+    assert.ok(result.eventsRemoved >= 2);
+  });
+  const remaining = (await read(second)).filter((event) =>
+    ["user.message", "assistant.message"].includes(event.type),
+  );
+  assert.deepEqual(
+    remaining.map(({ data }) => [data.messageId, data.content]),
+    [[retainedId, "Retain this earlier automation alert."]],
+  );
+  const { send, receive, worker } = await nativeSocketFixture(t, {
+    retainedState: { directory: second, resume: true, journal: true },
+  });
+  void worker.catch(() => {});
+  send({
+    type: "open",
+    sessionId,
+    model: "sparky/fixture",
+    github: null,
+    sparky: { model: "fixture" },
+  });
+  assert.equal((await receive()).type, "ready");
+  const userText = "What did the earlier alert say?";
+  const requestId = "b2ce38ac-d166-481e-b322-10a2bafcb0f0";
+  const promptContext = "Synthetic current instructions for this turn.";
+  send({
+    type: "turn",
+    turnId: operationId,
+    clientTurnId: requestId,
+    model: "sparky/fixture",
+    prompt: userText,
+    promptContext,
+    tools: [],
+  });
+  let request = await receive();
+  assert.equal(request.type, "sparkyRequest", JSON.stringify(request.diagnostic));
+  const upstreamId = request.requestId;
+  const chunks = [Buffer.from(request.data, "base64")];
+  while (!request.last) {
+    request = await receive();
+    assert.equal(request.type, "sparkyRequest");
+    assert.equal(request.requestId, upstreamId);
+    chunks.push(Buffer.from(request.data, "base64"));
+  }
+  const payload = Buffer.concat(chunks).toString("utf8");
+  assert.ok(payload.includes("Retain this earlier automation alert."));
+  assert.ok(payload.includes(userText));
+  assert.ok(payload.includes(promptContext));
+  const reply = "The earlier alert is still here.";
+  const frame = { type: "sparkyResponse", turnId: operationId, requestId: upstreamId };
+  send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
+  const stream =
+    [
+      [{ role: "assistant", content: reply }, null],
+      [{}, "stop"],
+    ]
+      .map(
+        ([delta, finish_reason]) =>
+          `data: ${JSON.stringify({
+            id: "journal-fixture",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "fixture",
+            choices: [{ index: 0, delta, finish_reason }],
+          })}\n\n`,
+      )
+      .join("") + "data: [DONE]\n\n";
+  send({ ...frame, phase: "data", data: Buffer.from(stream).toString("base64") });
+  send({ ...frame, phase: "end" });
+  for (;;) {
+    const event = await receive();
+    assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+    if (event.type === "complete") {
+      assert.equal(event.text, reply);
+      break;
+    }
+  }
+  send({ type: "close" });
+  await worker;
+  const final = await read(second);
+  const user = final.find((event) => event.type === "user.message");
+  assert.equal(user?.data.content, userText);
+  assert.equal(user.data.clientTurnId, requestId);
+  const assistant = final.find(
+    (event) => event.type === "assistant.message" && event.data?.content === reply,
+  );
+  assert.equal(assistant?.data.originatingMessageId, user.data.messageId);
+  assert.ok(
+    final.some(
+      (event) =>
+        event.type === "assistant.turn_start" && event.data.turnId === assistant.data.turnId,
+    ),
+  );
+  assert.ok(
+    final.some(
+      (event) => event.type === "assistant.turn_end" && event.data.turnId === assistant.data.turnId,
+    ),
+  );
+  await write(second, true, async (sendEdit, receiveEdit) => {
+    sendEdit({
+      type: "historyImport",
+      turnId: operationId,
+      text: "A later automation update.",
+      message: { role: "assistant", messageId: operationId },
+    });
+    assert.deepEqual(await receiveEdit(), { type: "historyImported", turnId: operationId });
+    sendEdit({
+      type: "historyImport",
+      turnId: operationId,
+      text: "",
+      message: { role: "assistant", messageId: "47e12b59-5779-49d6-9b67-557f14cd9270" },
+    });
+    assert.deepEqual(await receiveEdit(), { type: "historyImported", turnId: operationId });
+  });
+  assert.deepEqual(
+    (await read(second))
+      .filter((event) => ["user.message", "assistant.message"].includes(event.type))
+      .map(({ data }) => data.content),
+    ["Retain this earlier automation alert.", userText, reply, "A later automation update.", ""],
+  );
+});
 
 test("native Copilot preloads the admitted skill reader and Gmail tools", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});

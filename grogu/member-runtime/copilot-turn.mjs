@@ -495,6 +495,7 @@ export async function createNativeCopilotSession({
   runtime,
   prepareSdk,
   retainedState,
+  historyOnly,
   onOpenTiming,
 }) {
   sessionSignal.throwIfAborted();
@@ -506,7 +507,9 @@ export async function createNativeCopilotSession({
         : null;
   const token = github?.token;
   if (
-    (!github && !sparky) ||
+    (historyOnly
+      ? !retainedState?.journal || github || sparky || prepareSdk
+      : !github && !sparky) ||
     (github &&
       (!pattern || typeof token !== "string" || token.length > 512 || !pattern.test(token)))
   ) {
@@ -528,9 +531,19 @@ export async function createNativeCopilotSession({
   let stopping;
   const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
   let session;
+  let promptContext;
   let preparationPhase = "session";
   let runtimeStartMs = 0;
   let runtimeWaitMs = 0;
+  const journalProvider = {
+    name: "grogu-journal",
+    type: "openai",
+    wireApi: "completions",
+    baseUrl: "http://127.0.0.1:1/v1",
+    async bearerTokenProvider() {
+      throw new Error("The SDK journal editor does not run inference.");
+    },
+  };
   try {
     if (runtime) {
       const waitStarted = performance.now();
@@ -538,76 +551,107 @@ export async function createNativeCopilotSession({
       runtimeWaitMs = performance.now() - waitStarted;
       sessionSignal.throwIfAborted();
     }
-    const config = {
-      workingDirectory: directory,
-      model: initialModel,
-      systemMessage: nativeSystemMessage,
-      ...(retainedState && {
-        configDirectory: retainedState.directory,
-        enableConfigDiscovery: false,
-      }),
-      github: {
-        ...(github ? { token, mcp: { additionalToolsets: [nativeGithubTool] } } : {}),
-        capi: { enabled: allowCopilotInference },
-        telemetryEnabled: false,
-      },
-      ...(sparky && {
-        inference: {
-          providers: [
-            {
-              name: "sparky",
-              type: "openai",
-              wireApi: "completions",
-              baseUrl: sparky.baseUrl,
-              async bearerTokenProvider({ providerName, sessionId: requestingSession }) {
-                sessionSignal.throwIfAborted();
-                if (providerName !== "sparky" || requestingSession !== sessionId) {
-                  throw new Error("Sparky credential request is outside this session.");
-                }
-                return sparky.key;
-              },
+    const config = historyOnly
+      ? {
+          workingDirectory: directory,
+          configDirectory: retainedState.directory,
+          enableConfigDiscovery: false,
+          model: "grogu-journal",
+          github: { capi: { enabled: false }, telemetryEnabled: false },
+          inference: {
+            defaultProvider: "grogu-journal",
+            providers: [journalProvider],
+          },
+          state: { enableCrossSessionStore: false, skipEmbeddingRetrieval: true },
+          tools: { availableTools: [] },
+        }
+      : {
+          workingDirectory: directory,
+          model: initialModel,
+          systemMessage: nativeSystemMessage,
+          ...(retainedState && {
+            configDirectory: retainedState.directory,
+            enableConfigDiscovery: false,
+          }),
+          github: {
+            ...(github ? { token, mcp: { additionalToolsets: [nativeGithubTool] } } : {}),
+            capi: { enabled: allowCopilotInference },
+            telemetryEnabled: false,
+          },
+          ...((sparky || retainedState?.journal) && {
+            inference: {
+              providers: [
+                ...(retainedState?.journal ? [journalProvider] : []),
+                ...(sparky
+                  ? [
+                      {
+                        name: "sparky",
+                        type: "openai",
+                        wireApi: "completions",
+                        baseUrl: sparky.baseUrl,
+                        async bearerTokenProvider({ providerName, sessionId: requestingSession }) {
+                          sessionSignal.throwIfAborted();
+                          if (providerName !== "sparky" || requestingSession !== sessionId) {
+                            throw new Error("Sparky credential request is outside this session.");
+                          }
+                          return sparky.key;
+                        },
+                      },
+                    ]
+                  : []),
+              ],
+              ...(sparky && { models: [{ id: sparky.model, provider: "sparky" }] }),
             },
-          ],
-          models: [{ id: sparky.model, provider: "sparky" }],
-        },
-      }),
-      state: {
-        enableCrossSessionStore: false,
-        ...(retainedState && { skipEmbeddingRetrieval: true, embeddingCacheStorage: "in-memory" }),
-      },
-      events: { streaming: true },
-      tools: {
-        availableTools: nativeAssistantToolFilter,
-        excludedTools: ["semantic_code_search"],
-        search: { enabled: true, deferThreshold: 1 },
-      },
-      hooks: {
-        onPostToolUse({ toolName, toolResult }) {
-          if (toolName !== "web_fetch") {
-            return;
-          }
-          const text = toolResult.textResultForLlm;
-          if (nativeFetchBlocked.test(text)) {
-            return nativeFetchBlockedGuidance;
-          }
-          if (text.startsWith("Failed to simplify HTML to markdown. Here is the raw content:\n")) {
-            return {
-              additionalContext:
-                "Web fetch returned raw HTML, not a rendered page. If it does not contain the requested information, use Playwright to inspect the rendered page.",
-            };
-          }
-        },
-        onPostToolUseFailure({ toolName, error }) {
-          if (toolName === "web_fetch" && nativeFetchBlocked.test(error)) {
-            return nativeFetchBlockedGuidance;
-          }
-        },
-      },
-      permissions: {
-        onRequest: (request) =>
-          request.managedApprovalRequired ? { kind: "denied-by-rules" } : { kind: "approve-once" },
-      },
-    };
+          }),
+          state: {
+            enableCrossSessionStore: false,
+            ...(retainedState && {
+              skipEmbeddingRetrieval: true,
+              embeddingCacheStorage: "in-memory",
+            }),
+          },
+          events: { streaming: true },
+          tools: {
+            availableTools: nativeAssistantToolFilter,
+            excludedTools: ["semantic_code_search"],
+            search: { enabled: true, deferThreshold: 1 },
+          },
+          hooks: {
+            ...(retainedState?.journal && {
+              onUserPromptSubmitted() {
+                return promptContext ? { additionalContext: promptContext } : undefined;
+              },
+            }),
+            onPostToolUse({ toolName, toolResult }) {
+              if (toolName !== "web_fetch") {
+                return;
+              }
+              const text = toolResult.textResultForLlm;
+              if (nativeFetchBlocked.test(text)) {
+                return nativeFetchBlockedGuidance;
+              }
+              if (
+                text.startsWith("Failed to simplify HTML to markdown. Here is the raw content:\n")
+              ) {
+                return {
+                  additionalContext:
+                    "Web fetch returned raw HTML, not a rendered page. If it does not contain the requested information, use Playwright to inspect the rendered page.",
+                };
+              }
+            },
+            onPostToolUseFailure({ toolName, error }) {
+              if (toolName === "web_fetch" && nativeFetchBlocked.test(error)) {
+                return nativeFetchBlockedGuidance;
+              }
+            },
+          },
+          permissions: {
+            onRequest: (request) =>
+              request.managedApprovalRequired
+                ? { kind: "denied-by-rules" }
+                : { kind: "approve-once" },
+          },
+        };
     const sessionStarted = performance.now();
     session = retainedState?.resume
       ? await client.resumeSession(sessionId, {
@@ -694,6 +738,25 @@ export async function createNativeCopilotSession({
     void close().catch(() => undefined);
   });
   return {
+    ...(historyOnly && {
+      async importMessage(event) {
+        sessionSignal.throwIfAborted();
+        return await session.rpc.history.importConversation({ events: [event] });
+      },
+      async truncateHistory(eventId) {
+        sessionSignal.throwIfAborted();
+        return await session.rpc.history.truncate({ eventId });
+      },
+    }),
+    ...(retainedState?.journal && {
+      async flushJournal() {
+        sessionSignal.throwIfAborted();
+        if (active || closing) {
+          throw new Error("Native Copilot still holds journal writes.");
+        }
+        await session.disconnect();
+      },
+    }),
     async send({
       model,
       reasoningEffort,
@@ -706,6 +769,9 @@ export async function createNativeCopilotSession({
       tools = [],
       ...turn
     }) {
+      if (historyOnly) {
+        throw new Error("The SDK journal editor does not send prompts.");
+      }
       const currentTurn = new AbortController();
       const signal = AbortSignal.any([lifetime.signal, turn.signal, currentTurn.signal]);
       signal.throwIfAborted();
@@ -713,6 +779,7 @@ export async function createNativeCopilotSession({
         throw new Error("Copilot already has an active turn.");
       }
       active = true;
+      promptContext = turn.promptContext;
       const setup = Promise.withResolvers();
       const setupTimer = setTimeout(() => {
         setup.reject(
@@ -866,6 +933,7 @@ export async function createNativeCopilotSession({
         }
         throw failure;
       } finally {
+        promptContext = undefined;
         currentTurn.abort();
         active = false;
       }

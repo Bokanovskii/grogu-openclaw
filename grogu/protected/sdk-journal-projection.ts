@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ProtectedAttachment } from "../../packages/gateway-protocol/src/protected-attachments.js";
 import type { ProtectedMessage } from "../../packages/gateway-protocol/src/protected.js";
+import type { ProtectedSdkJournalMessage } from "../../src/config/sessions/types.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import type { SdkJournalRecord, SdkJournalRecordRange } from "./sdk-journal-storage.js";
@@ -14,7 +17,185 @@ export type SdkJournalProjection = {
   messages: ProtectedMessage[];
   userEventByMessageId: ReadonlyMap<string, string>;
   images: ReadonlyMap<string, SdkJournalImage>;
+  lastMessageId?: string;
+  replyUserByMessageId: ReadonlyMap<string, string>;
+  replyEventByMessageId: ReadonlyMap<string, string>;
 };
+
+export type SdkJournalImportedMessage = ProtectedSdkJournalMessage;
+
+type SdkJournalImportSource = SdkJournalImportedMessage &
+  Pick<ProtectedMessage, "text"> & {
+    nativeImages?: readonly { mimeType: string; sha256: string }[];
+  };
+
+export function sdkJournalTailBoundary(
+  projection: SdkJournalProjection,
+  userMessageId: string,
+  replyMessageId: string,
+): string | undefined {
+  const [user, reply] = projection.messages.slice(-2);
+  if (
+    user?.id !== userMessageId ||
+    user.role !== "user" ||
+    reply?.id !== replyMessageId ||
+    projection.lastMessageId !== replyMessageId ||
+    projection.replyUserByMessageId.get(replyMessageId) !== userMessageId ||
+    reply.role !== "assistant" ||
+    reply.status !== "complete"
+  ) {
+    return undefined;
+  }
+  return projection.userEventByMessageId.get(userMessageId);
+}
+
+/** Bind the legacy IDs only after the SDK returns the exact imported root event sequence. */
+export async function verifySdkJournalImport(
+  chatId: string,
+  source: readonly SdkJournalImportSource[],
+  records: AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
+  notificationTargets: readonly string[],
+  linkedMessageTargets: readonly string[] = [],
+) {
+  if (
+    new Set(source.map(({ id }) => id)).size !== source.length ||
+    source.some(({ id }) => !id.trim())
+  ) {
+    throw new Error("The imported SDK history does not match the source message set.");
+  }
+  const identities = new Map<string, SdkJournalImportedMessage>();
+  async function* bindRecords() {
+    for await (const record of records) {
+      const { event } = record;
+      if (
+        isRecord(event) &&
+        event.agentId === undefined &&
+        event.checkpoint !== true &&
+        event.ephemeral !== true &&
+        (event.type === "user.message" || event.type === "assistant.message")
+      ) {
+        const expected = source[identities.size];
+        if (
+          !expected ||
+          !isRecord(event.data) ||
+          typeof event.id !== "string" ||
+          identities.has(event.id) ||
+          event.type !== `${expected.role}.message` ||
+          event.data.content !== expected.text
+        ) {
+          throw new Error("The imported SDK history changed a source message or its order.");
+        }
+        const { text: _text, nativeImages, ...identity } = expected;
+        const blobs = Array.isArray(event.data.attachments) ? event.data.attachments : [];
+        if (
+          blobs.length !== (nativeImages?.length ?? 0) ||
+          nativeImages?.some(({ mimeType, sha256 }, position) => {
+            const blob: unknown = blobs[position];
+            return (
+              !isRecord(blob) ||
+              blob.type !== "blob" ||
+              blob.mimeType !== mimeType ||
+              typeof blob.data !== "string" ||
+              createHash("sha256").update(Buffer.from(blob.data, "base64")).digest("hex") !== sha256
+            );
+          })
+        ) {
+          throw new Error("The imported SDK history changed a source image.");
+        }
+        identities.set(event.id, identity);
+      }
+      yield record;
+    }
+  }
+  const projected = await projectSdkJournal(chatId, bindRecords(), identities);
+  const visible = source.filter((message) => !isHiddenSdkJournalOperation(message));
+  if (
+    identities.size !== source.length ||
+    projected.messages.length !== visible.length ||
+    projected.messages.some(({ id }, index) => visible[index]?.id !== id)
+  ) {
+    throw new Error("The SDK journal did not preserve every Main message target.");
+  }
+  const byId = new Map(projected.messages.map((message) => [message.id, message]));
+  if (notificationTargets.some((id) => !byId.get(id)?.automationAlert)) {
+    throw new Error("A saved Main notification target is missing from the imported SDK history.");
+  }
+  if (linkedMessageTargets.some((id) => !byId.has(id))) {
+    throw new Error("A saved Research outcome target is missing from the imported SDK history.");
+  }
+  return [...identities];
+}
+
+export async function verifySdkJournalAppend(options: {
+  chatId: string;
+  previous: readonly ProtectedMessage[];
+  identities: readonly (readonly [string, SdkJournalImportedMessage])[];
+  records: AsyncIterable<SdkJournalRecord>;
+  next: SdkJournalImportedMessage & Pick<ProtectedMessage, "text">;
+}) {
+  const { chatId, previous, records, next } = options;
+  const identities = new Map(options.identities);
+  const { text, ...metadata } = next;
+  let appended = false;
+  async function* bindAppend() {
+    for await (const record of records) {
+      const { event } = record;
+      if (
+        isRecord(event) &&
+        event.type === "assistant.message" &&
+        isRecord(event.data) &&
+        event.data.messageId === next.id &&
+        event.agentId === undefined &&
+        event.checkpoint !== true &&
+        event.ephemeral !== true
+      ) {
+        if (
+          appended ||
+          typeof event.id !== "string" ||
+          identities.has(event.id) ||
+          event.data.content !== text
+        ) {
+          throw new Error("The Main post did not match its native append.");
+        }
+        identities.set(event.id, metadata);
+        appended = true;
+      }
+      yield record;
+    }
+  }
+  const projection = await projectSdkJournal(chatId, bindAppend(), identities);
+  if (
+    !appended ||
+    !isDeepStrictEqual(
+      projection.messages,
+      isHiddenSdkJournalOperation(metadata)
+        ? previous
+        : [...previous, publicImportedMessage(metadata, text)],
+    )
+  ) {
+    throw new Error("The native Main post changed the existing history.");
+  }
+  return [...identities];
+}
+
+function publicImportedMessage(
+  {
+    delivery: _delivery,
+    operation: _operation,
+    creationIntents: _creationIntents,
+    native: _native,
+    ...message
+  }: SdkJournalImportedMessage,
+  text: string,
+): ProtectedMessage {
+  return { ...message, text };
+}
+
+export function isHiddenSdkJournalOperation({
+  operation,
+}: Pick<SdkJournalImportedMessage, "operation">) {
+  return operation?.kind === "binding" || operation?.kind === "creationIntent";
+}
 
 type ProjectionScope = { profileId: string; chatId: string; lifecycleRevision: string };
 
@@ -29,6 +210,7 @@ export function createSdkJournalProjectionCache() {
       generation: string,
       assertCurrent: () => void,
       events: () => AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
+      imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
     ): Promise<SdkJournalProjection> {
       assertCurrent();
       const key = JSON.stringify([
@@ -39,7 +221,7 @@ export function createSdkJournalProjectionCache() {
       ]);
       let entry = cache.get(key);
       if (!entry) {
-        const projection = await projectSdkJournal(scope.chatId, events());
+        const projection = await projectSdkJournal(scope.chatId, events(), imported);
         assertCurrent();
         entry = {
           projection,
@@ -72,15 +254,19 @@ export function createSdkJournalProjectionCache() {
 export async function projectSdkJournal(
   chatId: string,
   events: AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
+  imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
 ): Promise<SdkJournalProjection> {
   const messages: ProtectedMessage[] = [];
   const userEventByMessageId = new Map<string, string>();
   const replyByUserId = new Map<string, ProtectedMessage>();
+  const replyUserByMessageId = new Map<string, string>();
+  const replyEventByMessageId = new Map<string, string>();
   const reasoning = new Map<string, string[]>();
   const seen = new Set<string>();
   const imageReferences = new Map<string, SdkJournalImageReference>();
   const imageRecords = new Map<string, SdkJournalRecordRange>();
   let currentUserId: string | undefined;
+  let lastMessageId: string | undefined;
   let activeTurn: { userId: string; turnId: string } | undefined;
   const markOutcome = (userId: string, id: string, status: "failed" | "interrupted") => {
     const reply = replyByUserId.get(userId);
@@ -128,6 +314,20 @@ export async function projectSdkJournal(
       activeTurn = undefined;
     }
     if (isRecord(data.fusion)) {
+      continue;
+    }
+    const legacy = imported?.get(event.id);
+    if (legacy && !legacy.native) {
+      if (event.type !== `${legacy.role}.message` || typeof data.content !== "string") {
+        throw new Error("An imported SDK message no longer matches its identity.");
+      }
+      lastMessageId = legacy.id;
+      if (!isHiddenSdkJournalOperation(legacy)) {
+        messages.push(publicImportedMessage(legacy, data.content));
+      }
+      if (legacy.role === "user") {
+        userEventByMessageId.set(legacy.id, event.id);
+      }
       continue;
     }
     if (
@@ -186,12 +386,14 @@ export async function projectSdkJournal(
           })
         : [];
       messages.push({
+        ...(legacy?.native && publicImportedMessage(legacy, data.content)),
         id,
         role: "user",
         text: data.content,
         requestId: data.clientTurnId,
-        ...(attachments.length > 0 && { attachments }),
+        ...(attachments.length > 0 && !legacy?.attachments && { attachments }),
       });
+      lastMessageId = id;
     } else if (event.type === "assistant.turn_start" && typeof data.turnId === "string") {
       activeTurn = currentUserId ? { userId: currentUserId, turnId: data.turnId } : undefined;
     } else if (event.type === "abort" && activeTurn) {
@@ -219,19 +421,24 @@ export async function projectSdkJournal(
       const prior = replyByUserId.get(userId);
       const thought = turnId ? reasoning.get(turnId)?.join("\n") : undefined;
       if (prior) {
+        lastMessageId = prior.id;
         prior.text = prior.text ? `${prior.text}\n\n${data.content}` : data.content;
         if (thought) {
           prior.reasoning = [prior.reasoning, thought].filter(Boolean).join("\n");
         }
       } else {
         const reply: ProtectedMessage = {
+          ...(legacy?.native && publicImportedMessage(legacy, data.content)),
           id: event.id,
           role: "assistant",
           text: data.content,
           ...(thought ? { reasoning: thought } : {}),
         };
         messages.push(reply);
+        lastMessageId = reply.id;
         replyByUserId.set(userId, reply);
+        replyUserByMessageId.set(reply.id, userId);
+        replyEventByMessageId.set(reply.id, event.id);
       }
       if (turnId) {
         reasoning.delete(turnId);
@@ -240,6 +447,10 @@ export async function projectSdkJournal(
       // This ends one model iteration, not the request; failures and aborts emit it too.
       reasoning.delete(data.turnId);
       if (data.turnId === activeTurn?.turnId) {
+        const reply = replyByUserId.get(activeTurn.userId);
+        if (reply && !reply.status) {
+          reply.status = "complete";
+        }
         activeTurn = undefined;
       }
     } else if (
@@ -272,5 +483,12 @@ export async function projectSdkJournal(
       }
     }
   }
-  return { messages, userEventByMessageId, images };
+  return {
+    messages,
+    userEventByMessageId,
+    images,
+    lastMessageId,
+    replyUserByMessageId,
+    replyEventByMessageId,
+  };
 }

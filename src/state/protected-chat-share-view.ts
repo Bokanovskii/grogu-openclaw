@@ -19,6 +19,7 @@ import { PROTECTED_SHARED_STATE_SCHEMA_VERSION } from "./openclaw-state-protecte
 export type ProtectedChatRef = { ownerProfileId: string; chatId: string };
 
 const chatSharePinSchema = z.strictObject({
+  source: z.literal("sdk-journal").optional(),
   epoch: z.uuid(),
   generation: z.string().regex(/^[a-f0-9]{32}$/u),
   eventCount: z.int().positive(),

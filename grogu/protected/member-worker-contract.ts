@@ -114,6 +114,7 @@ export type NativeSessionFrame =
       github: NativeSessionCredential | null;
       sparky: { model: string } | null;
       prepareSdk?: true;
+      historyOnly?: true;
     }
   | {
       type: "turn";
@@ -127,6 +128,8 @@ export type NativeSessionFrame =
       contextSize?: number;
       contextTier?: "default" | "long_context";
       imageCount?: number;
+      clientTurnId?: string;
+      promptContext?: string;
       tools: readonly { name: string; description: string; parameters: object }[];
     }
   | { type: "imageChunk"; turnId: string; mimeType: string; data: string; last: boolean }
@@ -145,6 +148,13 @@ export type NativeSessionFrame =
       | { phase: "end" }
     ))
   | { type: "toolResult"; turnId: string; callId: string; text: string }
+  | {
+      type: "historyImport";
+      turnId: string;
+      text: string;
+      message: { role: "user"; imageCount?: number } | { role: "assistant"; messageId: string };
+    }
+  | { type: "historyTruncate"; turnId: string; eventId: string }
   | { type: "park"; turnId: string; resident?: true }
   | { type: "close" };
 
@@ -302,6 +312,18 @@ const nativeEvent = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
+    { type: Type.Literal("historyImported"), turnId: nativeId },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("historyTruncated"),
+      turnId: nativeId,
+      eventsRemoved: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     {
       type: Type.Literal("activity"),
       turnId: nativeId,
@@ -456,11 +478,18 @@ export type WorkspaceRequest =
   | { op: "workspace.status" | "workspace.cancel"; jobId: string }
   | { op: "orchestration.start"; jobId: string }
   | { op: "orchestration.exchange"; jobId: string; afterSequence: number }
-  | { op: "native.start"; jobId: string; traceSdk?: true; sdkCache?: string }
+  | {
+      op: "native.start";
+      jobId: string;
+      traceSdk?: true;
+      sdkCache?: string;
+      journal?: { sessionId: string; leaseId: string; restore: boolean };
+    }
   | { op: "native.claim"; jobId: string }
   | { op: "native.exchange"; jobId: string; frame: NativeSessionFrame | null }
   | MemberWorkerJournalRead
   | MemberWorkerJournalRestore
+  | { op: "native.journal.manifest"; jobId: string; leaseId: string }
   | {
       op: "owner.start";
       jobId: string;
@@ -505,7 +534,7 @@ export type MemberWorkerRequest =
   | {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
-      op: "readiness.native";
+      op: "readiness.native" | "readiness.nativeJournal";
       includeBootGeneration?: true;
     }
   | (WorkspaceRequest & {

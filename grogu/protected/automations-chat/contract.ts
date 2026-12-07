@@ -163,7 +163,15 @@ export type AutomationsChatProposePatchParameters = Static<
 type ValidationErrors = Extract<ProtectedAutomationDraftValidation, { valid: false }>["errors"];
 
 export type AutomationsChatBindings = {
-  start?: (input: ProtectedAutomationStartRequest) => Promise<ProtectedAutomationCreationReceipt>;
+  start?: (input: ProtectedAutomationStartRequest) => Promise<
+    | ProtectedAutomationCreationReceipt
+    | {
+        status: "queued";
+        requestId: string;
+        writeApplied: false;
+        note: string;
+      }
+  >;
   /** Queues one member-requested run now through the run owner; results arrive in Main. */
   run?: (input: { automationId: string }) => Promise<
     | { status: "queued"; writeApplied: true; runId?: string }

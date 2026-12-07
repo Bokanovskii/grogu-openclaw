@@ -133,6 +133,228 @@ function fixture(
   return { broker, calls, statuses, errors };
 }
 
+test("native journal custody refuses an unsupported or replaced worker before opening a workspace", async () => {
+  for (const journalReadiness of [
+    { error: "not-ready" },
+    { ready: true, bootGeneration: randomUUID() },
+  ]) {
+    const bootGeneration = randomUUID();
+    const { broker, calls } = fixture(async (request) => {
+      if (request.op === "readiness.native") {
+        return { ready: true, bootGeneration };
+      }
+      if (request.op === "readiness.nativeJournal") {
+        return journalReadiness;
+      }
+    });
+    const { scope } = invocation();
+    await assert.rejects(
+      broker.openNativeCopilot(
+        scope,
+        {
+          type: "open",
+          sessionId: randomUUID(),
+          model: "grogu-journal",
+          github: null,
+          sparky: null,
+          historyOnly: true,
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        async () => assert.fail("A journal lease was prepared without current guest support."),
+      ),
+    );
+    assert.equal(calls.at(-1)?.op, "readiness.nativeJournal");
+    assert.ok(calls.every(({ op }) => op.startsWith("readiness")));
+  }
+});
+
+test("native Main Send only reports completion after the admitted journal publishes", async (t) => {
+  const bootGeneration = randomUUID();
+  const sdkSessionId = randomUUID();
+  const leaseId = randomUUID();
+  const scope = invocation().scope;
+  const operations: string[] = [];
+  const fixtureFiles = [
+    { name: "events.jsonl", bytes: 3, sha256: "a".repeat(64) },
+    { name: "workspace.yaml", bytes: 3, sha256: "b".repeat(64) },
+  ];
+  const { broker } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+      case "readiness.nativeJournal":
+        return { ready: true, bootGeneration };
+      case "native.start":
+        assert.equal(request.expectedBootGeneration, bootGeneration);
+        assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: false });
+        return { accepted: true };
+      case "native.exchange":
+        if (request.frame?.type === "open") {
+          return { admitted: true, frame: { type: "ready", retainedState: true } };
+        }
+        if (request.frame?.type === "turn") {
+          operations.push("model completed");
+          return {
+            admitted: true,
+            frame: { type: "complete", turnId: request.frame.turnId, text: "Synthetic reply." },
+          };
+        }
+        if (request.frame?.type === "close") {
+          operations.push("closed SDK");
+        }
+        return { admitted: true, frame: null };
+      case "workspace.status":
+        operations.push("worker settled");
+        return {
+          state: "exited",
+          settled: true,
+          executionSettled: true,
+          workspaceClosed: false,
+          exitCode: 0,
+          textBytes: 0,
+          textTruncated: false,
+        };
+      case "native.journal.manifest":
+        assert.equal(request.leaseId, leaseId);
+        assert.equal(request.expectedBootGeneration, bootGeneration);
+        operations.push("manifest");
+        return { leaseId, sdkSessionId, files: fixtureFiles };
+      default:
+        return undefined;
+    }
+  });
+
+  await t.test(
+    "the admitted Main history editor dispatches native import and truncate on the same job",
+    async () => {
+      const editorBoot = randomUUID();
+      const editorSession = randomUUID();
+      const editorLease = randomUUID();
+      const { scope: editorScope } = invocation();
+      const frames: string[] = [];
+      let startedJob: string | undefined;
+      const { broker: editor } = fixture(async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+          case "readiness.nativeJournal":
+            return { ready: true, bootGeneration: editorBoot };
+          case "native.start":
+            assert.deepEqual(request.journal, {
+              sessionId: editorSession,
+              leaseId: editorLease,
+              restore: false,
+            });
+            assert.deepEqual(Object.keys(request.journal ?? {}).toSorted(), [
+              "leaseId",
+              "restore",
+              "sessionId",
+            ]);
+            startedJob = request.jobId;
+            return { accepted: true };
+          case "native.exchange":
+            assert.equal(request.jobId, startedJob);
+            if (request.frame?.type === "open") {
+              return { admitted: true, frame: { type: "ready", retainedState: true } };
+            }
+            if (request.frame?.type === "historyImport") {
+              frames.push("historyImport");
+              return {
+                admitted: true,
+                frame: { type: "historyImported", turnId: request.frame.turnId },
+              };
+            }
+            if (request.frame?.type === "historyTruncate") {
+              frames.push("historyTruncate");
+              return {
+                admitted: true,
+                frame: { type: "historyTruncated", turnId: request.frame.turnId, eventsRemoved: 2 },
+              };
+            }
+            return { admitted: true, frame: null };
+          default:
+            return undefined;
+        }
+      });
+      const session = await editor.openNativeCopilot(
+        editorScope,
+        {
+          type: "open",
+          historyOnly: true,
+          sessionId: editorSession,
+          model: "grogu-journal",
+          github: null,
+          sparky: null,
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        async () => ({ sdkSessionId: editorSession, leaseId: editorLease }),
+      );
+      try {
+        assert.ok(session.importHistoryMessage && session.truncateHistory);
+        await session.importHistoryMessage({
+          role: "assistant",
+          messageId: randomUUID(),
+          text: "Synthetic result.",
+        });
+        await session.truncateHistory(randomUUID());
+        assert.deepEqual(frames, ["historyImport", "historyTruncate"]);
+      } finally {
+        await session.close();
+      }
+    },
+  );
+  const session = await broker.openNativeCopilot(
+    scope,
+    {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "fixture",
+      github: { kind: "delegated-copilot", token: "github_pat_synthetic_only" },
+      sparky: null,
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async (worker, readWorker) => {
+      assert.deepEqual(readWorker(), worker);
+      return { leaseId, sdkSessionId };
+    },
+  );
+  try {
+    const answer = await session.send({
+      turn: {
+        model: "fixture",
+        prompt: "Synthetic request.",
+        tools: [],
+        clientTurnId: randomUUID(),
+      },
+      authority: scope,
+      onEvent: () => assert.fail("The fixture has no intermediate output."),
+      onTool: () => assert.fail("The fixture has no tools."),
+      async commitJournal(sealed, text) {
+        assert.deepEqual(sealed.manifest, { leaseId, sdkSessionId, files: fixtureFiles });
+        assert.equal(text, "Synthetic reply.");
+        operations.push("published");
+      },
+    });
+    assert.deepEqual(answer, { type: "complete", text: "Synthetic reply." });
+    assert.deepEqual(operations, [
+      "model completed",
+      "closed SDK",
+      "worker settled",
+      "manifest",
+      "published",
+    ]);
+  } finally {
+    await session.close();
+  }
+});
+
 test("the broker declines member Research when either worker capability is missing", async () => {
   const { signal, assertCurrent } = invocation().scope;
   for (const [researchReady, memberContextReady] of [

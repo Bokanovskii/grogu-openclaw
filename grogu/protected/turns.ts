@@ -135,6 +135,7 @@ import { createNotificationDecisionTool } from "./automations-chat/notification-
 import type { ProtectedBrowserBroker, ProtectedBrowserSession } from "./browser/broker.js";
 import type { StorageFiles } from "./capacity.js";
 import { chatFilesDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
+import type { createProtectedChats } from "./chats.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { copilotRateLimited, ProtectedError, providerTimeout } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
@@ -223,6 +224,8 @@ export type TurnInput = {
   };
 };
 
+type PrepareMainSdkTurn = ReturnType<typeof createProtectedChats>["prepareMainSdkTurn"];
+
 export type ProtectedTurn = {
   id: string;
   runId: string;
@@ -246,6 +249,10 @@ export type ProtectedTurn = {
   prepareNativeFallback?: (signal: AbortSignal) => Promise<TurnInput["fallback"]>;
   /** Owner connector reads for native chats; never set for isolated automations. */
   nativeConnectors?: MainConnectorBindings;
+  prepareMainJournal?: (
+    fence: Pick<Parameters<PrepareMainSdkTurn>[0], "worker" | "readWorkerFence">,
+  ) => ReturnType<PrepareMainSdkTurn>;
+  mainCreationIntents?: () => readonly import("../../packages/gateway-protocol/src/protected-conversations.js").ProtectedAutomationStartRequest[];
   ownerCopilot?: {
     testGrantId?: string;
     scheduled?: true;
@@ -1465,6 +1472,9 @@ export function createCanonicalProtectedTurns(options: {
       : {}),
     ...(options.scripts ? { scriptAvailability: options.scripts.availability } : {}),
     ...(options.scripts ? { stopScripts: options.scripts.closeTurn } : {}),
+    ...(warmBroker && {
+      mainJournalWorker: { openNativeCopilot: warmBroker.openNativeCopilot },
+    }),
     ...(warmBroker
       ? {
           async retireIdleNativeChat(profileId: string, chatId: string) {
@@ -1511,6 +1521,9 @@ export function createCanonicalProtectedTurns(options: {
         (provider === "sparky" || provider === "github-copilot")
           ? { scripts: options.scripts, history: turn.nativeHistory }
           : undefined;
+      if (!native && turn.prepareMainJournal) {
+        throw new ProtectedError(422, "model_unavailable", "Main requires a native Copilot model.");
+      }
       if (!native && turn.hasCappedDelegatedModel?.()) {
         throw new ProtectedError(
           422,

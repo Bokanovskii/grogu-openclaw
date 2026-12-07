@@ -65,6 +65,7 @@ export function openReportChatReference(
   );
   if (
     !isRecord(value) ||
+    (value.source !== undefined && value.source !== "sdk-journal") ||
     typeof value.title !== "string" ||
     typeof value.eventCount !== "number" ||
     !Number.isSafeInteger(value.eventCount) ||
@@ -94,6 +95,7 @@ export function openReportChatReference(
     files.push({ id: file.id, name: file.name, size: file.size, origin: file.origin });
   }
   return {
+    ...(value.source === "sdk-journal" && { source: value.source }),
     title: value.title,
     eventCount: value.eventCount,
     digest: value.digest,

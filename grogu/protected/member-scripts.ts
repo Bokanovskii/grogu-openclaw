@@ -137,6 +137,14 @@ type NativeInvocation = Pick<
   "memberId" | "sessionId" | "signal" | "assertCurrent" | "revalidate"
 >;
 type NativeOpening = Parameters<typeof openMemberWorkerNativeSession>[0]["opening"];
+type NativeJournalOptions = NonNullable<
+  Parameters<typeof openMemberWorkerNativeSession>[0]["journal"]
+>;
+type NativeJournalFence = { bootGeneration: string; workspaceId: string; jobId: string };
+type PrepareNativeJournal = (
+  worker: NativeJournalFence,
+  readWorkerFence: () => NativeJournalFence,
+) => Promise<Omit<NativeJournalOptions, "jobId"> & { sdkSessionId?: string }>;
 type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "start-failed";
 const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
@@ -1663,6 +1671,7 @@ export function createProtectedScriptBroker(options: {
       markSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["markSetup"],
       warm?: string,
       noteSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["noteSetup"],
+      prepareJournal?: PrepareNativeJournal,
     ): Promise<NativeSession> {
       const control = options.control;
       if (!control || closed || failure || testAdmission) {
@@ -1701,6 +1710,22 @@ export function createProtectedScriptBroker(options: {
           unavailable();
         }
         const { sdkCache, ...frame } = opening;
+        if (prepareJournal) {
+          if (warm || sdkCache || frame.traceSdk || !native.bootGeneration) {
+            throw new MemberWorkerFailure("not-ready", "readiness.nativeJournal");
+          }
+          await request(
+            {
+              version,
+              requestId: randomUUID(),
+              op: "readiness.nativeJournal",
+              includeBootGeneration: true,
+            },
+            { ready: Type.Literal(true), bootGeneration: Type.Literal(native.bootGeneration) },
+            assertCurrent,
+            AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+          );
+        }
         if (sdkCache && sdkCache !== "seed" && !native.sdkCache) {
           throw new NativeSdkCacheMiss();
         }
@@ -1745,11 +1770,37 @@ export function createProtectedScriptBroker(options: {
           }
           throw error;
         }
+        let journal: (NativeJournalOptions & { sdkSessionId?: string }) | undefined;
+        if (prepareJournal && native.bootGeneration) {
+          const bootGeneration = native.bootGeneration;
+          const jobId = randomUUID();
+          const fence = () => {
+            owned(scope);
+            return { bootGeneration, workspaceId: scope.workspaceId, jobId };
+          };
+          try {
+            journal = { ...(await prepareJournal(fence(), fence)), jobId };
+          } catch (error) {
+            try {
+              await close(scope);
+            } catch (cleanupError) {
+              throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
+                cause: cleanupError,
+              });
+            }
+            throw error;
+          }
+        }
         const session = await openMemberWorkerNativeSession({
-          opening: { ...frame, ...(native.sdkCache && { sdkCache }) },
+          opening: {
+            ...frame,
+            ...(native.sdkCache && { sdkCache }),
+            ...(journal?.sdkSessionId && { sessionId: journal.sdkSessionId }),
+          },
           relayContextTiers: native.contextTiers === true,
           warm: warm ? true : undefined,
-          residentAdmission: native.residentAdmission,
+          residentAdmission: journal ? undefined : native.residentAdmission,
+          journal,
           sparky,
           markSetup,
           noteSetup,

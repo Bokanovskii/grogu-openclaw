@@ -78,14 +78,15 @@ class ReaderTest(unittest.TestCase):
             writer.executescript("""
                 CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text, attributedBody, date,
                     date_edited, date_retracted, is_from_me, handle_id, associated_message_type);
-                CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, style);
+                CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, style, display_name);
                 CREATE TABLE chat_message_join (chat_id, message_id);
                 CREATE TABLE chat_handle_join (chat_id, handle_id);
                 CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id);
                 CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename);
                 CREATE TABLE message_attachment_join (message_id, attachment_id);
                 INSERT INTO handle VALUES (1, 'synthetic-handle@example.invalid'), (2, '+15550000002');
-                INSERT INTO chat_handle_join VALUES (7, 1), (8, 2);
+                INSERT INTO chat VALUES (7, 45, NULL), (8, 45, ''), (9, 43, 'Synthetic Group'), (10, 43, NULL);
+                INSERT INTO chat_handle_join VALUES (7, 1), (8, 2), (9, 1), (9, 2), (10, 2), (10, 1);
                 INSERT INTO chat_message_join VALUES (7, 1), (7, 2), (8, 3), (8, 2);
                 INSERT INTO message VALUES
                     (1, 'synthetic private body', NULL, 400, NULL, NULL, 0, 1, 0),
@@ -104,6 +105,7 @@ class ReaderTest(unittest.TestCase):
             "sender": "Synthetic Friend",
         }])
         self.assertEqual(page["source"], "live_chat_db")
+        self.assertEqual(page["chats"], [{"chat_id": 8, "name": "Synthetic Friend"}])
         rest = self.reader.read(self.db, "recent_messages", {
             **self.WINDOW, "limit": 50, "cursor": page["next_cursor"],
         })
@@ -114,6 +116,8 @@ class ReaderTest(unittest.TestCase):
             [(2, 7, None, "absent"), (1, 7, "synthetic-handle@example.invalid", None)],
         )
         self.assertIsNone(rest["next_cursor"])
+        # An unknown member keeps its handle as the chat name.
+        self.assertEqual(rest["chats"], [{"chat_id": 7, "name": "synthetic-handle@example.invalid"}])
         metadata = self.reader.read(self.db, "recent_messages", {**self.WINDOW, "include_text": False})
         self.assertTrue(all("text" not in m for m in metadata["messages"]))
 
@@ -178,7 +182,7 @@ class ReaderTest(unittest.TestCase):
         result = self.reader.read(self.db, "get_conversation", {
             "chat_id": 7, "limit": 2,
         })
-        self.assertEqual(result, {"chat_id": 7, "n_messages": 2, "messages": [
+        self.assertEqual(result, {"chat_id": 7, "name": "synthetic-handle@example.invalid", "n_messages": 2, "messages": [
             {
                 "message_id": row_id, "ts": APPLE_EPOCH + seconds, "is_from_me": from_me,
                 "handle": handle, "text": text, "has_attachment": False, "attachment_kind": None,
@@ -204,6 +208,17 @@ class ReaderTest(unittest.TestCase):
             [(m["handle"], m.get("sender", "absent")) for m in named["messages"]],
             [(None, "absent"), ("+15550000002", "Synthetic Friend")],
         )
+        self.assertEqual(named["name"], "Synthetic Friend")
+
+    def test_chat_names_prefer_the_group_name_then_member_names(self):
+        contacts = self.reader._contacts(self.db)
+        self.assertEqual(self.reader._chat_names(self.db, contacts, [9, 10, 11, None]), {
+            9: "Synthetic Group",
+            10: "synthetic-handle@example.invalid, Synthetic Friend",
+            11: None,
+        })
+        clipped = self.reader._clip_utf16("a" + "\U0001F600" * 200, 256)
+        self.assertEqual(len(clipped.encode("utf-16-le")) // 2, 255)
 
     def test_unknown_commands_and_arguments_fail_before_any_database_access(self):
         for name, arguments in [

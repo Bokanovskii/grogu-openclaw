@@ -108,11 +108,16 @@ const pageMessage = Type.Object(
   },
   closed,
 );
+// Only the signed reader names chats; the messages-only MCP server omits them.
+const chatName = Type.Union([Type.String({ maxLength: 256 }), Type.Null()]);
 const page = {
   since: Type.String(),
   until: Type.String(),
   limit: Type.Integer({ minimum: 1, maximum: 50 }),
   next_cursor: Type.Union([Type.String(), Type.Null()]),
+  chats: Type.Optional(
+    Type.Array(Type.Object({ chat_id: chatId, name: chatName }, closed), { maxItems: 50 }),
+  ),
   messages: Type.Array(pageMessage, { maxItems: 50 }),
 };
 const recentReply = Type.Object(
@@ -141,6 +146,7 @@ const countReply = Type.Object(
 const conversationReply = Type.Object(
   {
     chat_id: chatId,
+    name: Type.Optional(chatName),
     n_messages: Type.Integer(),
     messages: Type.Array(
       Type.Object(

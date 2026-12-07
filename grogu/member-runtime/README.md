@@ -64,6 +64,23 @@ a tool needs it. The native worker runs headed Chromium on a private virtual
 display. The display does not listen on the network. Browser state stays
 temporary and is not shared between jobs.
 
+For the disposable headed renderer matrix, use
+`grogu/deploy/member-worker-renderer-proof-seed.py` as the unprivileged
+operator with a fresh private stage and the exact admitted control manifest.
+This proof seed is not a release artifact. Never install it as a service.
+On the disposable boot, open workspace
+`14200000-0000-4000-8000-000000000001` with an isolated synthetic member key,
+start native job `14200000-0000-4000-8000-000000000002` without cache or timing
+options, then poll `native.exchange` with no frame until admitted. Do not send
+an SDK open or provider credentials. Wait for the four `GROGU_DISPOSABLE_RENDERER`
+receipts and completion marker, then close the workspace and delete the
+disposable disk after verifying shutdown. A failed-arm marker is not a pass.
+The seed admits only two reviewed payloads in the selected native container.
+It reports owned process flag booleans, X11 map state and bounds, frame counts,
+and the result of a single synthetic selector click per fresh browser. The
+window-manager arm uses a minimal non-compositing mapping manager, not a
+desktop environment.
+
 Native sessions tell the model to use Playwright for browser actions and to
 inspect the rendered page when fetch returns an empty JavaScript shell. A
 fetched page does not prove that a click happened. If a site denies access,

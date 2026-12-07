@@ -61,9 +61,8 @@ Bind `ResearchMemberBinding` at
 plugin only its own binding. Do not use the legacy unscoped `toolBindings`.
 
 The host can set `conversation` to the originating native session key and ID.
-Specialists retain that origin rather than linking their temporary execution
-session. Without an origin, intake adds no conversation links and `link_session`
-is unavailable. Model arguments cannot select another origin.
+Without an origin, intake adds no conversation links and `link_session` is
+unavailable. Model arguments cannot select another origin.
 
 The binding can omit `delivery`. Reads and admitted intake still work.
 Without a host result scope, completion and delivery actions then fail before changing a topic.

@@ -80,7 +80,7 @@ Protected storage is required before account reads or writes.
 Generic plaintext secret storage cannot serve these routes.
 
 New requests select the server account with `account: "server"` and no credential.
-This selector works for ordinary chat, Copilot catalog discovery, and specialist retry.
+This selector works for ordinary chat and Copilot catalog discovery.
 A second signed-in client uses the same member account without provider login.
 Admission freezes the source, and revocation fences later provider requests and tools.
 Replies durably queued before model access is revoked can still be delivered.
@@ -313,7 +313,7 @@ Without the new capability, the error contains only its code and message.
 Catalog choices include `accountGrantId` and `grantor` for delegated models.
 The same provider and model from two sources remain separate choices.
 Send `account: "server"` and the exact `accountGrantId`, without a credential.
-Preserve that ID in chat choices, specialist retries, and automation primary or fallback models.
+Preserve that ID in chat choices and automation primary or fallback models.
 A missing, revoked, or wrong-member/model grant returns `model_account_grant_unavailable`; it never selects another source.
 Successful transcript attribution retains the answering model's grant ID.
 
@@ -506,11 +506,7 @@ Tools accept only relative scratch paths, language choices, text, and byte range
 The tools are `temporary_file_read`, `temporary_file_write`, `temporary_file_edit`,
 `script_input`, `script_execute`, `script_status`, `script_output`, and `script_stop`.
 `script_publish` is present only when the current turn holds a file-owner binding.
-Specialists receive separate scratch under the parent turn's cleanup authority.
 Isolated automation runs do not inherit library or memory access.
-Specialist script activity appears in the live stream and the selected result after reload.
-The existing parent receipt retains selected text, widgets, usage, and projected script activity.
-It does not retain the raw child tool archive.
 Normal chat history projects activity that its transcript already retains.
 
 `script_input` copies exact bytes from admitted current inputs.
@@ -522,7 +518,6 @@ It first reads one byte of metadata, reserves the complete transfer budget, and
 then reads exact bounded byte ranges. It supplies canonical base64 without
 converting the format, changing a MIME policy, or creating another store.
 The committed response is validated and goes through the existing file projection.
-Specialist publication uses the child binding and the selected child receipt.
 
 Managed host reservations total 320MiB: 64MiB for input staging and 256MiB for publication.
 Input admission charges twice the raw bytes before copying and keeps 4MiB for bounded transfers.
@@ -1296,7 +1291,7 @@ The command selects only the configured owner, hidden test identity, and
 GPT-6 Luna. It logs the action and returns status without credentials. Restart
 the listener, run the proof in an existing non-Main chat, then stop it and run
 the same command with `revoke`. The test grant cannot run a first turn,
-automation, specialist retry, or fallback through the ordinary runner.
+automation or fallback through the ordinary runner.
 
 Provision the Sparky key from the isolated service secret source. Never put a
 key, token, or refresh credential in this JSON file. Do not copy personal Grogu
@@ -1442,7 +1437,7 @@ at `/artifacts/:id/download`, and view a widget at `/artifacts/:id/widget`.
 These routes do not require a live source chat. Downloads accept `If-Match`,
 return an ETag, and stream version-pinned reads. Widget viewing keeps the existing
 HTML limit and sandbox contract. Saved file references appear in negotiated
-messages and `file` or `child-file` stream events. Saving alone does not complete
+messages and `file` stream events. Saving alone does not complete
 a reply. A failed reply publication does not delete a committed file.
 
 Shared routes use `/shared/chats/:owner/:chat/artifacts/:id` with optional
@@ -1485,7 +1480,6 @@ Automation run-chat retirement retains requested outputs.
 
 Ordinary member agents can use their library. Isolated runs and delegated file
 grants reach only current-run artifacts, including their own standalone creations.
-Specialists save into the visible parent destination, not their temporary chat.
 Existing chats receive the shared file guidance on their next turn without a
 transcript rewrite or model change.
 
@@ -1555,8 +1549,6 @@ under the existing member owners and charged to their existing storage budget.
 Images reach the provider as actual image parts. Documents are read by the
 optional `attachment_read` tool, which accepts only server-bound document
 references from this chat, including its inherited side-chat context.
-Specialists inherit the current images and the same allowed document references,
-not arbitrary paths or another member's files.
 
 Read saved bytes through `/files/:id`; these are downloads, never executable
 pages. Shared readers use the existing `/shared/chats/:owner/:chat/files/:id`
@@ -2484,7 +2476,7 @@ observed, and only a scheduled retry carries a duration:
 - `{phase: "responding"}`: output began after a status was shown.
 
 Each event replaces the previous status, and `done` or `error` ends it. Events hold
-only these fields, never prompt text. Specialist child runs do not report them.
+only these fields, never prompt text.
 
 ### Step durations
 
@@ -2497,11 +2489,8 @@ steps, chats saved before this field existed, and failed turns have no
 the field is removed from both the stream and chat reads.
 
 Main-run durations are saved in the run's existing `protectedRunUsage` transcript
-receipt under `activityDurations`, keyed by activity id. Specialist durations are
-saved as `protectedChildActivityDurations` beside `protectedChildActivity`, never
-inside it. Older runtimes read only the token counters from the receipt and validate
-saved specialist activity strictly, so after a rollback every activity row stays
-readable and only the durations disappear. Each record holds at most 256 durations.
+receipt under `activityDurations`, keyed by activity id. Each record holds at most
+256 durations. Existing history can still display durations saved by earlier versions.
 
 ### Step details
 
@@ -2535,8 +2524,7 @@ activity items can then include:
   `activity-details-v1` validate `detail` strictly.
 
 Every field comes from the run's tool events or its existing transcript, so older
-chats get them too and no new data is stored. Specialist script steps get no
-details.
+chats get them too and no new data is stored.
 
 Main connector reads show fixed labels in live activity and saved chats:
 "Reading Messages", "Searching Gmail", and "Reading calendar events". With
@@ -2581,8 +2569,6 @@ An isolated run may list and read only this
 member's other isolated automation run chats, identified by their recorded
 automation lifecycle origin. It cannot access ordinary chats, member
 memory, run search, `sessions_send`, `sessions_spawn`, or the message tool.
-Specialist handoffs remain in the isolated child runtime and receive only the
-same list-and-history access.
 Overflow and timeout recovery use the built-in compactor with the run's model
 and credentials. Recovery does not load workspace bootstrap or member memory,
 run configured context engines or compaction providers, or refresh memory.
@@ -2773,8 +2759,8 @@ If a host tool throws and the turn still has permission to continue, the model
 gets a tool error. The runtime does not repeat the tool call. A Main post can
 omit `operationId`. The runtime uses the admitted tool call ID instead.
 
-The exact native Main uses the chat disclosure registry for foreground turns,
-specialist replies, and alert and Research appends. It also tracks side fork
+The exact native Main uses the chat disclosure registry for foreground turns
+and alert and Research appends. It also tracks side fork
 commits, returns to Main, and creation and reply records appended to Main.
 Closing admission waits for the native writer; an unknown outcome refuses the
 close. Another member's Main keeps its own admission.
@@ -2863,7 +2849,7 @@ If the member deletes a saved partial automation, reconciliation returns
 `404 automation_unavailable` and never recreates it.
 
 Ordinary negotiated turns on any chat model expose `automations_start` for
-explicit member requests, including non-isolated specialists. Isolated automation
+explicit member requests. Isolated automation
 runs do not receive this tool. Outside setup chats and automation runs they also
 expose `automations_update`, which applies a member-requested edit, pause
 (`enabled:false`) or resume through the same owner as `PATCH /automations/:id`:
@@ -2878,9 +2864,8 @@ return `status:"unavailable"` with the server's code. The stream's `automation-c
 does not turn a completed save into another creation request.
 
 Ordinary and side-chat turns that negotiate `automation-conversations-v1` expose
-the member-private `research_topics` tool. Admitted specialists retain the
-originating chat link and current invocation authority. Isolated automation
-turns and their specialists receive no private Research binding, except for
+the member-private `research_topics` tool. Isolated automation
+turns receive no private Research binding, except for
 the host-selected lane of managed Research.
 Research reads create no persistent ledger. Writes use the existing encrypted
 storage and quota admission. Ordinary conversation bindings cannot deliver or
@@ -3494,7 +3479,7 @@ Pinned private-route qualification keeps its existing behavior.
 An absent native list means that the model's native choices are unknown.
 The existing `levels` and `default` fields still control turn admission.
 Ordinary and side chats default to `medium` on models that offer it. Other
-models keep their catalog default. A specialist uses the selected turn level.
+models keep their catalog default.
 On new and existing chats, the server uses the catalog default only when the
 client omits the level. It never changes effort based on prompt length or tool use.
 When context usage is available, the final stream includes a `usage` event and
@@ -3505,13 +3490,13 @@ Both include optional `inputTokens` and `outputTokens` for the latest completed
 user query. Input includes cached prompt reads and writes. Output is the sum of
 provider-reported output, including tool-call arguments and reasoning when the
 provider includes them. It is not a token count of the final visible answer.
-The totals include the parent run, query-owned specialists, and model calls for
+The totals include the chat run and model calls for
 query-owned memory and compaction work. Accepted steering remains part of the
 active query. An addition sent as the next turn starts a separate total.
 
 The runtime saves the totals with the completed response in the canonical
 transcript, so streaming and reload use the same counts. Older transcripts use
-their saved provider calls and cannot recover deleted specialist usage.
+the provider calls they recorded.
 The existing `contextTokens` remains the latest call's context size, not the
 sum of query inputs. Unknown counters and adapter-default zeros are omitted.
 If any observed request lacks a counter, the query total omits that counter.
@@ -3626,10 +3611,6 @@ reservation. A turn still checks live free space and measures storage directly
 if it cannot reuse the previous measurement, such as after a file removal that
 does not settle its exact charge. An idle scan that overlaps an admission cannot
 publish its old totals.
-For specialist handoffs, `childDispatchReady` marks the first child ready to
-start. `childProviderOutput` marks its first observed model output (text,
-reasoning, or tool input), and `childTextEnqueued` marks the first child text the
-server sends to an attached stream. It does not confirm receipt by the browser.
 Native turns mark when host tools and the prompt are ready, when the scratch
 workspace and worker socket are ready, and when the SDK session acknowledges
 open. `nativeStartAccepted` marks the worker's acknowledgement of the start
@@ -3677,8 +3658,8 @@ Spans can overlap. A phase that does not appear was not measured.
 If no trace was collected, the report records `unavailable`.
 Install a host that accepts `sdkFirstTextMs` before you activate worker media
 that sends it. The new host accepts older worker media without this field.
-`modelRequests` counts the turn's finished model requests (the turn itself plus
-any specialist it started), and the other `model` fields add them up:
+`modelRequests` counts the turn's finished model requests, and the other `model`
+fields add them up:
 `modelWallMs`; `modelFirstOutputMs`, the time from request start to the first text,
 reasoning, or tool output; `modelFirstTextMs`, the time to the first text, so the gap
 between the two is time spent on reasoning or tool calls before any text; and the token
@@ -3686,8 +3667,8 @@ counts `modelInputTokens`, `modelOutputTokens`, `modelCacheReadTokens`, and
 `modelReasoningTokens`. A total is absent when no request measured it, and requests that
 run side by side overlap, so a total can exceed the turn's wall time. When a member-memory
 flush makes a model request of its own, these fields do not include it. `toolCalls` and
-`toolMs` count the tool calls that finished, from their start to their result, across the turn
-and its specialists; calls that run in parallel overlap. `searchMs` and `fetchMs` are the
+`toolMs` count the tool calls that finished, from their start to their result, across the turn;
+calls that run in parallel overlap. `searchMs` and `fetchMs` are the
 parts spent in web search and web fetch. These totals do not include arguments or results.
 `loopBusyMs` is the time the server's main thread spent running code during the turn, and
 `loopMaxStallMs` is the longest delay of a 50 ms timer on it (delays under 100 ms count as
@@ -3896,7 +3877,7 @@ owner of the connection. The chat runner does not receive a broker handle or
 the result. The ordinary release launcher does not configure a broker, and
 the connections never register model tools.
 There is no credential flow or worker network access. Development identities,
-automation authoring and run chats, side chats, and specialist retries are ineligible.
+Automation authoring, automation run chats, and side chats are ineligible.
 
 ### Owner-only host registration (off by default)
 
@@ -4967,8 +4948,8 @@ on that runtime can keep serving. The socket stays open during the operation;
 maintenance, cancellation, timeout, or disconnect invalidates the lease. A
 completed or disconnected lease cannot be reused.
 
-The same local fence blocks new ordinary foreground turns, steering admissions,
-and independent specialist reply writes. An admitted turn holds the exact chat
+The same local fence blocks new ordinary foreground turns and steering admissions.
+An admitted turn holds the exact chat
 from before its first-input write through transcript saves, cleanup, and its
 immediate result reconciliation. Losing the response does not release the turn.
 Embedded transcript callbacks retain their own settlement even if runner teardown
@@ -5546,11 +5527,10 @@ with the prerequisites in [isolated verification](#isolated-verification).
 access and a prompt header. Their available skill reader, intent instructions,
 packaged skills, example prompts, and presentation hints can differ.
 
-- **Grogu** (`grogu`) is the default for new chats. Its prompt lists the other
-  selectable agents. All agents list Travel and can use `skills_read` to load
+- **Grogu** (`grogu`) is the default for new chats. Grogu lists Travel and can use `skills_read` to load
   its planning guidance and HTML template. This does not route to another agent.
 - `general` ("Just chat") and `research` are retired. They are not selectable
-  for new chats, mentions, or routing, but saved chats that use them keep
+  for new chats, but saved chats that use them keep
   working. Chats that used Travel, or have no saved agent, now use Grogu.
 
 Shared tools are `web_search`, `web_fetch`, `show_widget`, `sessions_list`,
@@ -5569,7 +5549,7 @@ Main, ordinary chats, and automations share the same Alcove text up to
 `## Current agent:` with the agent's intent and short skill descriptions. Full
 skill guidance enters the conversation only when read. Available tool schemas
 can differ by grant; a shared prompt prefix does not guarantee a provider cache
-hit. Mentioned and routed agents still run as native children with fewer tools.
+hit.
 
 The service sets `agents.defaults.skipBootstrap`, so child runs do not create
 `BOOTSTRAP.md` in the shared workspace. Members cannot finish that onboarding.
@@ -5616,7 +5596,7 @@ service owner can add agents through the `agentExtensions` option to
 - With `agents-v1`, it returns every agent with `selectable`, `examplePrompts`,
   public skill names and descriptions, and `presentation` (`icon`,
   `reasoningIndicator`, and `widgetWidth`). Grogu uses the `grogu-eater`
-  reasoning indicator; Travel uses wide widgets.
+  reasoning indicator.
 
 Both shapes send `Vary: X-Alcove-Capabilities` and never include instructions
 or skill guidance. The capability header changes only the response shape; it
@@ -5633,106 +5613,7 @@ until the user selects an agent still present in the catalog. The selection
 does not change the protected OpenClaw agent identity or grant permissions
 beyond the protected runtime's existing policy.
 
-A main turn also offers the client tool `route_to_agent` with a selectable
-`agentId` and a `brief` of at most 2,000 characters. When the agent calls it
-once, its reply ends and the chosen agent runs as a native child with the
-member's request and the brief, like a mention. That result is saved below the
-reply with the chosen agent's ID. More than one call, an unknown or retired
-agent, a route to itself, or an empty or oversized brief fails the turn with
-502 `agent_failed`. A routed or mentioned child cannot route again, and core
-child policy withholds `sessions_send` from it, so only the chat's own agent
-can add messages to another chat.
-
-Clients that send `X-Alcove-Capabilities: specialist-stream-v1` receive child
-start, text, widget draft, widget, and error events keyed by child run ID.
-Text events replace the child's current text snapshot. A `child-result` follows
-the saved result. Chat reads include the same run ID on saved child messages.
-Widget references resolve through the parent chat's widget endpoint. Legacy
-clients do not receive the new events or the saved run ID.
-If a started child ends without a saved result, the turn owner saves a failed
-entry with its agent and run ID. Stop and timeout cancel execution, but do not
-remove this failure record. The write still requires current member access
-and the original parent session generation.
-
-### Retry one specialist task
-
-Negotiate `X-Alcove-Capabilities: specialist-retry-v1` and require
-`GET /api/protected/v1/me` to advertise `capabilities.specialistRetry: true`.
-Without that flag or a saved task identity, disable retry with a visible reason.
-Never fall back to sending the whole user turn.
-
-Chat reads include `specialistTasks`. Each attempt has `taskId`, `attemptId`,
-`parentRunId`, `agentId`, `provider`, `model`, and `state` (`running`, `complete`,
-or `failed`). Select a fresh credential for that original provider, never
-for the UI's currently selected provider.
-`runId` is the native child ID, when dispatch occurred. The originating user
-message carries `parentRunId`; saved child messages carry that same parent ID,
-their native `runId`, and `specialistTask`. These identities survive reload.
-The task list remains whole when messages are paged; load the originating
-message's page before attaching a card. Attempt admission is saved before
-dispatch, including selected tasks that never start after an earlier failure.
-
-`POST /api/protected/v1/chats/:id/tasks/:taskId/retry` accepts
-`{requestId, attemptId, credential?}`. Use a new UUID `requestId` for a new
-attempt and retain it across uncertain responses. `attemptId` must name the
-latest failed or no-result attempt. The server restores its original prompt,
-agent selection, model, reasoning, and attachment audience; credentials are
-supplied afresh and never stored in task receipts. Retry runs only that child.
-It appends no user message, runs no main agent, and leaves siblings unchanged.
-The saved result is appended to the canonical transcript with its original
-parent-turn association; past transcript bytes are not rewritten.
-
-The retry stream uses normal `start` and `done` (with `chatVersion`), child
-events, optional usage, and `specialist-task` events. A task event is
-`{type: "specialist-task", task: <attempt>}` and precedes child dispatch.
-Retry attempts include `requestId` and `replacesAttemptId`. Retire the action
-on that older attempt and keep one action for the latest attempt per `taskId`.
-Retry uses the existing file owner and current-run specialist grant.
-Also negotiate `files-v1` to receive requested-file events during retry.
-Do not insert provisional user or main-agent messages for a retry stream.
-Keep retry disabled while any reply or mutation in the chat is active.
-
-After an uncertain response, read
-`GET /api/protected/v1/chats/:id/tasks/:taskId/retries/:requestId`.
-It returns `{requestId, state: "not-admitted"}` or
-`{requestId, state: "running" | "complete" | "failed", task}`.
-Only `not-admitted` permits resending the same request. An accepted request
-cannot execute twice: duplicate POSTs return `409 task_already_admitted`.
-An abandoned admission after runtime shutdown reads as failed, not unadmitted.
-A saved child result wins over a lost settlement receipt.
-
-Busy chats return `409 busy`; superseded targets return `409 task_stale`;
-completed tasks return `409 task_not_retryable`; a request identity already
-assigned to other saved work returns `409 request_conflict`. Retired agents and
-unavailable models fail closed. Membership, profile, storage, maintenance,
-and parent-generation checks remain unchanged. Authoring and automation-run
-chats do not support specialist retry. No database schema or migration changes
-are needed; task receipts use the existing transcript owner and chat cleanup.
-
-`POST /api/protected/v1/chats/:id/turns` accepts an optional `mentions` array of
-up to four distinct, selectable agent IDs other than the selected agent. Each
-mention runs as a native child of that turn, using the same profile, admitted
-provider credential, file boundary, and deadline. The member has already chosen
-who answers, so the selected agent does not run: the turn saves the member's
-message once, runs only the named agents, and has no parent reply to steer
-(`steering_unavailable`). A Copilot specialist uses the model and endpoint from
-the member's account, not the service's default model.
-Child work is not detached:
-child transcript and file bytes count against the initiating profile while
-present. These temporary children do not count as retained chats or change
-the reported last retained chat activity. The turn saves each completed result as an assistant message with its
-agent ID, removes the child's exact file directory, then lets native cleanup
-delete the child without archiving it. Stopping, revoking access, timing out, or
-shutting down also cancels the child. Chat deletion returns `409 busy` while a
-specialist child of the chat or one of its side chats still needs cleanup.
-A listener restart does not resume children. It removes a child and its files
-if its generation and registry ownership match and the original parent still
-belongs to the same profile, or the parent key is gone and the child's spawn record
-confirms both the parent and profile. A reset parent, retained parent history
-without a chat entry, or conflicting ownership still stops
-startup. Run this cleanup before rolling back to an
-older service version, which does not recognize the transient-child
-classification.
+Travel planning uses the Travel plugin and skill in the current chat. Older saved replies and their files stay in chat history.
 
 ### Private browser
 

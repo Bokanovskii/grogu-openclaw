@@ -2643,7 +2643,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   assert.equal(await fixture.errorCode(rejected), "model_unavailable");
   assert.equal(accountChecks, 0);
   const f15Capabilities =
-    "sharing-v1, model-accounts-server-v1, model-context-v1, specialist-stream-v1, automation-conversations-v1";
+    "sharing-v1, model-accounts-server-v1, model-context-v1, automation-conversations-v1";
   for (const [text, reply, route] of [
     ["First question.", "First reply.", { provider: "sparky", model: "synthetic" }],
     ["What was my first question?", "Second reply.", { provider: "sparky", model: "synthetic" }],

@@ -593,8 +593,7 @@ export async function runMemberWorkerAcceptance(options: {
         ? options.admission.invocation !== invocation
         : !broker.availability().available) ||
       invocation.inputs.length ||
-      invocation.files ||
-      invocation.parentRunId !== undefined
+      invocation.files
     ) {
       fail("admission");
     }

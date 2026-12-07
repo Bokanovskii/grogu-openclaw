@@ -81,7 +81,6 @@ import type { InternalSessionEntry, SessionEntry } from "../../src/config/sessio
 import {
   aggregateSessionTranscriptUsage,
   createSessionTranscriptUsageAccumulator,
-  type SessionTranscriptUsageSnapshot,
 } from "../../src/gateway/session-transcript-derived-readers.js";
 import {
   createAuthorizedUserFiles,
@@ -138,13 +137,6 @@ import {
 import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
 import {
-  collectSpecialistTasks,
-  presentSpecialistTask,
-  readSpecialistTask,
-  type StoredSpecialistTask,
-} from "./specialist-tasks.js";
-import {
-  activityDurations,
   activityToolName,
   applyActivityDurations,
   createWidgetChain,
@@ -1050,10 +1042,6 @@ export function createProtectedChats(options: {
         continue;
       }
       const chainWidget = eventIndex < inheritedEvents ? (widget: Widget) => widget : widgetChain;
-      const task = readSpecialistTask(event.message);
-      if (task) {
-        continue;
-      }
       if (
         event.message.role === "assistant" &&
         event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
@@ -1083,7 +1071,7 @@ export function createProtectedChats(options: {
       const runReceipt = readRunUsageReceipt(event.message);
       if (runReceipt) {
         if (reply?.id === runReceipt.responseId) {
-          // Specialist rows use run-scoped activity ids, so main-run durations never match them.
+          // Archived child replies use different activity IDs from the enclosing turn.
           for (const message of messages.slice(turnMessageStart)) {
             if (message.activity) {
               message.activity = applyActivityDurations(
@@ -1130,6 +1118,16 @@ export function createProtectedChats(options: {
         event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
         (event.message.protectedTerminalCompletion === "tool-batch" ||
           event.message.protectedTerminalCompletion === "source-reply");
+      if (
+        event.message.role === "assistant" &&
+        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+        event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
+        isRecord(event.message.protectedSpecialistTask)
+      ) {
+        // Old task receipts are control records, not chat messages.
+        continue;
+      }
       const completedReply =
         terminalReceipt && replyMessage?.stopReason === "toolUse" ? reply : undefined;
       if (terminalReceipt && !completedReply) {
@@ -1292,6 +1290,7 @@ export function createProtectedChats(options: {
         });
         continue;
       }
+      // Existing assistant replies keep their text and artifacts; task controls are no longer read.
       const childMessage =
         provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
         message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
@@ -1430,7 +1429,7 @@ export function createProtectedChats(options: {
           throw new ProtectedError(
             500,
             "history_invalid",
-            "Saved specialist activity is invalid. Ask the server operator to check this chat.",
+            "Saved reply activity is invalid. Ask the server operator to check this chat.",
           );
         }
         for (const item of message.protectedChildActivity) {
@@ -1438,7 +1437,7 @@ export function createProtectedChats(options: {
             throw new ProtectedError(
               500,
               "history_invalid",
-              "Saved specialist activity is invalid. Ask the server operator to check this chat.",
+              "Saved reply activity is invalid. Ask the server operator to check this chat.",
             );
           }
           childActivity.push(item);
@@ -1507,12 +1506,6 @@ export function createProtectedChats(options: {
                 ? { requestedModel }
                 : {}),
             }
-          : {}),
-        ...(message.role === "user" &&
-        typeof message.idempotencyKey === "string" &&
-        validId(message.idempotencyKey.slice(0, -5)) &&
-        message.idempotencyKey.endsWith(":user")
-          ? { parentRunId: message.idempotencyKey.slice(0, -5) }
           : {}),
         ...(message.role === "user" && isRecord(metadata)
           ? {
@@ -1629,7 +1622,6 @@ export function createProtectedChats(options: {
         message.widgets?.length ||
         message.status !== "failed",
     );
-    const tasks = collectSpecialistTasks(events.slice(inheritedEvents));
     // The fork's last inherited message anchors the slice; its stored count predates
     // projection changes such as hiding runtime prompts.
     const forkedAt = entry.protectedSideForkedAt;
@@ -1642,17 +1634,7 @@ export function createProtectedChats(options: {
       messages: forkedAt
         ? visible.slice(forkIndex >= 0 ? forkIndex + 1 : forkedAt.messageCount)
         : visible,
-      specialistTasks: tasks.map(presentSpecialistTask),
     };
-    for (const message of chat.messages) {
-      const task = message.runId
-        ? tasks.find((candidate) => candidate.runId === message.runId)
-        : undefined;
-      if (task) {
-        message.specialistTask = presentSpecialistTask(task);
-        message.parentRunId = task.parentRunId;
-      }
-    }
     return { chat, usage, ...(includeModelHistory ? { modelHistory: visible } : {}) };
   };
   const readWithUsage = async (authority: ProtectedChatAuthority, id: string) => {
@@ -1912,43 +1894,6 @@ export function createProtectedChats(options: {
         transcript: events,
         runId: runIds.size === 1 ? runIds.values().next().value : undefined,
       };
-    },
-    async readSpecialistTasks(authority: ProtectedChatAuthority, id: string) {
-      const { entry, events } = await readTranscriptSource(authority, id);
-      return collectSpecialistTasks(events.slice(entry.protectedSideForkedAt?.eventCount ?? 0));
-    },
-    async saveSpecialistTask(
-      authority: ProtectedChatAuthority,
-      id: string,
-      task: StoredSpecialistTask,
-      parentLifecycleRevision: string | null,
-    ) {
-      await readEntry(authority, id);
-      const message = {
-        role: "assistant",
-        content: [],
-        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-        model: OPENCLAW_DELIVERY_MIRROR_MODEL,
-        usage: makeZeroUsageSnapshot(),
-        stopReason: "stop",
-        timestamp: Date.now(),
-        protectedSpecialistTask: task,
-      } satisfies SessionTranscriptAssistantMessage & {
-        protectedSpecialistTask: StoredSpecialistTask;
-      };
-      const saved = await appendExactAssistantMessageToSessionTranscript({
-        ...scope(authority, id),
-        expectedSessionId: id,
-        expectedLifecycleRevision: parentLifecycleRevision,
-        idempotencyKey: `protected-task:${task.attemptId}:${task.state}:${task.runId ?? "pending"}`,
-        message,
-        assertCurrent: authority.assertCurrent,
-      });
-      authority.assertCurrent();
-      if (!saved.ok) {
-        throw new ProtectedError(500, "save_failed", "The specialist attempt could not be saved.");
-      }
     },
     async creationOperations(authority: ProtectedChatAuthority, id: string) {
       const { events } = await readTranscriptSource(authority, id);
@@ -2498,13 +2443,6 @@ export function createProtectedChats(options: {
         throw new ProtectedError(500, "save_failed", "The context budget could not be saved.");
       }
     },
-    removeTransientFiles(authority: ProtectedChatAuthority, sessionId: string) {
-      authority.assertCurrent();
-      if (!validId(sessionId)) {
-        return missing();
-      }
-      return removeFiles(authority.profileId, sessionId, authority.assertCurrent);
-    },
     async withFileAction<T>(
       authority: ProtectedChatAuthority,
       id: string,
@@ -2529,88 +2467,7 @@ export function createProtectedChats(options: {
       const entry = await readEntry(authority, id);
       return await withTrackedChatWrite(authority, entry, run, admittedTurn);
     },
-    async saveChildResult(
-      authority: ProtectedChatAuthority,
-      id: string,
-      result: {
-        runId: string;
-        agentId: string;
-        text: string;
-        timestamp: number;
-        parentLifecycleRevision: string | null;
-        widgets?: Widget[];
-        files?: ProtectedFileReference[];
-        activity?: ProtectedActivity[];
-        status?: "complete" | "failed";
-        usage?: SessionTranscriptUsageSnapshot;
-      },
-      admission?: ProtectedChatWriteAdmission,
-    ) {
-      const entry = await readEntry(authority, id);
-      if (
-        !options.agentCatalog.get(result.agentId) ||
-        (!result.text.trim() && !result.widgets?.length)
-      ) {
-        throw new ProtectedError(500, "save_failed", "The agent result could not be saved.");
-      }
-      const childDurations = activityDurations(result.activity ?? []);
-      const message = {
-        role: "assistant",
-        content: [{ type: "text", text: result.text }],
-        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-        model: "protected-child",
-        usage: makeZeroUsageSnapshot(),
-        stopReason: "stop",
-        timestamp: result.timestamp,
-        protectedAgentId: result.agentId,
-        protectedChildRunId: result.runId,
-        protectedChildStatus: result.status ?? "complete",
-        protectedChildWidgets: result.widgets ?? [],
-        protectedChildFiles: result.files ?? [],
-        // Older runtimes validate each saved activity item strictly, so durations stay beside it.
-        ...(result.activity?.length
-          ? {
-              protectedChildActivity: result.activity.map((item) => {
-                const stored = { ...item };
-                delete stored.durationMs;
-                return stored;
-              }),
-              ...(childDurations ? { protectedChildActivityDurations: childDurations } : {}),
-            }
-          : {}),
-        ...(result.usage ? { protectedChildUsage: result.usage } : {}),
-      } satisfies SessionTranscriptAssistantMessage & {
-        protectedAgentId: string;
-        protectedChildRunId: string;
-        protectedChildStatus: "complete" | "failed";
-        protectedChildWidgets: Widget[];
-        protectedChildFiles: ProtectedFileReference[];
-        protectedChildActivity?: ProtectedActivity[];
-        protectedChildActivityDurations?: Record<string, number>;
-        protectedChildUsage?: SessionTranscriptUsageSnapshot;
-      };
-      const append = () =>
-        appendExactAssistantMessageToSessionTranscript({
-          ...scope(authority, id),
-          expectedSessionId: id,
-          expectedLifecycleRevision: result.parentLifecycleRevision,
-          idempotencyKey: `protected-child:${result.runId}`,
-          message,
-          assertCurrent: authority.assertCurrent,
-        });
-      const target = { ownerProfileId: authority.profileId, chatId: id };
-      const saved =
-        options.chatDisclosures && tracksProtectedChatAdmission(entry, authority.profileId)
-          ? await options.chatDisclosures.withTranscriptWrite(target, append, admission)
-          : await append();
-      authority.assertCurrent();
-      if (!saved.ok) {
-        throw new ProtectedError(500, "save_failed", "The agent result could not be saved.");
-      }
-    },
-    // A turn that goes straight to the member's named agents has no parent run, so no prompt
-    // pipeline records the member's message. This writes the same keyed user row the parent run does.
+    // The native runner writes the keyed member message before dispatching the model.
     async saveUserMessage(
       authority: ProtectedChatAuthority,
       id: string,
@@ -3347,7 +3204,11 @@ export function createProtectedChats(options: {
                 ].some((key) => key !== undefined && keys.has(key)),
             )
           ) {
-            throw new ProtectedError(409, "busy", "Wait for specialist cleanup before deleting.");
+            throw new ProtectedError(
+              409,
+              "busy",
+              "Wait for temporary session cleanup before deleting.",
+            );
           }
           await removeChatFiles();
           authority.assertCurrent();

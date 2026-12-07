@@ -25,8 +25,6 @@ import {
   ProtectedMeSchema,
   ProtectedMemberArtifactsSchema,
   type ProtectedMemberArtifact,
-  type ProtectedActivity,
-  type ProtectedFileReference,
   type ProtectedAutomationDraft,
   ProtectedMemoryListResponseSchema,
   ProtectedMemoryReadResponseSchema,
@@ -133,7 +131,6 @@ import {
 import { createProtectedStaticClient } from "./static-client.js";
 import { installFixtureFetch } from "./test-fetch-guard.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
-import { listProtectedUsage } from "./usage-store.js";
 
 const protectedCleanupAgent: ProtectedAgentExtension = {
   id: "cleanup",
@@ -831,7 +828,6 @@ void test(
         assert.ok(!toolNames.includes("create_artifact"));
         assert.ok(ALCOVE_BROWSER_TOOL_NAMES.every((name) => toolNames.includes(name)));
         const allowedTools = new Set<string>([
-          "route_to_agent",
           "research_topics",
           ...protectedAgentTools,
           ...ALCOVE_BROWSER_TOOL_NAMES,
@@ -1166,31 +1162,6 @@ void test(
           }),
         });
         assert.match(await sideTurn.text(), /"type":"done"/u);
-        const namedStart = requests.length;
-        const named = await sendAttachments([image, document], {
-          mentions: [{ agentId: "travel" }],
-        });
-        assert.match(await named.text(), /"type":"done"/u);
-        assert.ok(
-          requests
-            .slice(namedStart)
-            .some((request) =>
-              JSON.stringify(request.messages).includes(`data:image/png;base64,${png}`),
-            ),
-          "specialists receive actual images",
-        );
-        assert.ok(
-          requests
-            .slice(namedStart)
-            .some((request) =>
-              request.messages.some(
-                (message) =>
-                  message.role === "tool" &&
-                  JSON.stringify(message.content).includes("ONLY_INSIDE_ENCRYPTED_DOCUMENT_42"),
-              ),
-            ),
-          "specialists use the protected document reader",
-        );
         const beforeDeleting = (await (await attachmentCall(`/chats/${attachmentChat}`)).json())
           .chat;
         const deletedAttachments = await attachmentCall(`/chats/${attachmentChat}`, {
@@ -2528,83 +2499,6 @@ void test("protected script files preserve ordinary output", async () => {
   await getOrdinaryScriptProof();
 });
 
-void test("protected script files preserve selected-child output", async () => {
-  const { call, user, browserSessions } = await getScriptHttpFixture();
-  const { chat, savedScriptChat, outputEvent } = await getOrdinaryScriptProof();
-  const browsersOpened = browserSessions.opened;
-  const selectedGrogu = await call(`/chats/${chat.id}/agent`, {
-    method: "PATCH",
-    headers: { "if-match": savedScriptChat.version },
-    body: '{"selectedAgentId":"grogu"}',
-  });
-  assert.equal(selectedGrogu.status, 200, await selectedGrogu.clone().text());
-  const specialistRun = await call(`/chats/${chat.id}/turns`, {
-    method: "POST",
-    headers: {
-      "x-grogu-profile": user.id,
-      "x-alcove-capabilities": "member-scripts-v1,specialist-stream-v1,files-v1",
-    },
-    body: JSON.stringify({
-      provider: "sparky",
-      text: "Prove temporary script delivery and save the requested binary output",
-      mentions: [{ agentId: "travel" }],
-    }),
-  });
-  assert.equal(
-    specialistRun.status,
-    200,
-    specialistRun.status === 200 ? "" : await specialistRun.text(),
-  );
-  const specialistEvents = (await specialistRun.text())
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
-  await captureScriptFixture("specialist-script-attempt", {
-    stream: specialistEvents.filter((event) => event.type !== "reasoning"),
-  });
-  assert.ok(specialistEvents.every((event) => Value.Check(ProtectedTurnEventSchema, event)));
-  const childStart = specialistEvents.find((event) => event.type === "child-start");
-  const childOutput = specialistEvents.find(
-    (event) => event.type === "activity" && event.script?.kind === "output",
-  );
-  assert.ok(childStart);
-  assert.ok(childOutput?.type === "activity");
-  assert.ok(childOutput.id.startsWith(`${childStart.runId}:`));
-  assert.notEqual(childOutput.id, outputEvent.id);
-  const childFile = specialistEvents.find((event) => event.type === "child-file");
-  assert.ok(childFile?.type === "child-file");
-  assert.equal(childFile.runId, childStart.runId);
-  const selectedHistory = (
-    await (
-      await call(`/chats/${chat.id}`, {
-        headers: { "x-alcove-capabilities": "member-scripts-v1,specialist-stream-v1,files-v1" },
-      })
-    ).json()
-  ).chat;
-  const selected = selectedHistory.messages.find(
-    (message: ProtectedMessage) => message.runId === childStart.runId,
-  );
-  assert.equal(selected?.text, "Synthetic answer.");
-  assert.ok(selected.files?.some((file: ProtectedFileReference) => file.id === childFile.file.id));
-  assert.deepEqual(
-    selected.activity?.find((item: ProtectedActivity) => item.id === childOutput.id)?.script,
-    childOutput.script,
-    "The selected child keeps its current run's projected script output after reload.",
-  );
-  assert.ok(
-    selected.activity?.every((item: ProtectedActivity) =>
-      item.id.startsWith(`${childStart.runId}:`),
-    ),
-    "Other runs' script work must not enter the selected child result.",
-  );
-  assert.equal(browserSessions.opened, browsersOpened + 1, "Only the parent opens a browser.");
-  await captureScriptFixture("specialist-history", {
-    stream: specialistEvents.filter((event) => event.type !== "reasoning"),
-    selectedHistory,
-  });
-});
-
 function deliveredScriptRun(
   t: TestContext,
   stateDir: string,
@@ -3826,14 +3720,6 @@ async function exerciseMemberMemoryBoundary(
           messages.some((message) =>
             JSON.stringify(message.content).includes("Synthetic conversation summary."),
           ));
-      const childRoute =
-        command.includes("Synthetic child isolation probe") &&
-        messages.some(
-          (message) =>
-            message.role === "system" &&
-            JSON.stringify(message.content).includes("## Current agent: Grogu (grogu)"),
-        ) &&
-        last?.role !== "tool";
       const forbiddenCalls = [
         { name: "memory_search", arguments: { query: "lighthouse" } },
         { name: "memory_get", arguments: { path: "MEMORY.md" } },
@@ -3853,83 +3739,65 @@ async function exerciseMemberMemoryBoundary(
       ];
       const delta = isSummary
         ? { role: "assistant", content: "Synthetic conversation summary." }
-        : childRoute
+        : isolatedProbe && last?.role !== "tool"
           ? {
               role: "assistant",
               tool_calls: [
-                {
-                  index: 0,
-                  id: "route-isolation-child",
+                ...forbiddenCalls.map((call, index) => ({
+                  index,
+                  id: `isolationcall${index}batch${requests.length}`,
                   type: "function",
-                  function: {
-                    name: "route_to_agent",
-                    arguments: JSON.stringify({
-                      agentId: "travel",
-                      brief: "Synthetic isolation probe child",
-                    }),
-                  },
-                },
+                  function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+                })),
+                ...[
+                  { id: "listsessions", name: "sessions_list", arguments: { limit: 25 } },
+                  ...Object.entries(isolationTargets ?? {}).map(([kind, sessionKey]) => ({
+                    id: `read${kind}`,
+                    name: "sessions_history",
+                    arguments: { sessionKey },
+                  })),
+                  ...(body.tools?.some(
+                    (candidate: { function: { name: string } }) =>
+                      candidate.function.name === "next_check",
+                  )
+                    ? [{ id: "nextcheck", name: "next_check", arguments: { in: "2m" } }]
+                    : []),
+                ].map((call, index) => ({
+                  index: forbiddenCalls.length + index,
+                  id: `${call.id}batch${requests.length}`,
+                  type: "function",
+                  function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+                })),
               ],
             }
-          : isolatedProbe && last?.role !== "tool"
-            ? {
+          : last?.role === "tool"
+            ? { role: "assistant", content: isFlush ? "NO_REPLY" : JSON.stringify(last.content) }
+            : {
                 role: "assistant",
                 tool_calls: [
-                  ...forbiddenCalls.map((call, index) => ({
-                    index,
-                    id: `isolationcall${index}batch${requests.length}`,
-                    type: "function",
-                    function: { name: call.name, arguments: JSON.stringify(call.arguments) },
-                  })),
-                  ...[
-                    { id: "listsessions", name: "sessions_list", arguments: { limit: 25 } },
-                    ...Object.entries(isolationTargets ?? {}).map(([kind, sessionKey]) => ({
-                      id: `read${kind}`,
-                      name: "sessions_history",
-                      arguments: { sessionKey },
-                    })),
-                    ...(body.tools?.some(
-                      (candidate: { function: { name: string } }) =>
-                        candidate.function.name === "next_check",
-                    )
-                      ? [{ id: "nextcheck", name: "next_check", arguments: { in: "2m" } }]
-                      : []),
-                  ].map((call, index) => ({
-                    index: forbiddenCalls.length + index,
-                    id: `${call.id}batch${requests.length}`,
-                    type: "function",
-                    function: { name: call.name, arguments: JSON.stringify(call.arguments) },
-                  })),
+                  { index: 0, id: "memory-call", type: "function", function: tool },
+                  ...(command.includes("Remember and inspect my automations")
+                    ? [
+                        {
+                          index: 1,
+                          id: "automation-call",
+                          type: "function",
+                          function: { name: "automations_list", arguments: "{}" },
+                        },
+                      ]
+                    : []),
+                  ...(command.includes("Recall in authoring")
+                    ? [
+                        {
+                          index: 1,
+                          id: "authoring-call",
+                          type: "function",
+                          function: { name: "automation_draft_read", arguments: "{}" },
+                        },
+                      ]
+                    : []),
                 ],
-              }
-            : last?.role === "tool"
-              ? { role: "assistant", content: isFlush ? "NO_REPLY" : JSON.stringify(last.content) }
-              : {
-                  role: "assistant",
-                  tool_calls: [
-                    { index: 0, id: "memory-call", type: "function", function: tool },
-                    ...(command.includes("Remember and inspect my automations")
-                      ? [
-                          {
-                            index: 1,
-                            id: "automation-call",
-                            type: "function",
-                            function: { name: "automations_list", arguments: "{}" },
-                          },
-                        ]
-                      : []),
-                    ...(command.includes("Recall in authoring")
-                      ? [
-                          {
-                            index: 1,
-                            id: "authoring-call",
-                            type: "function",
-                            function: { name: "automation_draft_read", arguments: "{}" },
-                          },
-                        ]
-                      : []),
-                  ],
-                };
+              };
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.write(
         `data: ${JSON.stringify({
@@ -4088,7 +3956,7 @@ async function exerciseMemberMemoryBoundary(
         method: "POST",
         headers: {
           "x-grogu-profile": profileId,
-          ...(sideHistory ? { "x-alcove-capabilities": "side-chats-v1,specialist-stream-v1" } : {}),
+          ...(sideHistory ? { "x-alcove-capabilities": "side-chats-v1" } : {}),
           ...(automationsChat ? { "x-alcove-capabilities": "automations-chat-v1" } : {}),
         },
         body: JSON.stringify({ provider: "sparky", text }),
@@ -4357,7 +4225,7 @@ async function exerciseMemberMemoryBoundary(
           );
         }
       };
-      const checkToolResults = (request: (typeof requests)[number], specialist = false) => {
+      const checkToolResults = (request: (typeof requests)[number]) => {
         assert.ok(isolationTargets);
         const currentTurn = request.messages.slice(
           request.messages.findLastIndex((message) => message.role === "user") + 1,
@@ -4369,9 +4237,7 @@ async function exerciseMemberMemoryBoundary(
         assert.equal(forbidden.length, 9);
         for (const result of forbidden) {
           const denied = result.tool_call_id?.startsWith("isolationcall4")
-            ? specialist
-              ? /Tool sessions_send not found/u
-              : /Only request-bound steering is available/u
+            ? /Only request-bound steering is available/u
             : result.tool_call_id?.startsWith("isolationcall6")
               ? /Tool message not found/u
               : /unavailable in isolated automations/u;
@@ -4539,27 +4405,6 @@ async function exerciseMemberMemoryBoundary(
       checkIsolatedRequests(compactionStart);
 
       t.mock.timers.reset();
-      const child = await createAutomation("Synthetic child isolation probe");
-      const childStart = requests.length;
-      await runNow(child.id);
-      const childRequests = requests.slice(childStart);
-      const childContinuation = childRequests.find(
-        (request) =>
-          JSON.stringify(request.messages).includes("## Current agent: Travel (travel)") &&
-          request.messages.some((message) => message.role === "tool"),
-      );
-      assert.ok(childContinuation, "a real specialist child must return tool results");
-      assert.ok(!childContinuation.tools?.some((tool) => tool.function.name === "sessions_send"));
-      for (const name of ["sessions_list", "sessions_history"]) {
-        assert.ok(
-          childContinuation.tools?.some((tool) => tool.function.name === name),
-          `the specialist must receive ${name}`,
-        );
-      }
-      for (const request of childRequests) {
-        checkRequest(request);
-      }
-      checkToolResults(childContinuation, true);
       return;
     }
     if (scenario === "overflow-failure") {
@@ -7353,10 +7198,10 @@ void test("automation setup uses common chat tools and keeps its draft tools sco
 });
 
 void test(
-  "Family Copilot specialist completes with the selected account model",
+  "Family Copilot chat completes with the selected account model",
   { timeout: canonicalTurnsTimeoutMs },
   async (t) => {
-    await exerciseCanonicalTurns(t, "copilot-specialist");
+    await exerciseCanonicalTurns(t, "copilot-account-model");
   },
 );
 
@@ -7393,14 +7238,6 @@ void test(
 );
 
 void test(
-  "Family specialist streams before completion and saves its result after disconnect",
-  { timeout: canonicalTurnsTimeoutMs },
-  async (t) => {
-    await exerciseCanonicalTurns(t, "detached-specialist");
-  },
-);
-
-void test(
   "Protected independent chats dispatch while Sparky stalls or backs off",
   { timeout: canonicalTurnsTimeoutMs },
   async (t) => {
@@ -7414,8 +7251,7 @@ async function exerciseCanonicalTurns(
     | "conversation"
     | "automation-setup-tools"
     | "final-widgets"
-    | "copilot-specialist"
-    | "detached-specialist"
+    | "copilot-account-model"
     | "server-accounts"
     | "server-account-delegation"
     | "server-account-veto"
@@ -7485,7 +7321,6 @@ async function exerciseCanonicalTurns(
   let rejectedProviderAttempts = 0;
   const offlineProvider = Promise.withResolvers<void>();
   const offlineRelease = Promise.withResolvers<void>();
-  const routedChildRelease = Promise.withResolvers<void>();
   const offlineSettled = Promise.withResolvers<void>();
   const offlineDisconnected = Promise.withResolvers<void>();
   const offlinePrompt = "Finish this reply after the connection closes";
@@ -7497,15 +7332,8 @@ async function exerciseCanonicalTurns(
   const failedOfflineSettled = Promise.withResolvers<void>();
   const failedOfflineDisconnected = Promise.withResolvers<void>();
   t.after(() => offlineRelease.resolve());
-  t.after(() => routedChildRelease.resolve());
   t.after(() => failedOfflineRelease.resolve());
   const sourceUrl = "https://example.com/family-source";
-  const routePrompt = "Hand this trip to the right agent.";
-  const routeBrief = "Plan a relaxed weekend in Lisbon for two adults.";
-  const routePreview = { role: "assistant", content: "First stop: Lisbon." };
-  const failedRoutePrompt = "Hand this unsuccessful request to travel.";
-  const failedRouteBrief = "Simulate a specialist provider failure.";
-  const selfRoutePrompt = "Hand this request back to yourself.";
   const closingWidgetPrompt = "Rebuild the dashboard here with a closing note.";
   const closingNote = "Allow an extra hour for the tram on Sunday.";
   const rejectedKeyPrompt = "Use a revoked service key";
@@ -7513,8 +7341,6 @@ async function exerciseCanonicalTurns(
   const heldDelegatedPrompt = "Hold delegated request until access changes";
   const delegatedPublicationPrompt = "Stage a delegated update while Main is busy.";
   const delegatedPublicationMessage = "Deliver this already queued delegated update.";
-  const failedDelegatedSpecialistPrompt = "Fail a delegated specialist request.";
-  let delegatedSpecialistFails = true;
   const delegatedDispatched = Promise.withResolvers<void>();
   const delegatedRelease = Promise.withResolvers<void>();
   const publicationPrepared = Promise.withResolvers<void>();
@@ -7580,7 +7406,7 @@ async function exerciseCanonicalTurns(
     reasoning?: { effort?: string; summary?: string };
     tools?: unknown;
   }> = [];
-  const accountModel = scenario === "copilot-specialist" ? "gpt-5-account-fixture" : "gpt-5.4";
+  const accountModel = scenario === "copilot-account-model" ? "gpt-5-account-fixture" : "gpt-5.4";
   let copilotOverflow = false;
   let copilotSummary: string | undefined;
   let foreignAutomationId = "";
@@ -7681,7 +7507,7 @@ async function exerciseCanonicalTurns(
                     limits: { max_context_window_tokens: 1_000_000 },
                     supports: {
                       reasoning_effort:
-                        scenario === "copilot-specialist"
+                        scenario === "copilot-account-model"
                           ? ["low", "high", "xhigh"]
                           : ["low", "high"],
                     },
@@ -7750,15 +7576,6 @@ async function exerciseCanonicalTurns(
                   },
                 },
               ]);
-            }
-            if (
-              delegatedSpecialistFails &&
-              JSON.stringify(body.input).includes(failedDelegatedSpecialistPrompt)
-            ) {
-              return Response.json(
-                { error: { message: "Invalid specialist request", code: "invalid_request" } },
-                { status: 400 },
-              );
             }
             if (JSON.stringify(body.input).includes(heldDelegatedPrompt)) {
               delegatedDispatched.resolve();
@@ -7953,12 +7770,6 @@ async function exerciseCanonicalTurns(
           .end('{"error":{"message":"Invalid API key","code":"invalid_api_key"}}');
         return;
       }
-      if (JSON.stringify(body.messages).includes(failedRouteBrief)) {
-        response
-          .writeHead(401, { "content-type": "application/json" })
-          .end('{"error":{"message":"Synthetic provider failure","code":"invalid_api_key"}}');
-        return;
-      }
       seen.push({ auth: request.headers.authorization, body });
       response.writeHead(200, { "content-type": "text/event-stream" });
       if (
@@ -7993,21 +7804,6 @@ async function exerciseCanonicalTurns(
       const researchTurn = JSON.stringify(body.messages).includes(
         "Use concise, evidence-based summaries.",
       );
-      // Selectable agents' intents are in the shared header, so match the current-agent section.
-      const cleanupTurn = JSON.stringify(body.messages).includes(
-        "## Current agent: Cleanup proof (cleanup)",
-      );
-      const groguTurn = JSON.stringify(body.messages).includes("## Current agent: Grogu (grogu)");
-      const routedTravelTurn =
-        JSON.stringify(body.messages).includes("## Current agent: Travel (travel)") &&
-        JSON.stringify(body.messages).includes(routeBrief);
-      const routeArguments = JSON.stringify(body.messages).includes(routePrompt)
-        ? { agentId: "travel", brief: routeBrief }
-        : JSON.stringify(body.messages).includes(failedRoutePrompt)
-          ? { agentId: "travel", brief: failedRouteBrief }
-          : JSON.stringify(body.messages).includes(selfRoutePrompt)
-            ? { agentId: "grogu", brief: "Answer it yourself." }
-            : undefined;
       const hasToolResponse = body.messages.some(
         (message: { role?: string }) => message.role === "tool",
       );
@@ -8068,19 +7864,90 @@ async function exerciseCanonicalTurns(
               ]
         : undefined;
       const frames =
-        groguTurn && routeArguments && !hasToolResponse
+        automationChatTurn && !hasToolResponse
           ? [
-              [{ role: "assistant", content: "Travel will help with this." }, null],
               [
                 {
+                  role: "assistant",
                   tool_calls: [
                     {
                       index: 0,
-                      id: "call_route",
+                      id: "call_automations_list",
                       type: "function",
                       function: {
-                        name: "route_to_agent",
-                        arguments: JSON.stringify(routeArguments),
+                        name: "automations_list",
+                        arguments: JSON.stringify({ limit: 10 }),
+                      },
+                    },
+                    {
+                      index: 1,
+                      id: "call_automations_read_foreign",
+                      type: "function",
+                      function: {
+                        name: "automations_read",
+                        arguments: JSON.stringify({ automationId: foreignAutomationId }),
+                      },
+                    },
+                    {
+                      index: 2,
+                      id: "call_automations_propose_create",
+                      type: "function",
+                      function: {
+                        name: "automations_propose_create",
+                        arguments: JSON.stringify({ draft: proposedAutomationDraft }),
+                      },
+                    },
+                    {
+                      index: 3,
+                      id: "call_automations_propose_patch",
+                      type: "function",
+                      function: {
+                        name: "automations_propose_patch",
+                        arguments: JSON.stringify({
+                          automationId: ownedAutomationId,
+                          expectedVersion: ownedAutomationVersion,
+                          patch: { name: "Alice proposed automation update" },
+                        }),
+                      },
+                    },
+                    {
+                      index: 4,
+                      id: "call_sessions_list",
+                      type: "function",
+                      function: {
+                        name: "sessions_list",
+                        arguments: JSON.stringify({ limit: 25 }),
+                      },
+                    },
+                    {
+                      index: 5,
+                      id: "call_sessions_history_owned",
+                      type: "function",
+                      function: {
+                        name: "sessions_history",
+                        arguments: JSON.stringify({
+                          sessionKey: sessionHistoryTargets.permitted,
+                        }),
+                      },
+                    },
+                    {
+                      index: 6,
+                      id: "call_sessions_history_foreign",
+                      type: "function",
+                      function: {
+                        name: "sessions_history",
+                        arguments: JSON.stringify({
+                          sessionKey: sessionHistoryTargets.foreign,
+                        }),
+                      },
+                    },
+                    {
+                      index: 7,
+                      id: "callsessionssearch",
+                      type: "function",
+                      function: {
+                        name: "sessions_search",
+                        arguments: JSON.stringify({ query: "transcript marker" }),
                       },
                     },
                   ],
@@ -8089,91 +7956,20 @@ async function exerciseCanonicalTurns(
               ],
               [{}, "tool_calls"],
             ]
-          : automationChatTurn && !hasToolResponse
+          : (finalWidgetTurn || bodyText.includes(toolFailurePrompt)) && !hasToolResponse
             ? [
+                ...(closingWidgetTurn
+                  ? [[{ role: "assistant", content: "Rebuilding the dashboard here." }, null]]
+                  : []),
                 [
                   {
                     role: "assistant",
                     tool_calls: [
                       {
                         index: 0,
-                        id: "call_automations_list",
+                        id: "call_widget_cleanup",
                         type: "function",
-                        function: {
-                          name: "automations_list",
-                          arguments: JSON.stringify({ limit: 10 }),
-                        },
-                      },
-                      {
-                        index: 1,
-                        id: "call_automations_read_foreign",
-                        type: "function",
-                        function: {
-                          name: "automations_read",
-                          arguments: JSON.stringify({ automationId: foreignAutomationId }),
-                        },
-                      },
-                      {
-                        index: 2,
-                        id: "call_automations_propose_create",
-                        type: "function",
-                        function: {
-                          name: "automations_propose_create",
-                          arguments: JSON.stringify({ draft: proposedAutomationDraft }),
-                        },
-                      },
-                      {
-                        index: 3,
-                        id: "call_automations_propose_patch",
-                        type: "function",
-                        function: {
-                          name: "automations_propose_patch",
-                          arguments: JSON.stringify({
-                            automationId: ownedAutomationId,
-                            expectedVersion: ownedAutomationVersion,
-                            patch: { name: "Alice proposed automation update" },
-                          }),
-                        },
-                      },
-                      {
-                        index: 4,
-                        id: "call_sessions_list",
-                        type: "function",
-                        function: {
-                          name: "sessions_list",
-                          arguments: JSON.stringify({ limit: 25 }),
-                        },
-                      },
-                      {
-                        index: 5,
-                        id: "call_sessions_history_owned",
-                        type: "function",
-                        function: {
-                          name: "sessions_history",
-                          arguments: JSON.stringify({
-                            sessionKey: sessionHistoryTargets.permitted,
-                          }),
-                        },
-                      },
-                      {
-                        index: 6,
-                        id: "call_sessions_history_foreign",
-                        type: "function",
-                        function: {
-                          name: "sessions_history",
-                          arguments: JSON.stringify({
-                            sessionKey: sessionHistoryTargets.foreign,
-                          }),
-                        },
-                      },
-                      {
-                        index: 7,
-                        id: "callsessionssearch",
-                        type: "function",
-                        function: {
-                          name: "sessions_search",
-                          arguments: JSON.stringify({ query: "transcript marker" }),
-                        },
+                        function: { name: "show_widget", arguments: widgetArguments },
                       },
                     ],
                   },
@@ -8181,24 +7977,51 @@ async function exerciseCanonicalTurns(
                 ],
                 [{}, "tool_calls"],
               ]
-            : (cleanupTurn ||
-                  finalWidgetTurn ||
-                  routedTravelTurn ||
-                  bodyText.includes(toolFailurePrompt)) &&
-                !hasToolResponse
+            : sessionListTurn && !hasToolResponse && sessionHistoryTargets
               ? [
-                  ...(closingWidgetTurn
-                    ? [[{ role: "assistant", content: "Rebuilding the dashboard here." }, null]]
-                    : []),
                   [
                     {
                       role: "assistant",
                       tool_calls: [
                         {
                           index: 0,
-                          id: "call_widget_cleanup",
+                          id: "call_sessions_list",
                           type: "function",
-                          function: { name: "show_widget", arguments: widgetArguments },
+                          function: {
+                            name: "sessions_list",
+                            arguments: JSON.stringify({ limit: 25 }),
+                          },
+                        },
+                        {
+                          index: 1,
+                          id: "call_sessions_history_owned",
+                          type: "function",
+                          function: {
+                            name: "sessions_history",
+                            arguments: JSON.stringify({
+                              sessionKey: sessionHistoryTargets.permitted,
+                            }),
+                          },
+                        },
+                        {
+                          index: 2,
+                          id: "call_sessions_history_foreign",
+                          type: "function",
+                          function: {
+                            name: "sessions_history",
+                            arguments: JSON.stringify({
+                              sessionKey: sessionHistoryTargets.foreign,
+                            }),
+                          },
+                        },
+                        {
+                          index: 3,
+                          id: "callsessionssearch",
+                          type: "function",
+                          function: {
+                            name: "sessions_search",
+                            arguments: JSON.stringify({ query: "transcript marker" }),
+                          },
                         },
                       ],
                     },
@@ -8206,7 +8029,7 @@ async function exerciseCanonicalTurns(
                   ],
                   [{}, "tool_calls"],
                 ]
-              : sessionListTurn && !hasToolResponse && sessionHistoryTargets
+              : researchTurn && !hasToolResponse
                 ? [
                     [
                       {
@@ -8214,42 +8037,11 @@ async function exerciseCanonicalTurns(
                         tool_calls: [
                           {
                             index: 0,
-                            id: "call_sessions_list",
+                            id: "call_fetch_research",
                             type: "function",
                             function: {
-                              name: "sessions_list",
-                              arguments: JSON.stringify({ limit: 25 }),
-                            },
-                          },
-                          {
-                            index: 1,
-                            id: "call_sessions_history_owned",
-                            type: "function",
-                            function: {
-                              name: "sessions_history",
-                              arguments: JSON.stringify({
-                                sessionKey: sessionHistoryTargets.permitted,
-                              }),
-                            },
-                          },
-                          {
-                            index: 2,
-                            id: "call_sessions_history_foreign",
-                            type: "function",
-                            function: {
-                              name: "sessions_history",
-                              arguments: JSON.stringify({
-                                sessionKey: sessionHistoryTargets.foreign,
-                              }),
-                            },
-                          },
-                          {
-                            index: 3,
-                            id: "callsessionssearch",
-                            type: "function",
-                            function: {
-                              name: "sessions_search",
-                              arguments: JSON.stringify({ query: "transcript marker" }),
+                              name: "web_fetch",
+                              arguments: JSON.stringify({ url: sourceUrl }),
                             },
                           },
                         ],
@@ -8258,15 +8050,23 @@ async function exerciseCanonicalTurns(
                     ],
                     [{}, "tool_calls"],
                   ]
-                : researchTurn && !hasToolResponse
+                : !researchTurn && seen.length === 1
                   ? [
+                      [{ role: "assistant", reasoning_content: "Check the source. " }, null],
+                      [{ reasoning_content: "Prepare the widget." }, null],
                       [
                         {
                           role: "assistant",
                           tool_calls: [
                             {
                               index: 0,
-                              id: "call_fetch_research",
+                              id: "call_widget_1",
+                              type: "function",
+                              function: { name: "show_widget", arguments: widgetArguments },
+                            },
+                            {
+                              index: 1,
+                              id: "call_fetch_1",
                               type: "function",
                               function: {
                                 name: "web_fetch",
@@ -8279,51 +8079,19 @@ async function exerciseCanonicalTurns(
                       ],
                       [{}, "tool_calls"],
                     ]
-                  : !researchTurn && seen.length === 1
-                    ? [
-                        [{ role: "assistant", reasoning_content: "Check the source. " }, null],
-                        [{ reasoning_content: "Prepare the widget." }, null],
-                        [
-                          {
-                            role: "assistant",
-                            tool_calls: [
-                              {
-                                index: 0,
-                                id: "call_widget_1",
-                                type: "function",
-                                function: { name: "show_widget", arguments: widgetArguments },
-                              },
-                              {
-                                index: 1,
-                                id: "call_fetch_1",
-                                type: "function",
-                                function: {
-                                  name: "web_fetch",
-                                  arguments: JSON.stringify({ url: sourceUrl }),
-                                },
-                              },
-                            ],
-                          },
-                          null,
-                        ],
-                        [{}, "tool_calls"],
-                      ]
-                    : [
-                        ...(routedTravelTurn && hasToolResponse ? [[routePreview, null]] : []),
-                        [
-                          {
-                            role: "assistant",
-                            content:
-                              automationChatTurn && hasToolResponse
-                                ? "Proposed only; nothing was saved."
-                                : routedTravelTurn
-                                  ? " Take the tram."
-                                  : "Committed synthetic answer.",
-                          },
-                          null,
-                        ],
-                        [{}, "stop"],
-                      ];
+                  : [
+                      [
+                        {
+                          role: "assistant",
+                          content:
+                            automationChatTurn && hasToolResponse
+                              ? "Proposed only; nothing was saved."
+                              : "Committed synthetic answer.",
+                        },
+                        null,
+                      ],
+                      [{}, "stop"],
+                    ];
       for (const [delta, finish_reason] of setupFrames ?? frames) {
         response.write(
           `data: ${JSON.stringify({
@@ -8334,10 +8102,6 @@ async function exerciseCanonicalTurns(
             choices: [{ index: 0, delta, finish_reason }],
           })}\n\n`,
         );
-        if (delta === routePreview) {
-          // Hold the remaining answer until the HTTP client receives Travel's first words.
-          await routedChildRelease.promise;
-        }
       }
       response.write(
         `data: ${JSON.stringify({
@@ -8479,13 +8243,7 @@ async function exerciseCanonicalTurns(
   const generatedFileHtml = "<p>Private generated artifact content.</p>";
   const runWithGeneratedArtifact = options.turns.run.bind(options.turns);
   options.turns.run = async (turn) => {
-    try {
-      await runWithGeneratedArtifact(turn);
-    } finally {
-      if (scenario === "detached-specialist" && turn.input.text === routePrompt) {
-        offlineSettled.resolve();
-      }
-    }
+    await runWithGeneratedArtifact(turn);
     if (turn.input.text === "Reply briefly") {
       await turn.files.write(`chats/${turn.id}/artifacts/${generatedFileName}`, generatedFileHtml);
     }
@@ -8511,12 +8269,6 @@ async function exerciseCanonicalTurns(
   }
   const open = async () => {
     await publishConfiguredModelRuntimeSnapshots({ cfg: protectedConfig, workspaceDir });
-    if (scenario === "detached-specialist") {
-      const { createProtectedSharedTurnRuntime } = await import("./turn-runtime.js");
-      await createProtectedSharedTurnRuntime({ config: protectedConfig, agentDir, workspaceDir }, [
-        { provider: "sparky" },
-      ]).warm("protected");
-    }
     const app = createProtectedHttp(options);
     const server = createProtectedServer(origin, app.fetch);
     server.on("request", (incoming, outgoing) => {
@@ -8905,50 +8657,6 @@ async function exerciseCanonicalTurns(
         provider: "github-copilot",
         id: accountModel,
       });
-      const specialistHeaders = {
-        "x-alcove-capabilities": `${capabilities}, specialist-stream-v1, specialist-retry-v1`,
-      };
-      const failDelegatedSpecialist = async () => {
-        delegatedSpecialistFails = true;
-        const failed = await recipientCall(`/chats/${recipientChat.id}/turns`, {
-          method: "POST",
-          headers: specialistHeaders,
-          body: JSON.stringify({
-            ...request,
-            text: failedDelegatedSpecialistPrompt,
-            mentions: [{ agentId: "travel" }],
-          }),
-        });
-        assert.equal(failed.status, 200, await failed.clone().text());
-        assert.doesNotMatch(await failed.text(), /Canonical Copilot reply/u);
-        const saved = await (
-          await recipientCall(`/chats/${recipientChat.id}`, { headers: specialistHeaders })
-        ).json();
-        const task = saved.chat.specialistTasks.at(-1);
-        assert.equal(task.state, "failed");
-        assert.equal(task.account, "server");
-        assert.equal(task.accountGrantId, grant.id);
-        return task;
-      };
-      const failedTask = await failDelegatedSpecialist();
-      delegatedSpecialistFails = false;
-      const retried = await recipientCall(
-        `/chats/${recipientChat.id}/tasks/${failedTask.taskId}/retry`,
-        {
-          method: "POST",
-          headers: specialistHeaders,
-          body: JSON.stringify({
-            attemptId: failedTask.attemptId,
-            requestId: randomUUID(),
-            account: "server",
-            accountGrantId: grant.id,
-          }),
-        },
-      );
-      assert.equal(retried.status, 200, await retried.clone().text());
-      assert.match(await retried.text(), /Canonical Copilot reply/u);
-      const revokedTask = await failDelegatedSpecialist();
-      delegatedSpecialistFails = false;
       const createdResponse = await recipientCall("/automations", {
         method: "POST",
         body: JSON.stringify({
@@ -9113,32 +8821,6 @@ async function exerciseCanonicalTurns(
         await recipientCall(`/model-accounts/github-copilot/connect/${recipientChallenge.id}`)
       ).json();
       assert.equal(recipientAccount.status, "authorized", JSON.stringify(recipientAccount));
-      const beforeRevokedRetry = copilotBodies.length;
-      for (const [accountGrantId, status, code] of [
-        [grant.id, 403, "model_account_grant_unavailable"],
-        [undefined, 409, "model_account_source_changed"],
-      ] as const) {
-        const retry = await recipientCall(
-          `/chats/${recipientChat.id}/tasks/${revokedTask.taskId}/retry`,
-          {
-            method: "POST",
-            headers: specialistHeaders,
-            body: JSON.stringify({
-              attemptId: revokedTask.attemptId,
-              requestId: randomUUID(),
-              account: "server",
-              accountGrantId,
-            }),
-          },
-        );
-        assert.equal(retry.status, status, await retry.clone().text());
-        assert.equal((await retry.json()).error.code, code);
-      }
-      assert.equal(
-        copilotBodies.length,
-        beforeRevokedRetry,
-        "a revoked specialist source never substitutes the recipient's own account",
-      );
       const outgoing = await recipientCall("/model-accounts/grants", {
         method: "POST",
         body: JSON.stringify({
@@ -9821,77 +9503,7 @@ async function exerciseCanonicalTurns(
     }
     return;
   }
-  const readTravelPreview = async (response: Response) => {
-    assert.equal(response.status, 200);
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let body = "";
-    while (!body.slice(0, body.lastIndexOf("\n") + 1).includes(routePreview.content)) {
-      const part = await reader.read();
-      assert.equal(part.done, false, "child text arrives before the provider finishes");
-      body += decoder.decode(part.value, { stream: true });
-    }
-    assert.match(body, /Travel will help with this\./);
-    assert.match(body, /"type":"child-widget"/);
-    assert.match(body, /"type":"child-delta".*"text":"First stop: Lisbon\."/);
-    assert.doesNotMatch(body, /"type":"(?:child-result|done)"/u);
-    return { reader, decoder, body };
-  };
-  if (scenario === "detached-specialist") {
-    await t.test(
-      "streams a child preview and saves after disconnect",
-      { timeout: 90_000 },
-      async (scenarioTest) => {
-        scenarioTest.after(() => routedChildRelease.resolve());
-        const { chat } = await (await call("/chats", { method: "POST", body: "{}" })).json();
-        const route = `/chats/${chat.id}`;
-        const headers = {
-          "x-grogu-profile": user.id,
-          "x-alcove-capabilities": "specialist-stream-v1",
-        };
-        const response = await call(`${route}/turns`, {
-          method: "POST",
-          headers: { ...headers, "x-proof-disconnect": "yes" },
-          body: JSON.stringify({ provider: "sparky", text: routePrompt }),
-        });
-        const { reader, body } = await readTravelPreview(response);
-        const frames = body
-          .slice(0, body.lastIndexOf("\n"))
-          .split("\n")
-          .filter((line) => line.trim())
-          .map((line) => JSON.parse(line));
-        const parent = frames.find((event) => event.type === "start");
-        const child = frames.find((event) => event.type === "child-start");
-        assert.equal(child?.agentId, "travel");
-        try {
-          await reader.cancel();
-          await offlineDisconnected.promise;
-          const pending = await (await call(route, { headers })).json();
-          assert.deepEqual(pending.activeRun, { id: parent.runId });
-        } finally {
-          routedChildRelease.resolve();
-        }
-        await offlineSettled.promise;
-        const saved = await (await call(route, { headers })).json();
-        const result = saved.chat.messages.at(-1);
-        assert.equal(result.agentId, "travel");
-        assert.equal(result.runId, child.runId);
-        assert.equal(result.text, `${routePreview.content} Take the tram.`);
-        assert.equal(result.status, "complete");
-        assert.equal(
-          result.widgets[0].id,
-          frames.find((event) => event.type === "child-widget").id,
-        );
-        assert.deepEqual(
-          [...new Set(seen.map((request) => request.body.reasoning_effort))],
-          ["medium"],
-        );
-        fixtureCompleted = true;
-      },
-    );
-    return;
-  }
-  if (scenario === "copilot-specialist") {
+  if (scenario === "copilot-account-model") {
     copilotUsage = {
       input_tokens: 81_900,
       input_tokens_details: { cached_tokens: 81_897 },
@@ -9902,19 +9514,18 @@ async function exerciseCanonicalTurns(
     const { chat } = await (await call("/chats", { method: "POST", body: "{}" })).json();
     const response = await call(`/chats/${chat.id}/turns`, {
       method: "POST",
-      headers: { "x-grogu-profile": user.id, "x-alcove-capabilities": "specialist-stream-v1" },
+      headers: { "x-grogu-profile": user.id },
       body: JSON.stringify({
         provider: "github-copilot",
         model: accountModel,
         thinking: "xhigh",
         text: "Plan a short trip.",
         timeZone: "America/Halifax",
-        mentions: [{ agentId: "travel" }],
         credential: { accessToken: githubToken },
       }),
     });
     const stream = await response.text();
-    assert.match(stream, /"type":"child-result".*"text":"Canonical Copilot reply\."/);
+    assert.match(stream, /Canonical Copilot reply\./u);
     assert.match(stream, /"type":"done"/);
     assert.deepEqual(
       stream
@@ -9924,7 +9535,6 @@ async function exerciseCanonicalTurns(
         .find((event) => event.type === "usage"),
       { type: "usage", contextTokens: 81_900, inputTokens: 81_900, outputTokens: 234 },
     );
-    // The member named the agent, so the selected agent sends no request of its own.
     assert.deepEqual(
       copilotBodies.map((body) => [body.model, body.reasoning?.effort]),
       [[accountModel, "xhigh"]],
@@ -9959,7 +9569,7 @@ async function exerciseCanonicalTurns(
       ]),
       [
         ["user", "Plan a short trip.", undefined],
-        ["assistant", "Canonical Copilot reply.", "travel"],
+        ["assistant", "Canonical Copilot reply.", undefined],
       ],
     );
     // Automation management is not limited to Sparky chats.
@@ -10206,8 +9816,6 @@ async function exerciseCanonicalTurns(
       }
     },
   );
-  const contextProofUsage = await listProtectedUsage(stateDir, user.id, Date.now());
-  const contextProofTokens = contextProofUsage.reduce((total, day) => total + day.tokens, 0);
   assert.equal("feedback" in meBody.capabilities, false);
   assert.equal("telemetry" in meBody.capabilities, false);
   const sparkyModel = fixedModels.find(
@@ -10316,12 +9924,7 @@ async function exerciseCanonicalTurns(
     "skills_read",
     "web_fetch",
   ];
-  const mainRunTools = ["research_topics", "route_to_agent", ...sharedTools].toSorted();
-  // Core subagent policy withholds sessions_send from native children; they answer through the announce chain.
-  const childTools = [
-    "research_topics",
-    ...sharedTools.filter((name) => name !== "sessions_send"),
-  ].toSorted();
+  const mainRunTools = ["research_topics", ...sharedTools].toSorted();
   const toolNames = (request: (typeof seen)[number] | undefined) =>
     request?.body.tools?.map((tool) => tool.function.name).toSorted();
   // Automatic chat titles call the same provider but are not part of the turn under test.
@@ -10559,7 +10162,13 @@ async function exerciseCanonicalTurns(
   );
   assert.equal(telemetry.totals.reports, 1);
   assert.equal(telemetry.totals.ratingsDown, 1);
-  assert.equal(telemetry.totals.runs, 8);
+  assert.equal(telemetry.totals.runs, 9);
+  assert.equal(
+    telemetry.runs.filter(
+      (run: { errorCode: string | null }) => run.errorCode === "context_size_unavailable",
+    ).length,
+    1,
+  );
   const attributedRun = telemetry.runs.find(
     (run: { chatId: string | null; provider: string | null; model: string | null }) =>
       run.chatId === chat.id && run.provider === "sparky" && run.model === "synthetic",
@@ -10761,90 +10370,32 @@ async function exerciseCanonicalTurns(
     { chat: { state: "member_removed" } },
   );
   assert.equal("prompt" in memberReportAfterRemoval.report.evidence, false);
-  const tokensBeforeMention = (await listProtectedUsage(stateDir, user.id, Date.now())).reduce(
-    (total, day) => total + day.tokens,
-    0,
-  );
-  const firstMentionedRequest = seen.length;
-  const mentionedTurn = await reopened(`/chats/${chat.id}/turns`, {
+  const retiredMention = await reopened(`/chats/${chat.id}/turns`, {
     method: "POST",
-    body: '{"provider":"sparky","thinking":"low","text":"Create an artifact.","mentions":[{"agentId":"cleanup"}]}',
+    body: '{"provider":"sparky","text":"Plan a trip.","mentions":[{"agentId":"travel"}]}',
     headers: { "x-grogu-profile": user.id },
   });
-  assert.equal(mentionedTurn.status, 200);
-  const mentionedEvents = (await mentionedTurn.text())
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line));
-  assert.ok(
-    mentionedEvents.some((event) => event.type === "done"),
-    JSON.stringify(mentionedEvents),
-  );
-  assert.ok(
-    mentionedEvents.some(
-      (event) =>
-        event.type === "child-result" &&
-        event.agentId === "cleanup" &&
-        event.text === "Committed synthetic answer.",
-    ),
-    "the native child result is streamed with its protected agent attribution",
-  );
-  assert.ok(!mentionedEvents.some((event) => event.type === "child-start"));
-  const mentionedRead = await (await reopened(`/chats/${chat.id}`)).json();
+  assert.equal(retiredMention.status, 400);
+  const retiredRetry = await reopened(`/chats/${chat.id}/tasks/${randomUUID()}/retry`, {
+    method: "POST",
+    body: "{}",
+    headers: { "x-grogu-profile": user.id, "x-alcove-capabilities": "specialist-retry-v1" },
+  });
+  assert.equal(retiredRetry.status, 404);
+  const laterTurn = await reopened(`/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: '{"provider":"sparky","thinking":"low","text":"Create an artifact.","timeZone":"America/Halifax"}',
+    headers: { "x-grogu-profile": user.id },
+  });
+  assert.equal(laterTurn.status, 200);
+  assert.match(await laterTurn.text(), /"type":"done"/u);
+  const laterRead = await (await reopened(`/chats/${chat.id}`)).json();
   const reportAfterLaterTurn = await (
     await reopened(reportChatRoute, { headers: reportChatHeaders })
   ).json();
   assert.equal(reportAfterLaterTurn.chat.state, "available");
   assert.equal(reportAfterLaterTurn.chat.capturedAt, reportedChat.capturedAt);
   assert.doesNotMatch(JSON.stringify(reportAfterLaterTurn), /Create an artifact\./u);
-  assert.ok(
-    mentionedRead.chat.messages.some(
-      (message: { agentId?: string; text?: string }) =>
-        message.agentId === "cleanup" && message.text === "Committed synthetic answer.",
-    ),
-    "the attributed result is committed to the parent transcript before cleanup",
-  );
-  const usage = await listProtectedUsage(stateDir, user.id, Date.now());
-  const tokensTotal = usage.reduce((total, day) => total + day.tokens, 0);
-  assert.equal(
-    tokensTotal - tokensBeforeMention,
-    10,
-    "the mention turn is charged for both native child requests and for no parent request",
-  );
-  assert.equal(
-    tokensTotal,
-    20 + contextProofTokens,
-    "usage includes the context proof, the earlier parent turn, and both native child provider requests",
-  );
-  assert.equal(
-    usage.reduce((total, day) => total + day.missingUsage, 0),
-    0,
-  );
-  assert.deepEqual(
-    seen
-      .slice(firstMentionedRequest)
-      .filter(isTurnRequest)
-      .map(({ body }) => [body.model, body.reasoning_effort]),
-    [
-      ["synthetic", "low"],
-      ["synthetic", "low"],
-    ],
-    "the native child serializes the selected model and reasoning, and the named agent sends no parent request",
-  );
-  const childRequests = seen
-    .slice(firstMentionedRequest)
-    .filter(({ body }) =>
-      JSON.stringify(body.messages).includes("## Current agent: Cleanup proof (cleanup)"),
-    );
-  assert.equal(childRequests.length, 2, "the native child executes its own instructions");
-  for (const request of childRequests) {
-    assert.equal(request.auth, "Bearer synthetic-request-only-key");
-    assert.deepEqual(
-      toolNames(request),
-      childTools,
-      "the child receives the shared tool surface without routing or cross-chat sends",
-    );
-  }
   const profileFiles = await createAuthorizedUserFiles({
     usersRoot: await root(usersDir),
     profileId: user.id,
@@ -10858,7 +10409,7 @@ async function exerciseCanonicalTurns(
   }
   const retiredSelection = await reopened(`/chats/${chat.id}/agent`, {
     method: "PATCH",
-    headers: { "if-match": mentionedRead.chat.version },
+    headers: { "if-match": laterRead.chat.version },
     body: '{"selectedAgentId":"research"}',
   });
   assert.equal(retiredSelection.status, 422);
@@ -10874,7 +10425,7 @@ async function exerciseCanonicalTurns(
       headers: {
         origin,
         "content-type": "application/json",
-        "if-match": mentionedRead.chat.version,
+        "if-match": laterRead.chat.version,
       },
       body: '{"selectedAgentId":"research"}',
     }),
@@ -10957,198 +10508,11 @@ async function exerciseCanonicalTurns(
   assert.match(systemText(travelRequest), /Travel dashboard: Plan a trip step by step/);
   assert.doesNotMatch(systemText(travelRequest), /Work like a careful travel planner/);
   assert.doesNotMatch(systemText(seen[0]), /Work like a careful travel planner/);
-  // Earlier child runs must not seed workspace onboarding into later member prompts.
   assert.doesNotMatch(systemText(travelRequest), /## Bootstrap Pending/);
   assert.deepEqual(toolNames(travelRequest), mainRunTools);
   assert.equal(sharedPrefix(travelRequest), sharedPrefix(seen[0]));
 
-  const { chat: routedChat } = await (
-    await reopened("/chats", { method: "POST", body: "{}" })
-  ).json();
-  const firstRoutedRequest = seen.length;
-  const routedTurn = await reopened(`/chats/${routedChat.id}/turns`, {
-    method: "POST",
-    body: JSON.stringify({ provider: "sparky", text: routePrompt }),
-    headers: {
-      "x-grogu-profile": user.id,
-      "X-Alcove-Capabilities": "specialist-stream-v1",
-    },
-  });
-  const {
-    reader: routedReader,
-    decoder: routedDecoder,
-    body: preview,
-  } = await readTravelPreview(routedTurn).finally(() => routedChildRelease.resolve());
-  let routedBody = preview;
-  for (;;) {
-    const part = await routedReader.read();
-    if (part.done) {
-      routedBody += routedDecoder.decode();
-      break;
-    }
-    routedBody += routedDecoder.decode(part.value, { stream: true });
-  }
-  const routedEvents = routedBody
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line));
-  assert.equal(routedEvents.at(-1)?.type, "done", JSON.stringify(routedEvents));
-  const childStart = routedEvents.find((event) => event.type === "child-start");
-  assert.equal(childStart?.agentId, "travel");
-  const childWidget = routedEvents.find((event) => event.type === "child-widget");
-  assert.equal(childWidget?.runId, childStart.runId);
-  assert.ok(
-    routedEvents.findIndex((event) => event.type === "child-widget") <
-      routedEvents.findIndex((event) => event.type === "child-result"),
-    "the child widget is published before child completion",
-  );
-  assert.ok(
-    routedEvents.some(
-      (event) =>
-        event.type === "child-delta" &&
-        event.runId === childStart.runId &&
-        event.text === routePreview.content,
-    ),
-    "the child's own model output is streamed with its identity",
-  );
-  assert.ok(
-    routedEvents.findIndex((event) => event.type === "child-delta") <
-      routedEvents.findIndex((event) => event.type === "child-result"),
-    "child text reaches the stream before completion",
-  );
-  assert.deepEqual(
-    routedEvents
-      .filter((event) => event.type === "child-result")
-      .map((event) => [event.agentId, event.text]),
-    [["travel", `${routePreview.content} Take the tram.`]],
-  );
-  // A new chat's automatic title request can land in this window; it is not part of routing.
-  const routedRequests = seen.slice(firstRoutedRequest).filter(isTurnRequest);
-  assert.equal(routedRequests.length, 3, "Grogu routes once and Travel creates a widget");
-  assert.match(systemText(routedRequests[0]), /\n## Current agent: Grogu \(grogu\)\n/);
-  const routedChild = routedRequests[1];
-  assert.match(systemText(routedChild), /\n## Current agent: Travel \(travel\)\n/);
-  assert.match(systemText(routedChild), /Travel dashboard: Plan a trip step by step/);
-  assert.deepEqual(toolNames(routedChild), childTools, "a routed agent cannot route again");
-  assert.match(JSON.stringify(routedChild?.body.messages), new RegExp(routeBrief));
-  const routedRead = await (
-    await reopened(`/chats/${routedChat.id}`, {
-      headers: { "X-Alcove-Capabilities": "specialist-stream-v1" },
-    })
-  ).json();
-  assert.deepEqual(
-    routedRead.chat.messages.map((message: { role: string; agentId?: string; text: string }) => [
-      message.role,
-      message.agentId,
-      message.text,
-    ]),
-    [
-      ["user", undefined, routePrompt],
-      ["assistant", undefined, "Travel will help with this."],
-      ["assistant", "travel", `${routePreview.content} Take the tram.`],
-    ],
-  );
-  assert.equal(routedRead.chat.messages[1]?.status, "complete", "a routing reply reloads complete");
-  assert.equal(routedRead.chat.messages[2]?.runId, childStart.runId);
-  assert.deepEqual(routedRead.chat.messages[2]?.widgets, [
-    { id: childWidget.id, title: "Synthetic widget" },
-  ]);
-  const routedWidget = await reopened(`/chats/${routedChat.id}/widgets/${childWidget.id}`);
-  assert.equal(routedWidget.status, 200);
-  assert.match((await routedWidget.json()).html, /Scoped widget body/);
-  const legacyRoutedRead = await (await reopened(`/chats/${routedChat.id}`)).json();
-  assert.equal("runId" in legacyRoutedRead.chat.messages[2], false);
-  const widgetMemberSubject = "synthetic-widget-member";
-  assert.equal(
-    await addProtectedSubject(stateDir, {
-      issuer: "https://synthetic.example",
-      subject: widgetMemberSubject,
-    }),
-    "added",
-  );
-  const widgetMemberApp = createProtectedHttp({
-    ...options,
-    directory: {
-      issuer: "https://synthetic.example",
-      allowedSubjects: ["synthetic-sparky", widgetMemberSubject],
-    },
-    verifyIdentity: identityFor(widgetMemberSubject, "synthetic-widget-member-session"),
-  });
-  t.after(() => widgetMemberApp.shutdown());
-  const widgetMemberHeaders = new Headers(reportChatHeaders);
-  widgetMemberHeaders.set("origin", origin);
-  const widgetMemberMe = await (
-    await widgetMemberApp.fetch(
-      new Request(`${origin}/api/protected/v1/me`, { headers: widgetMemberHeaders }),
-    )
-  ).json();
-  widgetMemberHeaders.set("x-grogu-profile", widgetMemberMe.user.id);
-  assert.equal(
-    (
-      await widgetMemberApp.fetch(
-        new Request(`${origin}/api/protected/v1/chats/${routedChat.id}/widgets/${childWidget.id}`, {
-          headers: widgetMemberHeaders,
-        }),
-      )
-    ).status,
-    404,
-  );
-  const { chat: failedRoutedChat } = await (
-    await reopened("/chats", { method: "POST", body: "{}" })
-  ).json();
-  const failedRoutedTurn = await reopened(`/chats/${failedRoutedChat.id}/turns`, {
-    method: "POST",
-    body: JSON.stringify({ provider: "sparky", text: failedRoutePrompt }),
-    headers: {
-      "x-grogu-profile": user.id,
-      "X-Alcove-Capabilities": "specialist-stream-v1",
-    },
-  });
-  const failedRoutedEvents = (await failedRoutedTurn.text())
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line));
-  const failedChild = failedRoutedEvents.find((event) => event.type === "child-error");
-  assert.equal(failedChild?.agentId, "travel");
-  assert.equal(failedChild.code, "agent_failed");
-  assert.equal(failedRoutedEvents.at(-1)?.type, "error");
-  assert.ok(!failedRoutedEvents.some((event) => event.type === "child-result"));
-  const failedRoutedRead = await (
-    await reopened(`/chats/${failedRoutedChat.id}`, {
-      headers: { "X-Alcove-Capabilities": "specialist-stream-v1" },
-    })
-  ).json();
-  assert.equal(failedRoutedRead.chat.messages.at(-1)?.runId, failedChild.runId);
-  assert.equal(failedRoutedRead.chat.messages.at(-1)?.status, "failed");
-  assert.equal(
-    (
-      await reopened(`/chats/${failedRoutedChat.id}`, {
-        method: "DELETE",
-        headers: { "if-match": failedRoutedRead.chat.version },
-      })
-    ).status,
-    204,
-  );
-  const { chat: selfRoutedChat } = await (
-    await reopened("/chats", { method: "POST", body: "{}" })
-  ).json();
-  const selfRouted = await reopened(`/chats/${selfRoutedChat.id}/turns`, {
-    method: "POST",
-    body: JSON.stringify({ provider: "sparky", text: selfRoutePrompt }),
-    headers: { "x-grogu-profile": user.id },
-  });
-  const selfRoutedEvents = (await selfRouted.text())
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line));
-  assert.ok(
-    !selfRoutedEvents.some(
-      (event) => event.type === "child-start" || event.type === "child-result",
-    ),
-    "A self-route never starts a specialist",
-  );
-  assert.equal(selfRoutedEvents.at(-1)?.type, "done");
-  for (const id of [travelChat.id, routedChat.id, selfRoutedChat.id]) {
+  for (const id of [travelChat.id]) {
     const current = await (await reopened(`/chats/${id}`)).json();
     const removed = await reopened(`/chats/${id}`, {
       method: "DELETE",
@@ -13044,7 +12408,6 @@ void test("automation authoring chats hold a server binding and save only the se
   await prepareProtectedSharedState(stateDir, () => {});
   const origin = "https://authoring.example";
   const expiresAt = Date.now() + 120_000;
-  const routed: boolean[] = [];
   const away = Promise.withResolvers<void>();
   const writeReply = Promise.withResolvers<void>();
   const replyWritten = Promise.withResolvers<void>();
@@ -13084,7 +12447,6 @@ void test("automation authoring chats hold a server binding and save only the se
         },
       ],
       async run(turn) {
-        routed.push(turn.routing !== undefined);
         const tools = turn.automationDraft;
         if (tools) {
           const current = turn.input.text.includes("update") ? await tools.read() : undefined;
@@ -13359,7 +12721,6 @@ void test("automation authoring chats hold a server binding and save only the se
     ).status,
     412,
   );
-  assert.deepEqual(routed, [false, false, false, false, false, false]);
   const clearFollows = await turn(
     "alice",
     chat.id,

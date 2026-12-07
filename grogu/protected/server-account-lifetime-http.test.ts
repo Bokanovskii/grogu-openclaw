@@ -5,6 +5,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
+import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
@@ -252,6 +253,7 @@ async function serverAccountFixture(
     };
   };
   return {
+    stateDir,
     account,
     capabilities,
     memberRequest,
@@ -408,12 +410,21 @@ void test("server-account first turns preserve warm routing and account lifetime
         assert.equal(turn.input.provider, "sparky");
         const hasGithubTools = Boolean(await turn.prepareNativeGithubTools?.());
         await turn.saveUserMessage();
-        await turn.saveChildResult({
-          runId: randomUUID(),
-          agentId: "grogu",
-          text: "Automation replay complete.",
-          timestamp: Date.now(),
-        });
+        await appendTranscriptMessage(
+          {
+            ...turn.target,
+            sessionId: turn.target.nativeSessionId,
+            env: { OPENCLAW_STATE_DIR: fixture.stateDir },
+          },
+          {
+            message: {
+              role: "assistant",
+              content: "Automation replay complete.",
+              stopReason: "stop",
+              timestamp: Date.now(),
+            },
+          },
+        );
         automationToolAccess[turn.automationContextAccess].resolve(hasGithubTools);
         return;
       }
@@ -442,12 +453,21 @@ void test("server-account first turns preserve warm routing and account lifetime
       await turn.saveUserMessage();
       const gate = gates.get(turn.input.text);
       const answer = () =>
-        turn.saveChildResult({
-          runId: randomUUID(),
-          agentId: "grogu",
-          text: `Answer to ${turn.input.text}`,
-          timestamp: Date.now(),
-        });
+        appendTranscriptMessage(
+          {
+            ...turn.target,
+            sessionId: turn.target.nativeSessionId,
+            env: { OPENCLAW_STATE_DIR: fixture.stateDir },
+          },
+          {
+            message: {
+              role: "assistant",
+              content: `Answer to ${turn.input.text}`,
+              stopReason: "stop",
+              timestamp: Date.now(),
+            },
+          },
+        );
       assert.ok(gate);
       gate.started.resolve();
       await gate.release.promise;

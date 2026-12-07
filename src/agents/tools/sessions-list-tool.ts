@@ -96,7 +96,7 @@ const SessionsListOutputSchema = Type.Object(
     enrichmentOmitted: Type.Optional(
       Type.Boolean({
         description:
-          "Inline messages and transcript previews were omitted to fit the byte budget; read session history separately.",
+          "Inline messages and transcript previews were omitted to fit the byte budget or this session scope; read session history separately.",
       }),
     ),
     sessionLinkRule: Type.Optional(Type.String({ description: SESSION_LINK_RULE_DESCRIPTION })),
@@ -177,7 +177,10 @@ export function createSessionsListTool(opts?: {
       const limit = readPositiveIntegerParam(params, "limit");
       const initialOffset = readNonNegativeIntegerParam(params, "offset") ?? 0;
       const activeMinutes = readPositiveIntegerParam(params, "activeMinutes");
-      const messageLimit = Math.min(readNonNegativeIntegerParam(params, "messageLimit") ?? 0, 20);
+      const requestedMessageLimit = Math.min(
+        readNonNegativeIntegerParam(params, "messageLimit") ?? 0,
+        20,
+      );
       const label = readToolStringParam(params, "label");
       const agentId = readToolStringParam(params, "agentId");
       const search = readToolStringParam(params, "search");
@@ -212,11 +215,16 @@ export function createSessionsListTool(opts?: {
       const workspaceDir = readToolStringParam(params, "workspaceDir", {
         required: params.workspaceDir !== undefined,
       });
-      const includeDerivedTitles = params.includeDerivedTitles === true;
-      const includeLastMessage = params.includeLastMessage === true;
-      if (hostScope && (messageLimit > 0 || includeDerivedTitles || includeLastMessage)) {
-        throw new Error("Read session messages with sessions_history in this session scope.");
-      }
+      // Host-scoped transcripts are read one granted chat at a time through sessions_history,
+      // so this inventory returns without inline previews and says so.
+      const scopeOmitsPreviews =
+        hostScope !== undefined &&
+        (requestedMessageLimit > 0 ||
+          params.includeDerivedTitles === true ||
+          params.includeLastMessage === true);
+      const messageLimit = hostScope ? 0 : requestedMessageLimit;
+      const includeDerivedTitles = !hostScope && params.includeDerivedTitles === true;
+      const includeLastMessage = !hostScope && params.includeLastMessage === true;
       const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
       const requireSessionReadOwner =
         opts?.requireSessionReadOwner === true ||
@@ -637,7 +645,7 @@ export function createSessionsListTool(opts?: {
             : [{ row, offset: sessions[index]!.offset }],
         );
         const retainedRows = retained.map(({ row }) => row);
-        let enrichmentOmitted = false;
+        let enrichmentOmitted = scopeOmitsPreviews;
         const resultFor = (count: number) => ({
           count,
           sessions: retainedRows.slice(0, count),

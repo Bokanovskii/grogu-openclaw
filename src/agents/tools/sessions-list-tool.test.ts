@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { buildGatewaySessionRow } from "../../gateway/session-utils-row.js";
+import { withHostSessionAccess } from "./scoped-session-access.js";
 import { createSessionsListTool } from "./sessions-list-tool.js";
 
 const mocks = vi.hoisted(() => ({
@@ -492,5 +493,43 @@ describe("sessions-list-tool", () => {
 
     await expect(tool.execute("call-4", params)).rejects.toThrow(message);
     expect(mocks.gatewayCall).not.toHaveBeenCalled();
+  });
+  it("lists host-scoped chats without previews instead of failing the inventory", async () => {
+    const key = "agent:main:family:member:chat";
+    mocks.gatewayCall.mockResolvedValue({
+      sessions: [{ ...sessionRow(key), sessionId: "chat-current" }],
+      hasMore: false,
+    });
+    const tool = createSessionsListTool({ config: VALID_CONFIG });
+    const scope = {
+      creatorProfileId: "member",
+      assertCurrent: () => {},
+      revalidate: async () => {},
+      resolve: async ({ reference }: { reference: string }) => ({
+        sessionKey: reference,
+        sessionId: "chat-current",
+        agentId: "main",
+      }),
+    };
+
+    const result = await withHostSessionAccess(scope, () =>
+      tool.execute("host-list", {
+        search: "synthetic",
+        includeDerivedTitles: true,
+        includeLastMessage: true,
+        messageLimit: 2,
+      }),
+    );
+
+    const details = result.details as ReturnType<typeof getSessionsListDetails> & {
+      enrichmentOmitted?: boolean;
+    };
+    expect(details.sessions?.map((row) => [row.key, row.messages, row.lastMessagePreview])).toEqual(
+      [[key, undefined, undefined]],
+    );
+    expect(details.enrichmentOmitted).toBe(true);
+    expect(mocks.gatewayCall.mock.calls.map(([request]) => request.method)).toEqual([
+      "sessions.list",
+    ]);
   });
 });

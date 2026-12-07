@@ -1771,6 +1771,8 @@ an exact chat or run link, so the reader does not return them.
 Native Research tool traces retain the action, topic ID, revision, and check
 count when available. Refusals retain a safe message. The trace does not retain
 observations, notes, fetch steps, or source content from the tool call.
+The native Research tool lists its input fields in the SDK catalog. The host
+still validates each action separately and names missing or invalid fields.
 Time-window queries omit member rows whose chat link was removed.
 New failed or degraded turns can include `diagnostics`: the failure phase and
 reason, a plain error summary, elapsed time, and the model attempts in order.

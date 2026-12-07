@@ -205,10 +205,10 @@ export const producerActions: ReadonlySet<Request["action"]> = new Set([
   "source_attempt",
   "source_result",
 ]);
-const topicFollowRequest = object({
-  action: Type.Union([Type.Literal("follow"), Type.Literal("unfollow")]),
-  id,
-});
+const topicFollowRequest = Type.Union([
+  object({ action: Type.Literal("follow"), id }),
+  object({ action: Type.Literal("unfollow"), id }),
+]);
 export function parseTopicFollowRequest(value: unknown) {
   return Check(topicFollowRequest, value) ? value : undefined;
 }
@@ -216,13 +216,13 @@ export function producerToolSchema(canComplete: boolean, canFollow: boolean) {
   return Type.Intersect(
     [
       Type.Object({}),
-      Type.Union([
+      Type.Union<TObject[]>([
         ...requestSchema.anyOf.filter(
           ({ properties }) =>
             producerActions.has(properties.action.const) ||
             (canComplete && properties.action.const === "complete"),
         ),
-        ...(canFollow ? [topicFollowRequest] : []),
+        ...(canFollow ? topicFollowRequest.anyOf : []),
       ]),
     ],
     { type: "object" },
@@ -588,10 +588,13 @@ const unknownNameLength = 64;
 // The validator stops after a few errors per call and a flat call with many wrong fields uses them all
 // before it reports the summary, so missing and unknown fields come from the action's own property list
 // and every field is validated alone.
-function describeInvalidRequest(value: unknown): string {
+export function describeInvalidRequest(value: unknown, showUnknownNames = true): string {
   const input = typeof value === "object" && value !== null ? value : undefined;
   const action = input && "action" in input ? input.action : undefined;
-  const schema = actionSchemas.find((candidate) => candidate.properties.action.const === action);
+  const schemas = showUnknownNames
+    ? actionSchemas
+    : [...actionSchemas, ...topicFollowRequest.anyOf];
+  const schema = schemas.find((candidate) => candidate.properties.action.const === action);
   if (!input || !schema) {
     const names = actionSchemas.map((candidate) => candidate.properties.action.const);
     return `Invalid research_topics arguments: action must be one of ${names.join(", ")}.`;
@@ -603,6 +606,10 @@ function describeInvalidRequest(value: unknown): string {
   const invalid = new Map<string, string[]>();
   const join = (...parts: string[]) => parts.filter(Boolean).join(".");
   const addUnknown = (where: string, names: string[]) => {
+    if (!showUnknownNames) {
+      unknown.push(`${names.length} unexpected field${names.length === 1 ? "" : "s"}`);
+      return;
+    }
     for (const name of names.slice(0, unknownNameLimit)) {
       const shown =
         name.length > unknownNameLength ? `${name.slice(0, unknownNameLength)}...` : name;

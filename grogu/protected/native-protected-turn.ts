@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import {
   ProtectedResearchTopicIdSchema,
   type ProtectedActivity,
@@ -22,6 +23,7 @@ import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pric
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
+import { describeInvalidRequest } from "../plugins/research-topics/schema.js";
 import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
 import { ProtectedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
@@ -321,11 +323,20 @@ export async function runNativeProtectedTurn(options: {
     }
   };
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
-  const definitions = [...tools.values()].map(({ name, description, parameters }) => ({
-    name,
-    description,
-    parameters,
-  }));
+  const definitions = [...tools.values()].map(({ name, description, parameters }) => {
+    // The SDK needs root properties. Keep the action-specific schema for host dispatch.
+    const variants =
+      name === "research_topics" && "allOf" in parameters && Array.isArray(parameters.allOf)
+        ? parameters.allOf.find((part: unknown) => isRecord(part) && Array.isArray(part.anyOf))
+        : undefined;
+    return {
+      name,
+      description,
+      parameters: variants
+        ? normalizeToolParameterSchema({ ...variants, additionalProperties: false })
+        : parameters,
+    };
+  });
   let usage = makeZeroUsageSnapshot();
   type ResearchTrace = { arguments: object; result?: string };
   const retainedActivity = new Map<
@@ -462,7 +473,9 @@ export async function runNativeProtectedTurn(options: {
     if (!tool || !Value.Check(tool.parameters, event.arguments)) {
       if (research) {
         return failResearch(
-          "Invalid Research tool arguments. Read the tool schema and use the exact topic ID and current revision for a check.",
+          !tool
+            ? "Research is not available in this run."
+            : truncateUtf8Prefix(describeInvalidRequest(event.arguments, false), 1024),
         );
       }
       const text =

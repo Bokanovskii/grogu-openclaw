@@ -30,11 +30,13 @@ const nativeBrowserTools = [
   "type",
   "wait_for",
 ];
+const nativeGithubServer = "github";
+const nativeGithubTool = "web_search";
 const nativeAssistantToolFilter = [
   "builtin:*",
   "custom:*",
   "web_search",
-  "mcp:github-web_search",
+  `mcp:${nativeGithubServer}-${nativeGithubTool}`,
   ...nativeBrowserTools.map((name) => `mcp:${nativeBrowserServer}-browser_${name}`),
 ];
 
@@ -519,7 +521,7 @@ export async function createNativeCopilotSession({
         enableConfigDiscovery: false,
       }),
       github: {
-        ...(github ? { token, mcp: { additionalToolsets: ["web_search"] } } : {}),
+        ...(github ? { token, mcp: { additionalToolsets: [nativeGithubTool] } } : {}),
         capi: { enabled: allowCopilotInference },
         telemetryEnabled: false,
       },
@@ -590,6 +592,35 @@ export async function createNativeCopilotSession({
         sessionSignal.throwIfAborted();
         if (!list.some((model) => model?.id === initialModel)) {
           throw new Error("The admitted model is not in the session catalog.");
+        }
+        if (allowCopilotInference) {
+          const { mcp, tools } = session.rpc;
+          const { servers } = await mcp.listConfigured();
+          const enabledServers = servers.filter(({ enabled }) => enabled);
+          const [server] = enabledServers;
+          if (
+            enabledServers.length !== 1 ||
+            server.name !== nativeGithubServer ||
+            server.source !== "builtin"
+          ) {
+            throw new Error("The native Copilot spare cannot prepare only built-in GitHub tools.");
+          }
+          sessionSignal.throwIfAborted();
+          if (server.live?.status !== "connected") {
+            await mcp.startServer({ serverName: nativeGithubServer });
+          }
+          sessionSignal.throwIfAborted();
+          await tools.initializeAndValidate();
+          const { tools: initialized } = await tools.getCurrentMetadata();
+          if (
+            !initialized?.some(
+              ({ mcpServerName, mcpToolName }) =>
+                mcpServerName === nativeGithubServer && mcpToolName === nativeGithubTool,
+            )
+          ) {
+            throw new Error("The native Copilot spare did not prepare GitHub web search.");
+          }
+          sessionSignal.throwIfAborted();
         }
       } finally {
         cancelPreparation[Symbol.dispose]();

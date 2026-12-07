@@ -791,7 +791,7 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   assert.equal(stop.mock.callCount(), 1);
 });
 
-test("only a prepared native open waits for its bound model and GitHub tool", async (t) => {
+test("a prepared native open waits for its model without waiting for GitHub tools", async (t) => {
   const opening = {
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -799,21 +799,16 @@ test("only a prepared native open waits for its bound model and GitHub tool", as
     github: { kind: "member-oauth", token: "gho_syntheticfixture" },
     sparky: null,
   };
-  for (const mode of [
-    "cold",
-    "ready",
-    "missing",
-    "cancelled",
-    "missing-tool",
-    "extra-server",
-    "auth-failed",
-  ]) {
+  for (const mode of ["cold", "ready", "missing", "cancelled"]) {
     await t.test(mode, async (subtest) => {
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
       subtest.mock.method(CopilotClient.prototype, "start", async () => {});
       subtest.mock.method(CopilotClient.prototype, "stop", async () => {
         catalog.resolve({ list: [{ id: opening.model }] });
+      });
+      const listConfigured = subtest.mock.fn(async () => {
+        throw new Error("GitHub catalog unavailable.");
       });
       subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
         rpc: {
@@ -824,40 +819,7 @@ test("only a prepared native open waits for its bound model and GitHub tool", as
               return catalog.promise;
             },
           },
-          mcp: {
-            async listConfigured() {
-              assert.ok(["ready", "missing-tool", "extra-server", "auth-failed"].includes(mode));
-              return {
-                servers: [
-                  { name: "github", enabled: true, source: "builtin" },
-                  ...(mode === "extra-server"
-                    ? [{ name: "custom", enabled: true, source: "workspace" }]
-                    : []),
-                ],
-              };
-            },
-            async startServer(request) {
-              assert.notEqual(mode, "extra-server");
-              assert.deepEqual(request, { serverName: "github" });
-              if (mode === "auth-failed") {
-                throw new Error(`Authorization rejected: ${opening.github.token}`);
-              }
-            },
-          },
-          tools: {
-            async initializeAndValidate() {
-              assert.notEqual(mode, "extra-server");
-              return {};
-            },
-            async getCurrentMetadata() {
-              return {
-                tools:
-                  mode === "missing-tool"
-                    ? []
-                    : [{ mcpServerName: "github", mcpToolName: "web_search" }],
-              };
-            },
-          },
+          mcp: { listConfigured },
         },
         sendAndWait: () => assert.fail("SDK preparation must not send a model request."),
       }));
@@ -899,18 +861,11 @@ test("only a prepared native open waits for its bound model and GitHub tool", as
       } else {
         catalog.resolve({ list: [{ id: opening.model }] });
         const result = await observed;
-        if (mode === "missing-tool") {
-          assert.deepEqual(result.frame, { type: "prepareFailed", phase: "github-tools" });
-        } else if (mode === "extra-server") {
-          assert.deepEqual(result.frame, { type: "prepareFailed", phase: "github-catalog" });
-        } else if (mode === "auth-failed") {
-          assert.deepEqual(result.frame, { type: "prepareFailed", phase: "github-auth" });
-        } else {
-          assert.ifError(result.error);
-          assert.equal(result.frame.prepareSdk, true);
-        }
         send({ type: "close" });
         await worker;
+        assert.ifError(result.error);
+        assert.equal(result.frame.prepareSdk, true);
+        assert.equal(listConfigured.mock.callCount(), 0);
       }
     });
   }

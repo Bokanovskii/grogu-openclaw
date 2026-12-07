@@ -602,38 +602,6 @@ export async function createNativeCopilotSession({
         if (!list.some((model) => model?.id === initialModel)) {
           throw new Error("The admitted model is not in the session catalog.");
         }
-        if (allowCopilotInference) {
-          const { mcp, tools } = session.rpc;
-          preparationPhase = "github-catalog";
-          const { servers } = await mcp.listConfigured();
-          const enabledServers = servers.filter(({ enabled }) => enabled);
-          const [server] = enabledServers;
-          if (
-            enabledServers.length !== 1 ||
-            server.name !== nativeGithubServer ||
-            server.source !== "builtin"
-          ) {
-            throw new Error("The native Copilot spare cannot prepare only built-in GitHub tools.");
-          }
-          sessionSignal.throwIfAborted();
-          preparationPhase = "github-auth";
-          if (server.live?.status !== "connected") {
-            await mcp.startServer({ serverName: nativeGithubServer });
-          }
-          sessionSignal.throwIfAborted();
-          preparationPhase = "github-tools";
-          await tools.initializeAndValidate();
-          const { tools: initialized } = await tools.getCurrentMetadata();
-          if (
-            !initialized?.some(
-              ({ mcpServerName, mcpToolName }) =>
-                mcpServerName === nativeGithubServer && mcpToolName === nativeGithubTool,
-            )
-          ) {
-            throw new Error("The native Copilot spare did not prepare GitHub web search.");
-          }
-          sessionSignal.throwIfAborted();
-        }
       } finally {
         cancelPreparation[Symbol.dispose]();
       }

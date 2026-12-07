@@ -4477,6 +4477,7 @@ export function createProtectedHttp(options: {
                     markStep: timing.at,
                     noteTiming: timing.note,
                     noteNativeSdkTiming: timing.nativeSdk,
+                    noteNativeToolExposure: timing.nativeToolExposure,
                     toolTiming: timing.tool,
                     scriptEvidence: timing.scripts,
                     saveUserMessage,

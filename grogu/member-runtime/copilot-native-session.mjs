@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
 
 const maxFrameBytes = 96 * 1024;
+const relayEnvelopeReserveBytes = 1024;
 const maxToolDefinitions = 64;
 const maxPendingToolCalls = 32;
 const maxActivity = 128;
@@ -59,13 +60,28 @@ async function* readFrames(socket) {
   }
 }
 
+function frameByteBudget(socket) {
+  return Math.min(maxFrameBytes, 2 * maxFrameBytes - socket.writableLength - 4);
+}
+
+function fitsExposureFrame(socket, frame) {
+  const json = JSON.stringify(frame);
+  if (Buffer.byteLength(json) > frameByteBudget(socket)) {
+    return false;
+  }
+  // The relay escapes non-ASCII, and the host may re-encode slashes and add boot metadata.
+  const budget = maxFrameBytes - relayEnvelopeReserveBytes;
+  let bytes = json.length;
+  for (let i = 0; i < json.length && bytes <= budget; i++) {
+    const code = json.charCodeAt(i);
+    bytes += code >= 0x7f ? 5 : code === 0x2f ? 1 : 0;
+  }
+  return bytes <= budget;
+}
+
 function writeFrame(socket, frame) {
   const value = Buffer.from(JSON.stringify(frame));
-  if (
-    value.length > maxFrameBytes ||
-    socket.destroyed ||
-    socket.writableLength + value.length + 4 > 2 * maxFrameBytes
-  ) {
+  if (value.length > frameByteBudget(socket) || socket.destroyed) {
     throw new Error("Native session output unavailable.");
   }
   const header = Buffer.alloc(4);
@@ -526,6 +542,16 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
         throw new Error("Invalid native session turn.");
       }
       const accepted = { id: frame.turnId, calls: new Map(), acceptingTools: true };
+      const exposure = [];
+      const withExposure = (event) => {
+        for (let count = exposure.length; count > 0; count--) {
+          const extended = { ...event, sdkToolExposure: exposure.slice(0, count) };
+          if (fitsExposureFrame(socket, extended)) {
+            return extended;
+          }
+        }
+        return event;
+      };
       completedTurnId = undefined;
       const attachments = pendingImages?.blobs;
       pendingImages = undefined;
@@ -570,6 +596,28 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
           attachments,
           signal: lifetime.signal,
           tools: bindTools(frame.tools, accepted, socket),
+          onToolExposure(phase) {
+            const entry = { phase, tools: null };
+            exposure.push(entry);
+            return (metadata) => {
+              if (
+                !Array.isArray(metadata) ||
+                metadata.length > 96 ||
+                metadata.some(
+                  (tool) =>
+                    typeof tool?.name !== "string" ||
+                    !/^[A-Za-z0-9_./:-]{1,128}$/u.test(tool.name) ||
+                    (tool.deferLoading !== undefined && typeof tool.deferLoading !== "boolean"),
+                )
+              ) {
+                return;
+              }
+              entry.tools = metadata.map(({ name, deferLoading }) => ({
+                name,
+                deferLoading: deferLoading ?? null,
+              }));
+            };
+          },
           ...(sdkTiming && { onSdkSend: () => (sdkSendMs = sdkTiming.startSend()) }),
           onDelta: (text, sdkFirstTextMs) => {
             markPublicDelta(text);
@@ -602,7 +650,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
             lifetime.signal.throwIfAborted();
             turn = undefined;
             completedTurnId = accepted.id;
-            writeFrame(socket, { type: "complete", turnId: accepted.id, text });
+            writeFrame(socket, withExposure({ type: "complete", turnId: accepted.id, text }));
           },
           async (error) => {
             accepted.acceptingTools = false;
@@ -614,20 +662,23 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
             }
             const failure = error instanceof NativeCopilotRequestFailure ? error : undefined;
             turn = undefined;
-            writeFrame(socket, {
-              type: "requestFailed",
-              turnId: accepted.id,
-              reason: failure?.reason ?? "sdk_error",
-              status: failure?.status ?? null,
-              replaySafe: failure?.replaySafe ?? false,
-              ...(Number.isSafeInteger(failure?.timeoutMs) && failure.timeoutMs > 0
-                ? { timeoutMs: failure.timeoutMs }
-                : {}),
-              diagnostic: providerDiagnostic(failure ? failure.cause : error, [
-                githubToken,
-                sparky?.key,
-              ]),
-            });
+            writeFrame(
+              socket,
+              withExposure({
+                type: "requestFailed",
+                turnId: accepted.id,
+                reason: failure?.reason ?? "sdk_error",
+                status: failure?.status ?? null,
+                replaySafe: failure?.replaySafe ?? false,
+                ...(Number.isSafeInteger(failure?.timeoutMs) && failure.timeoutMs > 0
+                  ? { timeoutMs: failure.timeoutMs }
+                  : {}),
+                diagnostic: providerDiagnostic(failure ? failure.cause : error, [
+                  githubToken,
+                  sparky?.key,
+                ]),
+              }),
+            );
           },
         )
         .catch(() => {

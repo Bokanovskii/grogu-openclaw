@@ -295,6 +295,7 @@ export type ProtectedTurn = {
   markStep: ProtectedTurnTimer["at"];
   noteTiming?: ProtectedTurnTimer["note"];
   noteNativeSdkTiming?: ProtectedTurnTimer["nativeSdk"];
+  noteNativeToolExposure?: ProtectedTurnTimer["nativeToolExposure"];
   /** Reports one finished tool call of the turn. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;
   scriptEvidence?: Pick<

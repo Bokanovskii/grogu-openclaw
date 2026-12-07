@@ -49,6 +49,26 @@ test("script timing distinguishes offered tools from calls refused before execut
   });
 });
 
+test("native tool exposure records a stable hash and distinguishes unavailable metadata", (t) => {
+  const gmail = { name: "gmail_search_threads", deferLoading: null };
+  const browse = { name: "browser_navigate", deferLoading: true };
+  const record = finishedRecord(t, (timing) => {
+    timing.nativeToolExposure([
+      { phase: "dispatch", tools: null },
+      { phase: "first-response", tools: [gmail, browse] },
+      { phase: "playwright", tools: [browse, gmail] },
+      { phase: "tool-search", tools: [{ ...browse, deferLoading: false }, gmail] },
+    ]);
+  });
+  assert.ok(Array.isArray(record.sdkToolExposure));
+  const [dispatch, first, playwright, activated] = record.sdkToolExposure;
+  assert.deepEqual(dispatch, { phase: "dispatch", tools: null });
+  assert.deepEqual(first.tools, [browse, gmail]);
+  assert.match(first.sha256, /^[a-f0-9]{64}$/u);
+  assert.equal(playwright.sha256, first.sha256);
+  assert.notEqual(activated.sha256, first.sha256);
+});
+
 void test("model totals add up a turn's requests and omit what none of them measured", (t) => {
   const record = finishedRecord(t, (timing) => {
     timing.modelRequests([

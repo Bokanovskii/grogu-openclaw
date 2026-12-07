@@ -67,18 +67,18 @@ SERVICE_RELAY_SOURCE = (
 )
 COPILOT_SERVICE_ARCHIVE = "71e5ba797d5dfdacef415ff05d261cb70aef1bab3aedc515fe5eff680a5fc0cd"
 OWNER_SERVICE_RELAY_SOURCE = (
-    "b1f483f7d97fefac5bbafea8b2efe66827928548",
+    "37451c7ea71685708dcc37b0c356debe93c7f0c7",
     {
         **SERVICE_RELAY_SOURCE[1],
         "member_worker_owner_inference.py": "776987042756c9c5ed5f8d8ee297b307585cd6f312474cde1cd21d26fd8fec31",
         "member_worker_relay.py": "d48271cd6f8849014be33905d0ecbe0674c47d9d59f2d699e145bf9a432f9665",
         "member_worker_relay_engine.py": "a8bd5e02bc3bfe596341b9097d5d9cd2ea0bb3bb4f45a6da772c8504ec231084",
-        "member_worker_relay_protocol.py": "3d0d727f06754ebf35a195902f8bb794ecdef8123601402d332514edecda9207",
+        "member_worker_relay_protocol.py": "11df307c1e1ccb0c58f09814579b320d294183aa2015d0a71ec3daf3446a8a2e",
     },
 )
 OWNER_SERVICE_OCI = (
-    "sha256:99d3a8126b230bd10cca061f8e099f5fb821948d44e375e51cf5aeb99e807895",
-    "781017eec2519b4cf414bd67088220487efd45ade1e217912a486735efefd672",
+    "sha256:00960531be095d31d4cfa4c02533c58bbcff6a2b063a25cd7eb73e33d92cd2a1",
+    "8dc3e3b2ca2c23a05282ae02f53fca8145e7da31a86d9a1d2291754c8074860d",
 )
 
 

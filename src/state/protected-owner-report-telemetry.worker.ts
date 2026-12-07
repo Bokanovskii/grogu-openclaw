@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import { parseProtectedWorkerStartFailure } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import {
@@ -99,11 +100,18 @@ export function readProtectedOwnerReportTelemetry(
   return {
     runs: runRows.map((row) => {
       const diagnostics = parseProtectedTurnDiagnostics(row.diagnostics_json);
+      const workerFailure = row.chat_id
+        ? parseProtectedWorkerStartFailure(row.error_diagnostic)
+        : undefined;
       return {
         ...toRun(row),
         feature: row.origin ?? "unclassified",
         ...(diagnostics && { diagnostics }),
-        ...(row.profile_id === input.ownerProfileId && row.chat_id && row.error_diagnostic
+        ...(workerFailure && { workerFailure }),
+        ...(!workerFailure &&
+        row.profile_id === input.ownerProfileId &&
+        row.chat_id &&
+        row.error_diagnostic
           ? { errorDiagnostic: row.error_diagnostic }
           : {}),
       };

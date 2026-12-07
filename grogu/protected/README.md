@@ -1759,7 +1759,11 @@ results for their own chats. Time-window queries find chats through retained
 turn rows. The reader cannot recover expired or unrecorded evidence. Provider
 request bodies are not retained in these rows. Detailed runtime timings,
 worker diagnostics, and aggregate route decisions in process logs do not have
-an exact chat or run link, so the reader does not return them.
+an exact chat or run link, so the reader does not return them. For a failed
+native workspace start, the saved turn can include `workerFailure`. This field
+reports the operation, refusal reason, and fixed error class. It includes an exit
+code only when the worker reports it. The member sees a retry message, not these
+fields or the worker's error text.
 Native Research tool traces retain the action, topic ID, revision, and check
 count when available. Refusals retain a safe message. The trace does not retain
 observations, notes, fetch steps, or source content from the tool call.
@@ -3578,11 +3582,14 @@ revocation is detected at the next lifecycle check, including its bounded networ
 request, while locally published invalidation takes effect immediately.
 
 Each admitted turn, including private Main, writes one `[protected-turn-timing]` console record on
-completion. It contains only elapsed milliseconds: `admissionMs` counts from
+completion. `admissionMs` counts from
 request handling start; `providerRequestStartMs`, `firstProviderOutputMs`,
 `firstClientVisibleOutputMs`, and `completionMs` count from the end of admission.
 It also has `accessChecks`, `accessValidationMs`, and the fixed `complete`,
-`failed`, or `interrupted` outcome. Missing phases are `null`. Provider start is model lifecycle dispatch,
+`failed`, or `interrupted` outcome. Failed turns include a fixed `failurePhase`
+and `failureReason` when known. A failed native workspace start also includes
+the fixed `workerFailure` fields, without raw error text. Missing timing phases
+are `null`. Provider start is model lifecycle dispatch,
 not a wire-level fetch timestamp; provider output is the first SDK tool-call start
 or nonempty text, reasoning, or tool delta, not headers or a keepalive. Client-visible output marks
 the first content event successfully enqueued for an attached reader, not browser

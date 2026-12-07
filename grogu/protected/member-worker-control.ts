@@ -11,6 +11,7 @@ import {
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
   memberWorkerAdmissionCode,
+  nativeWorkerStartFailure,
   parseMemberWorkerResponse,
   type MemberWorkerControl,
 } from "./member-worker-contract.js";
@@ -215,7 +216,11 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       supports("readiness.ownerFetch", assertCurrent, signal),
     async exchange(request, assertCurrent, signal, onDispatch, warmLease) {
       const reportFailure = (error: unknown) => {
-        const reason = memberWorkerAdmissionCode(error);
+        if (error instanceof MemberWorkerConnectionLost) {
+          error.operation = request.op;
+        }
+        const failure = nativeWorkerStartFailure(error);
+        const reason = failure?.refusalReason ?? memberWorkerAdmissionCode(error);
         if (request.op === "readiness" && reason === "not-ready") {
           return;
         }
@@ -226,6 +231,8 @@ export function createMemberWorkerControl(): MemberWorkerControl {
             owner: warmLease?.background ? "warm" : "foreground",
             leaseId: warmLease?.id,
             reason,
+            ...(failure && { errorClass: failure.errorClass }),
+            ...(failure && "exitCode" in failure && { exitCode: failure.exitCode }),
           })}\n`,
         );
       };

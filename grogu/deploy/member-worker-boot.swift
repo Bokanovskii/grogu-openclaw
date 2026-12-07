@@ -299,11 +299,10 @@ struct BootExchange {
     try require(maximumElapsed <= UInt64(Int.max - epoch), "Boot clock interval overflow.")
     // The networkless guest clock free-runs while the host wall clock is disciplined.
     let drift = guestDrift(maximumElapsed)
-    try require(
-      readback >= epoch + Int(minimumElapsed) - drift
+    guard readback >= epoch + Int(minimumElapsed) - drift
         && readback <= epoch + Int(maximumElapsed) + drift
-        && readback <= received.unixNs + drift && received.unixNs >= sent.unixNs,
-      "Guest clock readback is outside the measured boot interval.")
+        && readback <= received.unixNs + drift && received.unixNs >= sent.unixNs
+    else { throw WorkerError.bootClockOutsideInterval }
     if op == "ready", !control, let failure = object["failure"] {
       keys.insert("failure")
       guard Set(object.keys) == keys, try boolean(object["ready"]) == false,

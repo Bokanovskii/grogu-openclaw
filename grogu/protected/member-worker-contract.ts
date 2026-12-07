@@ -3,6 +3,11 @@ import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedProviderFailureReasonSchema } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import {
+  ProtectedWorkerRefusalSchema,
+  ProtectedWorkerTerminationSchema,
+  type ProtectedWorkerStartFailure,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import {
   DEFAULT_GITHUB_COPILOT_DOMAIN,
   parseGithubCopilotBoundToken,
 } from "../../src/plugin-sdk/github-copilot-domain.js";
@@ -447,6 +452,7 @@ export class MemberWorkerFailure extends ProtectedError {
   constructor(
     readonly reason: string,
     readonly operation?: MemberWorkerRequest["op"],
+    readonly termination?: Static<typeof ProtectedWorkerTerminationSchema>,
   ) {
     super(503, "script_worker_failed", `Script worker: ${reason}.`);
   }
@@ -461,7 +467,48 @@ export class MemberWorkerAdmissionFailure extends Error {
   }
 }
 
-export class MemberWorkerConnectionLost extends Error {}
+export class MemberWorkerConnectionLost extends Error {
+  operation?: MemberWorkerRequest["op"];
+}
+
+export class MemberWorkerRetirementError extends AggregateError {
+  constructor(
+    readonly primary: unknown,
+    settlementError: unknown,
+  ) {
+    super([primary, settlementError], "Native session retirement was not confirmed.", {
+      cause: settlementError,
+    });
+  }
+}
+
+export function nativeWorkerStartFailure(cause: unknown): ProtectedWorkerStartFailure | undefined {
+  const error = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
+  if (error instanceof MemberWorkerConnectionLost && error.operation === "native.start") {
+    return {
+      operation: error.operation,
+      refusalReason: "connection-lost",
+      errorClass: "control_disconnected",
+    };
+  }
+  if (error instanceof MemberWorkerFailure && error.operation === "native.start") {
+    if (error.termination) {
+      return {
+        operation: error.operation,
+        refusalReason: "execution-failed",
+        ...error.termination,
+      };
+    }
+    if (Value.Check(ProtectedWorkerRefusalSchema, error.reason)) {
+      return {
+        operation: error.operation,
+        refusalReason: error.reason,
+        errorClass: "worker_refusal",
+      };
+    }
+  }
+  return undefined;
+}
 
 export type MemberWorkerAdmissionCode =
   | "unknown"
@@ -543,15 +590,11 @@ export function parseMemberWorkerResponse<T extends TProperties>(
       !Value.Check(
         Type.Object(
           {
-            error: Type.Union([
-              Type.Literal("invalid-request"),
-              Type.Literal("capacity"),
-              Type.Literal("not-found"),
-              Type.Literal("conflict"),
-              Type.Literal("not-ready"),
-              Type.Literal("execution-failed"),
-              Type.Literal("internal-error"),
-            ]),
+            error: ProtectedWorkerRefusalSchema,
+            ...(operation.op === "native.start" &&
+              result.error === "execution-failed" && {
+                termination: Type.Optional(ProtectedWorkerTerminationSchema),
+              }),
           },
           { additionalProperties: false },
         ),
@@ -560,7 +603,10 @@ export function parseMemberWorkerResponse<T extends TProperties>(
     ) {
       throw new Error("The script worker returned an invalid error.");
     }
-    throw new MemberWorkerFailure(result.error, operation.op);
+    const termination = Value.Check(ProtectedWorkerTerminationSchema, result.termination)
+      ? result.termination
+      : undefined;
+    throw new MemberWorkerFailure(result.error, operation.op, termination);
   }
   if (!Value.Check(Type.Object(fields, { additionalProperties: false }), result)) {
     throw new Error("The script worker returned an invalid operation result.");

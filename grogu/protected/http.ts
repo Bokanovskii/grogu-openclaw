@@ -138,6 +138,10 @@ import {
   PROTECTED_MODEL_ACCOUNT_TOKEN_CAPABILITY,
   PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
+import {
+  serializeProtectedWorkerStartFailure,
+  type ProtectedWorkerStartFailure,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { ALCOVE_CONTENT_STYLES } from "../../packages/widget-host/src/styles.js";
 import { coerceToFailoverError } from "../../src/agents/failover-error.js";
 import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
@@ -427,6 +431,7 @@ import type { createProtectedMemberMemory } from "./member-memory.js";
 import {
   MemberWorkerFailure,
   memberWorkerAdmissionCode,
+  nativeWorkerStartFailure,
   nativeSessionCredential,
 } from "./member-worker-contract.js";
 import type { createProtectedMemoryReview } from "./memory-review.js";
@@ -4109,6 +4114,7 @@ export function createProtectedHttp(options: {
           let failed = true;
           let errorCode: string | null = null;
           let errorDiagnostic: string | undefined;
+          let workerStartFailure: ProtectedWorkerStartFailure | undefined;
           let providerFailure: ProtectedTurnCompletion["providerFailure"];
           let nativeIssue: ProtectedTurnIssue | undefined;
           let degradedIssue: ProtectedTurnIssue | undefined;
@@ -4749,12 +4755,25 @@ export function createProtectedHttp(options: {
             } catch (capacityError) {
               failure = capacityError;
             }
+            workerStartFailure = signal.aborted ? undefined : nativeWorkerStartFailure(failure);
+            const workspaceStartMessage =
+              "Grogu could not start its workspace for your reply. Try again.";
             const issue = signal.aborted
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
-              : publicError(failure);
+              : workerStartFailure
+                ? new ProtectedError(503, "script_worker_failed", workspaceStartMessage)
+                : publicError(failure);
             errorCode = issue.code;
-            const terminal =
-              !signal.aborted && failure === error && phase !== "persistence" && nativeIssue
+            const terminal = workerStartFailure
+              ? {
+                  phase: "worker" as const,
+                  reason:
+                    workerStartFailure.errorClass === "worker_refusal"
+                      ? ("worker_error" as const)
+                      : ("worker_died" as const),
+                  summary: workspaceStartMessage,
+                }
+              : !signal.aborted && failure === error && phase !== "persistence" && nativeIssue
                 ? nativeIssue
                 : turnErrorIssue(issue, phase, failure);
             diagnostics = turnDiagnostics(
@@ -4790,6 +4809,7 @@ export function createProtectedHttp(options: {
             }
             if (signal.aborted) {
               outcome = "interrupted";
+              workerStartFailure = undefined;
               errorCode = "interrupted";
               diagnostics = turnDiagnostics(
                 run.id,
@@ -4832,7 +4852,11 @@ export function createProtectedHttp(options: {
               }
             }
             timing.modelRequests(modelRequests);
-            const timingMetrics = timing.finish(outcome);
+            const timingMetrics = timing.finish(
+              outcome,
+              outcome === "complete" ? undefined : diagnostics?.issue,
+              workerStartFailure,
+            );
             const telemetryRequests = modelRequests.map((record) => ({
               requestId: record.requestId,
               provider: record.provider,
@@ -4876,7 +4900,9 @@ export function createProtectedHttp(options: {
               chatId: id,
               responseId,
               errorCode,
-              errorDiagnostic,
+              errorDiagnostic: workerStartFailure
+                ? serializeProtectedWorkerStartFailure(workerStartFailure)
+                : errorDiagnostic,
               diagnostics,
               reasoningSummaryChars,
               admissionMs: timingMetrics.admissionMs,

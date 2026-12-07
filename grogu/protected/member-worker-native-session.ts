@@ -7,7 +7,9 @@ import {
   MEMBER_WORKER_CHUNK_BYTES,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
+  MemberWorkerConnectionLost,
   MemberWorkerFailure,
+  MemberWorkerRetirementError,
   parseMemberWorkerResponse,
   parseNativeSessionExchange,
   statusFields,
@@ -165,11 +167,7 @@ export async function openMemberWorkerNativeSession(options: {
     try {
       await close();
     } catch (settlementError) {
-      throw new AggregateError(
-        [error, settlementError],
-        "Native session retirement was not confirmed.",
-        { cause: settlementError },
-      );
+      throw new MemberWorkerRetirementError(error, settlementError);
     }
     throw error;
   };
@@ -238,6 +236,9 @@ export async function openMemberWorkerNativeSession(options: {
           await control.exchange(request, authority.assertCurrent, startSignal),
         );
       } catch (error) {
+        if (error instanceof MemberWorkerConnectionLost) {
+          error.operation = request.op;
+        }
         if (
           sdkCache &&
           sdkCache !== "seed" &&

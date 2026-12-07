@@ -854,6 +854,28 @@ for change in [
     _ = try clockExchange.validate(json(packet), sent: clockSent, received: clockReceived)
   }
 }
+let nativeStart = try ControlRequest(
+  json([
+    "version": workerVersion, "op": "native.start", "requestId": requestID,
+    "workspaceId": workspaceID, "jobId": jobID,
+  ]))
+do {
+  let outsideInterval = clockReply.merging(["readbackUnixTimeNs": epoch + 101]) { _, new in new }
+  _ = try clockExchange.validate(json(outsideInterval), sent: clockSent, received: clockReceived)
+  preconditionFailure("An out-of-interval clock was admitted.")
+} catch {
+  let termination = try nativeStart.nativeStartTermination(error, exitCode: 70)
+  let failure = try privateJSONObject(termination)
+  try require(
+    failure["requestId"] as? String == requestID && failure["op"] as? String == "native.start"
+      && failure["workspaceId"] as? String == workspaceID && failure["jobId"] as? String == jobID
+      && failure["error"] as? String == "execution-failed"
+      && (failure["termination"] as? [String: Any])?["exitCode"] as? Int == 70
+      && (failure["termination"] as? [String: Any])?["errorClass"] as? String
+        == "boot_clock_outside_interval",
+    "Native start did not preserve its safe, request-bound termination facts.")
+  expectRefusal { _ = try nativeStart.validateResponse(termination) }
+}
 var missingClock = clockReply
 missingClock.removeValue(forKey: "readbackUnixTimeNs")
 expectRefusal {

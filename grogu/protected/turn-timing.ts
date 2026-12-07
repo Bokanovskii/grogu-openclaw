@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
+import type {
+  ProtectedTurnIssue,
+  ProtectedWorkerStartFailure,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import type { NativeSdkTiming } from "./member-worker-contract.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
@@ -149,7 +153,7 @@ let admittedTurns = 0;
 let sharedLoad: ProcessLoad | undefined;
 const processLoad = () => (sharedLoad ??= createProcessLoad());
 
-/** Only elapsed times, counts and fixed outcomes leave the protected turn's timing owner. */
+/** Only elapsed times, counts and fixed outcome fields leave the protected turn's timing owner. */
 export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad = processLoad()) {
   // Emit only the fixed timing record in the admission context, not private runner diagnostics.
   const emit = AsyncLocalStorage.bind((record: string) =>
@@ -249,7 +253,11 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         accessValidationMs += performance.now() - checkingAt;
       };
     },
-    finish(outcome: "complete" | "failed" | "interrupted") {
+    finish(
+      outcome: "complete" | "failed" | "interrupted",
+      issue?: Pick<ProtectedTurnIssue, "phase" | "reason">,
+      workerFailure?: ProtectedWorkerStartFailure,
+    ) {
       const result = {
         ...phases,
         completionMs: Math.round(performance.now() - (admittedAt ?? startedAt)),
@@ -276,6 +284,8 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           accessChecks,
           accessValidationMs: Math.round(accessValidationMs),
           outcome,
+          ...(issue && { failurePhase: issue.phase, failureReason: issue.reason }),
+          ...(workerFailure && { workerFailure }),
           ...notes,
           marks,
           admissionSteps: Object.fromEntries(

@@ -20,7 +20,11 @@ import { createProtectedScriptBroker } from "./member-scripts.js";
 import { MemberWorkerConnectionLost } from "./member-worker-contract.js";
 import * as modelAccountStorage from "./model-accounts.js";
 import * as models from "./models.js";
-import { nativeSendErrorDiagnostic, runNativeProtectedTurn } from "./native-protected-turn.js";
+import {
+  nativeSendErrorDiagnostic,
+  retireIdleNativeChat,
+  runNativeProtectedTurn,
+} from "./native-protected-turn.js";
 import { protectedMaxFileBytes } from "./settings.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
@@ -78,7 +82,7 @@ test("native send diagnostics include only fixed trusted sessions_send input err
 // the HTTP request that admitted the turn.
 async function serverAccountFixture(
   t: TestContext,
-  turns: Pick<ProtectedTurns, "run" | "requestNativeChatWarm">,
+  turns: Pick<ProtectedTurns, "run" | "requestNativeChatWarm" | "retireIdleNativeChat">,
 ) {
   t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
   const account = { revoked: false };
@@ -223,8 +227,11 @@ async function serverAccountFixture(
   const me = await call("/me");
   assert.equal(me.status, 200);
   const { user, capabilities } = await me.json();
-  const memberRequest = (route: string, init?: RequestInit) =>
-    call(route, { ...init, headers: { "x-grogu-profile": user.id } });
+  const memberRequest = (route: string, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    headers.set("x-grogu-profile", user.id);
+    return call(route, { ...init, headers });
+  };
   const firstTurn = (
     text: string,
     signal?: AbortSignal,
@@ -251,6 +258,7 @@ async function serverAccountFixture(
     assert.equal(response.status, 200, response.ok ? "" : await response.text());
     return (await response.json()).chat as {
       title: string;
+      version: string;
       messages: { role: string; text: string }[];
     };
   };
@@ -296,6 +304,8 @@ void test("server-account first turns preserve warm routing and account lifetime
   const sends: string[] = [];
   let lastPrompt: string | undefined;
   const parked = new Set<string>();
+  const closeDisconnected = new MemberWorkerConnectionLost("Resident close disconnected.");
+  let disconnectCloseFor: string | undefined;
   let evictResident = false;
   let warmWorkspace: string | undefined;
   let holdWarm = true;
@@ -335,6 +345,11 @@ void test("server-account first turns preserve warm routing and account lifetime
             }
             return { ...base, opened: true };
           case "workspace.close":
+            if (request.workspaceId === disconnectCloseFor) {
+              disconnectCloseFor = undefined;
+              throw closeDisconnected;
+            }
+            parked.delete(request.workspaceId);
             if (request.workspaceId === discardedWorkspace) {
               discardedWarmClosed.resolve();
             }
@@ -416,6 +431,7 @@ void test("server-account first turns preserve warm routing and account lifetime
     return broker.shutdown();
   });
   const fixture = await serverAccountFixture(t, {
+    retireIdleNativeChat: (profileId, chatId) => retireIdleNativeChat(broker, profileId, chatId),
     requestNativeChatWarm: (...args) => {
       if (nativeDraftProof) {
         const [invocation, binding, model, github, traceSdk, provider] = args;
@@ -675,10 +691,36 @@ void test("server-account first turns preserve warm routing and account lifetime
             { role: "assistant", text: "Exact local reply." },
             { role: "user", text: "Return after resident eviction." },
           ]);
+          assert.ok(
+            parked.has(refilledWorkspace),
+            "The settled chat must own a resident workspace.",
+          );
+          const stale = await fixture.memberRequest(`/chats/${chatId}`, {
+            method: "DELETE",
+            headers: { "if-match": "1" },
+          });
+          assert.equal(stale.status, 409);
+          assert.ok(
+            parked.has(refilledWorkspace),
+            "A rejected delete must not retire the resident.",
+          );
+          const { version } = await fixture.readChat(chatId);
+          disconnectCloseFor = refilledWorkspace;
+          const deleted = await fixture.memberRequest(`/chats/${chatId}`, {
+            method: "DELETE",
+            headers: { "if-match": version },
+          });
+          assert.equal(deleted.status, 204, deleted.ok ? "" : await deleted.text());
+          assert.equal((await fixture.memberRequest(`/chats/${chatId}`)).status, 404);
+          assert.equal(
+            parked.has(refilledWorkspace),
+            false,
+            "Delete must release resident capacity.",
+          );
         }
       }
       assert.equal(sends.length, 5);
-      assert.deepEqual(warmErrors, []);
+      assert.deepEqual(warmErrors, [closeDisconnected]);
     },
   );
   nativeDraftProof = false;

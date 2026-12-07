@@ -917,7 +917,12 @@ export function createProtectedHttp(options: {
   const fetchProtectedCopilotModels = createProtectedCopilotModelLookup();
   const chatDisclosures = createProtectedChatDisclosures();
   const mainMessagesConsent = createMainMessagesConsent(options.stateDir);
-  const chats = createProtectedChats({ ...options, agentCatalog, chatDisclosures });
+  const chats = createProtectedChats({
+    ...options,
+    agentCatalog,
+    chatDisclosures,
+    retireIdleNativeChat: options.turns.retireIdleNativeChat,
+  });
   const storageMeasurement = protectedStorageMeasurement({ ...options, chats });
   const assertStorageHostCurrent = options.assertStorageHostCurrent;
   const admitStorage = options.storageLimits

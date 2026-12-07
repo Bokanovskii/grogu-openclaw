@@ -74,6 +74,8 @@ type Selection = Pick<
 >;
 
 type IdleSession = {
+  profileId: string;
+  chatId: string;
   sessionId: string;
   binding: string;
   history: string;
@@ -84,6 +86,29 @@ type IdleSession = {
 const idleSessions = new WeakMap<ProtectedScriptBroker, Map<string, IdleSession>>();
 const idleSessionSlots = 4;
 const idleSessionMaxAgeMs = 120_000;
+
+export async function retireIdleNativeChat(
+  broker: ProtectedScriptBroker,
+  profileId: string,
+  chatId: string,
+): Promise<void> {
+  const cache = idleSessions.get(broker);
+  if (!cache) {
+    return;
+  }
+  const settlements: Promise<void>[] = [];
+  for (const [key, entry] of cache) {
+    if (entry.profileId !== profileId || entry.chatId !== chatId) {
+      continue;
+    }
+    cache.delete(key);
+    if ("resident" in entry) {
+      clearTimeout(entry.expiry);
+      settlements.push(entry.resident.close());
+    }
+  }
+  await Promise.all(settlements);
+}
 
 const safeSessionSendValidation = new Set([
   "message required",
@@ -1380,6 +1405,8 @@ export async function runNativeProtectedTurn(options: {
         const receipt = !resident && !recorder ? await primary.session.park?.() : undefined;
         await authority.revalidate();
         const entry = {
+          profileId: turn.profileId,
+          chatId: turn.id,
           sessionId: primary.sessionId,
           binding: primary.binding,
           anchor,

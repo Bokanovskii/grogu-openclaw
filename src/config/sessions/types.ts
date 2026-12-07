@@ -11,6 +11,7 @@ import type {
   SessionRow,
   SessionRunStatus,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { ProtectedTurnDiagnostics } from "../../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import type { QueueMode } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
@@ -526,6 +527,13 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedSideRequestId?: string;
     /** Required disclosure epoch for a protected share. This is independent of transcript rewrites. */
     protectedShareDisclosureEpoch?: string;
+    protectedLatestTurn?:
+      | { runId: string; outcome: "complete" }
+      | {
+          runId: string;
+          outcome: "failed" | "degraded";
+          privateDiagnostics?: ProtectedTurnDiagnostics;
+        };
     /**
      * Tracks whether the persisted model selection came from an explicit user
      * action (`/model`, `sessions.patch`), a temporary runtime fallback, or an

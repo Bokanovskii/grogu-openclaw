@@ -2432,6 +2432,42 @@ export function createProtectedChats(options: {
       });
     },
     capacityEntries,
+    async saveLatestTurn(
+      authority: ProtectedChatAuthority,
+      id: string,
+      lifecycleRevision: string | undefined,
+      result: NonNullable<SessionEntry["protectedLatestTurn"]>,
+      onlyIfLatest = false,
+    ) {
+      let committed = false;
+      await applySessionEntryOperation(
+        scope(authority, id),
+        {
+          kind: "fields",
+          expected: {
+            sessionId: id,
+            createdVia: "plugin",
+            createdActorProfileId: authority.profileId,
+            lifecycleRevision,
+            ...(onlyIfLatest && { protectedLatestTurnRunId: result.runId }),
+          },
+          patch: { protectedLatestTurn: result },
+        },
+        {
+          preserveActivity: true,
+          skipMaintenance: true,
+          requireWriteSuccess: true,
+          workerGuard: { assertCurrent: authority.assertCurrent },
+          onCommitted: () => {
+            committed = true;
+          },
+        },
+      );
+      authority.assertCurrent();
+      if (!committed && !onlyIfLatest) {
+        throw new ProtectedError(409, "chat_changed", "The chat changed before the turn settled.");
+      }
+    },
     async saveContextBudget(
       authority: ProtectedChatAuthority,
       id: string,

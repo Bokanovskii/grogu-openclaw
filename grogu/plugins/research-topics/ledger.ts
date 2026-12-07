@@ -91,6 +91,10 @@ export type ResearchLedgerStorage = {
 export type ResearchMemberBinding = {
   ledger: ResearchLedger;
   producer?: true;
+  changeTopicFollow?: (id: string, follow: boolean) => boolean;
+  producerMainSession?: (
+    assertCurrent: () => void,
+  ) => Promise<NonNullable<LedgerOperations["request"]["input"]["mainSession"]>>;
   conversation?: NonNullable<LedgerOperations["request"]["input"]["caller"]>;
   observationSource?: LedgerOperations["request"]["input"]["observationSource"];
   resultScope?: {
@@ -145,6 +149,20 @@ export function isResearchMemberBinding(value: unknown): value is ResearchMember
     return false;
   }
   if ("producer" in value && value.producer !== undefined && value.producer !== true) {
+    return false;
+  }
+  if (
+    ("changeTopicFollow" in value &&
+      value.changeTopicFollow !== undefined &&
+      (!("producer" in value) ||
+        value.producer !== true ||
+        typeof value.changeTopicFollow !== "function")) ||
+    ("producerMainSession" in value &&
+      value.producerMainSession !== undefined &&
+      (!("producer" in value) ||
+        value.producer !== true ||
+        typeof value.producerMainSession !== "function"))
+  ) {
     return false;
   }
   if (

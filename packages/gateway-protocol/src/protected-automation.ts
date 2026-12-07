@@ -160,6 +160,11 @@ export function isWithinProtectedAutomationQuietHours(
   const end = quietHoursMinute(quietHours.end);
   return start < end ? minute >= start && minute < end : minute >= start || minute < end;
 }
+export const PROTECTED_AUTOMATION_RESEARCH_TOPICS_CAPABILITY = "automation-research-topics-v1";
+export const protectedAutomationResearchTopicLimit = 16;
+export const ProtectedResearchTopicIdSchema = Type.String({
+  pattern: "^[a-z0-9][a-z0-9._-]{0,95}$",
+});
 const protectedAutomationDraftFields = {
   name: Type.String({ minLength: 1, maxLength: 80, pattern: "\\S" }),
   instructions: Type.String({ minLength: 1, maxLength: 16_384, pattern: "\\S" }),
@@ -171,6 +176,14 @@ const protectedAutomationDraftFields = {
   thinking: Type.Optional(ProtectedThinkLevelSchema),
   contextSize: Type.Optional(contextSize),
   contextAccess: Type.Optional(Type.Union([Type.Literal("isolated"), Type.Literal("member")])),
+  researchTopicIds: Type.Optional(
+    Type.Array(ProtectedResearchTopicIdSchema, {
+      maxItems: protectedAutomationResearchTopicLimit,
+      uniqueItems: true,
+      description:
+        "IDs of Research topics this member-context automation follows. An empty list unlinks all topics.",
+    }),
+  ),
   schedule: ProtectedAutomationScheduleSchema,
   pacing: Type.Optional(protectedAutomationPacing),
   quietHours: Type.Optional(ProtectedAutomationQuietHoursSchema),
@@ -193,6 +206,7 @@ export const ProtectedAutomationPatchRequestSchema = node({
   fallbackModel: Type.Optional(Type.Union([fallbackModel, Type.Null()])),
   thinking: Type.Optional(Type.Union([ProtectedThinkLevelSchema, Type.Null()])),
   contextSize: Type.Optional(Type.Union([contextSize, Type.Null()])),
+  researchTopicIds: protectedAutomationDraftFields.researchTopicIds,
   schedule: Type.Optional(ProtectedAutomationScheduleSchema),
   pacing: Type.Optional(Type.Union([protectedAutomationPacing, Type.Null()])),
   quietHours: Type.Optional(Type.Union([ProtectedAutomationQuietHoursSchema, Type.Null()])),

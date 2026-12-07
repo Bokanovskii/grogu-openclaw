@@ -321,6 +321,48 @@ void test("automations offer and accept only Grogu while saved legacy agents sti
   }
 });
 
+void test("topic links require member context and an empty edit unlinks all topics", () => {
+  const catalog = createProtectedAutomationCatalog({ agents, models: [model] });
+  assert.ok(catalog);
+  const topicDraft = {
+    ...baseDraft,
+    schedule: { kind: "every", everyMs: 60_000 },
+    researchTopicIds: ["course-watch"],
+  };
+  assert.equal(
+    validateProtectedAutomationDraft(topicDraft, catalog, undefined, {
+      defaultContextAccess: "isolated",
+    }).valid,
+    false,
+  );
+  const linked = validateProtectedAutomationDraft(
+    { ...topicDraft, contextAccess: "member" },
+    catalog,
+  );
+  assert.ok(linked.valid);
+  assert.equal(
+    validateProtectedAutomationDraft(
+      { ...topicDraft, contextAccess: "member", researchTopicIds: ["Course-Watch"] },
+      catalog,
+    ).valid,
+    false,
+  );
+  const draft = applyProtectedAutomationPatch(
+    {
+      ...linked.draft,
+      id: "test",
+      version: "1",
+      enabled: false,
+      state: "paused",
+      thinking: "ultra",
+    },
+    { researchTopicIds: [] },
+  );
+  const unlinked = validateProtectedAutomationDraft(draft, catalog);
+  assert.ok(unlinked.valid);
+  assert.equal(unlinked.draft.researchTopicIds, undefined);
+});
+
 void test("quiet hours need distinct times in a real zone and may cross midnight", () => {
   const catalog = createProtectedAutomationCatalog({ agents, models: [model] });
   assert.ok(catalog);

@@ -720,10 +720,6 @@ export async function createNativeCopilotSession({
         const record = onToolExposure(phase);
         let metadata = null;
         try {
-          if (phase === "dispatch") {
-            // Before the first send, the SDK can report only the external tools.
-            await session.rpc.tools.initializeAndValidate?.();
-          }
           ({ tools: metadata } = await session.rpc.tools.getCurrentMetadata());
         } catch {
           // A rejected diagnostic RPC records unavailable metadata, not a model failure.
@@ -801,15 +797,18 @@ export async function createNativeCopilotSession({
           });
         }
         await Promise.race([setup.promise, session.setTools(boundTools)]);
-        await Promise.race([setup.promise, snapshot("dispatch")]);
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
+        let observedDispatch = false;
         let observedFirstModelReply = false;
         const reply = await sendTurn(session, {
           ...turn,
           onEvent(event) {
             if (!event.checkpoint && !event.agentId) {
-              if (event.type === "tool_search.activated") {
+              if (event.type === "assistant.turn_start" && !observedDispatch) {
+                observedDispatch = true;
+                void snapshot("dispatch");
+              } else if (event.type === "tool_search.activated") {
                 exposureChanges.add("tool-search");
               } else if (event.type === "assistant.usage") {
                 if (!observedFirstModelReply) {

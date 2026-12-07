@@ -3614,11 +3614,10 @@ completion. `admissionMs` counts from
 request handling start; `providerRequestStartMs`, `firstProviderOutputMs`,
 `firstClientVisibleOutputMs`, and `completionMs` count from the end of admission.
 If the client supplied a UUID request ID, `requestId` links the record to that request.
-Native SDK turns can include `sdkToolExposure`. After registering the turn's
-tools, the guest initializes the SDK catalog and reads it before dispatch,
-within the existing turn setup deadline. The guest also takes a snapshot after
-the first model response. After tool-search activation or
-Playwright connection it waits for the next SDK usage event, after the SDK
+Native SDK turns can include `sdkToolExposure`. The first root SDK turn-start
+event triggers an asynchronous catalog read; sending does not wait for it.
+The guest also takes a snapshot after the first model response. After tool-search
+activation or Playwright connection it waits for the next SDK usage event, after the SDK
 refreshes its catalog. The trace keeps tool names, the SDK's deferral flags
 (`null` when not reported), and a SHA-256 hash of each sorted list. It excludes
 descriptions, schemas, arguments, and tool output. A null list means usable

@@ -585,14 +585,12 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const started = [Promise.withResolvers(), Promise.withResolvers()];
   const finish = [Promise.withResolvers(), Promise.withResolvers()];
+  const catalog = Promise.withResolvers();
   let calls = 0;
   const session = new CopilotSession("fixture", {
     async sendRequest(method) {
-      if (method === "session.tools.initializeAndValidate") {
-        return {};
-      }
       if (method === "session.tools.getCurrentMetadata") {
-        return { tools: null };
+        return catalog.promise;
       }
       assert.equal(method, "session.sendAndWait");
       const attempt = calls++;
@@ -618,6 +616,8 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   assert.equal((await receive()).type, "ready");
   send({ type: "turn", turnId: "progressing", model, prompt: "Answer.", tools: [] });
   await started[0].promise;
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
+  session._dispatchEvent({ type: "assistant.turn_start", data: { turnId: "0" } });
   for (const text of ["First", " second", " third"]) {
     t.mock.timers.tick(120_000);
     // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
@@ -625,6 +625,7 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
     const frame = await receive();
     assert.equal(frame.type, "delta");
     assert.equal(frame.text, text);
+    catalog.resolve({ tools: null });
   }
   const toolActivity = async (toolCallId, running) => {
     // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
@@ -1111,6 +1112,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
       return () => {};
     },
     sendAndWait: async ({ prompt }) => {
+      emit({ type: "assistant.turn_start", data: { turnId: "0" } });
       if (prompt === "Return a long reply.") {
         return { data: { content: largeReply } };
       }

@@ -2,7 +2,10 @@ import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import type { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
 import type { GmailSearchProgress } from "./gmail-search-diagnostics.js";
-import { GMAIL_THREAD_ID_MAX_LENGTH } from "./main-connector-tools/contract.js";
+import {
+  GMAIL_PAGE_TOKEN_MAX_LENGTH,
+  GMAIL_THREAD_ID_MAX_LENGTH,
+} from "./main-connector-tools/contract.js";
 import { serializeMainConnectorResult } from "./main-connector-tools/result.js";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
 
@@ -35,11 +38,31 @@ function fitsGmailToolResult(text: string) {
 }
 
 export function serializeGmailInbox(result: Result, limit: number) {
+  if (
+    result.kind !== "search_page" ||
+    (result.nextPageToken?.length ?? 0) > GMAIL_PAGE_TOKEN_MAX_LENGTH
+  ) {
+    throw new Error("Gmail returned an invalid search page.");
+  }
   const threads = projectGmailSearchPreviews(result, limit, true);
-  let text = JSON.stringify({ threads });
-  while (!fitsGmailToolResult(text) && threads.length) {
-    threads.pop();
-    text = JSON.stringify({ threads, threadsTruncated: true });
+  const page = { threads, nextPageToken: result.nextPageToken };
+  let text = JSON.stringify(page);
+  // The next page starts after every thread in this page, so shorten previews, not the page.
+  for (let previewLimit = 128; !fitsGmailToolResult(text); previewLimit >>= 1) {
+    if (previewLimit === 0) {
+      throw new Error("Gmail search page exceeds the tool result limit.");
+    }
+    text = JSON.stringify({
+      ...page,
+      previewsTruncated: true,
+      threads: threads.map((thread) => ({
+        ...thread,
+        subject: thread.subject?.slice(0, previewLimit) ?? null,
+        from: thread.from?.slice(0, previewLimit) ?? null,
+        date: thread.date?.slice(0, previewLimit) ?? null,
+        snippet: thread.snippet?.slice(0, previewLimit) ?? null,
+      })),
+    });
   }
   const count = (field: "from" | "date" | "subject") =>
     threads.filter((thread) => thread[field]?.trim()).length;

@@ -1493,7 +1493,10 @@ export function createProtectedHttp(options: {
     }
     if (ownerGmail?.canSearch(authority.profileId)) {
       const gmail = ownerGmail;
-      const readGmail = async (signal: AbortSignal, threadId?: string) => {
+      const readGmail = async (
+        signal: AbortSignal,
+        selection: string | { query?: string; pageToken?: string },
+      ) => {
         const read = await gmail.prepareMainInboxRead({
           ...authority,
           signal: AbortSignal.any([authority.signal, signal]),
@@ -1504,9 +1507,17 @@ export function createProtectedHttp(options: {
             "Gmail is not connected or its sign-in expired. Reconnect Gmail in Alcove Settings.",
           );
         }
-        return await read.read(signal, threadId, authority.recordGmailProof);
+        return await read.read(signal, selection, authority.recordGmailProof);
       };
-      readers.set("gmail_search_threads", (_args, signal) => readGmail(signal));
+      readers.set("gmail_search_threads", (args, signal) => {
+        if (!Value.Check(MAIN_CONNECTOR_PARAMETERS.gmail_search_threads, args)) {
+          throw connectorReadFailure(
+            "invalid-request",
+            "Use a Gmail query and, for the next page, the page token returned by that search.",
+          );
+        }
+        return readGmail(signal, args);
+      });
       readers.set("gmail_read_thread", (args, signal) => {
         if (!Value.Check(MAIN_CONNECTOR_PARAMETERS.gmail_read_thread, args)) {
           throw connectorReadFailure(

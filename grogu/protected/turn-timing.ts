@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
 import type {
   ProtectedTurnIssue,
   ProtectedWorkerStartFailure,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
-import type { NativeSdkTiming } from "./member-worker-contract.js";
+import type { NativeSdkTiming, NativeToolExposure } from "./member-worker-contract.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
 type Phase =
@@ -188,6 +189,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let toolCalls = 0;
   let toolMs = 0;
   let nativeSdk: NativeSdkTiming | undefined;
+  let sdkToolExposure: (NativeToolExposure[number] & { sha256?: string })[] | undefined;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
   const scripts = createScriptTurnEvidence();
@@ -222,6 +224,23 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     },
     nativeSdk(report: NativeSdkTiming) {
       nativeSdk = report;
+    },
+    nativeToolExposure(snapshots: NativeToolExposure) {
+      sdkToolExposure = snapshots.map(({ phase, tools }) => {
+        if (tools === null) {
+          return { phase, tools };
+        }
+        const flagOrder = (flag: boolean | null) => (flag === null ? -1 : Number(flag));
+        const ordered = tools.toSorted((a, b) =>
+          a.name === b.name
+            ? flagOrder(a.deferLoading) - flagOrder(b.deferLoading)
+            : a.name < b.name
+              ? -1
+              : 1,
+        );
+        const sha256 = createHash("sha256").update(JSON.stringify(ordered)).digest("hex");
+        return { phase, tools: ordered, sha256 };
+      });
     },
     /** One finished tool call. Parallel calls overlap, so their durations add up past wall time. */
     tool: (kind: ProtectedActivity["kind"], durationMs: number) => {
@@ -314,6 +333,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ),
           ...(scriptReport ? { scripts: scriptReport } : {}),
           ...(nativeSdk ? { nativeSdk } : {}),
+          ...(sdkToolExposure ? { sdkToolExposure } : {}),
         }),
       );
       return result satisfies ProtectedTurnTiming;

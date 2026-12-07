@@ -643,7 +643,7 @@ export async function createNativeCopilotSession({
         const serverName = nativeBrowserServer;
         const running = async () => (await mcp.isServerRunning({ serverName })).running;
         if (await running()) {
-          return;
+          return false;
         }
         signal.throwIfAborted();
         try {
@@ -651,6 +651,7 @@ export async function createNativeCopilotSession({
           if (!(await running())) {
             throw new Error("The Playwright MCP server did not start.");
           }
+          return true;
         } catch (error) {
           signal.throwIfAborted();
           throw new Error("Alcove could not start Playwright.", { cause: error });
@@ -658,8 +659,7 @@ export async function createNativeCopilotSession({
       })().finally(() => {
         browserStarting = undefined;
       });
-      await browserStarting;
-      return "Playwright is ready. Use the matching browser tool for the requested action.";
+      return await browserStarting;
     },
   };
   const close = () => {
@@ -682,6 +682,7 @@ export async function createNativeCopilotSession({
       streamReasoning,
       contextSize,
       contextTier,
+      onToolExposure,
       tools = [],
       ...turn
     }) {
@@ -705,6 +706,28 @@ export async function createNativeCopilotSession({
         );
       }, 30_000);
       const setupCancellation = addAbortListener(signal, () => setup.reject(signal.reason));
+      let exposureBudget = 8;
+      const exposureChanges = new Set();
+      const snapshot = async (phase) => {
+        if (
+          !onToolExposure ||
+          typeof session.rpc?.tools?.getCurrentMetadata !== "function" ||
+          signal.aborted ||
+          exposureBudget-- <= 0
+        ) {
+          return;
+        }
+        const record = onToolExposure(phase);
+        let metadata = null;
+        try {
+          ({ tools: metadata } = await session.rpc.tools.getCurrentMetadata());
+        } catch {
+          // The diagnostic must not stop or delay model traffic on a failed metadata RPC.
+        }
+        if (!signal.aborted) {
+          record(metadata);
+        }
+      };
       try {
         const effectiveTier =
           contextTier ?? (selectedModel?.contextTier === "long_context" ? "default" : undefined);
@@ -763,6 +786,12 @@ export async function createNativeCopilotSession({
               invocationSignal.throwIfAborted();
               const result = await handler(args, { ...invocation, signal: invocationSignal });
               invocationSignal.throwIfAborted();
+              if (tool === openBrowser) {
+                if (result) {
+                  exposureChanges.add("playwright");
+                }
+                return "Playwright is ready. Use the matching browser tool for the requested action.";
+              }
               return result;
             },
           });
@@ -770,8 +799,28 @@ export async function createNativeCopilotSession({
         await Promise.race([setup.promise, session.setTools(boundTools)]);
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
+        void snapshot("dispatch");
+        let observedFirstModelReply = false;
         const reply = await sendTurn(session, {
           ...turn,
+          onEvent(event) {
+            if (!event.checkpoint && !event.agentId) {
+              if (event.type === "tool_search.activated") {
+                exposureChanges.add("tool-search");
+              } else if (event.type === "assistant.usage") {
+                if (!observedFirstModelReply) {
+                  observedFirstModelReply = true;
+                  void snapshot("first-response");
+                }
+                // The SDK publishes refreshed metadata after rebuilding tools for inference.
+                for (const change of exposureChanges) {
+                  void snapshot(change);
+                }
+                exposureChanges.clear();
+              }
+            }
+            turn.onEvent?.(event);
+          },
           onReasoning: reasoningSummary || streamReasoning ? turn.onReasoning : undefined,
           signal,
           native: true,

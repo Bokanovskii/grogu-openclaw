@@ -3614,6 +3614,17 @@ completion. `admissionMs` counts from
 request handling start; `providerRequestStartMs`, `firstProviderOutputMs`,
 `firstClientVisibleOutputMs`, and `completionMs` count from the end of admission.
 If the client supplied a UUID request ID, `requestId` links the record to that request.
+Native SDK turns can include `sdkToolExposure`. The guest takes snapshots at
+dispatch and after the first model response. After tool-search activation or
+Playwright connection it waits for the next SDK usage event, after the SDK
+refreshes its catalog. The trace keeps tool names, the SDK's deferral flags
+(`null` when not reported), and a SHA-256 hash of each sorted list. It excludes
+descriptions, schemas, arguments, and tool output. A null list means usable
+metadata was not captured before the turn ended. The trace is bounded and can
+omit later snapshots; a guest that exits without a terminal frame cannot
+report them. These snapshots show the SDK catalog, not the exact tools sent to
+the provider. Deploy the accepting host before the guest media, and roll back
+that media before rolling back the host.
 It also has `accessChecks`, `accessValidationMs`, and the fixed `complete`,
 `failed`, or `interrupted` outcome. Failed turns include a fixed `failurePhase`
 and `failureReason` when known. A failed native workspace start also includes

@@ -799,6 +799,7 @@ export async function runNativeProtectedTurn(options: {
           images: turnImages,
           authority: attemptAuthority,
           onEvent,
+          onToolExposure: turn.noteNativeToolExposure,
           onFrame(type, tool) {
             lastNativeEvent = type;
             if (tool) {

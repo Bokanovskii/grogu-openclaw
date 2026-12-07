@@ -1070,16 +1070,47 @@ for (const provider of ["github-copilot", "sparky"]) {
 test("native web and Playwright activity crosses the socket without host wrappers", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   let emit;
+  const largeReply = "\u6f22".repeat(16_330);
   const setModel = t.mock.fn(async () => {});
   const setTools = t.mock.fn(async () => {});
+  let searched = false;
+  let browserStarted = false;
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setModel,
     setTools,
+    rpc: {
+      tools: {
+        async getCurrentMetadata() {
+          return {
+            tools: [
+              { name: "gmail_search_threads", deferLoading: false, description: "Do not retain." },
+              { name: "custom_fixture", deferLoading: !searched, input_schema: { private: true } },
+              ...(browserStarted ? [{ name: "alcove_browser-browser_navigate" }] : []),
+            ],
+          };
+        },
+      },
+      mcp: {
+        async isServerRunning() {
+          return { running: browserStarted };
+        },
+        async startServer() {
+          browserStarted = true;
+        },
+      },
+    },
     on: (listener) => {
       emit = listener;
       return () => {};
     },
-    sendAndWait: async () => {
+    sendAndWait: async ({ prompt }) => {
+      if (prompt === "Return a long reply.") {
+        return { data: { content: largeReply } };
+      }
+      searched = true;
+      emit({ type: "tool_search.activated" });
+      const browser = setTools.mock.calls[0].arguments[0][0];
+      await browser.handler({}, {});
       for (const status of ["in_progress", "searching", "completed", "completed"]) {
         emit({
           type: "assistant.server_tool_progress",
@@ -1247,7 +1278,20 @@ test("native web and Playwright activity crosses the socket without host wrapper
     turnId,
     websocketFallbackStartedThisCall: false,
   });
-  assert.deepEqual(await receive(), { type: "complete", turnId, text: "Public sources read." });
+  const gmail = { name: "gmail_search_threads", deferLoading: false };
+  const custom = { name: "custom_fixture", deferLoading: false };
+  const navigate = { name: "alcove_browser-browser_navigate", deferLoading: null };
+  assert.deepEqual(await receive(), {
+    type: "complete",
+    turnId,
+    text: "Public sources read.",
+    sdkToolExposure: [
+      { phase: "dispatch", tools: [gmail, { ...custom, deferLoading: true }] },
+      { phase: "first-response", tools: [gmail, custom, navigate] },
+      { phase: "tool-search", tools: [gmail, custom, navigate] },
+      { phase: "playwright", tools: [gmail, custom, navigate] },
+    ],
+  });
   assert.deepEqual(setModel.mock.calls[0].arguments, [
     model,
     { reasoningEffort: "medium", reasoningSummary: "concise" },
@@ -1256,6 +1300,18 @@ test("native web and Playwright activity crosses the socket without host wrapper
     setTools.mock.calls[0].arguments[0].map(({ name }) => name),
     ["open_alcove_browser"],
   );
+  send({
+    type: "turn",
+    model,
+    turnId: "large-reply",
+    prompt: "Return a long reply.",
+    tools: [],
+  });
+  assert.deepEqual(await receive(), {
+    type: "complete",
+    turnId: "large-reply",
+    text: largeReply,
+  });
   send({ type: "close" });
   await worker;
 });
@@ -1385,6 +1441,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     prompt: "Click the Fixture link.",
     tools: [
       {
+        name: "gmail_search_threads",
+        description: "Search synthetic mail.",
+        parameters: { type: "object", additionalProperties: false },
+      },
+      {
         name: "host_fixture_tool",
         description: "Read a synthetic host value.",
         parameters: { type: "object", additionalProperties: false },
@@ -1456,6 +1517,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.match(instructions, /denies access.*report the site and any observed HTTP status/u);
   assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
+  assert.ok(body.tools.some(({ function: tool }) => tool.name === "gmail_search_threads"));
   assert.ok(body.tools.some(({ function: tool }) => /(^|[-_])web_search$/u.test(tool.name)));
   assert.ok(
     !body.tools.some(({ function: tool }) => /^github[-_](?!web_search$)/u.test(tool.name)),
@@ -1572,6 +1634,22 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(response.turnId, turnId);
     if (response.type === "complete") {
       assert.equal(response.text, "Sparky replied.");
+      const observed = (phase) =>
+        response.sdkToolExposure.find((snapshot) => snapshot.phase === phase)?.tools;
+      assert.ok(
+        observed("first-response")?.some(
+          ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading !== true,
+        ),
+        "The SDK must report Gmail without an explicit deferral flag on the cold turn.",
+      );
+      assert.ok(
+        observed("tool-search")?.some(({ name }) => name === "host_fixture_tool"),
+        "The SDK must report the tool-search catalog after activation.",
+      );
+      assert.ok(
+        observed("playwright")?.some(({ name }) => name.endsWith("browser_navigate")),
+        "The SDK must report the late-bound Playwright tools.",
+      );
       break;
     }
     assert.ok(response.type === "delta" || response.type === "usage");

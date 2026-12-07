@@ -69,6 +69,9 @@ type TurnInput = {
   images?: readonly { mimeType: string; bytes: Uint8Array }[];
   authority: Authority;
   onFrame?(type: NativeSessionEvent["type"], tool?: string): void;
+  onToolExposure?(
+    exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
+  ): void;
   onEvent(event: Output): void | Promise<void>;
   onTool(
     event: Tool,
@@ -629,6 +632,12 @@ export async function openMemberWorkerNativeSession(options: {
             const name =
               event.type === "tool" || event.type === "activity" ? event.name : undefined;
             input.onFrame?.(event.type, name && tools.has(name) ? name : undefined);
+            if (
+              (event.type === "complete" || event.type === "requestFailed") &&
+              event.sdkToolExposure
+            ) {
+              input.onToolExposure?.(event.sdkToolExposure);
+            }
           }
           switch (event?.type) {
             case undefined:

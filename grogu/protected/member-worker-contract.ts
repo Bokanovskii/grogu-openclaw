@@ -178,6 +178,34 @@ export type NativeSdkTiming = Static<typeof nativeSdkTiming>;
 export const isNativeSdkTiming = (value: unknown): value is NativeSdkTiming =>
   Value.Check(nativeSdkTiming, value);
 const nativeText = Type.String({ maxLength: OWNER_WORKER_INFERENCE_REQUEST_BYTES });
+const nativeToolExposure = Type.Array(
+  Type.Object(
+    {
+      phase: Type.Union([
+        Type.Literal("dispatch"),
+        Type.Literal("first-response"),
+        Type.Literal("tool-search"),
+        Type.Literal("playwright"),
+      ]),
+      tools: Type.Union([
+        Type.Null(),
+        Type.Array(
+          Type.Object(
+            {
+              name: Type.String({ pattern: "^[A-Za-z0-9_./:-]{1,128}$" }),
+              deferLoading: Type.Union([Type.Boolean(), Type.Null()]),
+            },
+            { additionalProperties: false },
+          ),
+          { maxItems: 96 },
+        ),
+      ]),
+    },
+    { additionalProperties: false },
+  ),
+  { maxItems: 8 },
+);
+export type NativeToolExposure = Static<typeof nativeToolExposure>;
 const nativeTokenCount = Type.Optional(
   Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 );
@@ -281,7 +309,12 @@ const nativeEvent = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
-    { type: Type.Literal("complete"), turnId: nativeId, text: nativeText },
+    {
+      type: Type.Literal("complete"),
+      turnId: nativeId,
+      text: nativeText,
+      sdkToolExposure: Type.Optional(nativeToolExposure),
+    },
     { additionalProperties: false },
   ),
   Type.Object({ type: Type.Literal("parked"), turnId: nativeId }, { additionalProperties: false }),
@@ -312,6 +345,7 @@ const nativeEvent = Type.Union([
       status: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
       timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
       replaySafe: Type.Boolean(),
+      sdkToolExposure: Type.Optional(nativeToolExposure),
       diagnostic: Type.Optional(
         Type.Object(
           {

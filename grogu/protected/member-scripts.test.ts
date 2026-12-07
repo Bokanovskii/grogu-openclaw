@@ -2806,29 +2806,27 @@ test("input staging admission releases copied-byte reservations after cancellati
   await replacement.close();
 });
 
-test("a parent and specialist keep separate scratch and share one member execution slot", async (t) => {
+test("two turns keep separate scratch and share one member execution slot", async (t) => {
   const f = fixture();
   t.after(() => f.broker.shutdown());
   await f.broker.start();
-  const parentInvocation = invocation().scope;
-  const parent = f.broker.openSession(parentInvocation);
-  const specialist = f.broker.openSession({
-    ...invocation().scope,
-    parentRunId: parentInvocation.runId,
-  });
-  await parent.bindings.write({ path: "main.py", text: "print(1)" });
-  await specialist.bindings.write({ path: "main.py", text: "print(2)" });
+  const firstInvocation = invocation().scope;
+  const firstTurn = f.broker.openSession(firstInvocation);
+  const secondInvocation = invocation().scope;
+  const secondTurn = f.broker.openSession(secondInvocation);
+  await firstTurn.bindings.write({ path: "main.py", text: "print(1)" });
+  await secondTurn.bindings.write({ path: "main.py", text: "print(2)" });
   const opened = f.calls.filter((request) => request.op === "workspace.open");
   assert.equal(opened.length, 2);
   assert.ok(opened[0]?.op === "workspace.open" && opened[1]?.op === "workspace.open");
   assert.equal(opened[0].memberKey, opened[1].memberKey);
   assert.notEqual(opened[0].workspaceId, opened[1].workspaceId);
   assert.equal(
-    (await parent.bindings.execute({ language: "python", path: "main.py" })).state,
+    (await firstTurn.bindings.execute({ language: "python", path: "main.py" })).state,
     "running",
   );
   assert.equal(
-    (await specialist.bindings.execute({ language: "python", path: "main.py" })).state,
+    (await secondTurn.bindings.execute({ language: "python", path: "main.py" })).state,
     "queued",
   );
   const executions = () => f.calls.filter((request) => request.op === "workspace.execute");
@@ -2836,14 +2834,16 @@ test("a parent and specialist keep separate scratch and share one member executi
   const first = executions()[0];
   assert.ok(first?.op === "workspace.execute");
   f.statuses.set(first.jobId, "exited");
-  const status = await parent.bindings.status();
+  const status = await firstTurn.bindings.status();
   assert.equal(status.settled, true);
   assert.equal(status.workspaceClosed, false);
   assert.equal(executions().length, 2);
   assert.notEqual(executions()[0]?.workspaceId, executions()[1]?.workspaceId);
-  await f.broker.closeTurn(parentInvocation);
-  assert.equal((await parent.bindings.status()).workspaceClosed, true);
-  assert.equal((await specialist.bindings.status()).workspaceClosed, true);
+  await f.broker.closeTurn(firstInvocation);
+  assert.equal((await firstTurn.bindings.status()).workspaceClosed, true);
+  assert.equal((await secondTurn.bindings.status()).workspaceClosed, false);
+  await f.broker.closeTurn(secondInvocation);
+  assert.equal((await secondTurn.bindings.status()).workspaceClosed, true);
   assert.equal(f.calls.filter((request) => request.op === "workspace.close").length, 2);
 });
 

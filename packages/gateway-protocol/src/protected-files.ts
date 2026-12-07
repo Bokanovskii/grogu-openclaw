@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { id, node, protectedAgentId } from "./protected-fields.js";
+import { id, node } from "./protected-fields.js";
 
 export const PROTECTED_FILES_CAPABILITY = "files-v1";
 export const PROTECTED_ARTIFACT_RETENTION_CAPABILITY = "artifacts-retention-v1";
@@ -98,15 +98,10 @@ export const ProtectedArtifactDeleteResponseSchema = node({
   deletedId: ProtectedArtifactIdSchema,
   writeApplied: Type.Literal(true),
 });
-export const ProtectedFileEventSchema = Type.Union([
-  node({ type: Type.Literal("file"), file: ProtectedFileReferenceSchema }),
-  node({
-    type: Type.Literal("child-file"),
-    runId: id,
-    agentId: protectedAgentId,
-    file: ProtectedFileReferenceSchema,
-  }),
-]);
+export const ProtectedFileEventSchema = node({
+  type: Type.Literal("file"),
+  file: ProtectedFileReferenceSchema,
+});
 export const ProtectedArtifactRetentionSchema = Type.Union([
   Type.Literal("retain"),
   Type.Literal("delete-exclusive"),

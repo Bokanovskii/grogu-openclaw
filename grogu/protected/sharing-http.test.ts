@@ -55,15 +55,6 @@ import { readSessionTranscriptWatermarkAsync } from "../../src/config/sessions/s
 import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { onInternalDiagnosticEvent } from "../../src/infra/diagnostic-events.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
-import { getBoundLegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
-import type { PluginInstanceHandle } from "../../src/plugins/plugin-instance-scope.js";
-import { collectRegistryInvocationInstances } from "../../src/plugins/plugin-invocation-scope.js";
-import {
-  getCanonicalGatewayContextResolver,
-  getGatewayContextLifetime,
-  getPluginRuntimeGatewayRequestScope,
-} from "../../src/plugins/runtime/gateway-request-scope.js";
-import { getPluginRuntimeGenerationRegistry } from "../../src/plugins/runtime/generation-scope.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { runOpenClawStateWorkerOperation } from "../../src/state/openclaw-state-worker-store.js";
 import {
@@ -2948,15 +2939,7 @@ void test(
     const startedAt = performance.now();
     const phases = new Map<string, string>();
     const pendingAwaits = new Map<number, { lane: string; label: string; atMs: number }>();
-    const gateways = new Map<
-      string,
-      { schedulerSignal: AbortSignal; lifetimeSignal?: AbortSignal }
-    >();
-    const instances = new Set<PluginInstanceHandle>();
-    const activeTurns = new Map<
-      string,
-      { lane: string; turn: ProtectedTurn; sessions: Set<string>; runtimeLeasePhase: string }
-    >();
+    const activeTurns = new Map<string, { lane: string; turn: ProtectedTurn }>();
     let sequence = 0;
     let nativeTurnSequence = 0;
     let emitted = 0;
@@ -2996,11 +2979,6 @@ void test(
           aborted: t.signal.aborted,
           phases: Object.fromEntries(phases),
           pendingAwaits: [...pendingAwaits.values()].slice(0, 24),
-          gateways: [...gateways].map(([lane, gateway]) => ({
-            lane,
-            schedulerAborted: gateway.schedulerSignal.aborted,
-            lifetimeAborted: gateway.lifetimeSignal?.aborted ?? null,
-          })),
           activeResources: process.getActiveResourcesInfo(),
           modelRequests: providerState.native?.requests.length ?? null,
           completedModelRequests: providerState.native?.completedRequests ?? null,
@@ -3009,26 +2987,7 @@ void test(
             runId: state.turn.runId,
             sessionId: state.turn.id,
             signalAborted: state.turn.signal.aborted,
-            observedRuntimeLeasePhase: state.runtimeLeasePhase,
-            childSessionAccessKeys: [...state.sessions],
           })),
-          pluginWork: [...instances]
-            .filter(
-              (instance) =>
-                instance.retainedWorkCount ||
-                instance.ordinaryCallCount ||
-                instance.replacementPending ||
-                instance.disposing,
-            )
-            .slice(0, 24)
-            .map((instance) => ({
-              id: instance.owner?.record.id,
-              retainedWorkCount: instance.retainedWorkCount,
-              ordinaryCallCount: instance.ordinaryCallCount,
-              replacementPending: instance.replacementPending,
-              disposing: instance.disposing,
-              acceptingCalls: instance.acceptingCalls,
-            })),
           synthetic: true,
         }),
       );
@@ -3367,76 +3326,11 @@ void test(
     providerState.native = canonical;
     useCanonicalResearchRun(async (turn) => {
       const lane = `${turn.automationContextAccess ?? "member"}:${++nativeTurnSequence}`;
-      const state = { lane, turn, sessions: new Set<string>(), runtimeLeasePhase: "unobserved" };
-      activeTurns.set(turn.runId, state);
-      let deleteReady = false;
+      activeTurns.set(turn.runId, { lane, turn });
       const mark = turn.markStep;
       t.mock.method(turn, "markStep", (step: Parameters<ProtectedTurn["markStep"]>[0]) => {
         note(lane, step);
-        if (step === "childCleanupReadyToDelete") {
-          deleteReady = true;
-        }
-        if (
-          step === "childRuntimeAcquiring" ||
-          step === "childRuntimeAcquired" ||
-          step === "childRuntimeReleasing" ||
-          step === "childrenRunSettled"
-        ) {
-          state.runtimeLeasePhase = step;
-        }
-        if (step === "childGatewayAdmitting") {
-          const registry = getPluginRuntimeGenerationRegistry();
-          if (registry) {
-            for (const instance of collectRegistryInvocationInstances(registry)) {
-              instances.add(instance);
-            }
-          }
-        }
         mark(step);
-      });
-      const registerSession = turn.registerChildSession;
-      let gatewayObserved = false;
-      t.mock.method(turn, "registerChildSession", (key: string) => {
-        assert.equal(turn.researchPass, undefined, "Research must run directly without children.");
-        const release = registerSession(key);
-        state.sessions.add(key);
-        if (!gatewayObserved) {
-          gatewayObserved = true;
-          const scope = getPluginRuntimeGatewayRequestScope();
-          const resolver = scope?.resolveGatewayContext ?? scope?.context?.resolveGatewayContext;
-          const owner = resolver ? getCanonicalGatewayContextResolver(resolver) : undefined;
-          const context = owner ? owner() : scope?.context;
-          if (context) {
-            const track = context.trackExecution;
-            t.mock.method(context, "trackExecution", <T>(run: () => T | Promise<T>) =>
-              awaitPhase(lane, deleteReady ? "sessions.delete" : "gateway.execution", () =>
-                track(run),
-              ),
-            );
-          }
-          const host = getBoundLegacyPluginSdkResourceHost();
-          if (host) {
-            gateways.set(lane, {
-              schedulerSignal: host.scheduler.signal,
-              ...(owner ? { lifetimeSignal: getGatewayContextLifetime(owner).signal } : {}),
-            });
-            const drain = host.drainWork.bind(host);
-            t.mock.method(host, "drainWork", () =>
-              awaitPhase(lane, "gateway.sdk.drainWork", drain),
-            );
-            const releaseClaim = host.releaseClaim.bind(host);
-            t.mock.method(host, "releaseClaim", (claim: Parameters<typeof releaseClaim>[0]) => {
-              releaseClaim({
-                release: () => awaitPhase(lane, "gateway.sdk.claim.release", () => claim.release()),
-              });
-            });
-          }
-          note(lane, "gateway.observed", context !== undefined && host !== undefined);
-        }
-        return () => {
-          release();
-          state.sessions.delete(key);
-        };
       });
       try {
         await awaitPhase(lane, "canonical.run", () => canonical.turns.run(turn));

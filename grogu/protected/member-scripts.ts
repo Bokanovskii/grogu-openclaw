@@ -75,7 +75,6 @@ export type ScriptInvocation = {
   memberId: string;
   sessionId: string;
   runId: string;
-  parentRunId?: string;
   networkless?: true;
   signal: AbortSignal;
   assertCurrent: () => void;
@@ -345,8 +344,8 @@ export function createProtectedScriptBroker(options: {
       owned(scope.parent);
     }
   };
-  const turnKey = (invocation: Pick<ScriptInvocation, "memberId" | "runId" | "parentRunId">) =>
-    JSON.stringify([invocation.memberId, invocation.parentRunId ?? invocation.runId]);
+  const turnKey = (invocation: Pick<ScriptInvocation, "memberId" | "runId">) =>
+    JSON.stringify([invocation.memberId, invocation.runId]);
   async function check(scope: Scope) {
     owned(scope);
     await scope.invocation.revalidate();

@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import type {
-  ProtectedAgentMention,
   ProtectedModel,
   ProtectedMessage,
   ProtectedActivity,
@@ -11,7 +10,6 @@ import type {
   ProtectedFileReference,
   ProtectedAttachment,
 } from "@openclaw/gateway-protocol/protected";
-import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
@@ -23,7 +21,6 @@ import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../../src/agents/admitted-run-context.js";
-import type { ClientToolDefinition } from "../../src/agents/command/shared-types.js";
 import type { EmbeddedAgentExecutionPhase } from "../../src/agents/embedded-agent-runner/execution-phase.js";
 import { withProviderPromptToolObserver } from "../../src/agents/embedded-agent-runner/provider-prompt-state.js";
 import type { RunEntryCandidateOptions } from "../../src/agents/embedded-agent-runner/run-entry.js";
@@ -35,22 +32,16 @@ import {
   type TerminalModelRequestMetadata,
 } from "../../src/agents/model-request-telemetry.js";
 import type { OpenClawToolsOptions } from "../../src/agents/openclaw-tools.types.js";
-import {
-  scopePreparedModelRuntimeLease,
-  withPreparedModelRuntimePluginGenerationScope,
-} from "../../src/agents/prepared-model-runtime-generation-scope.js";
+import { withPreparedModelRuntimePluginGenerationScope } from "../../src/agents/prepared-model-runtime-generation-scope.js";
 import {
   createRequestModelCredential,
   withRequestModelDestination,
 } from "../../src/agents/request-model-credential.js";
-import { withRequestScopedChildExecution } from "../../src/agents/request-scoped-child-execution.js";
 import { SessionManager } from "../../src/agents/sessions/session-manager.js";
 import {
   chargeTranscriptWrite,
   hasTranscriptWriteBudget,
 } from "../../src/agents/sessions/transcript-write-budget.js";
-import { bindRequestOwnedSubagentExecution } from "../../src/agents/subagents/registry/subagent-registry-transient-content.js";
-import { spawnSubagentDirect } from "../../src/agents/subagents/spawn/subagent-spawn.js";
 import {
   withHostSessionAccess,
   type HostSessionAccess,
@@ -58,7 +49,6 @@ import {
 import { makeZeroUsageSnapshot, type NormalizedUsage } from "../../src/agents/usage.js";
 import { getReplyPayloadMetadata } from "../../src/auto-reply/reply-payload.js";
 import type { FollowupRun } from "../../src/auto-reply/reply/queue.js";
-import { readCanvasDocumentHtmlSource } from "../../src/canvas/documents.js";
 import { createDefaultDeps } from "../../src/cli/deps.js";
 import { parseDurationMs } from "../../src/cli/parse-duration.js";
 import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
@@ -77,8 +67,6 @@ import {
   createSyntheticPluginRuntimeClient,
   mergePluginRuntimeClientInternal,
 } from "../../src/gateway/server-plugin-runtime-client.js";
-import type { SessionTranscriptUsageSnapshot } from "../../src/gateway/session-transcript-derived-readers.js";
-import { readLatestSessionUsageFromTranscriptAsync } from "../../src/gateway/session-transcript-usage.js";
 import { onAgentEventForRun } from "../../src/infra/agent-events.js";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { GatewayScheduler } from "../../src/infra/gateway-scheduler.js";
@@ -90,10 +78,6 @@ import {
 } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
 import { LegacyPluginSdkResourceHost } from "../../src/plugins/legacy-sdk-resource-host.js";
-import {
-  delegateMemoryAudience,
-  type MemoryAudienceGrant,
-} from "../../src/plugins/memory-audience.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -114,7 +98,7 @@ import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import { hostResultPostMessageSchema } from "../plugins/research-topics/member-publication.schema.js";
 import { nonblank } from "../plugins/research-topics/schema-fields.js";
-import { seatsAeroToolName, travelPluginId } from "../plugins/travel/index.js";
+import { travelPluginId } from "../plugins/travel/index.js";
 import { protectedScriptGuidance, type ProtectedAgentDefinition } from "./agents.js";
 import { ALCOVE_BROWSER_PLUGIN_ID, ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import {
@@ -150,12 +134,7 @@ import { createNextCheckTool } from "./automations-chat/next-check.js";
 import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
 import type { ProtectedBrowserBroker, ProtectedBrowserSession } from "./browser/broker.js";
 import type { StorageFiles } from "./capacity.js";
-import {
-  chatFilesDirectory,
-  chatWidgetsDirectory,
-  chatWorkingFiles,
-  restrictChatFiles,
-} from "./chat-files.js";
+import { chatFilesDirectory, chatWorkingFiles, restrictChatFiles } from "./chat-files.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { copilotRateLimited, ProtectedError, providerTimeout } from "./errors.js";
 import { ALCOVE_FILES_PLUGIN_ID, type AlcoveFileBindings } from "./files/contract.js";
@@ -226,7 +205,6 @@ export type TurnInput = {
   accountGrantId?: string;
   requestId?: string;
   attachments?: PreparedAttachment[];
-  mentions?: ProtectedAgentMention[];
   provider: ProtectedModel["provider"];
   model: string;
   credential?: { accessToken: string; expiresAt?: number };
@@ -298,25 +276,11 @@ export type ProtectedTurn = {
   completeAutomation?: AutomationCompleteBindings["completeAutomation"];
   /**
    * Server-derived: a fresh, empty browser with no profile or member data. Never set for
-   * follow-ups in stored run chats, shared views or delegated children.
+   * follow-ups in stored run chats or shared views.
    */
   browserAccess?: "fresh";
   ownerChatBrowser?: true;
-  mentionedAgents: readonly Readonly<ProtectedAgentDefinition>[];
-  /** An admitted retry runs this one original task without writing another user turn. */
-  specialistRetry?: { agent: Readonly<ProtectedAgentDefinition>; task: string };
-  specialistTask?: {
-    begin: (agentId: string, task: string) => Promise<void>;
-    started: (runId: string) => Promise<void>;
-    finish: (state: "complete" | "failed") => Promise<void>;
-  };
   agent: Readonly<ProtectedAgentDefinition>;
-  /** The chat agent may hand the request to one other selectable agent; authoring turns cannot. */
-  routing?: {
-    tool: ClientToolDefinition;
-    briefMaxChars: number;
-    resolve: (agentId: string) => Readonly<ProtectedAgentDefinition> | undefined;
-  };
   sessionAccess: HostSessionAccess;
   sessionEntry?: SessionEntry;
   files: AuthorizedUserFiles;
@@ -331,43 +295,14 @@ export type ProtectedTurn = {
   markStep: ProtectedTurnTimer["at"];
   noteTiming?: ProtectedTurnTimer["note"];
   noteNativeSdkTiming?: ProtectedTurnTimer["nativeSdk"];
-  /** Reports one finished tool call of the turn or of a specialist it started. */
+  /** Reports one finished tool call of the turn. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;
   scriptEvidence?: Pick<
     import("./turn-timing.js").ProtectedTurnTimer["scripts"],
     "offered" | "tool"
   >;
-  /** Saves the member's message when no parent run does: a turn that goes straight to named agents. */
+  /** Saves the member's message for native turns. */
   saveUserMessage: () => Promise<void>;
-  saveChildResult: (result: {
-    runId: string;
-    agentId: string;
-    text: string;
-    timestamp: number;
-    widgets?: Widget[];
-    files?: ProtectedFileReference[];
-    activity?: ProtectedActivity[];
-    status?: "complete" | "failed";
-    usage?: SessionTranscriptUsageSnapshot;
-  }) => Promise<void>;
-  cleanupChildFiles: (sessionId: string) => Promise<void>;
-  chargeChildCreation: () => void;
-  registerChildSession: (sessionKey: string) => () => void;
-  childResult: (result: { runId: string; agentId: string; text: string }) => void;
-  childEvent: (
-    event: Extract<
-      ProtectedTurnEvent,
-      {
-        type:
-          | "child-start"
-          | "child-delta"
-          | "child-widget-draft"
-          | "child-widget"
-          | "child-file"
-          | "child-error";
-      }
-    >,
-  ) => void;
   usage: (tokens: number | null) => void;
   answeringModel?: (
     model: { provider: ProtectedModel["provider"]; id: string; accountGrantId?: string },
@@ -481,626 +416,6 @@ function widgetDraftEvent(data: Record<string, unknown>, draftBytes: Map<string,
       ? { html, offset }
       : {};
   return { type: "widget-draft" as const, id, ...draft, ...chunk };
-}
-
-async function runMentionedAgent(
-  config: OpenClawConfig,
-  turn: ProtectedTurn,
-  agent: Readonly<ProtectedAgentDefinition>,
-  credential: ReturnType<typeof createRequestModelCredential>,
-  recordUsage: (usage: NormalizedUsage | undefined) => void,
-  memberMemory: ProtectedMemberMemoryLease | undefined,
-  scripts: ProtectedScriptBroker | undefined,
-  bindTravel: ReturnType<typeof createProtectedTravelTools> | undefined,
-  task = turn.input.text ||
-    JSON.stringify({ attachments: turn.input.attachments?.map(({ metadata }) => metadata) }),
-) {
-  const children = new Map<
-    string,
-    {
-      sessionKey: string;
-      sessionId: string;
-      lifecycleRevision: string;
-      releaseSessionAccess: () => void;
-      releaseExecution: () => void;
-      stopEvents: () => void;
-      memoryGrant?: MemoryAudienceGrant;
-      files: AuthorizedUserFiles;
-      widgetFiles: AuthorizedUserFiles;
-      releaseFileAuthority: () => void;
-      scripts?: ProtectedScriptSession;
-      activity: Map<string, ProtectedActivity>;
-    }
-  >();
-  let savedResult = false;
-  let savedFailure = false;
-  let saveAttempted = false;
-  let usageReported = false;
-  let settle!: (outcome: "deleted" | "changed" | "failed") => void;
-  const settled = new Promise<"deleted" | "changed" | "failed">((resolve) => {
-    settle = resolve;
-  });
-  let spawnedRunId: string | undefined;
-  const widgets: Widget[] = [];
-  const fileReferences = new Map<string, ProtectedFileReference>();
-  const draftBytes = new Map<string, number>();
-  let updates = Promise.resolve();
-  let updateError: unknown;
-  const queueUpdate = (update: () => Promise<void>) => {
-    updates = updates
-      .then(() => (updateError ? undefined : update()))
-      .catch((error: unknown) => {
-        updateError ??= error;
-      });
-  };
-  const scope = {
-    provider: turn.input.provider,
-    model: turn.input.model,
-    ...(turn.automationContextAccess === "isolated"
-      ? { contextIsolation: "isolated" as const }
-      : {}),
-    signal: turn.signal,
-    assertCurrent: turn.assertCurrent,
-    revalidate: turn.revalidate,
-    resolveChild: ({
-      runId,
-      sessionKey,
-      sessionId,
-      lifecycleRevision,
-    }: {
-      runId: string;
-      sessionKey?: string;
-      sessionId: string;
-      lifecycleRevision: string;
-    }) => {
-      const child = children.get(runId);
-      if (
-        !child ||
-        child.sessionId !== sessionId ||
-        child.sessionKey !== sessionKey ||
-        child.lifecycleRevision !== lifecycleRevision ||
-        turn.signal.aborted
-      ) {
-        return undefined;
-      }
-      // Specialists act for the parent turn, so only Main's own model may apply automation edits.
-      const automationChat =
-        turn.automationContextAccess !== "isolated" && turn.automationChat && !turn.automationDraft
-          ? { chat: (({ update: _update, run: _run, ...chat }) => chat)(turn.automationChat) }
-          : undefined;
-      const automationNames = automationChat ? automationToolNames(automationChat) : [];
-      const assertChildCurrent = () => {
-        turn.assertCurrent();
-        if (children.get(runId) !== child) {
-          throw new Error("This specialist no longer owns its invocation.");
-        }
-      };
-      const parentResearch = turn.researchTopics;
-      const researchTopics = parentResearch
-        ? {
-            ...parentResearch,
-            assertCurrent: () => {
-              assertChildCurrent();
-              parentResearch.assertCurrent();
-            },
-          }
-        : undefined;
-      const bindChildFiles = turn.fileActions?.bindChild;
-      const travel = bindTravel?.({ ...turn, assertCurrent: assertChildCurrent });
-      const attachmentTools = turn.availableAttachments?.some((item) => item.kind === "document")
-        ? [ATTACHMENT_TOOL_NAME]
-        : [];
-      const tools = [
-        ...turnAgentTools(turn, agent),
-        ...attachmentTools,
-        ...(travel ? [travel.name] : []),
-        ...(child.memoryGrant ? memberMemoryToolNames : []),
-        ...(child.scripts ? SCRIPT_TOOL_NAMES : []),
-        ...automationNames,
-        ...(researchTopics ? researchToolNames : []),
-      ];
-      return {
-        onResultUsage: (usage: NormalizedUsage | undefined) => {
-          usageReported = true;
-          recordUsage(usage);
-        },
-        requestModelCredential: credential.handle,
-        images: protectedAttachmentImages(turn.input.attachments ?? []),
-        ...(turn.input.thinking === undefined ? {} : { thinkLevel: turn.input.thinking }),
-        memoryAudience: child.memoryGrant?.audience,
-        ...(turn.automationContextAccess === "isolated"
-          ? { contextIsolation: "isolated" as const }
-          : {}),
-        toolRuntimeBindings: {
-          ...(memberMemory && child.memoryGrant
-            ? { "memory-core": memberMemory.bindDelegated(child.memoryGrant.audience) }
-            : {}),
-          ...(bindChildFiles
-            ? {
-                [ALCOVE_FILES_PLUGIN_ID]: bindChildFiles(() => {
-                  turn.assertCurrent();
-                  if (children.get(runId) !== child) {
-                    throw new Error("The specialist file grant is no longer current.");
-                  }
-                }),
-              }
-            : {}),
-          ...(turn.availableAttachments?.length
-            ? {
-                [ATTACHMENT_PLUGIN_ID]: createAttachmentBindings(
-                  child.files,
-                  turn.availableAttachments,
-                  turn.revalidate,
-                ),
-              }
-            : {}),
-          ...(child.scripts ? { [SCRIPT_PLUGIN_ID]: child.scripts.bindings } : {}),
-          ...(travel ? { [travelPluginId]: travel } : {}),
-          ...(automationChat ? { [AUTOMATIONS_CHAT_PLUGIN_ID]: automationChat } : {}),
-          ...(researchTopics ? { "research-topics": researchTopics } : {}),
-        },
-        assertInvocationCurrent: assertChildCurrent,
-        userFileScope: {
-          files: chatWorkingFiles(child.files),
-          directory: chatFilesDirectory(sessionId),
-          cacheKey: createHash("sha256")
-            .update(`${turn.profileId}:${sessionId}:${runId}`)
-            .digest("hex"),
-        },
-        toolsAllow: tools,
-        toolExecutionAllow: tools,
-        extraSystemPrompt: [
-          turnAgentPrompt(turn, agent),
-          ...(child.memoryGrant ? [memberMemoryGuidance] : []),
-          ...(bindChildFiles
-            ? [
-                "The file tool in this specialist invocation reaches only artifacts from the current parent run. It cannot read the member library or unrelated files. Requested files save under the member's visible parent chat, not this temporary specialist chat.",
-              ]
-            : []),
-          attachmentGuidance(turn.availableAttachments ?? []),
-          protectedScriptGuidance(
-            Boolean(child.scripts),
-            scriptInputs(turn),
-            child.scripts?.bindings,
-          ),
-          ...(automationChat ? [automationsChatInstructions] : []),
-          ...(turn.automationContextAccess !== "isolated" && turn.replyContextText
-            ? [turn.replyContextText]
-            : []),
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-        skillsSnapshot: agent.skillsSnapshot,
-        clientCaps: ["inline-widgets"],
-      };
-    },
-  };
-  await withProtectedGatewayAuthority(config, turn, async () => {
-    const gatewayContextResolver = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
-    if (!gatewayContextResolver) {
-      throw new Error("Protected child requires its isolated local Gateway context.");
-    }
-    turn.chargeChildCreation();
-    turn.markStep("childSpawnStarting");
-    const result = await withRequestScopedChildExecution(scope, () =>
-      spawnSubagentDirect(
-        {
-          task,
-          label: `protected-${agent.id}`,
-          agentId: turn.target.agentId,
-          mode: "run",
-          cleanup: "delete",
-          expectsCompletionMessage: false,
-          context: "isolated",
-          lightContext: true,
-          thinking: turn.input.thinking,
-        },
-        {
-          config,
-          gatewayContextResolver,
-          agentSessionKey: turn.target.sessionKey,
-          requesterAgentIdOverride: turn.target.agentId,
-          requesterRunId: turn.runId,
-          expectedParentSessionId: turn.target.nativeSessionId,
-          transientLifetime: {
-            parentSessionKey: turn.target.sessionKey,
-            parentSessionId: turn.target.nativeSessionId,
-            profileId: turn.profileId,
-          },
-          assertActive: turn.assertCurrent,
-          beforeChildDispatch: async (child) => {
-            turn.assertCurrent();
-            if (
-              !child.lifecycleRevision ||
-              child.sessionKey === turn.target.sessionKey ||
-              children.has(child.runId)
-            ) {
-              throw new Error("Protected child identity is ambiguous.");
-            }
-            const releaseSessionAccess = turn.registerChildSession(child.sessionKey);
-            let releaseExecution: (() => void) | undefined;
-            let memoryGrant: MemoryAudienceGrant | undefined;
-            try {
-              if (memberMemory) {
-                memoryGrant = await delegateMemoryAudience(memberMemory.binding.audience, {
-                  sessionKey: child.sessionKey,
-                  storePath: turn.target.storePath,
-                  assertCallerCurrent: turn.assertCurrent,
-                });
-              }
-              turn.assertCurrent();
-              releaseExecution = bindRequestOwnedSubagentExecution({
-                runId: child.runId,
-                scope,
-              });
-            } catch (error) {
-              memoryGrant?.release();
-              releaseSessionAccess();
-              throw error;
-            }
-            const childChatIds = new Set([child.sessionId]);
-            const observeTool = createToolTimer(turn.toolTiming);
-            const widgetChatIds = new Set([turn.id, child.sessionId]);
-            children.set(child.runId, {
-              ...child,
-              releaseSessionAccess,
-              releaseExecution,
-              memoryGrant,
-              activity: new Map(),
-              files:
-                turn.automationContextAccess === "isolated"
-                  ? restrictChatFiles(turn.files, childChatIds)
-                  : turn.files,
-              widgetFiles:
-                turn.automationContextAccess === "isolated"
-                  ? restrictChatFiles(turn.files, widgetChatIds)
-                  : turn.files,
-              releaseFileAuthority: () => {
-                childChatIds.clear();
-                widgetChatIds.clear();
-              },
-              stopEvents: onAgentEventForRun(child.runId, ({ stream, data }) => {
-                if (stream === "assistant" && typeof data.text === "string") {
-                  const text = data.text;
-                  queueUpdate(async () => {
-                    turn.assertCurrent();
-                    turn.childEvent({
-                      type: "child-delta",
-                      runId: child.runId,
-                      agentId: agent.id,
-                      text,
-                      replace: true,
-                    });
-                  });
-                }
-                if (stream !== "tool") {
-                  return;
-                }
-                const durationMs = observeTool(data);
-                if (
-                  (data.phase === "start" || data.phase === "result") &&
-                  (data.name === seatsAeroToolName ||
-                    SCRIPT_TOOL_NAMES.some((name) => name === data.name))
-                ) {
-                  const callId = projectToolCallId(data.toolCallId);
-                  const activity = projectActivity(
-                    data.name,
-                    callId ? `${child.runId}:${callId}` : undefined,
-                    data.phase === "start" ? "running" : data.isError === true ? "failed" : "done",
-                    data.args,
-                  );
-                  const toolResult = isRecord(data.result) ? data.result : undefined;
-                  const script =
-                    data.phase === "result"
-                      ? projectScriptActivity(
-                          data.name,
-                          toolResult?.details,
-                          data.isError === true ? (toolResult?.content ?? []) : undefined,
-                        )
-                      : undefined;
-                  if (activity) {
-                    queueUpdate(async () => {
-                      turn.assertCurrent();
-                      const owned = children.get(child.runId);
-                      if (!owned) {
-                        throw new Error("Protected child activity authority is unavailable.");
-                      }
-                      const prior = owned.activity.get(activity.id);
-                      const item = {
-                        ...activity,
-                        ...(data.phase === "result" && prior?.tool
-                          ? { label: prior.label, tool: prior.tool }
-                          : {}),
-                        ...(script ? { script } : {}),
-                        ...(script?.kind === "error" ? { status: "failed" as const } : {}),
-                        ...(durationMs === undefined ? {} : { durationMs }),
-                      };
-                      await turn.activity(item);
-                      turn.assertCurrent();
-                      if (children.get(child.runId) !== owned) {
-                        throw new Error("Protected child activity authority changed.");
-                      }
-                      owned.activity.set(item.id, item);
-                    });
-                  }
-                }
-                const draft = widgetDraftEvent(data, draftBytes);
-                if (draft) {
-                  queueUpdate(async () => {
-                    turn.assertCurrent();
-                    turn.childEvent({
-                      type: "child-widget-draft",
-                      runId: child.runId,
-                      agentId: agent.id,
-                      draft,
-                    });
-                  });
-                }
-                if (data.phase !== "result" || data.isError === true || !isRecord(data.result)) {
-                  return;
-                }
-                const projected = projectToolResult(data.name, data.result.details);
-                for (const file of projected.files ?? []) {
-                  queueUpdate(async () => {
-                    turn.assertCurrent();
-                    fileReferences.set(file.id, file);
-                    turn.childEvent({
-                      type: "child-file",
-                      runId: child.runId,
-                      agentId: agent.id,
-                      file,
-                    });
-                  });
-                }
-                for (const widget of projected.widgets) {
-                  queueUpdate(async () => {
-                    if (widgets.some((item) => item.id === widget.id) || widgets.length >= 20) {
-                      return;
-                    }
-                    await turn.revalidate();
-                    const files = children.get(child.runId)?.widgetFiles;
-                    if (!files) {
-                      throw new Error("Protected child file authority is unavailable.");
-                    }
-                    await readCanvasDocumentHtmlSource(widget.id, {
-                      storage: {
-                        files,
-                        directory: chatWidgetsDirectory(child.sessionId),
-                      },
-                    });
-                    await turn.revalidate();
-                    await files.mkdir(chatWidgetsDirectory(turn.id));
-                    await files.move(
-                      `${chatWidgetsDirectory(child.sessionId)}/${widget.id}`,
-                      `${chatWidgetsDirectory(turn.id)}/${widget.id}`,
-                    );
-                    await turn.retainWidget?.(widget);
-                    turn.assertCurrent();
-                    widgets.push(widget);
-                    turn.childEvent({
-                      type: "child-widget",
-                      runId: child.runId,
-                      agentId: agent.id,
-                      ...widget,
-                    });
-                  });
-                }
-              }),
-            });
-            const ownedChild = children.get(child.runId);
-            if (!ownedChild) {
-              throw new Error("Protected child binding is unavailable.");
-            }
-            ownedChild.scripts = openScriptSession(scripts, turn, {
-              sessionId: child.sessionId,
-              runId: child.runId,
-              assertCurrent: () => {
-                turn.assertCurrent();
-                if (children.get(child.runId) !== ownedChild) {
-                  throw new Error("Protected child script authority changed.");
-                }
-              },
-            });
-            spawnedRunId = child.runId;
-            await turn.specialistTask?.started(child.runId);
-            turn.markStep("childDispatchReady");
-            turn.childEvent({ type: "child-start", runId: child.runId, agentId: agent.id });
-          },
-          beforeChildDeleteCleanup: async (child) => {
-            turn.markStep("childCleanupStarted");
-            const owned = children.get(child.runId);
-            if (
-              !owned ||
-              owned.sessionKey !== child.sessionKey ||
-              owned.sessionId !== child.sessionId ||
-              owned.lifecycleRevision !== child.lifecycleRevision
-            ) {
-              throw new Error("Protected child generation changed before cleanup.");
-            }
-            try {
-              owned.stopEvents();
-              await updates;
-              if (updateError) {
-                throw updateError;
-              }
-              const usage = await readLatestSessionUsageFromTranscriptAsync({
-                agentId: turn.target.agentId,
-                sessionKey: child.sessionKey,
-                sessionId: child.sessionId,
-                storePath: turn.target.storePath,
-              });
-              await turn.revalidate();
-              if (child.outcome?.status === "ok" && (child.resultText?.trim() || widgets.length)) {
-                try {
-                  turn.assertCurrent();
-                  saveAttempted = true;
-                  await turn.saveChildResult({
-                    runId: child.runId,
-                    agentId: agent.id,
-                    text: child.resultText ?? "",
-                    timestamp: Date.now(),
-                    widgets,
-                    files: [...fileReferences.values()],
-                    activity: [...owned.activity.values()],
-                    ...(usage ? { usage } : {}),
-                  });
-                  savedResult = true;
-                  turn.childResult({
-                    runId: child.runId,
-                    agentId: agent.id,
-                    text: child.resultText ?? "",
-                  });
-                } catch (error) {
-                  try {
-                    turn.assertCurrent();
-                  } catch {
-                    return;
-                  }
-                  throw error;
-                }
-              } else {
-                const message = "The agent could not complete its work.";
-                await turn.revalidate();
-                saveAttempted = true;
-                await turn.saveChildResult({
-                  runId: child.runId,
-                  agentId: agent.id,
-                  text: message,
-                  timestamp: Date.now(),
-                  status: "failed",
-                  widgets,
-                  files: [...fileReferences.values()],
-                  activity: [...owned.activity.values()],
-                  ...(usage ? { usage } : {}),
-                });
-                savedFailure = true;
-                turn.childEvent({
-                  type: "child-error",
-                  runId: child.runId,
-                  agentId: agent.id,
-                  code: "agent_failed",
-                  message,
-                });
-              }
-            } finally {
-              try {
-                await owned.scripts?.close();
-              } finally {
-                await turn.cleanupChildFiles(child.sessionId);
-              }
-            }
-            turn.markStep("childCleanupReadyToDelete");
-          },
-          childDeleteCleanupSettled: (outcome) => {
-            turn.markStep("childDeleteSettled");
-            const child = spawnedRunId ? children.get(spawnedRunId) : undefined;
-            child?.releaseFileAuthority();
-            child?.releaseSessionAccess();
-            child?.releaseExecution();
-            child?.memoryGrant?.release();
-            settle(outcome);
-          },
-          requesterModel: { provider: scope.provider, model: scope.model },
-          requesterThinkingLevel: turn.input.thinking,
-        },
-      ),
-    );
-    if (result.status !== "accepted" || !result.runId || result.runId !== spawnedRunId) {
-      const error = new ProtectedError(
-        502,
-        "agent_failed",
-        "The mentioned agent could not complete its work.",
-      );
-      if (result.error) {
-        error.cause = new Error(result.error);
-      }
-      throw error;
-    }
-    turn.assertCurrent();
-    const outcome = await settled;
-    turn.assertCurrent();
-    if (outcome !== "deleted" || !savedResult) {
-      throw new ProtectedError(
-        502,
-        "agent_failed",
-        "The mentioned agent could not complete its work.",
-      );
-    }
-  })
-    .catch(async (error: unknown) => {
-      for (const child of children.values()) {
-        child.stopEvents();
-      }
-      await updates;
-      if (spawnedRunId && !savedResult && !savedFailure && !saveAttempted) {
-        const message = "The agent could not complete its work.";
-        await turn.revalidate();
-        await turn.saveChildResult({
-          runId: spawnedRunId,
-          agentId: agent.id,
-          text: message,
-          timestamp: Date.now(),
-          status: "failed",
-          widgets,
-          files: [...fileReferences.values()],
-        });
-        turn.childEvent({
-          type: "child-error",
-          runId: spawnedRunId,
-          agentId: agent.id,
-          code: "agent_failed",
-          message,
-        });
-      }
-      throw error;
-    })
-    .finally(async () => {
-      for (const child of children.values()) {
-        child.stopEvents();
-        child.releaseFileAuthority();
-        child.releaseSessionAccess();
-        child.releaseExecution();
-        child.memoryGrant?.release();
-      }
-      await Promise.all([...children.values()].map((child) => child.scripts?.close()));
-      children.clear();
-      if (spawnedRunId && !usageReported) {
-        recordUsage(undefined);
-      }
-    });
-}
-
-function readRoute(
-  turn: ProtectedTurn,
-  calls: readonly { name: string; arguments: string }[] | undefined,
-  routing: ProtectedTurn["routing"],
-) {
-  if (!calls?.length) {
-    return undefined;
-  }
-  if (!routing) {
-    throw new ProtectedError(
-      502,
-      "agent_failed",
-      `${turn.agent.name} could not finish this request.`,
-    );
-  }
-  const call = calls.length === 1 ? calls[0] : undefined;
-  const params = call?.name === routing.tool.function.name && safeParseJsonRecord(call.arguments);
-  const agent =
-    params && typeof params.agentId === "string" ? routing.resolve(params.agentId) : undefined;
-  const brief = params && typeof params.brief === "string" ? params.brief.trim() : "";
-  if (!agent || agent.id === turn.agent.id || !brief || brief.length > routing.briefMaxChars) {
-    throw new ProtectedError(
-      502,
-      "agent_failed",
-      `${turn.agent.name} could not hand this request to another agent.`,
-    );
-  }
-  return {
-    agent,
-    task: `The member asked ${turn.agent.name}:\n${turn.input.text}\n\n${turn.agent.name} handed it to you with this brief:\n${brief}`,
-  };
 }
 
 async function withProtectedGatewayAuthority<T>(
@@ -1510,8 +825,6 @@ async function runOwnerCopilotChat(
     !scripts ||
     !route ||
     turn.input.fallback ||
-    turn.mentionedAgents.length ||
-    turn.specialistRetry ||
     unsupportedModel ||
     unsupportedTurn ||
     unsupportedAttachment
@@ -1523,11 +836,9 @@ async function runOwnerCopilotChat(
           ? ("unsupported-model" as const)
           : turn.input.fallback
             ? ("configured-fallback" as const)
-            : turn.mentionedAgents.length || turn.specialistRetry
-              ? ("specialist" as const)
-              : unsupportedTurn
-                ? ("unsupported-turn" as const)
-                : ("unsupported-attachment" as const),
+            : unsupportedTurn
+              ? ("unsupported-turn" as const)
+              : ("unsupported-attachment" as const),
       ineligible: new ProtectedError(
         422,
         "model_unavailable",
@@ -2192,9 +1503,7 @@ export function createCanonicalProtectedTurns(options: {
         options.nativeDispatcher &&
         options.scripts &&
         turn.nativeHistory &&
-        (provider === "sparky" || provider === "github-copilot") &&
-        !turn.mentionedAgents.length &&
-        !turn.specialistRetry
+        (provider === "sparky" || provider === "github-copilot")
           ? { scripts: options.scripts, history: turn.nativeHistory }
           : undefined;
       if (!native && turn.hasCappedDelegatedModel?.()) {
@@ -2449,7 +1758,6 @@ export function createCanonicalProtectedTurns(options: {
         credential = requestCredential;
         const mainConnectors =
           native && turn.automationContextAccess !== "isolated" ? turn.nativeConnectors : undefined;
-        const routing = native ? undefined : turn.routing;
         const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
         const automationTools =
           chatBindings.chat || chatBindings.draft
@@ -2494,85 +1802,6 @@ export function createCanonicalProtectedTurns(options: {
           });
         }
         turn.markStep("memoryOpened");
-        const runChildren = (
-          children: readonly { agent: Readonly<ProtectedAgentDefinition>; task?: string }[],
-        ) => {
-          turn.markStep("childrenRunStarted");
-          return withoutModelRequestTelemetry(
-            () =>
-              withHostSessionAccess(turn.sessionAccess, async () => {
-                turn.markStep("childRuntimeAcquiring");
-                const { acquireAgentRunPreparedModelRuntime } =
-                  await import("../../src/agents/prepared-model-runtime.js");
-                await using runtime = scopePreparedModelRuntimeLease(
-                  await acquireAgentRunPreparedModelRuntime(
-                    protectedTurnRuntimeInput(
-                      {
-                        config,
-                        agentId: turn.target.agentId,
-                        agentDir: options.agentDir,
-                        workspaceDir: options.workspaceDir,
-                      },
-                      provider,
-                      model,
-                    ),
-                    { catalogMode: "static", abortSignal: turn.signal },
-                  ),
-                );
-                turn.markStep("childRuntimeAcquired");
-                try {
-                  await runtime.run(() =>
-                    withPluginRuntimeGenerationScope(runtime.snapshot, async () => {
-                      for (const child of children) {
-                        turn.assertCurrent();
-                        const task =
-                          child.task ??
-                          (turn.input.text ||
-                            JSON.stringify({
-                              attachments: turn.input.attachments?.map(({ metadata }) => metadata),
-                            }));
-                        await turn.specialistTask?.begin(child.agent.id, task);
-                        turn.markStep("childRunStarting");
-                        try {
-                          await runMentionedAgent(
-                            config,
-                            turn,
-                            child.agent,
-                            requestCredential,
-                            recordUsage,
-                            memberMemory,
-                            options.scripts,
-                            options.bindTravel,
-                            task,
-                          );
-                          await turn.specialistTask?.finish("complete");
-                        } catch (error) {
-                          await turn.specialistTask?.finish("failed");
-                          throw error;
-                        } finally {
-                          turn.markStep("childRunSettled");
-                        }
-                      }
-                    }),
-                  );
-                } finally {
-                  turn.markStep("childRuntimeReleasing");
-                }
-              }),
-            () => turn.markStep("childProviderOutput"),
-            turn.modelRequest,
-          ).finally(() => turn.markStep("childrenRunSettled"));
-        };
-        if (turn.specialistRetry) {
-          await runChildren([turn.specialistRetry]);
-          return;
-        }
-        if (!turn.researchPass && turn.mentionedAgents.length) {
-          await turn.saveUserMessage();
-          await runChildren(turn.mentionedAgents.map((agent) => ({ agent })));
-          turn.markStep("childrenFinished");
-          return;
-        }
         const runChatFiles =
           turn.automationContextAccess === "isolated"
             ? restrictChatFiles(turn.files, new Set([turn.id]))
@@ -3068,11 +2297,8 @@ export function createCanonicalProtectedTurns(options: {
                     disableToolSearch: true,
                     disableTrajectory: true,
                     codeModeOverride: false,
-                    toolsAllow: routing
-                      ? [...executionTools, routing.tool.function.name]
-                      : executionTools,
+                    toolsAllow: executionTools,
                     toolExecutionAllow: executionTools,
-                    clientTools: routing ? [routing.tool] : [],
                     ...(pluginGrant ? { runtimePluginToolGrant: pluginGrant } : {}),
                     ...(Object.keys(toolRuntimeBindings).length ? { toolRuntimeBindings } : {}),
                     clientCaps: ["inline-widgets"],
@@ -3352,11 +2578,6 @@ export function createCanonicalProtectedTurns(options: {
             );
           }
         }
-        const route = readRoute(turn, result.meta.pendingToolCalls, routing);
-        if (route) {
-          await runChildren([route]);
-          turn.markStep("childrenFinished");
-        }
       } finally {
         try {
           progress?.close();
@@ -3416,29 +2637,18 @@ function scriptInputs(turn: ProtectedTurn) {
   }));
 }
 
-function openScriptSession(
-  broker: ProtectedScriptBroker | undefined,
-  turn: ProtectedTurn,
-  child?: { sessionId: string; runId: string; assertCurrent: () => void },
-) {
+function openScriptSession(broker: ProtectedScriptBroker | undefined, turn: ProtectedTurn) {
   if (!broker?.availability().available) {
     return undefined;
   }
   return broker.openSession({
     memberId: turn.profileId,
-    sessionId: child?.sessionId ?? turn.target.nativeSessionId,
-    runId: child?.runId ?? turn.runId,
-    ...(child ? { parentRunId: turn.runId } : {}),
+    sessionId: turn.target.nativeSessionId,
+    runId: turn.runId,
     signal: turn.signal,
-    assertCurrent: child?.assertCurrent ?? turn.assertCurrent,
+    assertCurrent: turn.assertCurrent,
     revalidate: turn.revalidate,
-    ...(child
-      ? turn.fileActions?.bindChild
-        ? { files: turn.fileActions.bindChild(child.assertCurrent) }
-        : {}
-      : turn.fileActions
-        ? { files: turn.fileActions }
-        : {}),
+    ...(turn.fileActions ? { files: turn.fileActions } : {}),
     inputs: (turn.input.attachments ?? []).map(({ metadata, bytes }) => {
       if (metadata.size !== bytes.length) {
         throw new Error("The admitted script input size changed.");

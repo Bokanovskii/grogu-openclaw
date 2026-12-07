@@ -20,7 +20,6 @@ void test("every chat can discover and read Travel without offering a Travel age
   assert.ok(catalog.listV1().every((agent) => agent.id !== "travel"));
   const grogu = catalog.resolveStoredAgent("travel");
   assert.equal(grogu.id, "grogu");
-  assert.equal(catalog.routeToolFor(grogu.id), undefined);
   for (const id of ["grogu", "general", "research"]) {
     const agent = catalog.get(id);
     assert.ok(agent);

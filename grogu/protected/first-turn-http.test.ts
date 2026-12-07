@@ -7,6 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
+import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { isRecord } from "../../src/utils.js";
@@ -94,12 +95,17 @@ void test("first turn admission at the member storage limit", async (t) => {
             await turn.memoryFiles!.removeFileIfBytesMatch(file, contents, turn.revalidate),
           );
           await turn.saveUserMessage();
-          await turn.saveChildResult({
-            runId: randomUUID(),
-            agentId: "grogu",
-            text: "Saved",
-            timestamp: Date.now(),
-          });
+          await appendTranscriptMessage(
+            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+            {
+              message: {
+                role: "assistant",
+                content: "Saved",
+                stopReason: "stop",
+                timestamp: Date.now(),
+              },
+            },
+          );
           return;
         }
         dispatches++;
@@ -108,23 +114,33 @@ void test("first turn admission at the member storage limit", async (t) => {
         }
         if (turn.input.text === "Detached") {
           await detachedReply.promise;
-          await turn.saveChildResult({
-            runId: randomUUID(),
-            agentId: "grogu",
-            text: "Still saved",
-            timestamp: Date.now(),
-          });
+          await appendTranscriptMessage(
+            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+            {
+              message: {
+                role: "assistant",
+                content: "Still saved",
+                stopReason: "stop",
+                timestamp: Date.now(),
+              },
+            },
+          );
           detachedSaved.resolve();
           return;
         }
         if (turn.input.text === "Unrelated during close") {
           await turn.saveUserMessage();
-          await turn.saveChildResult({
-            runId: randomUUID(),
-            agentId: "grogu",
-            text: "Unrelated answer",
-            timestamp: Date.now(),
-          });
+          await appendTranscriptMessage(
+            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+            {
+              message: {
+                role: "assistant",
+                content: "Unrelated answer",
+                stopReason: "stop",
+                timestamp: Date.now(),
+              },
+            },
+          );
           return;
         }
         assert.ok(turn.userTurnTranscriptRecorder);
@@ -147,12 +163,17 @@ void test("first turn admission at the member storage limit", async (t) => {
         const [file] = projectToolResult("file", committed).files ?? [];
         assert.ok(file);
         await turn.file(file);
-        await turn.saveChildResult({
-          runId: randomUUID(),
-          agentId: "grogu",
-          text: "Synthetic answer",
-          timestamp: Date.now(),
-        });
+        await appendTranscriptMessage(
+          { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
+          {
+            message: {
+              role: "assistant",
+              content: "Synthetic answer",
+              stopReason: "stop",
+              timestamp: Date.now(),
+            },
+          },
+        );
       },
       async steer() {
         assert.fail("No steering in this fixture.");
@@ -172,7 +193,7 @@ void test("first turn admission at the member storage limit", async (t) => {
           cookie: subject,
           "content-type": "application/json",
           "x-alcove-capabilities":
-            "chat-attachments-v1,first-turn-v1,files-v1,artifacts-retention-v1,specialist-retry-v1",
+            "chat-attachments-v1,first-turn-v1,files-v1,artifacts-retention-v1",
           ...(profile ? { "x-grogu-profile": profile } : {}),
         },
         ...(data ? { body: JSON.stringify(data) } : {}),

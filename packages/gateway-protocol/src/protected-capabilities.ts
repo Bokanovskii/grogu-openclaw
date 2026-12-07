@@ -29,7 +29,6 @@ export const protectedMeCapabilities = node({
   chatWarm: Type.Optional(Type.Literal(true)),
   files: Type.Optional(Type.Boolean()),
   artifactRetention: Type.Optional(Type.Boolean()),
-  specialistRetry: Type.Optional(Type.Boolean()),
   personalConnectionsStatus: Type.Optional(Type.Literal(true)),
   personalConnectionsStatusV2: Type.Optional(Type.Literal(true)),
   personalConnectionsSettings: Type.Optional(ProtectedPersonalConnectionsSettingsSchema),

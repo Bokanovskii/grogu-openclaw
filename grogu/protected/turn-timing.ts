@@ -71,27 +71,12 @@ export const protectedTurnMarks = [
   "toolStarted",
   "runnerReturned",
   "updatesFlushed",
-  "childDispatchReady",
-  "childProviderOutput",
-  "childTextEnqueued",
-  "childrenRunStarted",
-  "childRuntimeAcquiring",
-  "childRuntimeAcquired",
-  "childRuntimeReleasing",
-  "childrenRunSettled",
-  "childRunStarting",
-  "childRunSettled",
   "childGatewayAdmitting",
   "childGatewayAdmitted",
-  "childSpawnStarting",
-  "childCleanupStarted",
-  "childCleanupReadyToDelete",
-  "childDeleteSettled",
   "childGatewaySdkClosing",
   "childGatewaySdkSettled",
   "childGatewaySchedulerStopping",
   "childGatewaySchedulerSettled",
-  "childrenFinished",
   "resultRead",
   "budgetSaved",
 ] as const;
@@ -227,7 +212,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       toolMs += durationMs;
       toolMsByKind[kind] = (toolMsByKind[kind] ?? 0) + durationMs;
     },
-    /** Totals across the turn's model requests, which overlap when specialists run side by side. */
+    /** Totals across the turn's model requests, which can overlap. */
     modelRequests: (requests: readonly ModelRequestFacts[]) => {
       if (requests.length === 0) {
         return;

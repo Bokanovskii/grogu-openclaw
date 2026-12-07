@@ -9908,6 +9908,7 @@ async function exerciseCanonicalTurns(
         model: accountModel,
         thinking: "xhigh",
         text: "Plan a short trip.",
+        timeZone: "America/Halifax",
         mentions: [{ agentId: "travel" }],
         credential: { accessToken: githubToken },
       }),
@@ -9927,6 +9928,10 @@ async function exerciseCanonicalTurns(
     assert.deepEqual(
       copilotBodies.map((body) => [body.model, body.reasoning?.effort]),
       [[accountModel, "xhigh"]],
+    );
+    assert.match(
+      JSON.stringify(copilotBodies[0]),
+      /local time zone for this turn is America\/Halifax/u,
     );
     assert.deepEqual(
       providerRequests

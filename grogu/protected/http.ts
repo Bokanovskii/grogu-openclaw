@@ -152,6 +152,7 @@ import {
   authorizedUserFilesDirectory,
   createAuthorizedUserFiles,
 } from "../../src/infra/authorized-user-files.js";
+import { resolveTimezone } from "../../src/infra/format-time/format-datetime.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
@@ -2851,6 +2852,9 @@ export function createProtectedHttp(options: {
     } else {
       return invalid();
     }
+    if (data.timeZone !== undefined && !resolveTimezone(data.timeZone)) {
+      throw new ProtectedError(400, "invalid_time_zone", "Use a named IANA time zone.");
+    }
     if (
       (data.attachments && (!attachmentClient || !data.requestId)) ||
       (!context.specialistRetry && !data.text.trim() && !data.attachments?.length)
@@ -3094,6 +3098,7 @@ export function createProtectedHttp(options: {
       ...(data.account ? { account: data.account } : {}),
       ...(data.accountGrantId ? { accountGrantId: data.accountGrantId } : {}),
       text: originalTask?.text ?? (data.text.trim() ? text(data.text, textLimit) : ""),
+      ...(data.timeZone ? { timeZone: data.timeZone } : {}),
       ...(data.requestId ? { requestId: data.requestId } : {}),
       ...(data.mentions ? { mentions: data.mentions } : {}),
       thinking: data.thinking ?? model.thinking?.default,

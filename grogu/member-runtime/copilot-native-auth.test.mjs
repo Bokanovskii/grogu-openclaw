@@ -643,6 +643,7 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
     type: "complete",
     turnId: "progressing",
     text: "First second third",
+    sdkToolExposure: [{ phase: "dispatch", tools: null }],
   });
   send({ type: "turn", turnId: "stalled", model, prompt: "Continue.", tools: [] });
   await started[1].promise;

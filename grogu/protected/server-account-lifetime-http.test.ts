@@ -652,36 +652,30 @@ void test("server-account first turns preserve warm routing and account lifetime
     );
   });
 
-  await t.test(
-    "ordinary Sparky automations get GitHub tools and isolated automations do not",
-    async () => {
-      await fixture.startAutomations();
-      for (const contextAccess of ["member", "isolated"] as const) {
-        const created = await fixture.memberRequest("/automations", {
-          method: "POST",
-          body: JSON.stringify({
-            name: `${contextAccess} tool access`,
-            instructions: "Return an automation result.",
-            whenToNotify: "Never",
-            agentId: "grogu",
-            model: { provider: "sparky", id: "synthetic" },
-            contextAccess,
-            schedule: { kind: "every", everyMs: 3_600_000 },
-          }),
-        });
-        assert.equal(created.status, 201, created.ok ? "" : await created.text());
-        const { automation } = await created.json();
-        const run = await fixture.memberRequest(`/automations/${automation.id}/run`, {
-          method: "POST",
-        });
-        assert.equal(run.status, 202, run.ok ? "" : await run.text());
-        assert.equal(
-          await withinTest(automationToolAccess[contextAccess].promise, t.signal),
-          contextAccess === "member",
-        );
-      }
-    },
-  );
+  await t.test("member and isolated Sparky automations both get GitHub tools", async () => {
+    await fixture.startAutomations();
+    for (const contextAccess of ["member", "isolated"] as const) {
+      const created = await fixture.memberRequest("/automations", {
+        method: "POST",
+        body: JSON.stringify({
+          name: `${contextAccess} tool access`,
+          instructions: "Return an automation result.",
+          whenToNotify: "Never",
+          agentId: "grogu",
+          model: { provider: "sparky", id: "synthetic" },
+          contextAccess,
+          schedule: { kind: "every", everyMs: 3_600_000 },
+        }),
+      });
+      assert.equal(created.status, 201, created.ok ? "" : await created.text());
+      const { automation } = await created.json();
+      const run = await fixture.memberRequest(`/automations/${automation.id}/run`, {
+        method: "POST",
+      });
+      assert.equal(run.status, 202, run.ok ? "" : await run.text());
+      assert.equal(await withinTest(automationToolAccess[contextAccess].promise, t.signal), true);
+    }
+  });
 
   await t.test("account revocation still stops a detached reply", async () => {
     const revoked = await disconnect("after revocation", () => {
@@ -694,15 +688,13 @@ void test("server-account first turns preserve warm routing and account lifetime
       stopped.messages.some((message) => message.text === "Answer to after revocation"),
       false,
     );
-    assert.equal(
-      (
-        await fixture.memberRequest("/chat-warm", {
-          method: "POST",
-          body: JSON.stringify({ draftRequestId: randomUUID(), provider: "sparky" }),
-        })
-      ).status,
-      204,
-    );
-    assert.equal(warmups.at(-1)?.[3], null, "A revoked tool account does not block Sparky");
+    const warmCount = warmups.length;
+    const warm = await fixture.memberRequest("/chat-warm", {
+      method: "POST",
+      body: JSON.stringify({ draftRequestId: randomUUID(), provider: "sparky" }),
+    });
+    assert.equal(warm.status, 401, await warm.clone().text());
+    assert.equal((await warm.json()).error.code, "provider_credential_required");
+    assert.equal(warmups.length, warmCount, "No session warms without a current GitHub account");
   });
 });

@@ -720,9 +720,13 @@ export async function createNativeCopilotSession({
         const record = onToolExposure(phase);
         let metadata = null;
         try {
+          if (phase === "dispatch") {
+            // Before the first send, the SDK can report only the external tools.
+            await session.rpc.tools.initializeAndValidate?.();
+          }
           ({ tools: metadata } = await session.rpc.tools.getCurrentMetadata());
         } catch {
-          // The diagnostic must not stop or delay model traffic on a failed metadata RPC.
+          // A rejected diagnostic RPC records unavailable metadata, not a model failure.
         }
         if (!signal.aborted) {
           record(metadata);
@@ -797,9 +801,9 @@ export async function createNativeCopilotSession({
           });
         }
         await Promise.race([setup.promise, session.setTools(boundTools)]);
+        await Promise.race([setup.promise, snapshot("dispatch")]);
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
-        void snapshot("dispatch");
         let observedFirstModelReply = false;
         const reply = await sendTurn(session, {
           ...turn,

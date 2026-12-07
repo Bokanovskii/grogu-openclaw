@@ -588,6 +588,12 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   let calls = 0;
   const session = new CopilotSession("fixture", {
     async sendRequest(method) {
+      if (method === "session.tools.initializeAndValidate") {
+        return {};
+      }
+      if (method === "session.tools.getCurrentMetadata") {
+        return { tools: null };
+      }
       assert.equal(method, "session.sendAndWait");
       const attempt = calls++;
       started[attempt].resolve();
@@ -1637,6 +1643,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(response.text, "Sparky replied.");
       const observed = (phase) =>
         response.sdkToolExposure.find((snapshot) => snapshot.phase === phase)?.tools;
+      const dispatch = observed("dispatch");
+      assert.ok(dispatch?.some(({ name }) => name === "web_fetch"));
+      assert.ok(
+        dispatch.some(
+          ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading !== true,
+        ),
+      );
+      assert.ok(!dispatch.some(({ name }) => name.endsWith("browser_navigate")));
       assert.ok(
         observed("first-response")?.some(
           ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading !== true,

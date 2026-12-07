@@ -803,6 +803,70 @@ test("native chat waits for confirmed workspace and start capacity without repla
   await session.close();
 });
 
+test("cancelled native open settles the exact dispatched workspace before another turn", async (t) => {
+  for (const refusal of [true, false]) {
+    await t.test(refusal ? "capacity refused" : "workspace allocated", async (child) => {
+      const dispatched = Promise.withResolvers<string>();
+      const terminalReply = Promise.withResolvers<void>();
+      const cancel = new AbortController();
+      let cancelledWorkspace: string | undefined;
+      const { broker, calls } = fixture(async (request) => {
+        switch (request.op) {
+          case "readiness.native":
+            return { ready: true, memoryAdmission: true };
+          case "workspace.open":
+            if (!cancelledWorkspace) {
+              cancelledWorkspace = request.workspaceId;
+              dispatched.resolve(cancelledWorkspace);
+              await terminalReply.promise;
+              return refusal ? { error: "capacity" } : { opened: true };
+            }
+            return { opened: true };
+          case "workspace.close":
+            if (refusal && request.workspaceId === cancelledWorkspace) {
+              return { error: "not-found" };
+            }
+            return { closing: true, settled: true };
+          case "native.start":
+            return { accepted: true };
+          case "native.exchange":
+            return { admitted: true, frame: request.frame ? { type: "ready" } : null };
+          default:
+            return undefined;
+        }
+      });
+      child.after(() => broker.shutdown());
+      const open = (signal: AbortSignal) =>
+        broker.openNativeCopilot(
+          { ...invocation().scope, signal },
+          {
+            type: "open",
+            sessionId: randomUUID(),
+            model: "fixture",
+            github: { kind: "member-oauth", token: "gho_synthetic" },
+            sparky: null,
+          },
+        );
+      const failed = assert.rejects(open(cancel.signal), { name: "AbortError" });
+      const id = await dispatched.promise;
+      cancel.abort();
+      terminalReply.resolve();
+      await failed;
+      const following = await open(child.signal);
+      try {
+        assert.deepEqual(
+          calls
+            .filter((request) => "workspaceId" in request && request.workspaceId === id)
+            .map((request) => request.op),
+          refusal ? ["workspace.open"] : ["workspace.open", "workspace.close"],
+        );
+      } finally {
+        await following.close();
+      }
+    });
+  }
+});
+
 test("advertised guest memory admission governs both native and script workspaces", async (t) => {
   let memoryAdmission = true;
   const { broker, calls } = fixture(async (request) => {

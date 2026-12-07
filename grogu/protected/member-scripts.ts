@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { performance } from "node:perf_hooks";
 import { setImmediate as yieldControl, setTimeout as pause } from "node:timers/promises";
 import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
@@ -367,6 +368,15 @@ export function createProtectedScriptBroker(options: {
     assertReleaseCurrent?: () => void,
     onDispatch?: () => void,
   ) {
+    const settleNativeOpen =
+      operation.op === "workspace.open" && scope.native && scope.memoryAdmission && !scope.warm;
+    const beforeDispatch = settleNativeOpen ? new AbortController() : undefined;
+    const abortBeforeDispatch = beforeDispatch
+      ? addAbortListener(scope.lifetime.signal, () =>
+          beforeDispatch.abort(scope.lifetime.signal.reason),
+        )
+      : undefined;
+    let sent = false;
     const operationPromise = request(
       {
         version,
@@ -375,21 +385,34 @@ export function createProtectedScriptBroker(options: {
         ...operation,
       },
       fields,
-      cleanup
-        ? () => {
-            if (!scopes.has(scope)) {
-              unavailable();
-            }
+      () => {
+        if (cleanup || sent) {
+          if (!scopes.has(scope)) {
+            unavailable();
           }
-        : () => {
-            owned(scope);
-            assertReleaseCurrent?.();
-          },
-      cleanup ? undefined : scope.lifetime.signal,
-      onDispatch,
+          return;
+        }
+        owned(scope);
+        assertReleaseCurrent?.();
+      },
+      // A dispatched open can be waiting for reclaim. Read its terminal reply for cleanup
+      // even if the turn is cancelled. open() rechecks the turn before it can use the workspace.
+      cleanup ? undefined : (beforeDispatch?.signal ?? scope.lifetime.signal),
+      settleNativeOpen
+        ? () => {
+            onDispatch?.();
+            sent = true;
+            abortBeforeDispatch?.[Symbol.dispose]();
+          }
+        : onDispatch,
       scope.warm,
     );
-    return track(scope, operationPromise);
+    return track(
+      scope,
+      abortBeforeDispatch
+        ? operationPromise.finally(() => abortBeforeDispatch[Symbol.dispose]())
+        : operationPromise,
+    );
   }
 
   function workspaceCapacity(error: unknown): error is MemberWorkerFailure {

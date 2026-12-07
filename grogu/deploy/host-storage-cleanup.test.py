@@ -425,5 +425,25 @@ class HostStorageCleanup(unittest.TestCase):
                 list(cleanup.cached_tools(self.home))
 
 
+    def test_retired_payload_media_can_be_retired_but_active_and_unknown_media_cannot(self):
+        queue = self.image_fixture()
+        paths = [
+            "ai.grogu.member-worker-payload.trace-21a9e285-reverse.used/control.iso",
+            "ai.grogu.member-worker-payload/control.iso",
+            "ai.grogu.member-worker-payload.trace-21a9e285-incoming/control.iso",
+            "ai.grogu.member-worker-payload.trace-21a9e285-prior/other.img",
+        ]
+        for relative in paths:
+            path = self.home / relative
+            path.parent.mkdir()
+            path.write_bytes(b"synthetic media")
+            self.seal_image(queue, path)
+        with patch.object(cleanup, "image_unheld", return_value=True):
+            self.assertEqual(cleanup.retire_images(True), 1)
+        self.assertFalse((self.home / paths[0]).exists())
+        for relative in paths[1:]:
+            self.assertTrue((self.home / relative).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

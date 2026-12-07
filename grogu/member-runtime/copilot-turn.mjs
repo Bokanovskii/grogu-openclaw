@@ -3,6 +3,40 @@ import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
 export const nativeBrowserServer = "alcove_browser";
+const nativeBrowserTools = [
+  "click",
+  "close",
+  "console_messages",
+  "drag",
+  "drop",
+  "emulate_media",
+  "evaluate",
+  "file_upload",
+  "fill_form",
+  "find",
+  "handle_dialog",
+  "hover",
+  "navigate",
+  "navigate_back",
+  "network_request",
+  "network_requests",
+  "press_key",
+  "resize",
+  "run_code_unsafe",
+  "select_option",
+  "snapshot",
+  "tabs",
+  "take_screenshot",
+  "type",
+  "wait_for",
+];
+const nativeAssistantToolFilter = [
+  "builtin:*",
+  "custom:*",
+  "web_search",
+  "mcp:github-web_search",
+  ...nativeBrowserTools.map((name) => `mcp:${nativeBrowserServer}-browser_${name}`),
+];
 
 function nativeBrowserServerConfig(directory) {
   return {
@@ -512,7 +546,10 @@ export async function createNativeCopilotSession({
         ...(retainedState && { skipEmbeddingRetrieval: true, embeddingCacheStorage: "in-memory" }),
       },
       events: { streaming: true },
-      tools: { search: { enabled: true, deferThreshold: 1 } },
+      tools: {
+        availableTools: nativeAssistantToolFilter,
+        search: { enabled: true, deferThreshold: 1 },
+      },
       hooks: {
         onPostToolUse({ toolName, toolResult }) {
           if (

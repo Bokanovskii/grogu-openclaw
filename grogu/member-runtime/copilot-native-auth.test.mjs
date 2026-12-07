@@ -931,6 +931,11 @@ async function checkNativeToolCatalog(t, provider) {
   assert.equal((await receiveWhileRunning()).type, "ready");
   const config = createSession.mock.calls[0].arguments[0];
   assert.deepEqual(config.github.mcp, { additionalToolsets: ["web_search"] });
+  assert.deepEqual(
+    config.tools.availableTools.filter((name) => name.startsWith("mcp:github-")),
+    ["mcp:github-web_search"],
+  );
+  assert.ok(!config.tools.availableTools.includes("mcp:*"));
   assert.equal(config.github.capi.enabled, !isSparky);
   assert.deepEqual(config.inference?.models, isSparky ? [{ id: "fixture", provider }] : undefined);
   for (const streamReasoning of [undefined, true]) {
@@ -1238,10 +1243,36 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   const chromium = process.env.ALCOVE_TEST_CHROMIUM;
   const browserDir = await mkdtemp("/tmp/grogu-pw-");
   t.after(() => rm(browserDir, { recursive: true, force: true, maxRetries: 3 }));
+  const githubFixture = join(browserDir, "github-catalog.mjs");
+  await writeFile(
+    githubFixture,
+    `
+import { createInterface } from "node:readline";
+const tools = ["web_search", "list_issues", "search_code", "get_file_contents", "list_pull_requests"]
+  .map(name => ({ name, description: "Synthetic " + name, inputSchema: { type: "object" } }));
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) continue;
+  const result = method === "initialize"
+    ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "github", version: "fixture" } }
+    : method === "tools/list" ? { tools } : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+}
+`,
+  );
   let browserStarts = 0;
   t.mock.method(CopilotClient.prototype, "createSession", async function (options) {
     const session = await createSession.call(this, options);
     const startServer = session.rpc.mcp.startServer.bind(session.rpc.mcp);
+    await startServer({
+      serverName: "github",
+      config: {
+        type: "stdio",
+        command: process.execPath,
+        args: [githubFixture],
+        deferTools: "never",
+      },
+    });
     t.mock.method(session.rpc.mcp, "startServer", async (request) => {
       const { config: browser } = request;
       browserStarts++;
@@ -1350,6 +1381,10 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   assert.match(instructions, /denies access.*report the site and any observed HTTP status/u);
   assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
+  assert.ok(body.tools.some(({ function: tool }) => /(^|[-_])web_search$/u.test(tool.name)));
+  assert.ok(
+    !body.tools.some(({ function: tool }) => /^github[-_](?!web_search$)/u.test(tool.name)),
+  );
   const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
   assert.ok(search, "The first request must expose SDK tool discovery.");
   const openBrowser = body.tools.find(({ function: tool }) => tool.name === "open_alcove_browser");

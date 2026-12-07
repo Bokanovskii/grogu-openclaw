@@ -4701,7 +4701,7 @@ request. `/me` advertises `capabilities.foregroundGmailSearch: true` only for
 the verified human owner of the live source. Without negotiation or eligibility,
 the flag is absent and the routes return `404` to otherwise authorized requests.
 Require a connected Gmail row before showing the search control.
-Use the input, answer, and frame validators from
+Use the input and frame validators from
 `@openclaw/gateway-protocol/protected`.
 
 With the exact configured `Origin`, human owner login, and `x-grogu-profile`,
@@ -4711,28 +4711,29 @@ The limit is an integer from 1 to 10. The request accepts no account, tool,
 or pagination fields. There is one action slot for the source.
 
 Keep the original no-store response stream open. It carries one JSON object per
-line. If the provider asks, the first object has `kind: "approval"`, an `id`,
-an `expiresAt`, and eligible original one-time `choices` with `value` and
-`label`. The same login can answer once with `{ choice }` at `POST
-.../gmail-search/:id/approval` or cancel at `DELETE .../gmail-search/:id`.
-Only `ALLOW_ONCE` and, when offered, `DENY_ONCE` are eligible. Both routes return
-`204` when accepted. A denial never sends another provider call.
+line. Gmail reads are always auto-approved: when Google asks for per-read
+approval, the adapter in `gmail-mcp.ts` answers `ALLOW_ONCE` itself and replays
+the call. The stream never carries an approval prompt. The same login can
+cancel at `DELETE .../gmail-search/:id`, which returns `204` when accepted.
 Disconnecting the original stream, logout, revocation, shutdown, or the
 deadline ends the action. The deadline is at most 60 seconds after the start.
 
 The terminal object has `kind: "result"`, `providerApproval`, and `threads`
 with only `subject` (up to 256 characters) and `messageCount`. Missing values
 are `null`. `providerApproval: "not-requested"` means a direct result, not
-Google approval. The value `"allowed-once"` means that the read used the
-original provider form. Before release, the server revalidates the login and
+Google approval. The value `"allowed-once"` means that Google asked and the
+server granted that single read. Before release, the server revalidates the login and
 makes sure that the same Gmail grant is still current.
-A denied or failed action returns `kind: "denied"` or
-`kind: "unavailable"` without mail. The adapter keeps the opaque continuation
+A failed action returns `kind: "unavailable"` without mail. The adapter keeps the opaque continuation
 private. The result is not persisted or sent to a conversation or model.
 This fixture does not test real Google access or consent.
 
-The protected runtime writes a bounded `protected-settings-gmail-search` JSON
-line to stderr when the start POST is refused or the stream ends. It records
+The protected runtime writes a bounded `protected-gmail-read` JSON line with
+`surface: "settings"` to stderr when the start POST is refused or the stream
+ends. Owner chat and automation inbox reads write the same line with
+`surface: "main"`; a failed main read also returns a plain reason built from
+these fixed fields (for example the HTTP status and Google reason) to the model
+instead of a generic error. It records
 the furthest stage reached (`received` before authorization), the latest
 provider call (`initial-tool-call` or `approval-replay`), its observed HTTP
 class and parse outcome, and any server-side deadline that ended the attempt.
@@ -4742,11 +4743,11 @@ Google `BadRequest` details. Missing, unknown, or unreadable values become `othe
 The optional JSON read is capped at 8 KiB and 100 ms. It never records raw
 field paths, descriptions, messages, or metadata. `access-token-available`
 does not mean a new token exchange. The line never includes user identifiers,
-request or provider content, or credentials. Approval and cancel requests do
-not emit their own line.
+request or provider content, or credentials. Cancel requests do not emit their
+own line.
 Each listener allows at most 24 refused lines per minute. Admitted searches
 use the existing owner-only action slot and each emit one line. The diagnostic
-does not affect search behavior or Main.
+does not affect read behavior.
 
 Run the isolated boundary fixture with:
 

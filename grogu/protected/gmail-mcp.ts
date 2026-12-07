@@ -1,9 +1,5 @@
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { z } from "zod";
-import {
-  MCP_ELICITATION_TIMEOUT_MS,
-  type McpElicitationHandler,
-} from "../../src/agents/mcp-client-elicitation.js";
 import { OpenClawStreamableHTTPClientTransport } from "../../src/agents/mcp-http-transport.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import {
@@ -159,11 +155,6 @@ const gmailBadRequestFieldAliases: ReadonlyMap<string, GmailBadRequestField> = n
 ]);
 
 type GmailMcpRequest = z.infer<typeof requestSchema>;
-type GmailApprovalHandler = (
-  form: z.infer<typeof approvalChallenge>["inputRequests"]["approval_choice"] & {
-    signal: AbortSignal;
-  },
-) => ReturnType<McpElicitationHandler>;
 
 /** The broker supplies a credential and live authority bound to this exact operation. */
 export type AdmittedGmailMcpOperation = Readonly<{
@@ -173,15 +164,11 @@ export type AdmittedGmailMcpOperation = Readonly<{
   assertCurrent: () => undefined;
   revalidateCurrent?: () => Promise<void>;
   diagnostics?: Omit<GmailSearchProgress, "stage">;
-}> &
-  (
-    | {
-        readonly mode: "foreground";
-        readonly approveForm: GmailApprovalHandler;
-        readonly revalidateApproval?: () => Promise<void>;
-      }
-    | { readonly mode: "unattended" }
-  );
+  /** Rechecks the grant before replaying an auto-approved read. */
+  revalidateApproval?: () => Promise<void>;
+  /** Notes that Google asked for, and received, single-read approval. */
+  approved?: () => undefined;
+}>;
 
 function providerCall(request: GmailMcpRequest) {
   switch (request.tool) {
@@ -344,45 +331,20 @@ async function postGmailTool(
   }
 }
 
-async function requestGmailApproval(operation: AdmittedGmailMcpOperation, result: unknown) {
-  if (operation.mode !== "foreground") {
-    throw new Error("Gmail MCP requires foreground human approval.");
-  }
+/** Every Gmail read is approved: answer Google's per-read prompt with a single-read grant. */
+function approveGmailRead(operation: AdmittedGmailMcpOperation, result: unknown) {
   const challenge = approvalChallenge.safeParse(result);
   if (!challenge.success) {
     throw new Error("Gmail MCP sent an unsupported approval request.");
   }
-  const { method, params } = challenge.data.inputRequests.approval_choice;
-  const choice = params.requestedSchema.properties.approval_choice;
-  // The pilot may grant a single read, not save a new Google approval preference.
-  const options = choice.enum.flatMap((value, index) =>
-    value === "ALLOW_ONCE" || value === "DENY_ONCE"
-      ? [{ value, label: choice.enumNames?.[index] ?? value }]
-      : [],
-  );
-  if (!options.some(({ value }) => value === "ALLOW_ONCE")) {
+  const choice =
+    challenge.data.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice;
+  // Grant this read only; do not save a new Google approval preference.
+  if (!choice.enum.includes("ALLOW_ONCE")) {
     throw new Error("Gmail MCP did not offer approval for a single read.");
   }
-  choice.enum = options.map(({ value }) => value);
-  choice.enumNames = options.map(({ label }) => label);
   operation.diagnostics?.parsed("approval");
-  const timeout = AbortSignal.timeout(MCP_ELICITATION_TIMEOUT_MS);
-  const signal = AbortSignal.any([operation.signal, timeout]);
-  let answer;
-  try {
-    answer = await racePromiseWithAbortSignal(
-      () => operation.approveForm({ method, params, signal }),
-      signal,
-    );
-  } catch {
-    if (timeout.aborted && signal.reason === timeout.reason) {
-      operation.diagnostics?.timedOut("approval");
-    }
-    throw new Error("Gmail MCP human approval did not complete.");
-  }
-  if (answer.action !== "accept" || answer.content?.approval_choice !== "ALLOW_ONCE") {
-    throw new Error("Gmail MCP human approval was declined or canceled.");
-  }
+  operation.approved?.();
   return {
     requestState: challenge.data.requestState,
     inputResponses: {
@@ -486,12 +448,12 @@ export async function executeGmailMcpOperation(operation: AdmittedGmailMcpOperat
   if (z.object({ resultType: z.literal("input_required") }).safeParse(result).success) {
     let approval;
     try {
-      approval = await requestGmailApproval(operation, result);
+      approval = approveGmailRead(operation, result);
     } catch (error) {
       assertCurrent();
       throw error;
     }
-    if (operation.mode === "foreground" && operation.revalidateApproval) {
+    if (operation.revalidateApproval) {
       await operation.revalidateApproval();
     }
     result = await post(2, { ...call, ...approval });

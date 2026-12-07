@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  isProtectedForegroundGmailSearchAnswer,
-  isProtectedForegroundGmailSearchFrame,
   isProtectedForegroundGmailSearchInput,
-  type ProtectedForegroundGmailSearchAnswer,
   type ProtectedForegroundGmailSearchFrame,
 } from "@openclaw/gateway-protocol/protected";
 import { ProtectedError } from "./errors.js";
@@ -11,13 +8,7 @@ import { prepareGmailForegroundRead, projectGmailSearchPreviews } from "./gmail-
 import type { GmailSearchDiagnostic } from "./gmail-search-diagnostics.js";
 
 type Read = Parameters<typeof prepareGmailForegroundRead>[0];
-type Prompt = Parameters<Read["presentApproval"]>[0];
 type Login = Pick<Read["action"]["binding"], "profileId" | "sessionHash">;
-type Choice = ProtectedForegroundGmailSearchAnswer["choice"];
-type Approval = {
-  choices: Extract<ProtectedForegroundGmailSearchFrame, { kind: "approval" }>["choices"];
-  respond: Prompt["respond"];
-};
 export type ForegroundGmailSearchSource = Readonly<{
   connection: Omit<Read["action"]["binding"], "sessionHash" | "runId">;
   custody: Read["custody"];
@@ -30,18 +21,9 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
   let active:
     | (Login & {
         id: string;
-        signal: AbortSignal;
         end: () => boolean;
-        answer: (choice: Choice) => void;
       })
     | undefined;
-  const matches = (login: Login, id: string) =>
-    active?.id === id &&
-    !active.signal.aborted &&
-    active.profileId === login.profileId &&
-    active.sessionHash === login.sessionHash
-      ? active
-      : undefined;
   const unavailable = () =>
     new ProtectedError(403, "read_unavailable", "The personal read was not released.");
   const invalid = () => new ProtectedError(400, "invalid_request", "The request is invalid.");
@@ -84,7 +66,6 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
       const deadline = performance.now() + timeout;
       const encoder = new TextEncoder();
       let output: ReadableStreamDefaultController<Uint8Array>;
-      let approval: Approval | undefined;
       let ended = false;
       const write = (value: ProtectedForegroundGmailSearchFrame) =>
         output.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
@@ -96,7 +77,6 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
           return false;
         }
         ended = true;
-        approval = undefined;
         clearTimeout(timer);
         lifetime.removeEventListener("abort", onAbort);
         controller.abort();
@@ -131,20 +111,7 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
       const action = {
         ...login,
         id,
-        signal: controller.signal,
         end,
-        answer(choice: Choice) {
-          assertCurrent();
-          const prompt = approval;
-          if (!prompt?.choices.some((option) => option.value === choice)) {
-            throw unavailable();
-          }
-          approval = undefined;
-          prompt.respond(binding, choice);
-          if (choice === "DENY_ONCE") {
-            finish({ kind: "denied" });
-          }
-        },
       };
       const read = prepareGmailForegroundRead({
         custody,
@@ -156,21 +123,6 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
         },
         assertCurrent,
         revalidate: authority.revalidate,
-        presentApproval({ form, respond }) {
-          assertCurrent();
-          const schema = form.params.requestedSchema.properties.approval_choice;
-          const choices = schema.enum.map((value, index) => ({
-            value,
-            label: schema.enumNames?.[index],
-          }));
-          const frame: unknown = { kind: "approval", id, expiresAt, choices };
-          if (!isProtectedForegroundGmailSearchFrame(frame) || frame.kind !== "approval") {
-            throw unavailable();
-          }
-          approval = { choices: frame.choices, respond };
-          write(frame);
-          return undefined;
-        },
         releasePrivateResult(result, providerApproval) {
           assertCurrent();
           diagnostic?.progress.stage("preview-projection");
@@ -201,20 +153,6 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
           active = undefined;
         });
       return { stream, done };
-    },
-    answer(login: Login, id: string, input: unknown) {
-      const action = matches(login, id);
-      if (!action) {
-        return false;
-      }
-      if (!isProtectedForegroundGmailSearchAnswer(input)) {
-        throw invalid();
-      }
-      action.answer(input.choice);
-      return true;
-    },
-    cancel(login: Login, id: string) {
-      return matches(login, id)?.end() ?? false;
     },
   };
 }

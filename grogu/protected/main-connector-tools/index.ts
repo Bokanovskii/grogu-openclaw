@@ -6,7 +6,6 @@ import {
   MAIN_CONNECTOR_DESCRIPTIONS,
   MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_PLUGIN_ID,
-  MAIN_CONNECTOR_READ_NOT_RELEASED,
   MAIN_CONNECTOR_TOOL_NAMES,
 } from "./contract.ts";
 
@@ -43,17 +42,21 @@ export default definePluginEntry({
               if (!Value.Check(MAIN_CONNECTOR_PARAMETERS[name], args)) {
                 throw new Error(`Invalid ${name} arguments.`);
               }
+              const failed = `The ${name} read could not finish. Try again.`;
               try {
                 const outcome: unknown = await read(name, args, signal);
                 signal?.throwIfAborted();
                 if (!outcome || typeof outcome !== "object" || !("status" in outcome)) {
-                  throw new Error(MAIN_CONNECTOR_READ_NOT_RELEASED);
+                  throw new Error(failed);
                 }
                 if (outcome.status === "unavailable") {
                   context.assertInvocationCurrent();
                   return jsonResult({
                     status: "unavailable",
-                    message: MAIN_CONNECTOR_READ_NOT_RELEASED,
+                    message:
+                      "message" in outcome && typeof outcome.message === "string"
+                        ? outcome.message
+                        : failed,
                   });
                 }
                 if (
@@ -61,7 +64,7 @@ export default definePluginEntry({
                   !("text" in outcome) ||
                   typeof outcome.text !== "string"
                 ) {
-                  throw new Error(MAIN_CONNECTOR_READ_NOT_RELEASED);
+                  throw new Error(failed);
                 }
                 // This check also binds released data to the private transport's revocation guard.
                 assertReleaseCurrent(name);
@@ -74,7 +77,7 @@ export default definePluginEntry({
                   undefined,
                 );
               } catch {
-                throw new Error(MAIN_CONNECTOR_READ_NOT_RELEASED);
+                throw new Error(failed);
               }
             },
           }));

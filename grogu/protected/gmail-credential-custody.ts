@@ -21,19 +21,10 @@ type GrantState =
 type State = Readonly<{ googleAccountId: string }> & GrantState;
 type Snapshot = State & Readonly<{ version: string }>;
 type AdapterOperation = Parameters<typeof executeGmailMcpOperation>[0];
-type AdapterRequest =
-  | Omit<
-      Extract<AdapterOperation, { mode: "foreground" }>,
-      | keyof LiveOperation
-      | "accessToken"
-      | "diagnostics"
-      | "revalidateCurrent"
-      | "revalidateApproval"
-    >
-  | Omit<
-      Extract<AdapterOperation, { mode: "unattended" }>,
-      keyof LiveOperation | "accessToken" | "diagnostics" | "revalidateCurrent"
-    >;
+type AdapterRequest = Omit<
+  AdapterOperation,
+  keyof LiveOperation | "accessToken" | "diagnostics" | "revalidateCurrent" | "revalidateApproval"
+>;
 type AdapterResult = Awaited<ReturnType<typeof executeGmailMcpOperation>>;
 
 type EncryptedStore = {
@@ -427,9 +418,7 @@ export function createGmailCredentialCustody(deps: {
           accessToken: credential.accessToken,
           signal: admission.signal,
           assertCurrent,
-          ...(request.mode === "foreground" && revalidateGrant
-            ? { revalidateApproval: revalidateGrant }
-            : {}),
+          ...(revalidateGrant ? { revalidateApproval: revalidateGrant } : {}),
           ...(revalidatePinned ? { revalidateCurrent: revalidatePinned } : {}),
           ...(diagnostics ? { diagnostics } : {}),
         }),

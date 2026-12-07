@@ -1,7 +1,6 @@
 import { Type, type TObject } from "typebox";
 
 export const MAIN_CONNECTOR_PLUGIN_ID = "alcove-main-connectors";
-export const MAIN_CONNECTOR_READ_NOT_RELEASED = "The private connection read was not released.";
 export const MAIN_CONNECTOR_RESULT_GUIDANCE =
   'Use only connector results with status "ok" as evidence, and respect the scope and limits of each read. If a needed read returns "unavailable", errors, or has no result, tell the user which connection you could not check. Never infer zero, no matches, or no activity from that read. You can still report results from other successful reads.';
 
@@ -97,7 +96,7 @@ export type MainConnectorArguments = object;
 
 export type MainConnectorReadOutcome =
   | Readonly<{ status: "ok"; text: string }>
-  | Readonly<{ status: "unavailable" }>;
+  | Readonly<{ status: "unavailable"; message: string }>;
 export type MainConnectorBindings = Readonly<{
   names: readonly MainConnectorToolName[];
   read: (

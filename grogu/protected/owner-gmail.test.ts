@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import {
-  isProtectedForegroundGmailSearchFrame,
   isProtectedPersonalConnectionsStatusV2,
   PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY,
   PROTECTED_OWNER_GMAIL_CALLBACK_PATH,
@@ -19,8 +17,6 @@ import { Value } from "typebox/value";
 import { root } from "../../src/infra/fs-safe.js";
 import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
 import { createDeferredCore, type Deferred } from "../../src/shared/deferred.js";
-import { protectedGmailFileStamp } from "../../src/state/protected-gmail-recovery-authority.js";
-import { addProtectedSubject } from "./admission-store.js";
 import { recoverProtectedGmailCredentials } from "./gmail-credential-recovery.js";
 import { openTestGmailCredentialStore } from "./gmail-credential-store.test-support.js";
 import { readOwnerGmailOperator } from "./gmail-operator.js";
@@ -192,6 +188,7 @@ async function exerciseOwnerGmail(
   });
   let oversized = false;
   let approvalRequired = false;
+  let mainRead = false;
   const requestState = '{"synthetic":"private-continuation"}';
   const choices = [
     { value: "DENY_ONCE", label: "Deny once" },
@@ -207,11 +204,12 @@ async function exerciseOwnerGmail(
     assert.ok(typeof requestBody === "string");
     const { id, params } = JSON.parse(requestBody);
     assert.equal(params.name, "search_threads");
-    assert.deepEqual(params.arguments, {
-      query: "is:unread",
-      pageSize: 1,
-      view: "THREAD_VIEW_MINIMAL",
-    });
+    assert.deepEqual(
+      params.arguments,
+      mainRead
+        ? { query: "in:inbox newer_than:7d", pageSize: 10, view: "THREAD_VIEW_MINIMAL" }
+        : { query: "is:unread", pageSize: 1, view: "THREAD_VIEW_MINIMAL" },
+    );
     gmailRequests.push(id);
     if (approvalRequired && id === 1) {
       return {
@@ -270,7 +268,7 @@ async function exerciseOwnerGmail(
         id,
         result: {
           resultType: "complete",
-          structuredContent: { threads: oversized ? [thread, thread] : [thread] },
+          structuredContent: { threads: Array.from({ length: oversized ? 11 : 1 }, () => thread) },
         },
       }),
       finalUrl: options.url,
@@ -395,8 +393,9 @@ async function exerciseOwnerGmail(
     };
     return body;
   };
+  let ownerGmail: ReturnType<typeof createOwnerGmail> | undefined;
   const replaceApp = () => {
-    const ownerGmail = createOwnerGmail({ origin, operator: provisioned, store: fixture.store });
+    ownerGmail = createOwnerGmail({ origin, operator: provisioned, store: fixture.store });
     app = createProtectedHttp({ ...options, ownerGmail });
   };
   const route = PROTECTED_OWNER_GMAIL_CONNECTION_PATH;
@@ -549,105 +548,42 @@ async function exerciseOwnerGmail(
     const before = await fixture.store.read(slot);
     assert.ok(before?.credential);
     approvalRequired = true;
-    for (const change of ["ordinary", "checkpoint", "retirement"] as const) {
-      const requestStart = gmailRequests.length;
-      const response = await search();
-      assert.equal(response.status, 200);
-      assert.equal(response.headers.get("content-type"), "application/x-ndjson; charset=utf-8");
-      assert.equal(response.headers.get("cache-control"), "no-store");
-      assert.ok(response.body);
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      let remaining = "";
-      while (!remaining.includes("\n")) {
-        const next = await reader.read();
-        assert.ok(!next.done, "The provider prompt must arrive before approval.");
-        remaining += next.value;
-      }
-      const end = remaining.indexOf("\n");
-      const prompt: unknown = JSON.parse(remaining.slice(0, end));
-      remaining = remaining.slice(end + 1);
-      assert.ok(isProtectedForegroundGmailSearchFrame(prompt) && prompt.kind === "approval");
-      assert.deepEqual(prompt.choices, choices);
-      assert.deepEqual(gmailRequests.slice(requestStart), [1]);
-      fixture.store.assertCurrent(slot, before.version);
-      let retiredVersion: string | null = null;
-      if (change === "checkpoint") {
-        const stamp = protectedGmailFileStamp(fixture.database);
-        const witness = await readFile(fixture.authorityPath);
-        assert.equal(
-          await addProtectedSubject(stateDir, { issuer, subject: randomUUID() }),
-          "added",
-        );
-        const checkpointer = new DatabaseSync(fixture.database);
-        try {
-          const flushed = checkpointer.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
-          assert.ok(flushed);
-          assert.equal(flushed.busy, 0);
-          assert.ok(Number(flushed.log) > 0);
-          assert.equal(flushed.checkpointed, flushed.log);
-        } finally {
-          checkpointer.close();
-        }
-        assert.notEqual(protectedGmailFileStamp(fixture.database), stamp);
-        assert.ok(witness.equals(await readFile(fixture.authorityPath)));
-        assert.throws(
-          () => fixture.store.assertCurrent(slot, before.version),
-          /credential authority is unavailable/u,
-        );
-      }
-      if (change === "retirement") {
-        retiredVersion = await fixture.store.compareAndSet({
-          slot,
-          expectedVersion: before.version,
-          state: {
-            googleAccountId: before.googleAccountId,
-            credential: null,
-            retiredGrantVersion: before.version,
-          },
-          assertCurrent: () => undefined,
-        });
-        assert.ok(retiredVersion);
-        fixture.store.assertCurrent(slot, retiredVersion);
-      }
-      const ack = await send(
-        `${searchRoute}/${prompt.id}/approval`,
-        "POST",
-        {},
-        {
-          choice: "ALLOW_ONCE",
-        },
-      );
-      assert.equal(ack.status, 204);
-      assert.equal(ack.headers.get("cache-control"), "no-store");
-      assert.equal(await ack.text(), "");
-      for (;;) {
-        const next = await reader.read();
-        if (next.done) {
-          break;
-        }
-        remaining += next.value;
-      }
-      assert.doesNotMatch(remaining, /synthetic-private|not released/u);
-      if (retiredVersion) {
-        assert.deepEqual(JSON.parse(remaining), { kind: "unavailable" });
-        assert.deepEqual(gmailRequests.slice(requestStart), [1]);
-        const restored = await fixture.store.compareAndSet({
-          slot,
-          expectedVersion: retiredVersion,
-          state: { googleAccountId: before.googleAccountId, credential: before.credential },
-          refreshToken: fixture.store.refreshToken(slot, before.version),
-          assertCurrent: () => undefined,
-        });
-        assert.ok(restored);
-      } else {
-        assert.deepEqual(JSON.parse(remaining), {
-          kind: "result",
-          providerApproval: "allowed-once",
-          threads: [{ subject: "Example subject", messageCount: 1 }],
-        });
-        assert.deepEqual(gmailRequests.slice(requestStart), [1, 2]);
-      }
-    }
+    // Google asks for approval on every read; the adapter grants this read only.
+    let requestStart = gmailRequests.length;
+    const approvedSearch = await search();
+    assert.equal(approvedSearch.status, 200);
+    assert.equal(approvedSearch.headers.get("content-type"), "application/x-ndjson; charset=utf-8");
+    assert.deepEqual(JSON.parse(await approvedSearch.text()), {
+      kind: "result",
+      providerApproval: "allowed-once",
+      threads: [{ subject: "Example subject", messageCount: 1 }],
+    });
+    assert.deepEqual(gmailRequests.slice(requestStart), [1, 2]);
+    fixture.store.assertCurrent(slot, before.version);
+    // Owner chats and automations answer Google's per-read approval themselves.
+    mainRead = true;
+    requestStart = gmailRequests.length;
+    assert.ok(ownerGmail);
+    const mainInbox = await ownerGmail.prepareMainInboxRead({
+      profileId,
+      sessionHash: "synthetic-main-session",
+      runId: "synthetic-main-run",
+      signal: new AbortController().signal,
+      expiresAt: Date.now() + 60_000,
+      assertCurrent: () => undefined,
+      revalidate: async () => undefined,
+    });
+    assert.ok(mainInbox);
+    assert.deepEqual(JSON.parse(await mainInbox.read()), {
+      threads: [{ subject: "Example subject", messageCount: 1 }],
+    });
+    assert.deepEqual(gmailRequests.slice(requestStart), [1, 2]);
+    oversized = true;
+    await assert.rejects(mainInbox.read(), {
+      message: "Gmail answered with a response that could not be read. Try again.",
+    });
+    oversized = false;
+    mainRead = false;
     approvalRequired = false;
   }
   oversized = true;

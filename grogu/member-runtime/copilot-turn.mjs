@@ -575,6 +575,7 @@ export async function createNativeCopilotSession({
       events: { streaming: true },
       tools: {
         availableTools: nativeAssistantToolFilter,
+        excludedTools: ["semantic_code_search"],
         search: { enabled: true, deferThreshold: 1 },
       },
       hooks: {

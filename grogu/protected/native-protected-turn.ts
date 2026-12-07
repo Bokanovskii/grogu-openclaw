@@ -35,6 +35,7 @@ import {
   NativeWorkerRequestFailure,
   type NativeSession,
 } from "./member-worker-native-session.js";
+import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import {
   activityToolName,
   mergeActivityDetail,
@@ -417,9 +418,24 @@ export async function runNativeProtectedTurn(options: {
     return issue;
   };
   const dispatch: Send["onTool"] = async (event, signal) => {
+    const recordScriptFailure = (text: string) => {
+      if (!SCRIPT_TOOL_NAMES.some((name) => name === event.name)) {
+        return undefined;
+      }
+      const activity = visibleTool(event.name, event.callId, "failed");
+      if (activity) {
+        activity.script = { kind: "error", text };
+        hostActivity.set(event.callId, activity);
+      }
+      return text;
+    };
     const tool = tools.get(event.name);
     if (!tool || !Value.Check(tool.parameters, event.arguments)) {
-      return { type: "reply", text: "Invalid arguments for this tool." };
+      const text =
+        recordScriptFailure(
+          "Invalid temporary script request. Check the required arguments and limits.",
+        ) ?? "Invalid arguments for this tool.";
+      return { type: "reply", text };
     }
     await turn.revalidate();
     signal.throwIfAborted();
@@ -435,6 +451,13 @@ export async function runNativeProtectedTurn(options: {
       signal.throwIfAborted();
       turn.assertCurrent();
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
+      const scriptError =
+        error instanceof ProtectedError
+          ? redactSensitiveText(error.message, { mode: "tools" }).slice(0, 2000)
+          : "The script worker did not confirm the result. Do not repeat a write before its outcome is known.";
+      if (event.name !== "script_publish" && recordScriptFailure(scriptError)) {
+        return { type: "reply", text: scriptError };
+      }
       return {
         type: "reply",
         text: "The tool could not confirm success. Do not claim it succeeded or repeat a write. Continue with the available information or choose a different action.",
@@ -526,7 +549,7 @@ export async function runNativeProtectedTurn(options: {
       await turn.reasoning(event.text);
     } else {
       const enriched = event.status !== "running" ? hostActivity.get(event.callId) : undefined;
-      if (event.status === "failed" && tools.has(event.name)) {
+      if ((event.status === "failed" || enriched?.status === "failed") && tools.has(event.name)) {
         turn.toolFailure?.(event.name, enriched?.detail?.httpStatus);
       }
       const previousActivity = retainedActivity.get(event.callId);
@@ -544,7 +567,7 @@ export async function runNativeProtectedTurn(options: {
           activityStartedAt.set(event.callId, performance.now());
         } else {
           hostActivity.delete(event.callId);
-          activity.status = event.status;
+          activity.status = activity.status === "failed" ? "failed" : event.status;
           activity.finishedAt = Date.now();
           const start = activityStartedAt.get(event.callId);
           if (start !== undefined) {
@@ -555,7 +578,7 @@ export async function runNativeProtectedTurn(options: {
         await turn.activity(activity);
         retainedActivity.set(event.callId, {
           name: event.name,
-          failed: event.status !== "done",
+          failed: activity.status !== "done",
           timestamp: Date.now(),
           browserTarget: enriched ? undefined : activity.detail?.target,
           script: activity.script,
@@ -1113,7 +1136,10 @@ export async function runNativeProtectedTurn(options: {
                         role: "toolResult",
                         toolCallId: id,
                         toolName: activity.name,
-                        content: [],
+                        content:
+                          activity.script?.kind === "error"
+                            ? [{ type: "text", text: activity.script.text }]
+                            : [],
                         isError: activity.failed,
                         timestamp: activity.timestamp,
                         excludeFromContext: true,

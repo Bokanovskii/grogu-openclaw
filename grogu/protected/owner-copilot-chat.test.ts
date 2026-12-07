@@ -704,13 +704,20 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   let sawIsolatedTurn = false;
   let expectDelegatedGithub = false;
   const scriptOutput = "42\n";
+  const oversizedScriptMessage =
+    "Temporary file text exceeds 48 KiB in UTF-8. Write a smaller file or append in chunks with temporary_file_edit.";
   const scriptSteps = [
+    {
+      name: "temporary_file_write",
+      arguments: { path: "oversized.py", text: "\u00e9".repeat(24_577) },
+    },
     { name: "temporary_file_write", arguments: { path: "calc.py", text: "print(6 * 7)" } },
     { name: "script_execute", arguments: { language: "python", path: "calc.py" } },
     { name: "script_status", arguments: {} },
     { name: "script_output", arguments: {} },
   ];
   const scriptCompletions = new Map<string, string>();
+  const scriptWriteRefused = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
   const sdkTimeoutPrompt = "Synthetic worker SDK idle timeout.";
   const partialFailurePrompt = "Synthetic fallback stops after output.";
@@ -1018,6 +1025,21 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             }
             if (frame?.type === "toolResult" && frame.callId.startsWith("native-script-")) {
               const index = Number(frame.callId.slice("native-script-".length));
+              if (index === 0) {
+                assert.equal(frame.text, oversizedScriptMessage);
+                scriptWriteRefused.set(request.jobId, frame.turnId);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "activity",
+                    turnId: frame.turnId,
+                    callId: frame.callId,
+                    name: "temporary_file_write",
+                    status: "done",
+                  },
+                };
+              }
               const next = scriptSteps[index + 1];
               if (!next) {
                 scriptCompletions.set(request.jobId, frame.turnId);
@@ -1089,6 +1111,20 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               };
             }
             assert.ok(!frame || frame.type !== "toolResult", "Unexpected tool result.");
+            const refusedTurn = scriptWriteRefused.get(request.jobId);
+            if (refusedTurn && frame === null) {
+              scriptWriteRefused.delete(request.jobId);
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "tool",
+                  turnId: refusedTurn,
+                  callId: "native-script-1",
+                  ...scriptSteps[1]!,
+                },
+              };
+            }
             const scriptTurnId = scriptCompletions.get(request.jobId);
             if (scriptTurnId && frame === null) {
               scriptCompletions.delete(request.jobId);
@@ -1368,6 +1404,14 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     offset: 0,
     totalBytes: Buffer.byteLength(scriptOutput),
   });
+  const writeFailure = { kind: "error", text: oversizedScriptMessage };
+  assert.deepEqual(
+    scriptEvents.find(
+      (event) =>
+        event.type === "activity" && event.tool === "Temporary file" && event.status === "failed",
+    )?.script,
+    writeFailure,
+  );
   const savedScript = await ok(
     await call("admin", `/chats/${scriptChat.id}`, {}, "activity-details-v1,member-scripts-v1"),
   );
@@ -1376,6 +1420,13 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       .flatMap((message: ProtectedMessage) => message.activity ?? [])
       .find((item: ProtectedActivity) => item.tool === "Script")?.script,
     scriptActivity?.script,
+  );
+  assert.deepEqual(
+    savedScript.chat.messages
+      .flatMap((message: ProtectedMessage) => message.activity ?? [])
+      .find((item: ProtectedActivity) => item.tool === "Temporary file" && item.status === "failed")
+      ?.script,
+    writeFailure,
   );
   const { share } = await ok(await call("admin", `/chats/${chat.id}/share`, { method: "POST" }));
   await ok(await call("recipient", `/shares/${share.id}/claim`, { method: "POST" }));

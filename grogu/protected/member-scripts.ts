@@ -2136,7 +2136,11 @@ export function createProtectedScriptBroker(options: {
         }
         const bytes = Buffer.from(input.text, "utf8");
         if (bytes.length > chunkBytes) {
-          invalid();
+          throw new ProtectedError(
+            422,
+            "script_invalid",
+            "Temporary file text exceeds 48 KiB in UTF-8. Write a smaller file or append in chunks with temporary_file_edit.",
+          );
         }
         return fileOperation(scope, () => write(scope, input.path, bytes));
       },

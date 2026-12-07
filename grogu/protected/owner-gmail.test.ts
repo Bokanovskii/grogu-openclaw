@@ -22,8 +22,8 @@ import { openTestGmailCredentialStore } from "./gmail-credential-store.test-supp
 import { readOwnerGmailOperator } from "./gmail-operator.js";
 import { createProtectedHttp } from "./http.js";
 import type { VerifiedProtectedIdentity } from "./identity.js";
+import { serializeMainConnectorResult } from "./main-connector-tools/result.js";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
-import { ownerSdkConnectorResult } from "./owner-sdk-connectors.js";
 import { createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedServer } from "./server.js";
 
@@ -620,7 +620,7 @@ async function exerciseOwnerGmail(
     threadRead = "escaping-heavy";
     const escaped = await mainInbox.read(undefined, threadId);
     assert.ok(
-      Buffer.byteLength(ownerSdkConnectorResult({ status: "ok", text: escaped })) <=
+      Buffer.byteLength(serializeMainConnectorResult({ status: "ok", text: escaped })) <=
         MEMBER_WORKER_TOOL_RESULT_BYTES,
     );
     assert.ok(JSON.parse(escaped).messages[0].body.startsWith("\\"));

@@ -1,13 +1,13 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { jsonResult, textResult } from "openclaw/plugin-sdk/tool-results";
 import { Value } from "typebox/value";
-import { ownerSdkConnectorResult } from "../owner-sdk-connectors.js";
 import {
   MAIN_CONNECTOR_DESCRIPTIONS,
   MAIN_CONNECTOR_PARAMETERS,
   MAIN_CONNECTOR_PLUGIN_ID,
   MAIN_CONNECTOR_TOOL_NAMES,
 } from "./contract.ts";
+import { serializeMainConnectorResult } from "./result.ts";
 
 export default definePluginEntry({
   id: MAIN_CONNECTOR_PLUGIN_ID,
@@ -70,7 +70,7 @@ export default definePluginEntry({
                 assertReleaseCurrent(name);
                 context.assertInvocationCurrent();
                 return textResult(
-                  ownerSdkConnectorResult({ status: "ok", text: outcome.text }),
+                  serializeMainConnectorResult({ status: "ok", text: outcome.text }),
                   undefined,
                 );
               } catch {

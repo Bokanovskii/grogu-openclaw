@@ -3,8 +3,8 @@ import type { createGmailCredentialCustody } from "./gmail-credential-custody.js
 import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
 import type { GmailSearchProgress } from "./gmail-search-diagnostics.js";
 import { GMAIL_THREAD_ID_MAX_LENGTH } from "./main-connector-tools/contract.js";
+import { serializeMainConnectorResult } from "./main-connector-tools/result.js";
 import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
-import { ownerSdkConnectorResult } from "./owner-sdk-connectors.js";
 
 type Execute = ReturnType<typeof createGmailCredentialCustody>["execute"];
 type Connection = Parameters<Execute>[0]["connection"];
@@ -29,7 +29,7 @@ export function projectGmailSearchPreviews(result: Result, limit: number, includ
 
 function fitsGmailToolResult(text: string) {
   return (
-    Buffer.byteLength(ownerSdkConnectorResult({ status: "ok", text })) <=
+    Buffer.byteLength(serializeMainConnectorResult({ status: "ok", text })) <=
     MEMBER_WORKER_TOOL_RESULT_BYTES
   );
 }

@@ -14,7 +14,8 @@ import threading
 
 
 RENDERER_IMAGE = "sha256:64105b4551ff27870658a0d9cf5207545ba2837dbf5e2da6b9b453240e96fa5a"
-RENDERER_MANIFEST = "344b23777670bf5686ceca62f228f767b69955d970d6601dffe156609d6c57f8"
+# Hash of manifest.json inside control.iso, not the host's pins.json.
+RENDERER_CONTROL_MANIFEST = "beb0fc065545f468a13f90b8fbfed052060d7c228d83d50e1914b1ddee0f03ad"
 RENDERER_WORKSPACE = "14200000-0000-4000-8000-000000000001"
 RENDERER_JOB = "14200000-0000-4000-8000-000000000002"
 RENDERER_FILES = {
@@ -124,11 +125,12 @@ def renderer_sibling(name):
     return module
 
 
-def compose_renderer_seed(stage, manifest):
+def compose_renderer_seed(stage, control_manifest):
+    if control_manifest != RENDERER_CONTROL_MANIFEST:
+        raise ValueError("Use the hash of manifest.json inside control.iso, not the host seal.")
     if (sys.platform != "darwin" or os.getuid() == 0 or os.getuid() != os.geteuid()
-            or not stage.is_absolute() or stage.parent.resolve(strict=True) != stage.parent
-            or manifest != RENDERER_MANIFEST):
-        raise ValueError("Use the unprivileged macOS operator, a fresh private stage and exact control pin.")
+            or not stage.is_absolute() or stage.parent.resolve(strict=True) != stage.parent):
+        raise ValueError("Use the unprivileged macOS operator and a fresh private stage.")
     media = renderer_sibling("member-worker-media")
     prepare = renderer_sibling("member-worker-prepare")
     media.private(stage.parent, directory=True)
@@ -155,7 +157,7 @@ def compose_renderer_seed(stage, manifest):
                       " validate_request, response, LOG)\n")
     compile(sources[name], name, "exec")
     stage.mkdir(mode=0o700)
-    prepare.write_seed(stage, operation="service", manifest_sha=manifest,
+    prepare.write_seed(stage, operation="service", manifest_sha=control_manifest,
                        relay_sources=sources, relay_revision=revision, owner_image=RENDERER_IMAGE)
     return media.digest(stage / "seed.iso")
 

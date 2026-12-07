@@ -15,6 +15,11 @@ SPEC.loader.exec_module(renderer)
 
 
 class RendererProofTest(unittest.TestCase):
+    def test_host_seal_cannot_be_used_as_the_guest_control_manifest(self):
+        host_seal = "344b23777670bf5686ceca62f228f767b69955d970d6601dffe156609d6c57f8"
+        with self.assertRaisesRegex(ValueError, "inside control.iso"):
+            renderer.compose_renderer_seed(Path("/unused"), host_seal)
+
     def test_only_the_fixed_unopened_native_job_can_run_the_pinned_matrix(self):
         calls = []
         messages = []

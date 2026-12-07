@@ -266,6 +266,9 @@ export function createStorageAdmission(
   let pending = Promise.resolve();
   type Reservation = { profileId: string };
   type Ledger = StoredDataLedger & {
+    measuredAt: number;
+    generation: number;
+    reusable: boolean;
     active: Set<Reservation>;
     baseline: Map<string, { profileId: string; id: string; bytes: number }>;
     baselineAutomations: Set<string>;
@@ -288,19 +291,20 @@ export function createStorageAdmission(
   const chatKey = (profileId: string, id: string) => JSON.stringify([profileId, id]);
   const automationKey = (profileId: string, id: string) => JSON.stringify([profileId, id]);
   let ledger: Ledger | undefined;
-  let idle: { account: Ledger; at: number } | undefined;
+  let idle: { account: Ledger; measured: boolean } | undefined;
   let mutations = 0;
   let generation = 0;
+  let admissionEpoch = 0;
   let scanInProgress: Promise<void> | undefined;
-  let deletedDuringScan: Set<string> | undefined;
-  let deletedAutomationsDuringScan:
-    | Map<string, ProtectedAutomationStorageUsage["entries"][number]>
-    | undefined;
   let pendingFileWrites = 0;
   type StoredDataScanChange =
     | { kind: "retire"; change: StoredDataRetirement }
     | { kind: "transfer"; change: StoredDataTransfer };
-  let storedDataChangesDuringScan: StoredDataScanChange[] | undefined;
+  const scans = new Set<{
+    deletedChats: Set<string>;
+    deletedAutomations: Map<string, ProtectedAutomationStorageUsage["entries"][number]>;
+    storedDataChanges: StoredDataScanChange[];
+  }>();
   const fileWriters = new Map<string, Promise<void>>();
   const forgetChat = (account: Ledger, profileId: string, id: string) => {
     const chatIdentity = chatKey(profileId, id);
@@ -340,19 +344,17 @@ export function createStorageAdmission(
     publish: (account: Ledger) => void,
     mode: "request" | "idle" = "request",
   ): Promise<void> => {
-    const deleted = new Set<string>();
-    const deletedAutomations = new Map<
-      string,
-      ProtectedAutomationStorageUsage["entries"][number]
-    >();
-    deletedDuringScan = deleted;
-    deletedAutomationsDuringScan = deletedAutomations;
-    const storedDataChanges: StoredDataScanChange[] = [];
-    storedDataChangesDuringScan = storedDataChanges;
-    let finishScan!: () => void;
-    scanInProgress = new Promise<void>((resolve) => {
-      finishScan = resolve;
-    });
+    const scan = {
+      deletedChats: new Set<string>(),
+      deletedAutomations: new Map<string, ProtectedAutomationStorageUsage["entries"][number]>(),
+      storedDataChanges: new Array<StoredDataScanChange>(),
+    };
+    const scanGeneration = generation;
+    scans.add(scan);
+    const foreground = mode === "request" ? Promise.withResolvers<void>() : undefined;
+    if (foreground) {
+      scanInProgress = foreground.promise;
+    }
     try {
       const users = new Map<string, number>();
       const baseline = new Map<string, { profileId: string; id: string; bytes: number }>();
@@ -385,6 +387,9 @@ export function createStorageAdmission(
       const account: Ledger = {
         globalBytes,
         users,
+        measuredAt: performance.now(),
+        generation: scanGeneration,
+        reusable: true,
         active: new Set<Reservation>(),
         baseline,
         baselineAutomations,
@@ -397,15 +402,15 @@ export function createStorageAdmission(
         retiredStoredEntries: new Map<string, StoredDataEntry | null>(),
       };
       for (const entry of baseline.values()) {
-        if (deleted.has(chatKey(entry.profileId, entry.id))) {
+        if (scan.deletedChats.has(chatKey(entry.profileId, entry.id))) {
           forgetChat(account, entry.profileId, entry.id);
         }
       }
-      for (const entry of deletedAutomations.values()) {
+      for (const entry of scan.deletedAutomations.values()) {
         forgetAutomation(account, entry);
       }
       // Preserve receipt order so late retirement cannot erase a transferred identity.
-      for (const event of storedDataChanges) {
+      for (const event of scan.storedDataChanges) {
         if (event.kind === "retire") {
           retireStoredData(account, event.change);
         } else {
@@ -414,11 +419,11 @@ export function createStorageAdmission(
       }
       publish(account);
     } finally {
-      deletedDuringScan = undefined;
-      deletedAutomationsDuringScan = undefined;
-      storedDataChangesDuringScan = undefined;
-      scanInProgress = undefined;
-      finishScan();
+      scans.delete(scan);
+      if (foreground) {
+        scanInProgress = undefined;
+        foreground.resolve();
+      }
     }
   };
   const admit = async (
@@ -436,6 +441,7 @@ export function createStorageAdmission(
     userLimitBytes: number | null = options.limits.userBytes,
   ): Promise<StorageAdmission> => {
     const requestedAt = performance.now();
+    admissionEpoch++;
     const previous = pending;
     let unlock!: () => void;
     pending = new Promise<void>((resolve) => {
@@ -453,6 +459,15 @@ export function createStorageAdmission(
         currentLedger.active.delete(currentReservation);
         if (currentLedger.active.size === 0 && ledger === currentLedger) {
           ledger = undefined;
+          // Turn charges bound growth without needing to wait for an exact refresh.
+          if (
+            options.idleMeasurement &&
+            currentLedger.reusable &&
+            currentLedger.generation === generation &&
+            mutations === 0
+          ) {
+            idle = { account: currentLedger, measured: false };
+          }
           scheduleIdleMeasurement(profileId);
         }
       }
@@ -492,9 +507,9 @@ export function createStorageAdmission(
         });
         scanMs += performance.now() - start;
       };
-      // A prepared baseline contains committed bytes only, never a previous turn's estimates.
-      // Replacements and deletes still request their exact canonical entry receipts.
-      const prepared = idle;
+      // Require space for the whole reservation before using the prepared upper bound.
+      const prepared = idle?.account;
+      const canUsePrepared = idle?.measured || operation === "turn" || operation === "first-turn";
       idle = undefined;
       const initial =
         (operation === "create" || operation === "first-turn" ? chatBytes : 0) +
@@ -502,17 +517,18 @@ export function createStorageAdmission(
       if (
         !ledger &&
         prepared &&
+        canUsePrepared &&
         (initial > 0 || operation === "automation") &&
-        performance.now() - prepared.at < idleMeasurementLifetimeMs
+        performance.now() - prepared.measuredAt < idleMeasurementLifetimeMs
       ) {
         options.idleMeasurement?.assertCurrent();
-        accountMemory(prepared.account, profileId);
+        accountMemory(prepared, profileId);
         if (
           userLimitBytes === null ||
-          (prepared.account.globalBytes + admissionByteLimit <= options.limits.globalBytes &&
-            (prepared.account.users.get(profileId) ?? 0) + admissionByteLimit <= userLimitBytes)
+          (prepared.globalBytes + admissionByteLimit <= options.limits.globalBytes &&
+            (prepared.users.get(profileId) ?? 0) + admissionByteLimit <= userLimitBytes)
         ) {
-          ledger = prepared.account;
+          ledger = prepared;
         }
       }
       if (!ledger) {
@@ -549,6 +565,9 @@ export function createStorageAdmission(
       const account = ledger;
       if (!account) {
         throw new Error("Alcove storage measurement did not complete");
+      }
+      if (operation !== "turn" && operation !== "first-turn") {
+        account.reusable = false;
       }
       accountMemory(account, profileId);
       const reservation: Reservation = { profileId };
@@ -895,12 +914,15 @@ export function createStorageAdmission(
               return withCharge(name, name.split("/").length * 4096, () => files.mkdir(name));
             },
             move(from, to) {
+              account.reusable = false;
               return withMutation(() => files.move(from, to));
             },
             remove(name) {
+              account.reusable = false;
               return withMutation(() => files.remove(name));
             },
             removeFile(name) {
+              account.reusable = false;
               return withMutation(() => files.removeFile(name));
             },
             async removeFileIfBytesMatch(name, expected, revalidate) {
@@ -916,11 +938,13 @@ export function createStorageAdmission(
                 const bytes = await size(name);
                 await files.removeFile(name);
                 refund(bytes);
+                account.reusable = false;
                 removed = true;
               });
               return removed;
             },
             removeEmptyDirectory(name) {
+              account.reusable = false;
               return withMutation(() => files.removeEmptyDirectory(name));
             },
             async updateText(name, update) {
@@ -976,10 +1000,11 @@ export function createStorageAdmission(
     }
     requestedMeasurement = undefined;
     const epoch = generation;
+    const admittedEpoch = admissionEpoch;
     preparing = true;
     const work = pending
       .then(async () => {
-        if (epoch !== generation || ledger || mutations !== 0) {
+        if (epoch !== generation || admittedEpoch !== admissionEpoch || ledger || mutations !== 0) {
           return;
         }
         owner.assertCurrent();
@@ -988,17 +1013,16 @@ export function createStorageAdmission(
           owner.assertCurrent,
           (account) => {
             owner.assertCurrent();
-            if (epoch === generation) {
-              idle = { account, at: performance.now() };
+            if (epoch === generation && admittedEpoch === admissionEpoch) {
+              idle = { account, measured: true };
             }
           },
           "idle",
         );
       })
       .catch(() => {
-        idle = undefined;
         process.stderr.write(
-          "Protected idle storage measurement unavailable; the next admission will measure storage.\n",
+          "Protected idle storage measurement unavailable; storage admission will refresh when needed.\n",
         );
       })
       .finally(() => {
@@ -1006,7 +1030,6 @@ export function createStorageAdmission(
         // A mutation can both start and finish while this scan is reading the old generation.
         scheduleIdleMeasurement();
       });
-    pending = work;
     owner.track(work);
   }
   return Object.assign(admit, {
@@ -1021,7 +1044,8 @@ export function createStorageAdmission(
       }
       if (
         !idle ||
-        performance.now() - idle.at > idleMeasurementLifetimeMs - idleMeasurementRefreshMarginMs
+        performance.now() - idle.account.measuredAt >
+          idleMeasurementLifetimeMs - idleMeasurementRefreshMarginMs
       ) {
         scheduleIdleMeasurement(profileId);
       }
@@ -1033,6 +1057,7 @@ export function createStorageAdmission(
       source?: { chatId: string; bytes: number },
     ) {
       idle = undefined;
+      generation++;
       if (!ledger) {
         return;
       }
@@ -1161,7 +1186,9 @@ export function createStorageAdmission(
       idle = undefined;
       for (const change of changes) {
         storedDataRetirementKey(change);
-        storedDataChangesDuringScan?.push({ kind: "retire", change: structuredClone(change) });
+        for (const scan of scans) {
+          scan.storedDataChanges.push({ kind: "retire", change: structuredClone(change) });
+        }
         if (ledger) {
           retireStoredData(ledger, change);
         }
@@ -1174,12 +1201,16 @@ export function createStorageAdmission(
         if (ledger) {
           transferStoredData(ledger, change);
         }
-        storedDataChangesDuringScan?.push({ kind: "transfer", change: structuredClone(change) });
+        for (const scan of scans) {
+          scan.storedDataChanges.push({ kind: "transfer", change: structuredClone(change) });
+        }
       }
     },
     deletedChat(profileId: string, id: string) {
       idle = undefined;
-      deletedDuringScan?.add(chatKey(profileId, id));
+      for (const scan of scans) {
+        scan.deletedChats.add(chatKey(profileId, id));
+      }
       if (ledger) {
         forgetChat(ledger, profileId, id);
       }
@@ -1188,7 +1219,9 @@ export function createStorageAdmission(
       idle = undefined;
       for (const entry of records) {
         const key = automationKey(entry.profileId, entry.id);
-        deletedAutomationsDuringScan?.set(key, entry);
+        for (const scan of scans) {
+          scan.deletedAutomations.set(key, entry);
+        }
         if (ledger) {
           forgetAutomation(ledger, entry);
         }

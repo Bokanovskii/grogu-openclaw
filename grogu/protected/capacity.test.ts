@@ -399,6 +399,131 @@ void test("opening Alcove refreshes an expiring idle measurement before the next
   await background;
 });
 
+void test("a follow-up can reserve storage while an idle refresh is blocked", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-idle-followup-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const refreshStarted = Promise.withResolvers<void>();
+  const refreshCanFinish = Promise.withResolvers<void>();
+  let background = Promise.resolve();
+  let scans = 0;
+  let storedBytes = 0;
+  const MiB = 1024 * 1024;
+  const admit = createStorageAdmission({
+    stateDir,
+    usersRoot: await root(stateDir),
+    maxFileBytes: 1024,
+    limits: { userBytes: 16 * MiB, globalBytes: 32 * MiB, freeFloorBytes: 1 },
+    chats: { capacityEntries: async () => [], transcriptBytes: async () => 0 },
+    async storedDataUsage() {
+      const bytes = storedBytes;
+      if (++scans === 2) {
+        refreshStarted.resolve();
+        await refreshCanFinish.promise;
+      }
+      return [{ profileId: "member", id: "stored", bytes }];
+    },
+    idleMeasurement: { assertCurrent: () => {}, track: (work) => (background = work) },
+  });
+  const first = await admit("member", () => {}, "first-turn");
+  first.charge(7 * MiB);
+  storedBytes += 7 * MiB;
+  first.release();
+  await refreshStarted.promise;
+  const next = admit("member", () => {}, "turn");
+  try {
+    const result = await Promise.race([
+      next,
+      new Promise<"blocked">((resolve) => {
+        setImmediate(resolve, "blocked");
+      }),
+    ]);
+    assert.notEqual(result, "blocked");
+    const followUp = await next;
+    assert.equal(followUp.scanMs, 0);
+    followUp.charge(7 * MiB);
+    storedBytes += 7 * MiB;
+    followUp.release();
+
+    // The refresh read before the follow-up charged its bytes, so it cannot replace that ledger.
+    refreshCanFinish.resolve();
+    await background;
+    const exact = await admit("member", () => {}, "turn");
+    try {
+      assert.throws(() => exact.charge(3 * MiB), { code: "quota_exceeded" });
+    } finally {
+      exact.release();
+    }
+  } finally {
+    refreshCanFinish.resolve();
+    (await next).release();
+    await background;
+  }
+});
+
+void test("cleaned-up uploads do not carry stale shared charges into a new burst", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-quota-upload-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const usersRoot = await root(stateDir);
+  const refreshStarted = Promise.withResolvers<void>();
+  const refreshCanFinish = Promise.withResolvers<void>();
+  let background = Promise.resolve();
+  let scans = 0;
+  const MiB = 1024 * 1024;
+  const admit = createStorageAdmission({
+    stateDir,
+    usersRoot,
+    maxFileBytes: null,
+    limits: { userBytes: 16 * MiB, globalBytes: 16 * MiB, freeFloorBytes: 1 },
+    chats: {
+      capacityEntries: async () => [
+        { profileId: "owner", id: "chat", sessionKey: "key", updatedAt: 0, transient: false },
+      ],
+      transcriptBytes: async () => 9 * MiB,
+    },
+    async storedDataUsage() {
+      if (++scans === 2) {
+        refreshStarted.resolve();
+        await refreshCanFinish.promise;
+      }
+      return [];
+    },
+    idleMeasurement: { assertCurrent: () => {}, track: (work) => (background = work) },
+  });
+  const owner = () => admit("owner", () => {}, "turn", null);
+  const first = await owner();
+  const files = await createAuthorizedUserFiles({
+    usersRoot,
+    profileId: "owner",
+    assertCurrent: () => {},
+    maxBytes: null,
+  });
+  t.after(() => files.dispose());
+  const charged = first.files(files);
+  try {
+    await charged.create("chats/chat/attachments/one", Buffer.alloc(7 * MiB));
+    await assert.rejects(
+      async () => charged.create("chats/chat/attachments/two", Buffer.alloc(2 * MiB)),
+      { code: "quota_exceeded" },
+    );
+    await charged.removeFile("chats/chat/attachments/one");
+  } finally {
+    first.release();
+  }
+  await refreshStarted.promise;
+  try {
+    const ongoing = await owner();
+    try {
+      const other = await admit("member", () => {}, "turn");
+      other.release();
+    } finally {
+      ongoing.release();
+    }
+  } finally {
+    refreshCanFinish.resolve();
+    await background;
+  }
+});
+
 void test("a mutation during idle measurement cannot publish the old shared quota", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-idle-race-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));

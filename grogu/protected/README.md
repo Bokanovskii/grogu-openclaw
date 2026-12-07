@@ -3555,6 +3555,13 @@ time the turn waited behind other storage admissions, which share one queue, and
 `storageScanMs` is the time it spent measuring stored data (zero when it reused
 another admission's measurement); both fall between the `aliasesPrepared` and
 `storageAdmitted` steps. They are present only when storage limits are configured.
+An idle storage refresh does not occupy the admission queue. A new chat turn or
+follow-up can use the previous measurement plus settled charges while the refresh
+runs. This requires a current measurement and enough quota for the full turn
+reservation. A turn still checks live free space and measures storage directly
+if it cannot reuse the previous measurement, such as after a file removal that
+does not settle its exact charge. An idle scan that overlaps an admission cannot
+publish its old totals.
 For specialist handoffs, `childDispatchReady` marks the first child ready to
 start. `childProviderOutput` marks its first observed model output (text,
 reasoning, or tool input), and `childTextEnqueued` marks the first child text the

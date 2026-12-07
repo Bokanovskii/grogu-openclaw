@@ -136,6 +136,10 @@ path without waiting and the spare retires after its dispatched exchange
 settles. A successful claim requests a background replacement. Unused spares
 follow the worker's ten-minute
 native idle lifecycle; automations and Research do not create or claim them.
+If a foreground open is in progress, the broker keeps the latest warm hint
+per member briefly and tries it once foreground opens settle. This does not
+block Send or skip the usual authority and resource checks. A pending miss
+also requests a replacement after its retired preparation settles.
 An uncertain claim stops the turn rather than
 trying a second session.
 After a workspace-open refusal for capacity or readiness, the broker retries

@@ -286,7 +286,7 @@ void test("server-account first turns preserve warm routing and account lifetime
   const coldSetupMarks: string[] = [];
   const coldSetupNotes: Record<string, number> = {};
   let discardedWorkspace: string | undefined;
-  let ready = createDeferred<void>();
+  const ready = createDeferred<void>();
   const claims: string[] = [];
   const automationToolAccess = {
     member: createDeferred<boolean>(),
@@ -528,14 +528,18 @@ void test("server-account first turns preserve warm routing and account lifetime
       for (const run of ["pending", "ready"]) {
         const draftRequestId = randomUUID();
         holdWarm = run === "pending";
-        ready = createDeferred<void>();
-        const warm = await fixture.memberRequest("/chat-warm", {
-          method: "POST",
-          body: JSON.stringify({ draftRequestId, provider: "github-copilot", model: modelId }),
-        });
-        assert.equal(warm.status, 204);
+        if (holdWarm) {
+          const warm = await fixture.memberRequest("/chat-warm", {
+            method: "POST",
+            body: JSON.stringify({ draftRequestId, provider: "github-copilot", model: modelId }),
+          });
+          assert.equal(warm.status, 204);
+        }
         assert.equal((await fixture.memberRequest(`/first-turns/${draftRequestId}`)).status, 404);
-        await withinTest(holdWarm ? warmStarted.promise : ready.promise, t.signal);
+        await withinTest(
+          holdWarm ? warmStarted.promise : ready.promise,
+          AbortSignal.any([t.signal, AbortSignal.timeout(5_000)]),
+        );
         await setImmediate();
         const offeredWorkspace = warmWorkspace;
         const sendsBefore = sends.length;
@@ -573,6 +577,7 @@ void test("server-account first turns preserve warm routing and account lifetime
               nativeSdkGuestOpenMs: 47,
             });
           } finally {
+            holdWarm = false;
             finishWarmPreparation.resolve();
           }
           await withinTest(discardedWarmClosed.promise, t.signal);

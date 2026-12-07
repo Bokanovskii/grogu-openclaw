@@ -39,16 +39,16 @@ PRODUCTION_PINS = {
     "worker": "7c25f858aa72065cf037046c440e318264c56c19220d14ad52e0197b60eb9068",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
-    "seed.iso": "29d20dad9364de0356c40e75537b705b4eca338ebcbebea52bfe0376244a9a25",
-    "control.iso": "cb0235bf1ee926c8a6e47419c4cb6eebc77cd1b188b9a8d23ffef9bdca2d1752",
+    "seed.iso": "c930bda4b48f69731e4cc0db77ad8137c20c57652b8badb42f521c325923077d",
+    "control.iso": "ff055a59bdd2328ea37f1c0d6d8b5d9d836556b91bcf89792e7bae11ed039621",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_REPLACEMENT_FROM_PINS = {
     "worker": "7c25f858aa72065cf037046c440e318264c56c19220d14ad52e0197b60eb9068",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
-    "seed.iso": "908146c4818f85c1f4c44fbb8e47374816f98ac20ba5329c96ae034db338228e",
-    "control.iso": "d7b8ae60787f175d068522ddaed1c7425ce35d65e4fef3a877a602b91d7fb6e3",
+    "seed.iso": "29d20dad9364de0356c40e75537b705b4eca338ebcbebea52bfe0376244a9a25",
+    "control.iso": "cb0235bf1ee926c8a6e47419c4cb6eebc77cd1b188b9a8d23ffef9bdca2d1752",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"

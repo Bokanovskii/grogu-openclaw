@@ -189,6 +189,17 @@ const nativeEvent = Type.Union([
       reasoningSummaries: Type.Optional(Type.Literal(true)),
       streamReasoning: Type.Optional(Type.Literal(true)),
       contextTiers: Type.Optional(Type.Literal(true)),
+      openTiming: Type.Optional(
+        Type.Object(
+          {
+            runtimeStartMs: nativeSdkTimingMs,
+            runtimeWaitMs: nativeSdkTimingMs,
+            sessionMs: nativeSdkTimingMs,
+            guestOpenMs: nativeSdkTimingMs,
+          },
+          { additionalProperties: false },
+        ),
+      ),
       prepareSdk: Type.Optional(Type.Literal(true)),
       traceSdk: Type.Optional(Type.Literal(true)),
     },

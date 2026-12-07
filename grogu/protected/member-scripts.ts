@@ -1615,6 +1615,7 @@ export function createProtectedScriptBroker(options: {
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
       markSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["markSetup"],
       warm?: string,
+      noteSetup?: Parameters<typeof openMemberWorkerNativeSession>[0]["noteSetup"],
     ): Promise<NativeSession> {
       const control = options.control;
       if (!control || closed || failure || testAdmission) {
@@ -1704,12 +1705,13 @@ export function createProtectedScriptBroker(options: {
           residentAdmission: native.residentAdmission,
           sparky,
           markSetup,
+          noteSetup,
           workspaceId: scope.workspaceId,
           authority: { ...invocation, signal: scope.lifetime.signal },
           settleWorkspace: () => close(scope),
           onCleanupError: options.onCleanupError,
           control: {
-            exchange(operation, assertOperationCurrent, operationSignal) {
+            exchange(operation, assertOperationCurrent, operationSignal, onDispatch) {
               const assertOwned = () => {
                 owned(scope);
                 assertOperationCurrent();
@@ -1724,7 +1726,7 @@ export function createProtectedScriptBroker(options: {
                   },
                   assertOwned,
                   operationSignal,
-                  undefined,
+                  onDispatch,
                   scope.warm
                     ? { id: scope.warm, background: operation.op !== "native.claim" }
                     : undefined,

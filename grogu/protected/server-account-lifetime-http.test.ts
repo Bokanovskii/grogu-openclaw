@@ -284,6 +284,7 @@ void test("server-account first turns preserve warm routing and account lifetime
   const finishWarmPreparation = createDeferred<void>();
   const discardedWarmClosed = createDeferred<void>();
   const coldSetupMarks: string[] = [];
+  const coldSetupNotes: Record<string, number> = {};
   let discardedWorkspace: string | undefined;
   let ready = createDeferred<void>();
   const claims: string[] = [];
@@ -306,8 +307,9 @@ void test("server-account first turns preserve warm routing and account lifetime
       warmErrors.push(error);
     },
     control: {
-      async exchange(request, assertCurrent, signal, _onDispatch, lease) {
+      async exchange(request, assertCurrent, signal, onDispatch, lease) {
         assertCurrent();
+        onDispatch?.();
         const base = {
           version: request.version,
           requestId: request.requestId,
@@ -369,6 +371,14 @@ void test("server-account first turns preserve warm routing and account lifetime
                 frame: {
                   type: "ready",
                   ...(frame.prepareSdk && { prepareSdk: true }),
+                  ...(!frame.prepareSdk && {
+                    openTiming: {
+                      runtimeStartMs: 28,
+                      runtimeWaitMs: 12,
+                      sessionMs: 31,
+                      guestOpenMs: 47,
+                    },
+                  }),
                   ...(starts.get(request.workspaceId) && { retainedState: true }),
                 },
               };
@@ -437,13 +447,20 @@ void test("server-account first turns preserve warm routing and account lifetime
         return await runNativeProtectedTurn({
           turn: {
             ...turn,
+            noteTiming(note, value) {
+              turn.noteTiming?.(note, value);
+              if (holdWarm && note.startsWith("nativeSdk")) {
+                coldSetupNotes[note] = value;
+              }
+            },
             markStep(step) {
               turn.markStep(step);
               if (
                 holdWarm &&
                 (step === "nativePromptReady" ||
                   step === "nativeHotMissPending" ||
-                  step === "nativeSdkReady")
+                  step === "nativeSdkReady" ||
+                  step.startsWith("nativeSdkOpen"))
               ) {
                 coldSetupMarks.push(step);
                 if (step === "nativePromptReady") {
@@ -543,8 +560,18 @@ void test("server-account first turns preserve warm routing and account lifetime
             assert.deepEqual(coldSetupMarks, [
               "nativePromptReady",
               "nativeHotMissPending",
+              "nativeSdkOpenExchangeStarted",
+              "nativeSdkOpenDispatched",
+              "nativeSdkOpenAcknowledged",
+              "nativeSdkOpenReceipt",
               "nativeSdkReady",
             ]);
+            assert.deepEqual(coldSetupNotes, {
+              nativeSdkRuntimeStartMs: 28,
+              nativeSdkRuntimeWaitMs: 12,
+              nativeSdkSessionOpenMs: 31,
+              nativeSdkGuestOpenMs: 47,
+            });
           } finally {
             finishWarmPreparation.resolve();
           }

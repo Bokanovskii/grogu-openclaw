@@ -1169,12 +1169,19 @@ test("native web and Playwright activity crosses the socket without host wrapper
     github: { kind: "member-oauth", token: "gho_syntheticoauth" },
     sparky: null,
   });
-  assert.deepEqual(await receive(), {
+  const { openTiming, ...ready } = await receive();
+  assert.deepEqual(ready, {
     type: "ready",
     reasoningSummaries: true,
     streamReasoning: true,
     contextTiers: true,
   });
+  assert.ok(openTiming);
+  for (const value of Object.values(openTiming)) {
+    assert.ok(Number.isSafeInteger(value) && value >= 0);
+  }
+  assert.ok(openTiming.guestOpenMs >= openTiming.runtimeWaitMs);
+  assert.ok(openTiming.guestOpenMs >= openTiming.sessionMs);
   assert.deepEqual(createSession.mock.calls[0].arguments[0].github.mcp.additionalToolsets, [
     "web_search",
   ]);

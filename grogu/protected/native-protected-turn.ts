@@ -897,6 +897,8 @@ export async function runNativeProtectedTurn(options: {
         },
         sparkyRoute,
         markSetup,
+        undefined,
+        markSetup ? turn.noteTiming : undefined,
       );
     };
     if (

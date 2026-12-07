@@ -453,8 +453,9 @@ function nativeClient(directory, telemetry) {
 
 export function prepareNativeCopilotRuntime(directory, telemetry) {
   const client = nativeClient(directory, telemetry);
+  const startedAt = performance.now();
   const readiness = client.start().then(
-    () => ({ ready: true }),
+    () => ({ ready: true, elapsed: performance.now() - startedAt }),
     (error) => ({ ready: false, error }),
   );
   let stopping;
@@ -465,6 +466,7 @@ export function prepareNativeCopilotRuntime(directory, telemetry) {
       if (!result.ready) {
         throw result.error;
       }
+      return result.elapsed;
     },
     stop() {
       return (stopping ??= client.stop());
@@ -482,6 +484,7 @@ export async function createNativeCopilotSession({
   runtime,
   prepareSdk,
   retainedState,
+  onOpenTiming,
 }) {
   sessionSignal.throwIfAborted();
   const pattern =
@@ -515,9 +518,13 @@ export async function createNativeCopilotSession({
   const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
   let session;
   let preparationPhase = "session";
+  let runtimeStartMs = 0;
+  let runtimeWaitMs = 0;
   try {
     if (runtime) {
-      await runtime.wait();
+      const waitStarted = performance.now();
+      runtimeStartMs = await runtime.wait();
+      runtimeWaitMs = performance.now() - waitStarted;
       sessionSignal.throwIfAborted();
     }
     const config = {
@@ -582,6 +589,7 @@ export async function createNativeCopilotSession({
           request.managedApprovalRequired ? { kind: "denied-by-rules" } : { kind: "approve-once" },
       },
     };
+    const sessionStarted = performance.now();
     session = retainedState?.resume
       ? await client.resumeSession(sessionId, {
           ...config,
@@ -590,6 +598,11 @@ export async function createNativeCopilotSession({
         })
       : await client.createSession({ ...config, sessionId });
     sessionSignal.throwIfAborted();
+    onOpenTiming?.({
+      runtimeStartMs,
+      runtimeWaitMs,
+      sessionMs: performance.now() - sessionStarted,
+    });
     if (prepareSdk) {
       const cancelPreparation = addAbortListener(sessionSignal, () => {
         // Retiring an unclaimed open also settles its pending SDK RPC.

@@ -1263,6 +1263,91 @@ test("a complete native reply survives an unconfirmed close without releasing wo
   await (await open()).close();
 });
 
+test("a stopped native worker cannot strand foreground admissions on its old workspace", async (t) => {
+  const originalBoot = randomUUID();
+  let bootGeneration = originalBoot;
+  let oldWorkspace: string | undefined;
+  let allowOldClose = false;
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return {
+        ready: true,
+        warmAdmission: true,
+        ...(request.includeBootGeneration && { bootGeneration }),
+      };
+    }
+    if (request.op === "workspace.open") {
+      oldWorkspace ??= request.workspaceId;
+      return { opened: true };
+    }
+    if (request.op === "native.start") {
+      if (bootGeneration === originalBoot) {
+        throw new MemberWorkerConnectionLost("Worker stopped before dispatch.");
+      }
+      return { accepted: true };
+    }
+    if (
+      (request.op === "workspace.close" || request.op === "native.claim") &&
+      request.expectedBootGeneration &&
+      request.expectedBootGeneration !== bootGeneration
+    ) {
+      return { error: "not-ready" };
+    }
+    if (
+      request.op === "workspace.close" &&
+      request.workspaceId === oldWorkspace &&
+      !allowOldClose
+    ) {
+      return { error: "not-found" };
+    }
+    if (request.op === "native.exchange") {
+      return {
+        admitted: true,
+        frame:
+          request.frame?.type === "open"
+            ? { type: "ready", ...(request.frame.prepareSdk && { prepareSdk: true }) }
+            : null,
+      };
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    allowOldClose = true;
+    await broker.shutdown();
+  });
+  const open = () =>
+    broker.openNativeCopilot(invocation().scope, {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "fixture",
+      github: null,
+      sparky: null,
+    });
+  await assert.rejects(open(), { message: "Native session retirement was not confirmed." });
+  await assert.rejects(open(), { reason: "not-found" });
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
+  bootGeneration = randomUUID();
+  await (await open()).close();
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 2);
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 2);
+  for (const request of calls) {
+    if ("workspaceId" in request && request.op !== "network.exchange") {
+      assert.equal(
+        request.expectedBootGeneration,
+        request.workspaceId === oldWorkspace ? originalBoot : bootGeneration,
+      );
+    }
+  }
+  const { scope } = invocation();
+  broker.requestHot(scope, "binding", "fixture", null);
+  await setImmediate();
+  const warm = await broker.takeReadyHot(scope, "binding", "fixture", null);
+  assert.equal(warm.outcome, "ready");
+  bootGeneration = randomUUID();
+  assert.equal(await warm.session.claim(scope), false);
+  await (await open()).close();
+});
+
 test("native turns relay named activity and retire before handing off a private read", async () => {
   const { scope } = invocation();
   const closing = Promise.withResolvers<void>();
@@ -2806,29 +2891,27 @@ test("input staging admission releases copied-byte reservations after cancellati
   await replacement.close();
 });
 
-test("a parent and specialist keep separate scratch and share one member execution slot", async (t) => {
+test("two turns keep separate scratch and share one member execution slot", async (t) => {
   const f = fixture();
   t.after(() => f.broker.shutdown());
   await f.broker.start();
-  const parentInvocation = invocation().scope;
-  const parent = f.broker.openSession(parentInvocation);
-  const specialist = f.broker.openSession({
-    ...invocation().scope,
-    parentRunId: parentInvocation.runId,
-  });
-  await parent.bindings.write({ path: "main.py", text: "print(1)" });
-  await specialist.bindings.write({ path: "main.py", text: "print(2)" });
+  const firstInvocation = invocation().scope;
+  const firstTurn = f.broker.openSession(firstInvocation);
+  const secondInvocation = invocation().scope;
+  const secondTurn = f.broker.openSession(secondInvocation);
+  await firstTurn.bindings.write({ path: "main.py", text: "print(1)" });
+  await secondTurn.bindings.write({ path: "main.py", text: "print(2)" });
   const opened = f.calls.filter((request) => request.op === "workspace.open");
   assert.equal(opened.length, 2);
   assert.ok(opened[0]?.op === "workspace.open" && opened[1]?.op === "workspace.open");
   assert.equal(opened[0].memberKey, opened[1].memberKey);
   assert.notEqual(opened[0].workspaceId, opened[1].workspaceId);
   assert.equal(
-    (await parent.bindings.execute({ language: "python", path: "main.py" })).state,
+    (await firstTurn.bindings.execute({ language: "python", path: "main.py" })).state,
     "running",
   );
   assert.equal(
-    (await specialist.bindings.execute({ language: "python", path: "main.py" })).state,
+    (await secondTurn.bindings.execute({ language: "python", path: "main.py" })).state,
     "queued",
   );
   const executions = () => f.calls.filter((request) => request.op === "workspace.execute");
@@ -2836,14 +2919,16 @@ test("a parent and specialist keep separate scratch and share one member executi
   const first = executions()[0];
   assert.ok(first?.op === "workspace.execute");
   f.statuses.set(first.jobId, "exited");
-  const status = await parent.bindings.status();
+  const status = await firstTurn.bindings.status();
   assert.equal(status.settled, true);
   assert.equal(status.workspaceClosed, false);
   assert.equal(executions().length, 2);
   assert.notEqual(executions()[0]?.workspaceId, executions()[1]?.workspaceId);
-  await f.broker.closeTurn(parentInvocation);
-  assert.equal((await parent.bindings.status()).workspaceClosed, true);
-  assert.equal((await specialist.bindings.status()).workspaceClosed, true);
+  await f.broker.closeTurn(firstInvocation);
+  assert.equal((await firstTurn.bindings.status()).workspaceClosed, true);
+  assert.equal((await secondTurn.bindings.status()).workspaceClosed, false);
+  await f.broker.closeTurn(secondInvocation);
+  assert.equal((await secondTurn.bindings.status()).workspaceClosed, true);
   assert.equal(f.calls.filter((request) => request.op === "workspace.close").length, 2);
 });
 

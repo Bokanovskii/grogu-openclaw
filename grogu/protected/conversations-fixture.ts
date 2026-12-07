@@ -25,7 +25,6 @@ import {
   type FixtureCleanup,
   type Member,
 } from "./sharing-fixture.test-support.js";
-import { travelFixtureAgent } from "./specialist-agent.test-support.js";
 import { createProtectedStaticClient } from "./static-client.js";
 
 const capabilities = [
@@ -39,7 +38,6 @@ const capabilities = [
   "automation-results-v1",
   "automation-runs-v1",
   "automation-conversations-v1",
-  "specialist-stream-v1",
   "chat-pages-v1",
 ].join(",");
 const controlPath = "/__conversations_fixture/control";
@@ -201,7 +199,6 @@ export async function startConversationsFixture(options: {
       origin,
       stateDir: path.join(directory, "state"),
       maxChatsPerUser: 50,
-      agentExtensions: [travelFixtureAgent],
       managedResearchOwnerFactory: (input) =>
         createManagedResearchOwner(input, {
           schedule: { kind: "every", everyMs: fixtureCadenceMs },
@@ -215,20 +212,7 @@ export async function startConversationsFixture(options: {
       "active",
       model.responder,
     );
-    fixture.useCanonicalTurns({
-      ...canonical.turns,
-      async run(turn) {
-        if (!turn.decideNotification && turn.mentionedAgents?.length) {
-          assert.ok(
-            turn.automationChat &&
-              "start" in turn.automationChat &&
-              typeof turn.automationChat.start === "function",
-            "The HTTP owner must admit member-authorized specialist creation.",
-          );
-        }
-        return await canonical.turns.run(turn);
-      },
-    });
+    fixture.useCanonicalTurns(canonical.turns);
     const passes = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
     const measuredPasses = new Set<string>();
     const activePasses = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
@@ -391,7 +375,6 @@ export async function startConversationsFixture(options: {
       chatId: string,
       text: string,
       requested: Parameters<typeof model.script>[1],
-      mentions?: Array<{ agentId: string }>,
     ) => {
       model.script(text, requested);
       const response = await invoke(member, `/chats/${chatId}/turns`, {
@@ -401,7 +384,6 @@ export async function startConversationsFixture(options: {
           model: "synthetic",
           text,
           thinking: "medium",
-          ...(mentions ? { mentions } : {}),
         },
       });
       assert.equal(response.status, 200, await response.clone().text());
@@ -528,51 +510,45 @@ export async function startConversationsFixture(options: {
           arguments: { action: "add", id: "fixture-active-topic", title: "Fixture active topic" },
         },
       ]);
-      await send(
-        "owner",
-        intake.id,
-        "Have Travel write the fixture topic and save a draft.",
-        [
-          {
-            name: "research_topics",
-            arguments: {
-              action: "update",
-              id: "fixture-active-topic",
-              expectedRevision: 1,
-              changes: { brief: "Synthetic ordinary specialist update." },
+      await send("owner", intake.id, "Update the fixture topic and save a draft.", [
+        {
+          name: "research_topics",
+          arguments: {
+            action: "update",
+            id: "fixture-active-topic",
+            expectedRevision: 1,
+            changes: { brief: "Synthetic ordinary chat update." },
+          },
+        },
+        {
+          name: "automations_start",
+          arguments: {
+            requestId: "fixture-chat-draft",
+            start: false,
+            draft: {
+              name: "Fixture chat draft",
+              instructions: "A synthetic member-scoped travel watch.",
+              whenToNotify: "Only on synthetic changes.",
+              agentId: catalog.defaultAgentId,
+              model: { provider: "sparky", id: "synthetic" },
+              thinking: "medium",
+              contextAccess: "member",
+              schedule: { kind: "every", everyMs: fixtureCadenceMs },
             },
           },
-          {
-            name: "automations_start",
-            arguments: {
-              requestId: "fixture-specialist-draft",
-              start: false,
-              draft: {
-                name: "Fixture specialist draft",
-                instructions: "A synthetic member-scoped travel watch.",
-                whenToNotify: "Only on synthetic changes.",
-                agentId: catalog.defaultAgentId,
-                model: { provider: "sparky", id: "synthetic" },
-                thinking: "medium",
-                contextAccess: "member",
-                schedule: { kind: "every", everyMs: fixtureCadenceMs },
-              },
-            },
-          },
-          { name: "automations_read", arguments: { automationId: producer.automationId } },
-        ],
-        [{ agentId: "travel" }],
-      );
-      const specialistTopics = await fixture.ok(await invoke("owner", "/research/topics"));
+        },
+        { name: "automations_read", arguments: { automationId: producer.automationId } },
+      ]);
+      const chatTopics = await fixture.ok(await invoke("owner", "/research/topics"));
       assert.equal(
-        specialistTopics.topics.find((topic: { id: string }) => topic.id === "fixture-active-topic")
+        chatTopics.topics.find((topic: { id: string }) => topic.id === "fixture-active-topic")
           ?.revision,
         "2",
       );
-      const specialistDraft = await fixture.ok(
-        await invoke("owner", "/automations/start/fixture-specialist-draft"),
+      const chatDraft = await fixture.ok(
+        await invoke("owner", "/automations/start/fixture-chat-draft"),
       );
-      assert.equal(specialistDraft.enabled, false);
+      assert.equal(chatDraft.enabled, false);
       for (let first = 0; first < 51; first += 8) {
         const ids = Array.from(
           { length: Math.min(8, 51 - first) },

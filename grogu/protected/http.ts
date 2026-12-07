@@ -27,7 +27,6 @@ import {
   isProtectedRenew,
   isProtectedReturnSideChat,
   isProtectedSteer,
-  isProtectedSpecialistRetryRequest,
   isProtectedTurnRequest,
   isProtectedChatDeleteRequest,
   isProtectedFileAction,
@@ -83,7 +82,6 @@ import {
   type ProtectedTurnRequest,
   type ProtectedTurnDiagnostics,
   type ProtectedTurnIssue,
-  type ProtectedSpecialistRetryRequest,
 } from "@openclaw/gateway-protocol/protected";
 import {
   isProtectedAuthoringCheckpoint,
@@ -227,7 +225,6 @@ import {
 import {
   attachmentsCapability,
   attachmentRequestMaxBytes,
-  attachmentPath,
   storeTurnAttachments,
   prepareProtectedAttachments,
   protectedAttachmentPolicy,
@@ -498,11 +495,6 @@ import {
   projectProtectedChatShare,
   runProtectedSharing,
 } from "./sharing-store.js";
-import {
-  assertSpecialistRetryRequestAvailable,
-  presentSpecialistTask,
-  type StoredSpecialistTask,
-} from "./specialist-tasks.js";
 import type { StoredDataEntry } from "./storage-entry-quota.js";
 import {
   parseStorageLimitBytes,
@@ -522,7 +514,6 @@ import {
   widgetIdPattern,
   withoutActivityDetails,
   withoutOwnerActivityDetails,
-  type Widget,
 } from "./tool-events.js";
 import { getProtectedTopicOutcome, listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
 import type { createProtectedTravelOAuth } from "./travel-oauth.js";
@@ -2760,7 +2751,6 @@ export function createProtectedHttp(options: {
     decideNotification?: (notify: boolean) => void;
     authorizeAutomationMainPost?: (text: string) => () => void;
     completeAutomation?: AutomationCompleteBindings["completeAutomation"];
-    specialistRetry?: { taskId: string; data: ProtectedSpecialistRetryRequest };
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
     replySource: {
       admission?: ProtectedChatWriteAdmission;
@@ -2807,59 +2797,18 @@ export function createProtectedHttp(options: {
       ? undefined
       : catalogFor(request);
     const attachmentClient = hasClientCapability(request.headers, attachmentsCapability);
-    const requestBody =
-      context.first || context.specialistRetry
-        ? undefined
-        : await timing.admissionStep("body", () =>
-            body(request, false, attachmentClient ? attachmentRequestMaxBytes : maxBodyBytes),
-          );
+    const requestBody = context.first
+      ? undefined
+      : await timing.admissionStep("body", () =>
+          body(request, false, attachmentClient ? attachmentRequestMaxBytes : maxBodyBytes),
+        );
     timing.at("bodyParsed");
     let data: ProtectedTurnRequest;
-    let originalTask: StoredSpecialistTask | undefined;
     let replyContextText: string | undefined;
     let replyResearchAllowed = true;
     let authoringInput: ProtectedAuthoringTurnRequest["authoring"] | undefined;
     if (context.first) {
       data = context.first.input;
-    } else if (context.specialistRetry) {
-      const tasks = await chats.readSpecialistTasks(authority, id);
-      assertSpecialistRetryRequestAvailable(
-        tasks,
-        context.specialistRetry.taskId,
-        context.specialistRetry.data,
-      );
-      if (runs.has(id) || mutations.has(id)) {
-        throw new ProtectedError(409, "busy", "A turn is already running in this chat.");
-      }
-      originalTask = tasks.findLast((task) => task.taskId === context.specialistRetry?.taskId);
-      if (!originalTask || originalTask.attemptId !== context.specialistRetry.data.attemptId) {
-        throw new ProtectedError(409, "task_stale", "This task changed. Reload the chat.");
-      }
-      if (originalTask.state === "complete") {
-        throw new ProtectedError(409, "task_not_retryable", "This task already completed.");
-      }
-      if (
-        context.specialistRetry.data.account !== originalTask.account ||
-        context.specialistRetry.data.accountGrantId !== originalTask.accountGrantId ||
-        (originalTask.account === "server" && context.specialistRetry.data.credential)
-      ) {
-        throw new ProtectedError(
-          409,
-          "model_account_source_changed",
-          "Retry with the original model account source.",
-        );
-      }
-      data = {
-        text: originalTask.text,
-        provider: originalTask.provider,
-        model: originalTask.model,
-        thinking: originalTask.thinking,
-        contextSize: originalTask.contextSize,
-        requestId: context.specialistRetry.data.requestId,
-        credential: context.specialistRetry.data.credential,
-        account: context.specialistRetry.data.account,
-        accountGrantId: context.specialistRetry.data.accountGrantId,
-      };
     } else if (isProtectedAuthoringTurnRequest(requestBody)) {
       const { authoring, ...turnRequest } = requestBody;
       data = turnRequest;
@@ -2874,7 +2823,7 @@ export function createProtectedHttp(options: {
     }
     if (
       (data.attachments && (!attachmentClient || !data.requestId)) ||
-      (!context.specialistRetry && !data.text.trim() && !data.attachments?.length)
+      (!data.text.trim() && !data.attachments?.length)
     ) {
       return invalid();
     }
@@ -2958,7 +2907,6 @@ export function createProtectedHttp(options: {
               context.automationContextAccess !== "isolated"
             : context.automationId !== undefined ||
               context.automationContextAccess !== undefined) ||
-          context.specialistRetry ||
           context.fallbackModel)
       ) {
         throw new ProtectedError(
@@ -3114,10 +3062,9 @@ export function createProtectedHttp(options: {
       model: model.id,
       ...(data.account ? { account: data.account } : {}),
       ...(data.accountGrantId ? { accountGrantId: data.accountGrantId } : {}),
-      text: originalTask?.text ?? (data.text.trim() ? text(data.text, textLimit) : ""),
+      text: data.text.trim() ? text(data.text, textLimit) : "",
       ...(data.timeZone ? { timeZone: data.timeZone } : {}),
       ...(data.requestId ? { requestId: data.requestId } : {}),
-      ...(data.mentions ? { mentions: data.mentions } : {}),
       thinking: data.thinking ?? model.thinking?.default,
       contextSize:
         data.contextSize ??
@@ -3223,7 +3170,6 @@ export function createProtectedHttp(options: {
         !supportsAutomationsAuthoring(request) ||
         (model.provider !== "sparky" &&
           !hasClientCapability(request.headers, automationAuthoringModelsCapability)) ||
-        data.mentions?.length ||
         !automationCatalog?.capabilities.automations.create ||
         !admitStorage
       ) {
@@ -3326,29 +3272,6 @@ export function createProtectedHttp(options: {
           context.first?.entry ??
           (await timing.admissionStep("sessionEntry", () => chats.readEntry(authority, id)));
         assertRunChatWritable(currentEntry, context.automationId);
-        if (originalTask && context.specialistRetry) {
-          const tasks = await chats.readSpecialistTasks(authority, id);
-          assertSpecialistRetryRequestAvailable(
-            tasks,
-            context.specialistRetry.taskId,
-            context.specialistRetry.data,
-          );
-          const latest = tasks.findLast((task) => task.taskId === originalTask?.taskId);
-          if (
-            !latest ||
-            latest.attemptId !== originalTask.attemptId ||
-            latest.state === "complete"
-          ) {
-            throw new ProtectedError(409, "task_stale", "This task changed. Reload the chat.");
-          }
-          if (currentEntry.protectedAuthoringKind || currentEntry.protectedAutomationRunId) {
-            throw new ProtectedError(
-              422,
-              "task_retry_unavailable",
-              "This chat cannot retry specialist tasks.",
-            );
-          }
-        }
         if (
           !context.first &&
           data.requestId &&
@@ -3387,26 +3310,7 @@ export function createProtectedHttp(options: {
         // member's follow-up in a stored run chat gets none.
         const browserEligible =
           context.automationId !== undefined || currentEntry.protectedAutomationRunId === undefined;
-        const selectedAgent = agentCatalog.resolveStoredAgent(
-          originalTask?.selectedAgentId ?? currentEntry.protectedAgentId,
-        );
-        const retryAgent = originalTask
-          ? agentCatalog.getSelectable(originalTask.agentId)
-          : undefined;
-        if (originalTask && !retryAgent) {
-          throw new ProtectedError(422, "agent_unavailable", "This specialist is unavailable.");
-        }
-        const mentionedAgents = (data.mentions ?? []).map((mention) => {
-          const agent = agentCatalog.getSelectable(mention.agentId);
-          if (!agent || agent.id === selectedAgent.id) {
-            throw new ProtectedError(
-              422,
-              "agent_unavailable",
-              "One or more mentioned agents are unavailable.",
-            );
-          }
-          return agent;
-        });
+        const selectedAgent = agentCatalog.resolveStoredAgent(currentEntry.protectedAgentId);
         if (!currentEntry.sessionId) {
           throw new ProtectedError(
             409,
@@ -3558,8 +3462,6 @@ export function createProtectedHttp(options: {
           durableDraft,
           browserEligible,
           selectedAgent,
-          mentionedAgents,
-          retryAgent,
           storage,
           profileAuthority,
           sessionEntry: currentEntry,
@@ -3625,8 +3527,6 @@ export function createProtectedHttp(options: {
       durableDraft,
       browserEligible,
       selectedAgent,
-      mentionedAgents,
-      retryAgent,
       storage,
       profileAuthority,
       sessionEntry,
@@ -3666,7 +3566,6 @@ export function createProtectedHttp(options: {
       assertRun();
     };
     const runAuthority = { profileId: profile.id, assertCurrent: assertRun };
-    const routeTool = agentCatalog.routeToolFor(selectedAgent.id);
     // Assigned when the stream starts; authoring tools run only inside that stream.
     let publishAuthoring: ((event: ProtectedAuthoringTurnEvent) => Promise<void>) | undefined;
     let publishCreation:
@@ -3871,54 +3770,6 @@ export function createProtectedHttp(options: {
           }
         : undefined;
     const profileSessionPrefix = chats.scope(runAuthority, "").sessionKey;
-    const ownedChildSessionKeys = new Set<string>();
-    const pendingChildResults = new Map<
-      string,
-      { agentId: string; widgets: Widget[]; files: NonNullable<ProtectedMessage["files"]> }
-    >();
-    const taskAttempts: StoredSpecialistTask[] = [];
-    let activeTask: StoredSpecialistTask | undefined;
-    let publishTask: ((task: StoredSpecialistTask) => void) | undefined;
-    const persistTask = async (task: StoredSpecialistTask, settlement = false) => {
-      const assert = settlement
-        ? () => {
-            assertGrant();
-            profileAuthority.assertCurrent();
-            if (runs.get(id) !== run) {
-              unauthorized();
-            }
-          }
-        : assertRun;
-      await checkGrant(assert);
-      const save = () =>
-        chats.saveSpecialistTask(
-          { profileId: profile.id, assertCurrent: assert },
-          id,
-          task,
-          parentLifecycleRevision,
-        );
-      await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
-      assert();
-      if (!signal.aborted) {
-        publishTask?.(task);
-      }
-    };
-    const saveChildResult: ProtectedTurn["saveChildResult"] = async (result) => {
-      await checkRun();
-      const save = () =>
-        chats.saveChildResult(
-          runAuthority,
-          id,
-          {
-            ...result,
-            parentLifecycleRevision,
-          },
-          chatWrite,
-        );
-      await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
-      pendingChildResults.delete(result.runId);
-      await checkRun();
-    };
     const saveUserMessage: ProtectedTurn["saveUserMessage"] = async () => {
       await checkRun();
       if (firstRecorder) {
@@ -4132,10 +3983,7 @@ export function createProtectedHttp(options: {
       const targetId = reference.startsWith(profileSessionPrefix)
         ? reference.slice(profileSessionPrefix.length)
         : reference;
-      if (
-        requesterSessionKey !== parentSessionKey &&
-        !ownedChildSessionKeys.has(requesterSessionKey)
-      ) {
+      if (requesterSessionKey !== parentSessionKey) {
         return undefined;
       }
       if (
@@ -4192,7 +4040,6 @@ export function createProtectedHttp(options: {
       options.bindPrivatePersonalRead &&
       context.personalMcpEligible &&
       sessionHash &&
-      !originalTask &&
       !context.automationId &&
       !sessionEntry.protectedAuthoringKind &&
       !sessionEntry.protectedAutomationId &&
@@ -4227,9 +4074,6 @@ export function createProtectedHttp(options: {
             assertRun();
           }
           const published = write(`${JSON.stringify(event)}\n`);
-          if (published && event.type === "child-delta" && event.text) {
-            timing.at("childTextEnqueued");
-          }
           if (
             published &&
             event.type !== "start" &&
@@ -4238,11 +4082,6 @@ export function createProtectedHttp(options: {
             event.type !== "progress"
           ) {
             timing.mark("firstClientVisibleOutputMs");
-          }
-        };
-        publishTask = (task) => {
-          if (hasClientCapability(request.headers, "specialist-retry-v1")) {
-            send({ type: "specialist-task", task: presentSpecialistTask(task) });
           }
         };
         publishCreation = (receipt) => send({ type: "automation-created", receipt });
@@ -4314,43 +4153,10 @@ export function createProtectedHttp(options: {
             const before = firstRecorder
               ? { messages: [], modelHistory: [] }
               : await chats.readForTurn(runAuthority, id);
-            const availableAttachments = originalTask?.attachments ?? [
+            const availableAttachments = [
               ...before.messages.flatMap((message) => message.attachments ?? []),
               ...(input.attachments ?? []).map(({ metadata }) => metadata),
             ];
-            const createTask = async (agentId: string, prompt: string) => {
-              const task: StoredSpecialistTask = originalTask
-                ? {
-                    ...originalTask,
-                    attemptId: run.id,
-                    requestId: run.requestId,
-                    replacesAttemptId: originalTask.attemptId,
-                    state: "running",
-                  }
-                : {
-                    taskId: randomUUID(),
-                    attemptId: randomUUID(),
-                    parentRunId: run.id,
-                    agentId,
-                    selectedAgentId: selectedAgent.id,
-                    text: prompt,
-                    provider: input.provider,
-                    model: input.model,
-                    ...(data.account ? { account: data.account } : {}),
-                    ...(data.accountGrantId ? { accountGrantId: data.accountGrantId } : {}),
-                    thinking: input.thinking,
-                    contextSize: input.contextSize,
-                    attachments: [...availableAttachments],
-                    images: (input.attachments ?? [])
-                      .filter(({ metadata }) => metadata.kind === "image")
-                      .map(({ metadata }) => metadata),
-                    state: "running",
-                  };
-              delete task.runId;
-              await persistTask(task);
-              taskAttempts.push(task);
-              return task;
-            };
             timing.at("historyRead");
             // Returned side replies point at another chat's widgets; they never join this chat's chain.
             const widgetChain = createWidgetChain(
@@ -4380,14 +4186,7 @@ export function createProtectedHttp(options: {
                 timing.at("artifactsListed");
                 const storageFiles = storage?.files(owned);
                 const requestedFiles = new Map<string, ProtectedProducedFile>();
-                if (originalTask) {
-                  input.attachments = await Promise.all(
-                    originalTask.images.map(async (metadata) => ({
-                      metadata,
-                      bytes: await owned.read(attachmentPath(metadata)),
-                    })),
-                  );
-                } else if (!firstRecorder) {
+                if (!firstRecorder) {
                   try {
                     await storeTurnAttachments(
                       storageFiles ?? owned,
@@ -4399,23 +4198,6 @@ export function createProtectedHttp(options: {
                     await removeUnattachedFiles(storageFiles ?? owned, createdAttachments);
                     createdAttachments.length = 0;
                     throw error;
-                  }
-                }
-                const taskText =
-                  input.text ||
-                  JSON.stringify({
-                    attachments: input.attachments?.map(({ metadata }) => metadata),
-                  });
-                const taskTracking =
-                  !authoring && !context.automationId && !sessionEntry.protectedAutomationRunId;
-                if (originalTask) {
-                  activeTask = await createTask(originalTask.agentId, originalTask.text);
-                } else if (taskTracking) {
-                  if (mentionedAgents.length) {
-                    await saveUserMessage();
-                  }
-                  for (const agent of mentionedAgents) {
-                    await createTask(agent.id, taskText);
                   }
                 }
                 phase = "sdk_session";
@@ -4438,13 +4220,11 @@ export function createProtectedHttp(options: {
                                 ? "delegated-account"
                                 : context.fallbackModel
                                   ? "configured-fallback"
-                                  : context.specialistRetry
-                                    ? "specialist"
-                                    : data.provider !== "github-copilot"
-                                      ? "unsupported-model"
-                                      : context.researchLane === "member"
-                                        ? "managed-member-research-embedded"
-                                        : "unsupported-turn",
+                                  : data.provider !== "github-copilot"
+                                    ? "unsupported-model"
+                                    : context.researchLane === "member"
+                                      ? "managed-member-research-embedded"
+                                      : "unsupported-turn",
                         }
                       : {}),
                     ...(ownerCopilot
@@ -4606,7 +4386,7 @@ export function createProtectedHttp(options: {
                     ...(automationDraft ? { automationDraft } : {}),
                     ...(researchTopics ? { researchTopics } : {}),
                     ...(replyContextText ? { replyContextText } : {}),
-                    ...(browserEligible && !originalTask
+                    ...(browserEligible
                       ? {
                           browserAccess: "fresh" as const,
                           ...(context.interactiveOwner && !authoring
@@ -4614,56 +4394,7 @@ export function createProtectedHttp(options: {
                             : {}),
                         }
                       : {}),
-                    mentionedAgents,
-                    ...(originalTask && retryAgent
-                      ? { specialistRetry: { agent: retryAgent, task: originalTask.text } }
-                      : {}),
-                    ...(taskTracking
-                      ? {
-                          specialistTask: {
-                            begin: async (agentId: string, task: string) => {
-                              activeTask =
-                                taskAttempts.find(
-                                  (attempt) =>
-                                    attempt.agentId === agentId && attempt.state === "running",
-                                ) ?? (await createTask(agentId, task));
-                            },
-                            started: async (runId: string) => {
-                              if (!activeTask) {
-                                throw new ProtectedError(
-                                  500,
-                                  "task_unavailable",
-                                  "The specialist admission is missing.",
-                                );
-                              }
-                              activeTask.runId = runId;
-                              await persistTask(activeTask);
-                            },
-                            finish: async (state: "complete" | "failed") => {
-                              if (!activeTask) {
-                                throw new ProtectedError(
-                                  500,
-                                  "task_unavailable",
-                                  "The specialist admission is missing.",
-                                );
-                              }
-                              activeTask.state = state;
-                              await persistTask(activeTask, true);
-                              activeTask = undefined;
-                            },
-                          },
-                        }
-                      : {}),
                     agent: selectedAgent,
-                    ...(!authoring && !researchPass && routeTool
-                      ? {
-                          routing: {
-                            tool: routeTool,
-                            briefMaxChars: agentCatalog.routeBriefMaxChars,
-                            resolve: agentCatalog.getSelectable,
-                          },
-                        }
-                      : {}),
                     sessionAccess,
                     sessionEntry,
                     files: storageFiles ?? owned,
@@ -4676,30 +4407,6 @@ export function createProtectedHttp(options: {
                           () => memberArtifacts.execute(artifactContext, fileAction),
                           chatWrite,
                         ),
-                      bindChild: (assertChildCurrent) => ({
-                        execute: (fileAction) =>
-                          chats.withFileAction(
-                            runAuthority,
-                            id,
-                            () =>
-                              memberArtifacts.execute(
-                                {
-                                  ...artifactContext,
-                                  isolated: true,
-                                  assertCurrent() {
-                                    assertRun();
-                                    assertChildCurrent();
-                                  },
-                                  async revalidate() {
-                                    await checkRun();
-                                    assertChildCurrent();
-                                  },
-                                },
-                                fileAction,
-                              ),
-                            chatWrite,
-                          ),
-                      }),
                     },
                     file: async (file) => {
                       requestedFiles.set(file.id, {
@@ -4724,58 +4431,6 @@ export function createProtectedHttp(options: {
                     toolTiming: timing.tool,
                     scriptEvidence: timing.scripts,
                     saveUserMessage,
-                    saveChildResult,
-                    cleanupChildFiles: (sessionId) =>
-                      chats.removeTransientFiles(
-                        {
-                          profileId: profile.id,
-                          assertCurrent: () => profileAuthority.assertCurrent(),
-                        },
-                        sessionId,
-                      ),
-                    chargeChildCreation: () => storage?.chargeChatCreation(),
-                    registerChildSession: (sessionKey) => {
-                      ownedChildSessionKeys.add(sessionKey);
-                      return () => ownedChildSessionKeys.delete(sessionKey);
-                    },
-                    childResult: (result) => {
-                      send({
-                        type: "child-result",
-                        runId: result.runId,
-                        agentId: result.agentId,
-                        text: result.text,
-                      });
-                    },
-                    childEvent: (event) => {
-                      if (event.type === "child-start") {
-                        pendingChildResults.set(event.runId, {
-                          agentId: event.agentId,
-                          widgets: [],
-                          files: [],
-                        });
-                      } else if (event.type === "child-widget") {
-                        pendingChildResults.get(event.runId)?.widgets.push({
-                          id: event.id,
-                          title: event.title,
-                        });
-                      } else if (event.type === "child-file") {
-                        pendingChildResults.get(event.runId)?.files.push(event.file);
-                        requestedFiles.set(event.file.id, {
-                          id: event.file.id,
-                          name: event.file.name,
-                          size: event.file.size,
-                          origin: "produced",
-                        });
-                      }
-                      if (
-                        (hasClientCapability(request.headers, "specialist-stream-v1") ||
-                          hasClientCapability(request.headers, "specialist-retry-v1")) &&
-                        (event.type !== "child-file" ||
-                          hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY))
-                      ) {
-                        send(event);
-                      }
-                    },
                     usage: (value) => {
                       tokens = value;
                     },
@@ -4937,7 +4592,6 @@ export function createProtectedHttp(options: {
             await checkRun();
             if (
               !firstRecorder &&
-              !originalTask &&
               !authoring &&
               !context.automationId &&
               sessionEntry.protectedTitlePending
@@ -4958,10 +4612,9 @@ export function createProtectedHttp(options: {
               producedFiles = [];
             }
             if (
-              (!originalTask &&
-                !newMessages.some(
-                  (message) => message.role === "user" && message.text === input.text,
-                )) ||
+              !newMessages.some(
+                (message) => message.role === "user" && message.text === input.text,
+              ) ||
               newMessages.at(-1)?.role !== "assistant" ||
               newMessages.at(-1)?.status !== "complete"
             ) {
@@ -5097,45 +4750,6 @@ export function createProtectedHttp(options: {
                 process.stderr.write("Protected model account rejection could not be recorded.\n");
               }
             }
-            // Execution cancellation ends model work, not the owner's obligation to
-            // record an unfinished handoff. Membership and the parent generation still gate writes.
-            const assertSettlement = () => {
-              assertGrant();
-              profileAuthority.assertCurrent();
-              if (runs.get(id) !== run) {
-                unauthorized();
-              }
-            };
-            try {
-              for (const [childRunId, child] of pendingChildResults) {
-                await checkGrant(assertSettlement);
-                assertSettlement();
-                const save = () =>
-                  chats.saveChildResult(
-                    { profileId: profile.id, assertCurrent: assertSettlement },
-                    id,
-                    {
-                      runId: childRunId,
-                      agentId: child.agentId,
-                      text: "The agent did not finish. Please try again.",
-                      timestamp: Date.now(),
-                      parentLifecycleRevision,
-                      status: "failed",
-                      widgets: child.widgets,
-                      files: child.files,
-                    },
-                    chatWrite,
-                  );
-                await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
-                pendingChildResults.delete(childRunId);
-              }
-            } catch (saveError) {
-              recordWriteFailure(saveError);
-              failure = saveError;
-              process.stderr.write(
-                `Protected specialist failure could not be saved (${publicError(saveError).code}).\n`,
-              );
-            }
             try {
               storage?.assertResult();
             } catch (capacityError) {
@@ -5212,17 +4826,6 @@ export function createProtectedHttp(options: {
             send(terminalEvent);
           } finally {
             closePrivatePersonalRead();
-            for (const task of taskAttempts.filter((attempt) => attempt.state === "running")) {
-              task.state = "failed";
-              try {
-                await persistTask(task, true);
-              } catch (error) {
-                recordWriteFailure(error);
-                process.stderr.write(
-                  `Protected specialist settlement failed (${publicError(error).code}).\n`,
-                );
-              }
-            }
             if (createdAttachments.length) {
               const cleanupAuthority = {
                 profileId: profile.id,
@@ -10104,12 +9707,6 @@ export function createProtectedHttp(options: {
             if (message.requestedModel) {
               delete message.requestedModel.accountGrantId;
             }
-            if (message.specialistTask) {
-              delete message.specialistTask.accountGrantId;
-            }
-          }
-          for (const task of chat.specialistTasks ?? []) {
-            delete task.accountGrantId;
           }
         }
         // A saved fallback reply always carries its reason, the model that answered and the model that started
@@ -10248,70 +9845,36 @@ export function createProtectedHttp(options: {
             }
           }
         }
-        const stripSpecialistIds =
-          !hasClientCapability(request.headers, "specialist-stream-v1") &&
-          !hasClientCapability(request.headers, "specialist-retry-v1");
-        if (stripSpecialistIds) {
+        if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
           for (const message of chat.messages) {
-            delete message.runId;
+            delete message.files;
           }
-        }
-        if (stripSpecialistIds || sharedCheck) {
-          if (!hasClientCapability(request.headers, PROTECTED_FILES_CAPABILITY)) {
-            for (const message of chat.messages) {
-              delete message.files;
-            }
-          } else if (chat.messages.some((message) => message.files?.length)) {
-            await files(
-              async (owned) => {
-                for (const message of chat.messages) {
-                  const retained = [];
-                  for (const file of message.files ?? []) {
-                    try {
-                      const record = await memberArtifacts.resolve(
-                        artifactReadScope(owned),
-                        file.id,
-                      );
-                      if (record.artifact.chatIds.includes(id)) {
-                        retained.push(file);
-                      }
-                    } catch (error) {
-                      if (!(error instanceof ProtectedError && error.status === 404)) {
-                        throw error;
-                      }
+        } else if (chat.messages.some((message) => message.files?.length)) {
+          await files(
+            async (owned) => {
+              for (const message of chat.messages) {
+                const retained = [];
+                for (const file of message.files ?? []) {
+                  try {
+                    const record = await memberArtifacts.resolve(artifactReadScope(owned), file.id);
+                    if (record.artifact.chatIds.includes(id)) {
+                      retained.push(file);
+                    }
+                  } catch (error) {
+                    if (!(error instanceof ProtectedError && error.status === 404)) {
+                      throw error;
                     }
                   }
-                  if (message.files) {
-                    message.files = retained;
-                  }
                 }
-              },
-              owner.assertCurrent,
-              request.signal,
-              owner.profileId,
-            );
-          }
-        }
-        if (
-          !hasClientCapability(request.headers, "specialist-retry-v1") ||
-          owner.profileId !== authority.profileId
-        ) {
-          delete chat.specialistTasks;
-          for (const message of chat.messages) {
-            delete message.specialistTask;
-            delete message.parentRunId;
-          }
-        } else {
-          const active = runs.get(id);
-          for (const task of chat.specialistTasks ?? []) {
-            if (
-              task.state === "running" &&
-              active?.id !== task.attemptId &&
-              active?.id !== task.parentRunId
-            ) {
-              task.state = "failed";
-            }
-          }
+                if (message.files) {
+                  message.files = retained;
+                }
+              }
+            },
+            owner.assertCurrent,
+            request.signal,
+            owner.profileId,
+          );
         }
         if (!supportsAutomationsAuthoring(request)) {
           delete chat.authoring;
@@ -10726,9 +10289,6 @@ export function createProtectedHttp(options: {
               : {}),
             ...(hasClientCapability(request.headers, PROTECTED_ARTIFACT_RETENTION_CAPABILITY)
               ? { artifactRetention: true }
-              : {}),
-            ...(hasClientCapability(request.headers, "specialist-retry-v1")
-              ? { specialistRetry: true }
               : {}),
             ...(readPersonalConnectionsStatus || hasObservedForegroundStatus || gmailStatus
               ? personalConnectionsStatusV2
@@ -14733,73 +14293,6 @@ export function createProtectedHttp(options: {
           mutations.delete(parentId);
           mutations.delete(id);
         }
-      }
-      const specialistRetry = /^tasks\/([^/]+)\/retry$/u.exec(rest ?? "");
-      if (specialistRetry && method === "POST") {
-        if (!hasClientCapability(request.headers, "specialist-retry-v1")) {
-          return notFound();
-        }
-        requireProfile();
-        const data = await body(request);
-        if (!isProtectedSpecialistRetryRequest(data)) {
-          return invalid();
-        }
-        const turn = await startProtectedTurn({
-          request,
-          id,
-          profile,
-          sessionHash: session.sessionHash,
-          authority,
-          assertCurrent,
-          assertGrant,
-          revalidate,
-          checkGrant,
-          storageLimit,
-          files,
-          timing,
-          specialistRetry: { taskId: specialistRetry[1]!, data },
-          personalMcpEligible: identity.kind === "human",
-          countOwnerRoute:
-            isOwner &&
-            identity.kind === "human" &&
-            (options.ownerCopilotAllChats || options.ownerCopilotChat === id)
-              ? true
-              : undefined,
-        });
-        return turn.response;
-      }
-      const taskReceipt = /^tasks\/([^/]+)\/retries\/([^/]+)$/u.exec(rest ?? "");
-      if (taskReceipt && method === "GET") {
-        if (!hasClientCapability(request.headers, "specialist-retry-v1")) {
-          return notFound();
-        }
-        requireProfile();
-        if (mutations.has(id)) {
-          throw new ProtectedError(
-            409,
-            "busy",
-            "Admission is in progress. Read the receipt again.",
-          );
-        }
-        const tasks = await chats.readSpecialistTasks(authority, id);
-        await revalidate();
-        if (mutations.has(id)) {
-          throw new ProtectedError(409, "busy", "Admission changed. Read the receipt again.");
-        }
-        const task = tasks.find(
-          (candidate) =>
-            candidate.taskId === taskReceipt[1] && candidate.requestId === taskReceipt[2],
-        );
-        if (!task) {
-          return json({ requestId: taskReceipt[2], state: "not-admitted" });
-        }
-        const snapshot = presentSpecialistTask(task);
-        if (runs.get(id)?.id === snapshot.attemptId) {
-          snapshot.state = "running";
-        } else if (snapshot.state === "running") {
-          snapshot.state = "failed";
-        }
-        return json({ requestId: taskReceipt[2], state: snapshot.state, task: snapshot });
       }
       if (rest === "turns" && method === "POST") {
         return await postTurn(id);

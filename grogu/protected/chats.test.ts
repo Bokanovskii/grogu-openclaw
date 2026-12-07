@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import type { ProtectedActivity } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { createInitialSubagentSession } from "../../src/agents/subagents/spawn/subagent-spawn-session-patch.js";
@@ -651,73 +650,6 @@ void test("a Main alert saved before filtering reads without run plumbing", () =
   assert.equal(memberFacingSavedAlertText(clean), clean);
 });
 
-void test("the exact Main fence waits for a specialist reply's native writer settlement", async (t) => {
-  const chats = await createChats(t);
-  const authority = { profileId: "reply-owner", assertCurrent() {} };
-  const otherAuthority = { ...authority, profileId: "another-reply-owner" };
-  const main = (owner: typeof authority) =>
-    chats.create(owner, "Main", "grogu", undefined, undefined, {
-      chatId: protectedConversationId(owner.profileId, "main"),
-      kind: "main",
-    });
-  const chat = await main(authority);
-  const other = await main(otherAuthority);
-  const target = { ownerProfileId: authority.profileId, chatId: chat.id };
-  const entry = await chats.readEntry(authority, chat.id);
-  const otherEntry = await chats.readEntry(otherAuthority, other.id);
-  const result = {
-    runId: randomUUID(),
-    agentId: "research",
-    text: "Synthetic specialist reply.",
-    timestamp: Date.now(),
-    parentLifecycleRevision: entry.lifecycleRevision ?? null,
-  };
-  const heldReply = holdNextNativeAppendReply(t, chat.id);
-  const saved = chats.saveChildResult(authority, chat.id, result);
-  const releaseReply = await Promise.race([
-    heldReply,
-    saved.then(() => assert.fail("Expected the real native commit reply")),
-  ]);
-  const signal = new AbortController().signal;
-  let drained = false;
-  const closing = chats.disclosures.closeTrackedAdmission(target, signal).then((closure) => {
-    drained = true;
-    return closure;
-  });
-  try {
-    const otherClosed = await chats.disclosures.closeTrackedAdmission(
-      { ownerProfileId: otherAuthority.profileId, chatId: other.id },
-      signal,
-    );
-    assert.equal(otherClosed.status, "closed");
-    otherClosed.reopen();
-    assert.equal(drained, false);
-  } finally {
-    releaseReply();
-  }
-  const closed = await closing;
-  assert.equal(closed.status, "closed");
-  try {
-    await saved;
-    assert.deepEqual(
-      (await chats.read(authority, chat.id)).messages.map(({ text }) => text),
-      [result.text],
-    );
-    await assert.rejects(
-      chats.saveChildResult(authority, chat.id, { ...result, runId: randomUUID() }),
-      { status: 503, code: "unavailable" },
-    );
-    await chats.saveChildResult(otherAuthority, other.id, {
-      ...result,
-      runId: randomUUID(),
-      parentLifecycleRevision: otherEntry.lifecycleRevision ?? null,
-    });
-  } finally {
-    closed.reopen();
-  }
-  await chats.saveChildResult(authority, chat.id, { ...result, runId: randomUUID() });
-});
-
 void test("canonical Main alert and Research appends share the exact native writer fence", async (t) => {
   const chats = await createChats(t);
   const authority = { profileId: "notice-owner", assertCurrent() {}, async revalidate() {} };
@@ -1332,110 +1264,7 @@ void test("startup retires an orphaned transient child only with unambiguous own
   });
 });
 
-void test("a child result is saved once in its owner's chat and charged to the request", async (t) => {
-  const chats = await createChats(t);
-  let current = true;
-  const authority = {
-    profileId: randomUUID(),
-    assertCurrent() {
-      if (!current) {
-        throw new Error("Request authority ended");
-      }
-    },
-  };
-  const chat = await chats.create(authority);
-  const entry = await chats.readEntry(authority, chat.id);
-  const childRunId = randomUUID();
-  const output = '<script>alert("inert")</script>';
-  const activity: ProtectedActivity[] = [
-    {
-      id: `${childRunId}:script-output`,
-      kind: "tool",
-      label: "Reading script output",
-      status: "done",
-      script: { kind: "output", text: output, offset: 0, totalBytes: Buffer.byteLength(output) },
-    },
-  ];
-  const result = {
-    runId: childRunId,
-    agentId: "research",
-    text: "A synthetic research result.",
-    timestamp: Date.now(),
-    parentLifecycleRevision: entry.lifecycleRevision ?? null,
-    widgets: [{ id: `cv_${"a".repeat(32)}`, title: "Synthetic result" }],
-    activity,
-  };
-  let charged = 0;
-  await withTranscriptWriteBudget(
-    (bytes) => (charged += bytes),
-    async () => {
-      await chats.saveChildResult(authority, chat.id, result);
-      const firstCharge = charged;
-      await chats.saveChildResult(authority, chat.id, result);
-      assert.equal(charged, firstCharge);
-    },
-  );
-  const saved = await chats.read(authority, chat.id);
-  assert.deepEqual(saved.messages[0]?.activity, activity);
-  assert.deepEqual(
-    saved.messages.map(({ role, text, agentId, runId, widgets }) => ({
-      role,
-      text,
-      agentId,
-      runId,
-      widgets,
-    })),
-    [
-      {
-        role: "assistant",
-        text: result.text,
-        agentId: result.agentId,
-        runId: result.runId,
-        widgets: result.widgets,
-      },
-    ],
-  );
-  assert.ok(charged > 0);
-  await assert.rejects(
-    chats.saveChildResult({ ...authority, profileId: randomUUID() }, chat.id, result),
-    { status: 404 },
-  );
-  await assert.rejects(
-    withTranscriptWriteBudget(
-      () => {
-        throw new Error("Budget exhausted");
-      },
-      () => chats.saveChildResult(authority, chat.id, { ...result, runId: randomUUID() }),
-    ),
-    /Budget exhausted/,
-  );
-  await assert.rejects(
-    chats.saveChildResult(authority, chat.id, {
-      ...result,
-      runId: randomUUID(),
-      parentLifecycleRevision: randomUUID(),
-    }),
-    { code: "save_failed" },
-  );
-  assert.equal((await chats.read(authority, chat.id)).messages.length, 1);
-  const failed = {
-    ...result,
-    runId: randomUUID(),
-    text: "The agent could not complete its work.",
-    widgets: [],
-    activity: [],
-    status: "failed" as const,
-  };
-  await chats.saveChildResult(authority, chat.id, failed);
-  const messages = (await chats.read(authority, chat.id)).messages;
-  assert.deepEqual(messages[0]?.widgets, result.widgets);
-  assert.equal(messages[1]?.runId, failed.runId);
-  assert.equal(messages[1]?.status, "failed");
-  current = false;
-  await assert.rejects(chats.saveChildResult(authority, chat.id, result), /authority ended/);
-});
-
-void test("a turn that skips the parent run saves the member's message once, ahead of the agent results", async (t) => {
+void test("a native turn saves the member message once before model dispatch", async (t) => {
   const chats = await createChats(t);
   let current = true;
   const authority = {
@@ -1450,7 +1279,7 @@ void test("a turn that skips the parent run saves the member's message once, ahe
   const entry = await chats.readEntry(authority, chat.id);
   const request = {
     runId: randomUUID(),
-    text: "A synthetic request for the named agent.",
+    text: "A synthetic request.",
     timestamp: Date.now(),
     parentLifecycleRevision: entry.lifecycleRevision ?? null,
   };
@@ -1465,24 +1294,9 @@ void test("a turn that skips the parent run saves the member's message once, ahe
     },
   );
   assert.ok(charged > 0, "The saved message was not charged to the request.");
-  const result = {
-    runId: randomUUID(),
-    agentId: "research",
-    text: "A synthetic research result.",
-    timestamp: request.timestamp + 1,
-    parentLifecycleRevision: request.parentLifecycleRevision,
-  };
-  await chats.saveChildResult(authority, chat.id, result);
   assert.deepEqual(
-    (await chats.read(authority, chat.id)).messages.map(({ role, text, agentId }) => ({
-      role,
-      text,
-      agentId,
-    })),
-    [
-      { role: "user", text: request.text, agentId: undefined },
-      { role: "assistant", text: result.text, agentId: result.agentId },
-    ],
+    (await chats.read(authority, chat.id)).messages.map(({ role, text }) => ({ role, text })),
+    [{ role: "user", text: request.text }],
   );
   await assert.rejects(
     chats.saveUserMessage({ ...authority, profileId: randomUUID() }, chat.id, {
@@ -1508,7 +1322,7 @@ void test("a turn that skips the parent run saves the member's message once, ahe
     }),
     { code: "save_failed" },
   );
-  assert.equal((await chats.read(authority, chat.id)).messages.length, 2);
+  assert.equal((await chats.read(authority, chat.id)).messages.length, 1);
   current = false;
   await assert.rejects(
     chats.saveUserMessage(authority, chat.id, { ...request, runId: randomUUID() }),
@@ -1520,7 +1334,6 @@ void test("saved tool fragments need completion in their own turn, not a child r
   const chats = await createChats(t);
   const authority = { profileId: randomUUID(), assertCurrent() {} };
   const chat = await chats.create(authority);
-  const entry = await chats.readEntry(authority, chat.id);
   const scope = { ...chats.scope(authority, chat.id), sessionId: chat.id };
   const user = (text: string) => ({ role: "user", content: text, timestamp: Date.now() });
   const assistant = (
@@ -1579,13 +1392,37 @@ void test("saved tool fragments need completion in their own turn, not a child r
     tool("Still working.", "unfinished"),
     result("unfinished"),
   ]);
-  await chats.saveChildResult(authority, chat.id, {
-    runId: randomUUID(),
-    agentId: "research",
-    text: "A separate child result.",
-    timestamp: Date.now(),
-    parentLifecycleRevision: entry.lifecycleRevision ?? null,
-  });
+  const historicalRunId = randomUUID();
+  await append([
+    {
+      ...assistant(""),
+      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+      provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+      model: OPENCLAW_DELIVERY_MIRROR_MODEL,
+      protectedSpecialistTask: {
+        taskId: randomUUID(),
+        attemptId: randomUUID(),
+        parentRunId: randomUUID(),
+        runId: historicalRunId,
+        agentId: "research",
+        selectedAgentId: "research",
+        provider: "sparky",
+        model: "synthetic",
+        state: "complete",
+        text: "Synthetic archived task",
+        attachments: [],
+        images: [],
+      },
+    },
+    {
+      ...assistant("A separate child result."),
+      api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+      provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+      model: "protected-child",
+      protectedAgentId: "research",
+      protectedChildRunId: historicalRunId,
+    },
+  ]);
   await append([
     user("A tool-only completed turn"),
     tool("Preparing a widget.", "prepare"),
@@ -1611,9 +1448,13 @@ void test("saved tool fragments need completion in their own turn, not a child r
     assistant("Done."),
   ]);
 
-  const replies = (await chats.read(authority, chat.id)).messages.filter(
-    (message) => message.role === "assistant",
-  );
+  const projected = await chats.read(authority, chat.id);
+  const replies = projected.messages.filter((message) => message.role === "assistant");
+  const historicalReply = replies.find((message) => message.text === "A separate child result.");
+  assert.ok(historicalReply);
+  assert.equal(historicalReply.agentId, "research");
+  assert.equal(historicalReply.runId, historicalRunId);
+  assert.equal("specialistTasks" in projected || "specialistTask" in historicalReply, false);
   assert.deepEqual(
     replies.map(({ status }) => status),
     [

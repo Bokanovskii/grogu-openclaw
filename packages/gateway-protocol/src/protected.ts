@@ -32,7 +32,6 @@ import {
   ProtectedModelFallbackReasonSchema,
   ProtectedModelAccountGrantPartySchema,
 } from "./protected-model-accounts.js";
-import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
 import {
   ProtectedLatestTurnIssueSchema,
   ProtectedTurnDiagnosticsSchema,
@@ -70,7 +69,6 @@ export {
   ProtectedRenewSchema,
   isProtectedRenew,
 } from "./protected-fields.js";
-export * from "./protected-specialists.js";
 export * from "./protected-turn-diagnostics.js";
 export * from "./protected-model-accounts.js";
 export * from "./protected-model-defaults.js";
@@ -140,7 +138,6 @@ export const ProtectedAgentCatalogV1Schema = node({
   defaultAgentId: protectedAgentId,
   agents: Type.Array(ProtectedAgentV1Schema),
 });
-export const ProtectedAgentMentionSchema = node({ agentId: protectedAgentId });
 export const ProtectedTurnRequestSchema = node({
   account: Type.Optional(Type.Literal("server")),
   accountGrantId: Type.Optional(id),
@@ -151,9 +148,6 @@ export const ProtectedTurnRequestSchema = node({
   requestId: Type.Optional(ProtectedAutomationIdSchema),
   attachments: Type.Optional(
     Type.Array(ProtectedAttachmentInputSchema, { minItems: 1, maxItems: 10 }),
-  ),
-  mentions: Type.Optional(
-    Type.Array(ProtectedAgentMentionSchema, { maxItems: 4, uniqueItems: true }),
   ),
   model: Type.Optional(id),
   provider: ProtectedProviderSchema,
@@ -171,7 +165,6 @@ export const ProtectedWidgetSchema = node({
 });
 export const ProtectedTurnEventSchema = Type.Union([
   ProtectedFileEventSchema,
-  node({ type: Type.Literal("specialist-task"), task: ProtectedSpecialistTaskSchema }),
   node({
     type: Type.Literal("automation-created"),
     receipt: ProtectedAutomationCreationReceiptSchema,
@@ -183,39 +176,6 @@ export const ProtectedTurnEventSchema = Type.Union([
     chatId: Type.Optional(id),
   }),
   node({ type: Type.Literal("delta"), text: Type.String() }),
-  node({ type: Type.Literal("child-start"), runId: id, agentId: protectedAgentId }),
-  node({
-    type: Type.Literal("child-delta"),
-    runId: id,
-    agentId: protectedAgentId,
-    text: Type.String(),
-    replace: Type.Literal(true),
-  }),
-  node({
-    type: Type.Literal("child-widget-draft"),
-    runId: id,
-    agentId: protectedAgentId,
-    draft: ProtectedWidgetDraftEventSchema,
-  }),
-  node({
-    type: Type.Literal("child-widget"),
-    runId: id,
-    agentId: protectedAgentId,
-    ...ProtectedWidgetSchema.properties,
-  }),
-  node({
-    type: Type.Literal("child-error"),
-    runId: id,
-    agentId: protectedAgentId,
-    code: Type.String(),
-    message: Type.String(),
-  }),
-  node({
-    type: Type.Literal("child-result"),
-    runId: id,
-    agentId: protectedAgentId,
-    text: Type.String(),
-  }),
   node({ type: Type.Literal("reasoning"), text: Type.String() }),
   node({ type: Type.Literal("activity"), ...ProtectedActivitySchema.properties }),
   node({ type: Type.Literal("sources"), sources: Type.Array(ProtectedSourceSchema) }),
@@ -249,8 +209,6 @@ export const ProtectedMessageSchema = node({
   attachments: Type.Optional(Type.Array(ProtectedAttachmentSchema)),
   agentId: Type.Optional(protectedAgentId),
   runId: Type.Optional(id),
-  specialistTask: Type.Optional(ProtectedSpecialistTaskSchema),
-  parentRunId: Type.Optional(id),
   reasoning: Type.Optional(Type.String()),
   activity: Type.Optional(Type.Array(ProtectedActivitySchema)),
   activityOrder: Type.Optional(
@@ -297,7 +255,6 @@ export const ProtectedChatSummarySchema = node({
 export const ProtectedChatSchema = node({
   ...ProtectedChatSummarySchema.properties,
   messages: Type.Array(ProtectedMessageSchema),
-  specialistTasks: Type.Optional(Type.Array(ProtectedSpecialistTaskSchema)),
 });
 export const ProtectedAgentSelectionResponseSchema = node({ chat: ProtectedChatSchema });
 export const ProtectedModelSchema = node({
@@ -628,7 +585,6 @@ export type ProtectedAgentV1 = Static<typeof ProtectedAgentV1Schema>;
 export type ProtectedAgentCatalogV1 = Static<typeof ProtectedAgentCatalogV1Schema>;
 export type ProtectedAgentCatalogDto = Static<typeof ProtectedAgentCatalogSchema>;
 export type ProtectedAgentSelectionResponse = Static<typeof ProtectedAgentSelectionResponseSchema>;
-export type ProtectedAgentMention = Static<typeof ProtectedAgentMentionSchema>;
 export type ProtectedTurnEvent = Static<typeof ProtectedTurnEventSchema>;
 export type ProtectedTurnRequest = Static<typeof ProtectedTurnRequestSchema>;
 export type ProtectedChat = Static<typeof ProtectedChatSchema>;
@@ -684,8 +640,6 @@ export type ProtectedDevicePrompt = Static<typeof ProtectedDevicePromptSchema>;
 export type ProtectedDevicePoll = Static<typeof ProtectedDevicePollSchema>;
 export const isProtectedTurnRequest = (value: unknown): value is ProtectedTurnRequest =>
   Value.Check(ProtectedTurnRequestSchema, value);
-export const isProtectedAgentMention = (value: unknown): value is ProtectedAgentMention =>
-  Value.Check(ProtectedAgentMentionSchema, value);
 export const isProtectedCreateChat = (
   value: unknown,
 ): value is Static<typeof ProtectedCreateChatSchema> =>

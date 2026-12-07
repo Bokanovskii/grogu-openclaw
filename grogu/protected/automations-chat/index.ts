@@ -7,7 +7,10 @@ import {
   type OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
-import { createAutomationCompleteTool } from "./automation-complete.ts";
+import {
+  automationCompleteDefinition,
+  createAutomationCompleteTool,
+} from "./automation-complete.ts";
 // The captured source plugin resolves its TypeScript sibling directly.
 import {
   AUTOMATION_COMPLETE_TOOL_NAME,
@@ -39,8 +42,73 @@ import {
   type AutomationsAuthoringBindings,
   type AutomationsChatBindings,
 } from "./contract.ts";
-import { createNextCheckTool } from "./next-check.ts";
-import { createNotificationDecisionTool } from "./notification-decision.ts";
+import { createNextCheckTool, nextCheckDefinition } from "./next-check.ts";
+import {
+  createNotificationDecisionTool,
+  notificationDecisionDefinition,
+} from "./notification-decision.ts";
+
+const automationDefinitions = {
+  start: {
+    name: AUTOMATIONS_START_TOOL_NAME,
+    description:
+      "Only for the member's explicit request to create or start an automation: save a complete private definition and activate it when start is true, without a second approval. For draft-only requests use start false. Never invent a location, credential or required context. Retain the same requestId and exact draft after an uncertain result; retry this operation, never create a new one. Report the server receipt's actual status, defaults and next check. Queued means nothing is saved or started yet; Main will show the settled receipt. This does not authorize publication or deletion.",
+    parameters: ProtectedAutomationStartRequestSchema,
+  },
+  update: {
+    name: AUTOMATIONS_UPDATE_TOOL_NAME,
+    description:
+      "Apply changes the member explicitly asked for to one of their automations: its schedule, instructions, notify rule, done-when, model, or enabled false to pause and true to resume. Read it first and pass its version. Only an updated result changed anything; report what it returned.",
+    parameters: AutomationsChatUpdateParametersSchema,
+  },
+  run: {
+    name: AUTOMATIONS_RUN_TOOL_NAME,
+    description:
+      "Only when the member explicitly asks to run one of their automations now: queue one run. A queued result means it started; its result arrives in Main later, so do not describe findings yet.",
+    parameters: AutomationsChatRunParametersSchema,
+  },
+  list: {
+    name: "automations_list",
+    description: "List this member's private automations. This tool does not change anything.",
+    parameters: AutomationsChatListParametersSchema,
+  },
+  read: {
+    name: "automations_read",
+    description:
+      "Read one of this member's private automations. Other members' automations are not visible.",
+    parameters: AutomationsChatReadParametersSchema,
+  },
+  proposeCreate: {
+    name: "automations_propose_create",
+    description:
+      "Validate and propose a paused private automation. This is only a suggestion; it is never saved or scheduled.",
+    parameters: AutomationsChatProposeCreateParametersSchema,
+  },
+  proposePatch: {
+    name: "automations_propose_patch",
+    description:
+      "Propose changes to one of this member's paused private automations. The proposal cannot turn it on and is never saved.",
+    parameters: AutomationsChatProposePatchParametersSchema,
+  },
+  draftRead: {
+    name: "automation_draft_read",
+    description:
+      "Read the automation draft the member is editing now, its draft revision, and its saved record if one exists.",
+    parameters: AutomationsAuthoringReadParametersSchema,
+  },
+  draftUpdate: {
+    name: "automation_draft_update",
+    description:
+      "Replace the member's unsaved automation draft with a complete revised draft. On draft_updated the app shows the member a card of the new draft; nothing is saved or scheduled. Call this before describing a change, and only describe changes it returned draft_updated for.",
+    parameters: AutomationsAuthoringUpdateParametersSchema,
+  },
+  draftSave: {
+    name: "automation_draft_save",
+    description:
+      "Only when the member explicitly asks to save: save the unchanged draft they sent this turn as a paused automation. Call directly without reading the revision first. A changed or incomplete draft is refused. This never turns the automation on.",
+    parameters: AutomationsAuthoringSaveParametersSchema,
+  },
+};
 
 function isAutomationsAuthoringBindings(value: unknown): value is AutomationsAuthoringBindings {
   return (
@@ -108,11 +176,8 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
     ...(bindings.start
       ? [
           {
-            name: AUTOMATIONS_START_TOOL_NAME,
+            ...automationDefinitions.start,
             label: "Create automation",
-            description:
-              "Only for the member's explicit request to create or start an automation: save a complete private definition and activate it when start is true, without a second approval. For draft-only requests use start false. Never invent a location, credential or required context. Retain the same requestId and exact draft after an uncertain result; retry this operation, never create a new one. Report the server receipt's actual status, defaults and next check. Queued means nothing is saved or started yet; Main will show the settled receipt. This does not authorize publication or deletion.",
-            parameters: ProtectedAutomationStartRequestSchema,
             async execute(_toolCallId: string, params: unknown) {
               return isProtectedAutomationStartRequest(params)
                 ? invoke(() => bindings.start!(params))
@@ -124,11 +189,8 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
     ...(bindings.update
       ? [
           {
-            name: AUTOMATIONS_UPDATE_TOOL_NAME,
+            ...automationDefinitions.update,
             label: "Update automation",
-            description:
-              "Apply changes the member explicitly asked for to one of their automations: its schedule, instructions, notify rule, done-when, model, or enabled false to pause and true to resume. Read it first and pass its version. Only an updated result changed anything; report what it returned.",
-            parameters: AutomationsChatUpdateParametersSchema,
             async execute(_toolCallId: string, params: unknown) {
               const update = bindings.update!;
               return isAutomationsChatUpdateParameters(params)
@@ -141,11 +203,8 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
     ...(bindings.run
       ? [
           {
-            name: AUTOMATIONS_RUN_TOOL_NAME,
+            ...automationDefinitions.run,
             label: "Run automation now",
-            description:
-              "Only when the member explicitly asks to run one of their automations now: queue one run. A queued result means it started; its result arrives in Main later, so do not describe findings yet.",
-            parameters: AutomationsChatRunParametersSchema,
             async execute(_toolCallId: string, params: unknown) {
               const run = bindings.run!;
               return isAutomationsChatRunParameters(params) ? invoke(() => run(params)) : invalid();
@@ -154,10 +213,8 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
         ]
       : []),
     {
-      name: "automations_list",
+      ...automationDefinitions.list,
       label: "List automations",
-      description: "List this member's private automations. This tool does not change anything.",
-      parameters: AutomationsChatListParametersSchema,
       async execute(_toolCallId: string, params: unknown) {
         return isAutomationsChatListParameters(params)
           ? invoke(() => bindings.list(params))
@@ -165,11 +222,8 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
       },
     },
     {
-      name: "automations_read",
+      ...automationDefinitions.read,
       label: "Read automation",
-      description:
-        "Read one of this member's private automations. Other members' automations are not visible.",
-      parameters: AutomationsChatReadParametersSchema,
       async execute(_toolCallId: string, params: unknown) {
         return isAutomationsChatReadParameters(params)
           ? invoke(() => bindings.read(params))
@@ -177,11 +231,8 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
       },
     },
     {
-      name: "automations_propose_create",
+      ...automationDefinitions.proposeCreate,
       label: "Propose automation",
-      description:
-        "Validate and propose a paused private automation. This is only a suggestion; it is never saved or scheduled.",
-      parameters: AutomationsChatProposeCreateParametersSchema,
       async execute(_toolCallId: string, params: unknown) {
         return isAutomationsChatProposeCreateParameters(params)
           ? invoke(() => bindings.proposeCreate(params))
@@ -189,11 +240,8 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
       },
     },
     {
-      name: "automations_propose_patch",
+      ...automationDefinitions.proposePatch,
       label: "Propose automation changes",
-      description:
-        "Propose changes to one of this member's paused private automations. The proposal cannot turn it on and is never saved.",
-      parameters: AutomationsChatProposePatchParametersSchema,
       async execute(_toolCallId: string, params: unknown) {
         return isAutomationsChatProposePatchParameters(params)
           ? invoke(() => bindings.proposePatch(params))
@@ -220,21 +268,15 @@ function createAuthoringTools(
     });
   return [
     {
-      name: "automation_draft_read",
+      ...automationDefinitions.draftRead,
       label: "Read automation draft",
-      description:
-        "Read the automation draft the member is editing now, its draft revision, and its saved record if one exists.",
-      parameters: AutomationsAuthoringReadParametersSchema,
       async execute() {
         return invoke(() => bindings.read());
       },
     },
     {
-      name: "automation_draft_update",
+      ...automationDefinitions.draftUpdate,
       label: "Update automation draft",
-      description:
-        "Replace the member's unsaved automation draft with a complete revised draft. On draft_updated the app shows the member a card of the new draft; nothing is saved or scheduled. Call this before describing a change, and only describe changes it returned draft_updated for.",
-      parameters: AutomationsAuthoringUpdateParametersSchema,
       async execute(_toolCallId: string, params: unknown) {
         return isAutomationsAuthoringUpdateParameters(params)
           ? invoke(() => bindings.update(params))
@@ -242,11 +284,8 @@ function createAuthoringTools(
       },
     },
     {
-      name: "automation_draft_save",
+      ...automationDefinitions.draftSave,
       label: "Save automation draft",
-      description:
-        "Only when the member explicitly asks to save: save the unchanged draft they sent this turn as a paused automation. Call directly without reading the revision first. A changed or incomplete draft is refused. This never turns the automation on.",
-      parameters: AutomationsAuthoringSaveParametersSchema,
       async execute(_toolCallId: string, params: unknown) {
         return isAutomationsAuthoringSaveParameters(params)
           ? invoke(() => bindings.save(params))
@@ -266,19 +305,30 @@ export default definePluginEntry({
         contextVersion: 2,
         create: (context) => createTools(context),
       },
-      { names: [...AUTOMATIONS_CHAT_TOOL_NAMES, ...AUTOMATIONS_AUTHORING_TOOL_NAMES] },
+      {
+        names: [...AUTOMATIONS_CHAT_TOOL_NAMES, ...AUTOMATIONS_AUTHORING_TOOL_NAMES],
+        declarations: Object.values(automationDefinitions),
+      },
     );
     api.registerTool(
       { contextVersion: 2, create: createNextCheckTool },
-      { name: NEXT_CHECK_TOOL_NAME, optional: true },
+      { name: NEXT_CHECK_TOOL_NAME, optional: true, declarations: [nextCheckDefinition] },
     );
     api.registerTool(
       { contextVersion: 2, create: createNotificationDecisionTool },
-      { name: NOTIFICATION_DECISION_TOOL_NAME, optional: true },
+      {
+        name: NOTIFICATION_DECISION_TOOL_NAME,
+        optional: true,
+        declarations: [notificationDecisionDefinition],
+      },
     );
     api.registerTool(
       { contextVersion: 2, create: createAutomationCompleteTool },
-      { name: AUTOMATION_COMPLETE_TOOL_NAME, optional: true },
+      {
+        name: AUTOMATION_COMPLETE_TOOL_NAME,
+        optional: true,
+        declarations: [automationCompleteDefinition],
+      },
     );
   },
 });

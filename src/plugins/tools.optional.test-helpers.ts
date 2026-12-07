@@ -7,6 +7,7 @@ import { PluginInstance } from "./plugin-instance.js";
 import { bindPluginRuntimeArtifactSelection } from "./plugin-runtime-artifact-binding.js";
 import { resolvePluginRuntimeArtifactSelection } from "./plugin-runtime-artifact-selection.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
+import type { PluginToolRegistration } from "./registry-types.js";
 import { createPluginRuntime } from "./runtime/index.js";
 
 export type MockRegistryToolEntry = {
@@ -16,6 +17,7 @@ export type MockRegistryToolEntry = {
   source: string;
   names: string[];
   declaredNames?: string[];
+  declarations?: PluginToolRegistration["declarations"];
   factory: (ctx: unknown) => unknown;
 };
 

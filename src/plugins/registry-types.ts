@@ -114,6 +114,7 @@ export type PluginToolRegistration = PluginRegistrationOwner & {
   factory: OpenClawPluginToolFactory;
   /** Explicitly registered required-authority context, never inferred from plugin identity. */
   contextVersion?: 2;
+  declarations?: import("./tool-types.js").OpenClawPluginToolOptions["declarations"];
   names: string[];
   declaredNames?: ReadonlySet<string>;
   optional: boolean;

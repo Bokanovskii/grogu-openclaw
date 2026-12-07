@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   definePluginEntry,
   type AnyAgentTool,
@@ -186,10 +187,86 @@ export default definePluginEntry({
           );
         },
       },
-      { optional: true },
+      {
+        optional: true,
+        declarations: ({ sessionKey, policy }) => {
+          if (sessionKey && isIncognitoSessionKey(sessionKey)) {
+            return [];
+          }
+          if (!memberScoped) {
+            return [declareResearchTopicsTool({ kind: "personal" })];
+          }
+          if (policy === false) {
+            return [];
+          }
+          if (!isRecord(policy)) {
+            return undefined;
+          }
+          if (policy.kind === "member" && typeof policy.canPostResult === "boolean") {
+            return [
+              declareResearchTopicsTool({ kind: "member", canPostResult: policy.canPostResult }),
+            ];
+          }
+          if (
+            policy.kind === "producer" &&
+            typeof policy.canComplete === "boolean" &&
+            typeof policy.canChangeFollow === "boolean"
+          ) {
+            return [
+              declareResearchTopicsTool({
+                kind: "producer",
+                canComplete: policy.canComplete,
+                canChangeFollow: policy.canChangeFollow,
+              }),
+            ];
+          }
+          return undefined;
+        },
+      },
     );
   },
 });
+
+type ResearchToolPolicy =
+  | { kind: "personal" }
+  | { kind: "member"; canPostResult: boolean }
+  | { kind: "producer"; canComplete: boolean; canChangeFollow: boolean };
+
+export function resolveResearchMemberToolPolicy(
+  member: ResearchMemberBinding,
+): Exclude<ResearchToolPolicy, { kind: "personal" }> {
+  return member.producer
+    ? {
+        kind: "producer",
+        canComplete: Boolean(member.producerMainSession),
+        canChangeFollow: Boolean(member.changeTopicFollow),
+      }
+    : { kind: "member", canPostResult: Boolean(member.resultScope) };
+}
+
+function declareResearchTopicsTool(policy: ResearchToolPolicy) {
+  return {
+    name: "research_topics",
+    description:
+      policy.kind === "personal"
+        ? toolDescription
+        : policy.kind === "producer"
+          ? memberProducerToolDescription +
+            (policy.canComplete
+              ? " Complete a topic when its goal is met. Completion awaits the existing host receipts; this tool does not send an alert."
+              : "")
+          : memberToolDescription +
+            (policy.canPostResult
+              ? " This invocation can request goal completion. The host commits its native source before sessions_send result delivery and receipt-bound finalization."
+              : ""),
+    parameters:
+      policy.kind === "personal"
+        ? toolSchema
+        : policy.kind === "producer"
+          ? producerToolSchema(policy.canComplete, policy.canChangeFollow)
+          : memberToolSchema,
+  };
+}
 
 export function createResearchTopicsTool(
   context: Pick<
@@ -207,24 +284,10 @@ export function createResearchTopicsTool(
   const resultScope = member?.resultScope;
   const canComplete = Boolean(member?.producerMainSession);
   return {
-    name: "research_topics",
+    ...declareResearchTopicsTool(
+      member ? resolveResearchMemberToolPolicy(member) : { kind: "personal" },
+    ),
     label: "Research topics",
-    description: member
-      ? member.producer
-        ? memberProducerToolDescription +
-          (canComplete
-            ? " Complete a topic when its goal is met. Completion awaits the existing host receipts; this tool does not send an alert."
-            : "")
-        : memberToolDescription +
-          (resultScope
-            ? " This invocation can request goal completion. The host commits its native source before sessions_send result delivery and receipt-bound finalization."
-            : "")
-      : toolDescription,
-    parameters: member?.producer
-      ? producerToolSchema(canComplete, Boolean(member.changeTopicFollow))
-      : member
-        ? memberToolSchema
-        : toolSchema,
     execute: async (_callId, value) => {
       const assertCurrent = () => {
         assertActive();

@@ -2,7 +2,6 @@ import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
-import type { AnyAgentTool } from "./agent-tools.types.js";
 import {
   resolveConversationCapabilityProfile,
   type ResolvedConversationCapabilityProfile,
@@ -37,7 +36,7 @@ export function createScheduledMessageInvocationAdmission(params: {
 }
 
 /** Reuse the assembled embedded catalog and resource ceilings for prospective message policy. */
-export function createEmbeddedMessageInvocationPolicy(params: {
+export function createEmbeddedMessageInvocationPolicy<Tool extends { name: string }>(params: {
   config?: OpenClawConfig;
   capabilityProfile: ResolvedConversationCapabilityProfile;
   runtimeProfileAlsoAllow: string[];
@@ -48,7 +47,7 @@ export function createEmbeddedMessageInvocationPolicy(params: {
   >[0]["pluginMetadataSnapshot"];
   ownerOnlyCoreToolPolicy?: ToolPolicyLike;
   catalog: () => {
-    tools: AnyAgentTool[];
+    tools: Tool[];
     declaredToolAllowlist?: DeclaredToolAllowlistContext;
     unavailableCoreToolReason?: string;
   };
@@ -61,8 +60,8 @@ export function createEmbeddedMessageInvocationPolicy(params: {
   });
   const filter = (
     currentProfile = params.capabilityProfile,
-    onFilter?: (event: ToolPolicyFilterEvent) => void,
-  ): AnyAgentTool[] => {
+    onFilter?: (event: ToolPolicyFilterEvent<Tool>) => void,
+  ): Tool[] => {
     const currentPolicies =
       currentProfile === params.capabilityProfile
         ? policies

@@ -17,7 +17,7 @@ import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-run
 import { configureMemoryCoreDreamingState } from "./src/dreaming-state.js";
 import { registerShortTermPromotionDreaming } from "./src/dreaming.js";
 import { buildMemoryProviderFlushPlan } from "./src/flush-plan.js";
-import { createMemberMemoryTool } from "./src/member-memory-tools.js";
+import { createMemberMemoryTool, declareMemberMemoryTool } from "./src/member-memory-tools.js";
 import {
   buildMemoryPromptSection,
   MEMORY_GET_TOOL_CONTRACT,
@@ -45,22 +45,35 @@ const loadRuntimeProviderModule = createLazyRuntimeModule(
   () => import("./src/runtime-provider.js"),
 );
 
+function declareLazyMemoryTool(contract: MemoryToolContract, options: MemoryToolOptions) {
+  const initialContext = resolveMemoryToolContext(options);
+  return initialContext
+    ? {
+        name: contract.name,
+        description: contract.describe(initialContext.sources),
+        parameters: contract.parameters,
+      }
+    : null;
+}
+
+function usesMemberMemory(context: Pick<OpenClawPluginToolContext, "memoryAudience">) {
+  return context.memoryAudience?.kind === "member-private";
+}
+
 function createLazyMemoryTool(params: {
   options: MemoryToolOptions;
   contract: MemoryToolContract;
   load: (module: MemoryToolsModule, options: MemoryToolOptions) => AnyAgentTool | null;
 }): AnyAgentTool | null {
-  const initialContext = resolveMemoryToolContext(params.options);
-  if (!initialContext) {
+  const definition = declareLazyMemoryTool(params.contract, params.options);
+  if (!definition) {
     return null;
   }
 
   let toolPromise: Promise<AnyAgentTool | null> | undefined;
   return {
     label: params.contract.label,
-    name: params.contract.name,
-    description: params.contract.describe(initialContext.sources),
-    parameters: params.contract.parameters,
+    ...definition,
     prepareArguments: params.contract.prepareArguments,
     execute: async (toolCallId, toolParams, signal, onUpdate) => {
       toolPromise ??= loadMemoryToolsModule().then((module) => params.load(module, params.options));
@@ -310,7 +323,7 @@ export default definePluginEntry({
     for (const contract of [MEMORY_SEARCH_TOOL_CONTRACT, MEMORY_GET_TOOL_CONTRACT]) {
       api.registerTool(
         (ctx) =>
-          ctx.memoryAudience?.kind === "member-private"
+          usesMemberMemory(ctx)
             ? null
             : createLazyMemoryTool({
                 options: resolveMemoryToolOptions(ctx, host),
@@ -320,13 +333,21 @@ export default definePluginEntry({
                     ? module.createMemorySearchTool(options)
                     : module.createMemoryGetTool(options),
               }),
-        { names: [contract.name] },
+        {
+          names: [contract.name],
+          declarations: (ctx) => {
+            const tool = usesMemberMemory(ctx)
+              ? null
+              : declareLazyMemoryTool(contract, resolveMemoryToolOptions(ctx, host));
+            return tool ? [tool] : [];
+          },
+        },
       );
       api.registerTool(
         {
           contextVersion: 2,
           create: (ctx) =>
-            ctx.memoryAudience?.kind === "member-private"
+            usesMemberMemory(ctx)
               ? createMemberMemoryTool({
                   name: contract.name,
                   binding: ctx.toolRuntimeBindings?.[api.id],
@@ -335,7 +356,15 @@ export default definePluginEntry({
                 })
               : null,
         },
-        { names: [contract.name] },
+        {
+          names: [contract.name],
+          declarations: (ctx) => {
+            const tool = usesMemberMemory(ctx)
+              ? declareMemberMemoryTool(contract.name, resolveMemoryToolOptions(ctx, host))
+              : null;
+            return tool ? [tool] : [];
+          },
+        },
       );
     }
 
@@ -343,7 +372,7 @@ export default definePluginEntry({
       {
         contextVersion: 2,
         create: (ctx) =>
-          ctx.memoryAudience?.kind === "member-private"
+          usesMemberMemory(ctx)
             ? createMemberMemoryTool({
                 name: "memory_store",
                 binding: ctx.toolRuntimeBindings?.[api.id],
@@ -352,7 +381,15 @@ export default definePluginEntry({
               })
             : null,
       },
-      { names: ["memory_store"] },
+      {
+        names: ["memory_store"],
+        declarations: (ctx) => {
+          const tool = usesMemberMemory(ctx)
+            ? declareMemberMemoryTool("memory_store", resolveMemoryToolOptions(ctx, host))
+            : null;
+          return tool ? [tool] : [];
+        },
+      },
     );
 
     api.registerTool(

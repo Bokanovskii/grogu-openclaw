@@ -11,6 +11,7 @@ import { Value } from "typebox/value";
 import {
   ALCOVE_FILES_PLUGIN_ID,
   ALCOVE_FILE_TOOL_NAME,
+  alcoveFileDefinition,
   type AlcoveFileBindings,
 } from "./contract.ts";
 import { unreadableHtmlFileMessage } from "./html-readable.ts";
@@ -85,11 +86,8 @@ export default definePluginEntry({
             return null;
           }
           return {
-            name: ALCOVE_FILE_TOOL_NAME,
+            ...alcoveFileDefinition,
             label: "File",
-            description:
-              "List or read permitted files, or create a file only when the member requests a durable deliverable. Update, rename, attach, detach or delete only explicitly requested targets. IDs and versions come from this tool. Attach and detach use only the current chat. Create needs filename (letters, digits, dot, dash, underscore; no spaces) and content; encoding defaults to utf8, so use base64 for binary files such as PDF. An HTML file must be a standalone document whose content is static HTML that reads without scripts. A requested script file does not authorize execution. Recurring reports create new final reports, never silently overwrite or delete earlier reports. Do not save internal working content. A committed file does not prove that the reply is complete.",
-            parameters: ProtectedFileActionSchema,
             async execute(_toolCallId: string, raw: unknown) {
               context.assertInvocationCurrent();
               const input = prepareFileAction(raw);
@@ -107,7 +105,7 @@ export default definePluginEntry({
           };
         },
       },
-      { names: [ALCOVE_FILE_TOOL_NAME] },
+      { names: [ALCOVE_FILE_TOOL_NAME], declarations: [alcoveFileDefinition] },
     );
   },
 });

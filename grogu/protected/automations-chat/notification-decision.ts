@@ -7,6 +7,13 @@ import {
   isNotificationDecisionParameters,
 } from "./contract.ts";
 
+export const notificationDecisionDefinition = {
+  name: NOTIFICATION_DECISION_TOOL_NAME,
+  description:
+    "Record whether this run meets the member's notification rule. Call with notify:false for a quiet check and notify:true only for a qualifying alert. The final report is saved either way. This tool does not send a notification; delivery follows successful result storage.",
+  parameters: NotificationDecisionParametersSchema,
+};
+
 export function createNotificationDecisionTool(
   context: Pick<OpenClawPluginToolContext<2>, "toolRuntimeBindings" | "assertInvocationCurrent">,
 ) {
@@ -21,11 +28,8 @@ export function createNotificationDecisionTool(
   }
   const decide = bindings.decideNotification;
   return {
-    name: NOTIFICATION_DECISION_TOOL_NAME,
+    ...notificationDecisionDefinition,
     label: "Decide whether to notify",
-    description:
-      "Record whether this run meets the member's notification rule. Call with notify:false for a quiet check and notify:true only for a qualifying alert. The final report is saved either way. This tool does not send a notification; delivery follows successful result storage.",
-    parameters: NotificationDecisionParametersSchema,
     async execute(_toolCallId: string, params: unknown) {
       if (!isNotificationDecisionParameters(params)) {
         return jsonResult({ status: "invalid", writeApplied: false, reason: "expected_boolean" });

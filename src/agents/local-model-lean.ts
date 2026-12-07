@@ -87,13 +87,13 @@ export function isLocalModelLeanEnabled(params: {
 }
 
 /** Filters tools for local-model lean mode while preserving required delivery tools. */
-export function filterLocalModelLeanTools(params: {
-  tools: AnyAgentTool[];
+export function filterLocalModelLeanTools<T extends Pick<AnyAgentTool, "name">>(params: {
+  tools: T[];
   config?: OpenClawConfig;
   agentId?: string;
   sessionKey?: string;
   preserveToolNames?: Iterable<string>;
-}): AnyAgentTool[] {
+}): T[] {
   if (!isLocalModelLeanEnabled(params)) {
     return params.tools;
   }

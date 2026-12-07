@@ -5,8 +5,8 @@ import { filterLocalModelLeanTools } from "./local-model-lean.js";
 import { resolveNativeWebSearchRoute } from "./native-web-search.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 
-export function applyModelProviderToolPolicy(
-  toolsInput: AnyAgentTool[],
+export function applyModelProviderToolPolicy<T extends Pick<AnyAgentTool, "name">>(
+  toolsInput: T[],
   params?: {
     config?: OpenClawConfig;
     modelProvider?: string;
@@ -22,7 +22,7 @@ export function applyModelProviderToolPolicy(
     runtimeToolAllowlist?: string[];
     localModelLeanPreserveToolNames?: string[];
   },
-): AnyAgentTool[] {
+): T[] {
   const tools = filterLocalModelLeanTools({
     tools: toolsInput,
     config: params?.config,

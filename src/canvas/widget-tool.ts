@@ -40,6 +40,7 @@ import type {
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createCanvasDocument } from "./documents.js";
+import { resolveCurrentChannelWidgetPresenter } from "./widget-presenter-selection.js";
 import { findWidgetScriptSyntaxError } from "./widget-script-syntax.js";
 import { buildWidgetDocument } from "./wrap.js";
 
@@ -220,25 +221,6 @@ async function presentWidget(params: {
   }
 }
 
-export function resolveCurrentChannelWidgetPresenter(
-  presenters: readonly WidgetPresenter[],
-  context: WidgetPresenterContext,
-): Extract<WidgetPresenter, { target: "current_channel" }> | undefined {
-  const matches = presenters.filter(
-    (presenter): presenter is Extract<WidgetPresenter, { target: "current_channel" }> => {
-      if (presenter.target !== "current_channel") {
-        return false;
-      }
-      try {
-        return presenter.match(context);
-      } catch {
-        return false;
-      }
-    },
-  );
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
 function widgetPresentationFailureText(
   error: WidgetPresentationError,
   inlineAvailable: boolean,
@@ -294,6 +276,20 @@ function assertPinnedWidgetDocumentSize(html: string): void {
   }
 }
 
+export function declarePrivateWidgetTool() {
+  return {
+    name: "show_widget",
+    description:
+      "Show a private inline HTML widget in this chat. Send a title and markup in widget_code. Keep data and controls local. Scripts and inline styles work, but external loads, navigation, RPC, files, credentials, dashboards, and host actions are unavailable. A user-clicked openclaw.prompt.send(text) only fills the composer for review. Use data images. Keep the page transparent; pair var(--card) with var(--text) on panels so both follow the host theme. Follow-up widgets create new retained versions. Use final=true only when this completes the answer. Inline script errors must be fixed before retry.",
+    parameters: Type.Pick(createShowWidgetToolSchema(["html"], [], "", false, false), [
+      "title",
+      "widget_code",
+      "final",
+      "closing_text",
+    ]),
+  };
+}
+
 export function createShowWidgetTool(options: ShowWidgetToolOptions = {}): AnyAgentTool {
   const gatewayCall = options.callGateway ?? callInProcessGatewayTool;
   const pinnedOnly = options.publicationMode === "pinned-only";
@@ -341,19 +337,15 @@ export function createShowWidgetTool(options: ShowWidgetToolOptions = {}): AnyAg
         : inlineAvailable
           ? "Keep visualizations inline by default, including comparisons and follow-up versions. Pin only for an explicit dashboard request."
           : "Inline previews are unavailable this turn; set pin=true to save to the session dashboard.";
+  const privateDefinition = options.userFileScope && declarePrivateWidgetTool();
   return {
     label: "Show Widget",
-    name: "show_widget",
-    description: options.userFileScope
-      ? "Show a private inline HTML widget in this chat. Send a title and markup in widget_code. Keep data and controls local. Scripts and inline styles work, but external loads, navigation, RPC, files, credentials, dashboards, and host actions are unavailable. A user-clicked openclaw.prompt.send(text) only fills the composer for review. Use data images. Keep the page transparent; pair var(--card) with var(--text) on panels so both follow the host theme. Follow-up widgets create new retained versions. Use final=true only when this completes the answer. Inline script errors must be fixed before retry."
+    name: privateDefinition ? privateDefinition.name : "show_widget",
+    description: privateDefinition
+      ? privateDefinition.description
       : `Visual helps? Make widget. Do not wait for ask. ${usageGuidance} Publish follow-up HTML versions inline in the new chat turn; past documents remain unchanged. Update pinned HTML by name only for an explicitly saved dashboard. Use for code architecture, execution traces, performance comparisons, interactive explanations, UI mockups, and dashboards. Text clearer? Skip. Load the visualize skill when available for composition and dashboard authoring. The source kind defaults to html${advertisedRegisteredKinds.length ? ` and registered kinds are ${advertisedRegisteredKinds.join(", ")}` : ""}. Send markup directly in widget_code. Scripts, stylesheets, and fonts may load from ${WIDGET_CDN_ORIGINS.join(", ")}; pin library versions. Use direct HTTPS URLs for audio/video, or data/blob URLs for embedded/generated clips. Default videos to controls playsinline preload="auto" so a first frame can appear before playback; do not autoplay. Images and video posters must be data URLs; media playback does not grant fetch access. Inline widgets cannot fetch APIs. Pinned data access needs declared and granted capabilities.netOrigins or capabilities.tools; inline previews never inherit those grants. Keep filters and controls local; user-clicked openclaw.prompt.send(text) requests an agent follow-up in the Control UI. Data, action, state, and cron host APIs are dashboard-only. openclaw.host.controlUiBaseUrl is the Control UI origin plus base path after dashboard initialization, otherwise null; read it at click time. Dashboard HTML links support HTTP(S) destinations only; open them with target="_blank" and rel="noopener noreferrer". Put local workspace file links in chat Markdown, not widget HTML; file:// links cannot open the Files panel. \`title\` is host metadata. Start directly with content; do not repeat the title or recreate dashboard chrome. Use host theme variables such as --text, --muted, --card, --border, --accent, --font-body, and --font-mono. Inline script syntax errors return line and column; fix and retry. Check library loading and rendered interactions; hosting success alone is not visual proof.${reportGuidance}${presenterPrompt}`,
-    parameters: options.userFileScope
-      ? Type.Pick(createShowWidgetToolSchema(["html"], [], "", false, false), [
-          "title",
-          "widget_code",
-          "final",
-          "closing_text",
-        ])
+    parameters: privateDefinition
+      ? privateDefinition.parameters
       : createShowWidgetToolSchema(
           kinds,
           explicitPresenters,

@@ -1,4 +1,4 @@
-import { resolveCurrentChannelWidgetPresenter } from "../canvas/widget-tool.js";
+import { resolveCurrentChannelWidgetPresenter } from "../canvas/widget-presenter-selection.js";
 import { resolveWidgetPresenters } from "../plugins/widget-presenters.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 

@@ -292,6 +292,14 @@ function resolveSessionsHistoryPaginationMetadata(params: {
   };
 }
 
+export function declareSessionsHistoryTool(opts?: { sessionLinkBase?: string }) {
+  return {
+    name: "sessions_history",
+    description: describeSessionsHistoryTool({ sessionLinkBase: opts?.sessionLinkBase }),
+    parameters: SessionsHistoryToolSchema,
+  };
+}
+
 export function createSessionsHistoryTool(opts?: {
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
@@ -303,10 +311,8 @@ export function createSessionsHistoryTool(opts?: {
 }): AnyAgentTool {
   return {
     label: "Session History",
-    name: "sessions_history",
+    ...declareSessionsHistoryTool(opts),
     displaySummary: SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY,
-    description: describeSessionsHistoryTool({ sessionLinkBase: opts?.sessionLinkBase }),
-    parameters: SessionsHistoryToolSchema,
     outputSchema: SessionsHistoryOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;

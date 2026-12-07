@@ -39,7 +39,11 @@ export default definePluginEntry({
           };
         },
       },
-      { names: [seatsAeroToolDefinition.name], optional: true },
+      {
+        names: [seatsAeroToolDefinition.name],
+        optional: true,
+        declarations: [seatsAeroToolDefinition],
+      },
     );
   },
 });

@@ -10,7 +10,7 @@ test_files=(
   grogu/protected/revocation-http.test.ts
   grogu/protected/sharing-http.test.ts
 )
-selectable_test_files=("${test_files[@]}" grogu/protected/local-connection-rpc.test.ts grogu/protected/owner-gmail.test.ts)
+selectable_test_files=("${test_files[@]}" grogu/protected/local-connection-rpc.test.ts grogu/protected/owner-gmail.test.ts grogu/protected/owner-copilot-chat.test.ts)
 
 selects() {
   [[ "$1" == "$2" || "$1" == "${2##*/}" ]]
@@ -66,7 +66,7 @@ if [[ ${#selected[@]} -gt 0 ]]; then
 fi
 
 for file in "${run_files[@]}"; do
-  if [[ "$file" = grogu/protected/sharing-http.test.ts ]]; then
+  if [[ "$file" = grogu/protected/sharing-http.test.ts || "$file" = grogu/protected/owner-copilot-chat.test.ts ]]; then
     for artifact in grogu/plugins/research-topics/dist/{index,store.worker}.mjs; do
       if [[ ! -f "$artifact" ]]; then
         echo "Missing protected HTTP test build artifact: $artifact" >&2

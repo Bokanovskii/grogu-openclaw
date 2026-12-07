@@ -13,7 +13,7 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import type { OpenClawPluginToolDelivery } from "../plugins/tool-types.js";
-import { resolvePluginTools } from "../plugins/tools.js";
+import { declarePluginTools, resolvePluginTools } from "../plugins/tools.js";
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { resolveApiKeyForProfile, resolveAuthProfileOrder } from "./auth-profiles.js";
@@ -190,15 +190,13 @@ function createPluginToolDelivery(params: {
   };
 }
 
-export function resolveOpenClawPluginToolsForOptions(params: {
+type PluginToolAssemblyOptions = {
   options?: ResolveOpenClawPluginToolsOptions;
   resolvedConfig?: OpenClawConfig;
   existingToolNames?: Set<string>;
-}): AnyAgentTool[] {
-  if (params.options?.disablePluginTools) {
-    return [];
-  }
+};
 
+function prepareOpenClawPluginToolSelection(params: PluginToolAssemblyOptions) {
   const inputConfig = params.resolvedConfig ?? params.options?.config;
   const availabilityConfig = resolveAgentRuntimeToolConfig(inputConfig);
   // Bind ownership before reload replaces the source snapshot. Explicit run
@@ -213,26 +211,85 @@ export function resolveOpenClawPluginToolsForOptions(params: {
     runtimeConfig: availabilityConfig,
     getRuntimeConfig: resolveCurrentRuntimeConfig,
   });
+  const preparedModelRuntime = params.options?.preparedModelRuntime;
+  const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+  const runtimeRegistry = requestRegistry ?? getActivePluginRegistry() ?? undefined;
+  // A scoped registry can own prepared plugin facts without a model runtime (headless cron).
+  // Never borrow process-global load facts for an unrelated direct caller.
+  const preparedRegistry = preparedModelRuntime
+    ? preparedModelRuntime.pluginRegistry
+    : requestRegistry;
+  const loadContext = getPluginRuntimeLoadContext(preparedRegistry);
+  const metadataSnapshot = preparedModelRuntime?.metadataSnapshot ?? loadContext?.metadataSnapshot;
+  const selection = {
+    ...pluginToolInputs,
+    existingToolNames: new Set(params.existingToolNames),
+    clientCaps: params.options?.clientCaps,
+    toolAllowlist: params.options?.pluginToolAllowlist,
+    toolDenylist: params.options?.pluginToolDenylist,
+    allowGatewaySubagentBinding: params.options?.allowGatewaySubagentBinding,
+    ...(runtimeRegistry ? { runtimeRegistry } : {}),
+    ...(metadataSnapshot
+      ? {
+          preparedRuntime: {
+            loadContext,
+            metadataSnapshot,
+            registry: preparedRegistry,
+          },
+        }
+      : {}),
+  };
+  return { selection, availabilityConfig, resolveCurrentRuntimeConfig };
+}
+
+export function declareOpenClawPluginToolsForOptions(
+  params: PluginToolAssemblyOptions & {
+    admittedNames: readonly string[];
+    declarationPolicies: Readonly<Record<string, unknown>>;
+  },
+) {
+  if (params.options?.disablePluginTools) {
+    return [];
+  }
+  const { selection } = prepareOpenClawPluginToolSelection(params);
+  if (!selection.preparedRuntime?.registry || params.options?.authProfileStore) {
+    return undefined;
+  }
+  return declarePluginTools(
+    { ...selection, declarationPolicies: params.declarationPolicies },
+    params.admittedNames,
+  );
+}
+
+export function resolveOpenClawPluginToolsForOptions(
+  params: PluginToolAssemblyOptions,
+): AnyAgentTool[] {
+  if (params.options?.disablePluginTools) {
+    return [];
+  }
+  const { selection, availabilityConfig, resolveCurrentRuntimeConfig } =
+    prepareOpenClawPluginToolSelection(params);
+  const { context, existingToolNames } = selection;
   const authProfileStore = params.options?.authProfileStore;
   const requesterOwner =
-    pluginToolInputs.context.senderIsOwner === true
+    context.senderIsOwner === true
       ? undefined
       : bindRequesterOwnerIdentity({
           runId: params.options?.runId,
-          sessionKey: pluginToolInputs.context.sessionKey,
-          sessionId: pluginToolInputs.context.sessionId,
-          agentId: pluginToolInputs.context.agentId,
+          sessionKey: context.sessionKey,
+          sessionId: context.sessionId,
+          agentId: context.agentId,
         });
   const delivery = createPluginToolDelivery({
     options: params.options,
-    context: pluginToolInputs.context,
+    context,
     bindingConfig: availabilityConfig,
     resolveConfig: resolveCurrentRuntimeConfig,
   });
   const availabilityRuntimeLookup = authProfileStore
     ? createRuntimeProviderAuthLookup({
         cfg: availabilityConfig,
-        workspaceDir: pluginToolInputs.context.workspaceDir,
+        workspaceDir: context.workspaceDir,
         includePluginSyntheticAuth: false,
       })
     : undefined;
@@ -241,7 +298,7 @@ export function resolveOpenClawPluginToolsForOptions(params: {
         hasProviderAuthForTool({
           provider: providerId,
           cfg: availabilityConfig,
-          workspaceDir: pluginToolInputs.context.workspaceDir,
+          workspaceDir: context.workspaceDir,
           agentDir: params.options?.agentDir,
           authStore: authProfileStore,
           runtimeLookup: availabilityRuntimeLookup,
@@ -266,7 +323,7 @@ export function resolveOpenClawPluginToolsForOptions(params: {
             return resolved.apiKey;
           }
         }
-        const workspaceDir = pluginToolInputs.context.workspaceDir;
+        const workspaceDir = context.workspaceDir;
         const runtimeLookup = createRuntimeProviderAuthLookup({
           cfg,
           workspaceDir,
@@ -299,28 +356,16 @@ export function resolveOpenClawPluginToolsForOptions(params: {
         }
       }
     : undefined;
-  const existingToolNames = new Set(params.existingToolNames ?? []);
-  const preparedModelRuntime = params.options?.preparedModelRuntime;
-  const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-  const runtimeRegistry = requestRegistry ?? getActivePluginRegistry() ?? undefined;
-  // A scoped registry can own prepared plugin facts without a model runtime (headless cron).
-  // Never borrow process-global load facts for an unrelated direct caller.
-  const preparedRegistry = preparedModelRuntime
-    ? preparedModelRuntime.pluginRegistry
-    : requestRegistry;
-  const loadContext = getPluginRuntimeLoadContext(preparedRegistry);
-  const metadataSnapshot = preparedModelRuntime?.metadataSnapshot ?? loadContext?.metadataSnapshot;
   const assertCallerCurrent = captureGatewayToolCallerAssertion();
   const assertRequestCurrent = params.options?.assertInvocationCurrent;
   const pluginTools = resolvePluginTools({
-    ...pluginToolInputs,
+    ...selection,
     context: {
-      ...pluginToolInputs.context,
+      ...context,
       ...(delivery ? { delivery } : {}),
       ...(hasAuthForProvider ? { hasAuthForProvider } : {}),
       ...(resolveApiKeyForProvider ? { resolveApiKeyForProvider } : {}),
     },
-    existingToolNames,
     assertInvocationCurrent: assertRequestCurrent
       ? () => {
           assertCallerCurrent?.();
@@ -328,21 +373,7 @@ export function resolveOpenClawPluginToolsForOptions(params: {
         }
       : assertCallerCurrent,
     ownerContinuation: requesterOwner,
-    clientCaps: params.options?.clientCaps,
-    toolAllowlist: params.options?.pluginToolAllowlist,
-    toolDenylist: params.options?.pluginToolDenylist,
-    allowGatewaySubagentBinding: params.options?.allowGatewaySubagentBinding,
     ...(hasAuthForProvider ? { hasAuthForProvider } : {}),
-    ...(runtimeRegistry ? { runtimeRegistry } : {}),
-    ...(metadataSnapshot
-      ? {
-          preparedRuntime: {
-            loadContext,
-            metadataSnapshot,
-            registry: preparedRegistry,
-          },
-        }
-      : {}),
   });
   for (const tool of pluginTools) {
     existingToolNames.add(tool.name);
@@ -352,7 +383,7 @@ export function resolveOpenClawPluginToolsForOptions(params: {
       existingToolNames,
       toolAllowlist: params.options?.pluginToolAllowlist,
       toolDenylist: params.options?.pluginToolDenylist,
-      agentSessionKey: pluginToolInputs.context.sessionKey,
+      agentSessionKey: context.sessionKey,
     }),
   );
 

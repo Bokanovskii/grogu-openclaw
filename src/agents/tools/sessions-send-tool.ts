@@ -83,15 +83,21 @@ import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 const log = createSubsystemLogger("agents/sessions-send");
 
+export function declareSessionsSendTool(hasWorkerPlacement: boolean, canPostResult: boolean) {
+  return {
+    name: "sessions_send",
+    ...createSessionsSendToolContract(hasWorkerPlacement, canPostResult),
+  };
+}
+
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
   const requesterOrigin = normalizeDeliveryContext(opts?.requesterOrigin);
   const withRequesterAuthority = bindRequesterYieldCronAuthority(opts?.requesterTurnRunId);
   const canPostResult = getHostSessionAccess()?.postResult !== undefined;
   return {
     label: "Session Send",
-    name: "sessions_send",
+    ...declareSessionsSendTool(Boolean(opts?.workerPlacement), canPostResult),
     displaySummary: SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
-    ...createSessionsSendToolContract(Boolean(opts?.workerPlacement), canPostResult),
     outputSchema: SessionsSendOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (toolCallId, args) => {
       const params = isRecord(args) ? args : {};

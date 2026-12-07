@@ -273,6 +273,21 @@ export function createToolHookRegistrars(state: PluginRegistryState) {
       );
       return;
     }
+    const declarations = opts?.declarations;
+    if (
+      declarations &&
+      typeof declarations !== "function" &&
+      (new Set(declarations.map(({ name }) => name)).size !== declarations.length ||
+        declarations.some(({ name }) =>
+          normalized.length ? !normalized.includes(name) : !declaredNames.has(name),
+        ))
+    ) {
+      reportRegistrationError(
+        record,
+        "tool schema declarations must match unique registered names",
+      );
+      return;
+    }
     if (normalized.length > 0) {
       record.toolNames.push(...normalized);
     }
@@ -281,6 +296,7 @@ export function createToolHookRegistrars(state: PluginRegistryState) {
       ...createRegistration(record, {
         factory,
         ...(versioned ? { contextVersion: 2 as const } : {}),
+        ...(declarations && { declarations }),
         names: normalized,
         optional,
         origin: record.origin,

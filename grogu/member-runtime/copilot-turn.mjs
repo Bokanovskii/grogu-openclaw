@@ -90,6 +90,7 @@ const nativeSystemMessage = {
       action: "replace",
       content: [
         "Use the tools exposed to this session. Use tool search to load a tool that is not already in context.",
+        "A search result that only shows human verification, a sign-in page, or a search error is not evidence. If search is blocked or unavailable, use fetch or Playwright to look up the subject through an independent public source, such as its official website, a publisher, or a public directory. Do not retry or bypass the blocked source. Cite the pages you could actually read.",
         "If web_fetch returns an empty JavaScript shell, it has not read the rendered page. Use Playwright to load the URL and inspect its rendered content.",
         "If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first.",
         "For a requested browser action, call the matching Playwright tool. A fetched page or an expected result does not confirm a click.",

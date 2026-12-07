@@ -56,6 +56,9 @@ has an admitted GitHub Copilot account, it also requests Copilot's web search
 toolset. Search availability depends on that account and model. When native
 search is unavailable, the session can search public pages through its guest
 browser. This route does not use an external search key or a host web tool.
+The SDK can vary built-in tools by model. Compare dispatch inventories only
+for the same effective provider, model, and phase. Contrast automation-only
+tools separately. GitHub repository tools remain excluded for every model.
 Native sessions include Playwright tools in the first model request. The
 installed skill reader is also present in that request when the host admits it.
 Other Grogu tools can still use Copilot SDK tool search. Native turns use one temporary browser

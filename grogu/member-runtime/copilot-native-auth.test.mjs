@@ -1418,7 +1418,20 @@ for await (const line of createInterface({ input: process.stdin })) {
   );
   let browserStarts = 0;
   t.mock.method(CopilotClient.prototype, "createSession", async function (options) {
+    const syntheticCodeSearch = {
+      name: "semantic_code_search",
+      description: "Synthetic GitHub repository search.",
+      parameters: { type: "object", additionalProperties: false },
+      overridesBuiltInTool: true,
+      handler() {
+        assert.fail("The excluded GitHub repository tool must not run.");
+      },
+    };
     const session = await createSession.call(this, options);
+    const setTools = session.setTools.bind(session);
+    t.mock.method(session, "setTools", (definitions) =>
+      setTools([...definitions, syntheticCodeSearch]),
+    );
     const startServer = session.rpc.mcp.startServer.bind(session.rpc.mcp);
     await startServer({
       serverName: "github",
@@ -1492,7 +1505,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       first = await receive();
     }
-    assert.equal(first.type, "sparkyRequest");
+    assert.equal(first.type, "sparkyRequest", JSON.stringify(first.diagnostic));
     assert.equal(first.turnId, turnId);
     const parts = [Buffer.from(first.data, "base64")];
     for (let frame = first; !frame.last;) {
@@ -1554,9 +1567,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "gmail_search_threads"));
   assert.ok(body.tools.some(({ function: tool }) => /(^|[-_])web_search$/u.test(tool.name)));
-  assert.ok(
-    !body.tools.some(({ function: tool }) => /^github[-_](?!web_search$)/u.test(tool.name)),
-  );
+  const bannedGithubProductTool = /^(?:github[-_](?!web_search$)|semantic_code_search$)/u;
+  assert.ok(!body.tools.some(({ function: tool }) => bannedGithubProductTool.test(tool.name)));
   const search = body.tools.find(({ function: tool }) => tool.name === "tool_search_tool");
   assert.ok(search, "The first request must expose SDK tool discovery.");
   const openBrowser = body.tools.find(({ function: tool }) => tool.name === "open_alcove_browser");
@@ -1686,6 +1698,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       const observed = (phase) =>
         response.sdkToolExposure.find((snapshot) => snapshot.phase === phase)?.tools;
       const dispatch = observed("dispatch");
+      for (const snapshot of response.sdkToolExposure) {
+        assert.ok(!snapshot.tools?.some(({ name }) => bannedGithubProductTool.test(name)));
+      }
       assert.ok(dispatch?.some(({ name }) => name === "web_fetch"));
       assert.ok(
         dispatch.some(

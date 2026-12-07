@@ -384,6 +384,7 @@ import {
   createForegroundGmailSearch,
   type ForegroundGmailSearchSource,
 } from "./gmail-foreground-http.js";
+import type { GmailReadProof } from "./gmail-foreground-read.js";
 import { createGmailSearchDiagnostics } from "./gmail-search-diagnostics.js";
 import {
   iconImageMime,
@@ -1467,6 +1468,7 @@ export function createProtectedHttp(options: {
     signal: AbortSignal;
     assertCurrent: () => void;
     revalidate: () => Promise<void>;
+    recordGmailProof?: (proof: GmailReadProof) => void;
   }): MainConnectorBindings | undefined => {
     const readers = new Map<
       MainConnectorToolName,
@@ -1495,7 +1497,7 @@ export function createProtectedHttp(options: {
             "Gmail is not connected or its sign-in expired. Reconnect Gmail in Alcove Settings.",
           );
         }
-        return await read.read(signal, threadId);
+        return await read.read(signal, threadId, authority.recordGmailProof);
       };
       readers.set("gmail_search_threads", (_args, signal) => readGmail(signal));
       readers.set("gmail_read_thread", (args, signal) => {
@@ -4114,6 +4116,34 @@ export function createProtectedHttp(options: {
           let failed = true;
           let errorCode: string | null = null;
           let errorDiagnostic: string | undefined;
+          const gmailProof: {
+            search?: Omit<Extract<GmailReadProof, { kind: "search" }>, "kind" | "threadId"> & {
+              firstThreadRef: string | null;
+            };
+            readThreadRef?: string;
+          } = {};
+          const recordGmailProof = (proof: GmailReadProof) => {
+            // References can match across turns in this chat, but not across chats or restarts.
+            const reference =
+              proof.threadId === null
+                ? null
+                : createHmac("sha256", rateKey)
+                    .update(JSON.stringify(["gmail-owner-proof", profile.id, id, proof.threadId]))
+                    .digest("hex")
+                    .slice(0, 32);
+            if (proof.kind === "search") {
+              const { entries, senderPresent, subjectPresent, datePresent } = proof;
+              gmailProof.search ??= {
+                entries,
+                senderPresent,
+                subjectPresent,
+                datePresent,
+                firstThreadRef: reference,
+              };
+            } else if (reference) {
+              gmailProof.readThreadRef ??= reference;
+            }
+          };
           let workerStartFailure: ProtectedWorkerStartFailure | undefined;
           let providerFailure: ProtectedTurnCompletion["providerFailure"];
           let nativeIssue: ProtectedTurnIssue | undefined;
@@ -4272,6 +4302,7 @@ export function createProtectedHttp(options: {
                           signal,
                           assertCurrent: assertRun,
                           revalidate: checkRun,
+                          recordGmailProof: context.interactiveOwner ? recordGmailProof : undefined,
                         }),
                       }),
                     assertNativePrimaryAccount: serverAccount?.assertCurrent,
@@ -4902,7 +4933,10 @@ export function createProtectedHttp(options: {
               errorCode,
               errorDiagnostic: workerStartFailure
                 ? serializeProtectedWorkerStartFailure(workerStartFailure)
-                : errorDiagnostic,
+                : (errorDiagnostic ??
+                  (gmailProof.search || gmailProof.readThreadRef
+                    ? `gmail-proof:${JSON.stringify(gmailProof)}`
+                    : undefined)),
               diagnostics,
               reasoningSummaryChars,
               admissionMs: timingMetrics.admissionMs,

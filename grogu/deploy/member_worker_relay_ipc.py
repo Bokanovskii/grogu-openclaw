@@ -85,13 +85,21 @@ class NativeJobChannel:
                     return None
                 raise Refused("not-ready")
             if select.select([self.pidfd], [], [], 0)[0]:
-                raise Refused("not-ready")
+                raise Refused("execution-failed")
             if outbound is not None:
-                send(self.connection, outbound, deadline)
+                try:
+                    send(self.connection, outbound, deadline)
+                except (BrokenPipeError, ConnectionResetError) as error:
+                    raise Refused("execution-failed") from error
                 if outbound["type"] == "close":
                     return None
             if select.select([self.connection], [], [], 0)[0]:
-                return receive(self.connection, deadline=deadline, validator=lambda frame: frame)
+                try:
+                    if not self.connection.recv(1, socket.MSG_PEEK):
+                        raise Refused("execution-failed")
+                    return receive(self.connection, deadline=deadline, validator=lambda frame: frame)
+                except ConnectionResetError as error:
+                    raise Refused("execution-failed") from error
             return None
 
     def settle(self):

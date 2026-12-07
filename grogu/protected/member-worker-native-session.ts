@@ -108,6 +108,12 @@ export class NativeGithubToolsUnavailable extends Error {
   }
 }
 
+export class NativeSparePreparationFailure extends MemberWorkerFailure {
+  constructor(readonly phase: Extract<NativeSessionEvent, { type: "prepareFailed" }>["phase"]) {
+    super("execution-failed", "native.exchange");
+  }
+}
+
 export class NativeWorkerRequestFailure extends Error {
   constructor(
     readonly failure: RequestFailure,
@@ -284,6 +290,9 @@ export async function openMemberWorkerNativeSession(options: {
     }
     if (event.type === "resumeMiss" && sdkCache && sdkCache !== "seed") {
       throw new NativeSdkCacheMiss();
+    }
+    if (event.type === "prepareFailed" && warm && opening.prepareSdk) {
+      throw new NativeSparePreparationFailure(event.phase);
     }
     if (
       event.type !== "ready" ||
@@ -739,6 +748,7 @@ export async function openMemberWorkerNativeSession(options: {
             case "parkSkipped":
             case "resumeMiss":
             case "githubToolsUnavailable":
+            case "prepareFailed":
               throw unexpected();
           }
         }

@@ -300,6 +300,7 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
     const {
       createNativeCopilotSession,
       nativeBrowserServer,
+      NativeCopilotPreparationFailure,
       NativeCopilotRequestFailure,
       prepareNativeCopilotRuntime,
     } = await import("./copilot-turn.mjs");
@@ -375,7 +376,9 @@ export async function runNativeCopilotSocket(socket, traceSdk = false, retainedS
             throw error;
           }
           // The pinned SDK can resolve the GitHub identity even with CAPI disabled.
-          if (
+          if (frame.prepareSdk && error instanceof NativeCopilotPreparationFailure) {
+            writeFrame(socket, { type: "prepareFailed", phase: error.phase });
+          } else if (
             frame.github &&
             sparky &&
             error?.code === -32603 &&

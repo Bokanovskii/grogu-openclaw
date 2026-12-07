@@ -111,6 +111,13 @@ export class NativeCopilotRequestFailure extends Error {
   }
 }
 
+export class NativeCopilotPreparationFailure extends Error {
+  constructor(phase, cause) {
+    super(`Native Copilot preparation failed at ${phase}.`, { cause });
+    this.phase = phase;
+  }
+}
+
 function nativeRequestFailure(error, replaySafe) {
   const { dlpBlock, errorType, turnId, providerErrorCode, errorCode } = error?.data ?? {};
   const statusCode = error?.data?.statusCode ?? error?.statusCode ?? error?.status;
@@ -507,6 +514,7 @@ export async function createNativeCopilotSession({
   let stopping;
   const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
   let session;
+  let preparationPhase = "session";
   try {
     if (runtime) {
       await runtime.wait();
@@ -588,6 +596,7 @@ export async function createNativeCopilotSession({
         void stop().catch(() => undefined);
       });
       try {
+        preparationPhase = "model-catalog";
         const { list } = await session.rpc.model.list();
         sessionSignal.throwIfAborted();
         if (!list.some((model) => model?.id === initialModel)) {
@@ -595,6 +604,7 @@ export async function createNativeCopilotSession({
         }
         if (allowCopilotInference) {
           const { mcp, tools } = session.rpc;
+          preparationPhase = "github-catalog";
           const { servers } = await mcp.listConfigured();
           const enabledServers = servers.filter(({ enabled }) => enabled);
           const [server] = enabledServers;
@@ -606,10 +616,12 @@ export async function createNativeCopilotSession({
             throw new Error("The native Copilot spare cannot prepare only built-in GitHub tools.");
           }
           sessionSignal.throwIfAborted();
+          preparationPhase = "github-auth";
           if (server.live?.status !== "connected") {
             await mcp.startServer({ serverName: nativeGithubServer });
           }
           sessionSignal.throwIfAborted();
+          preparationPhase = "github-tools";
           await tools.initializeAndValidate();
           const { tools: initialized } = await tools.getCurrentMetadata();
           if (
@@ -628,6 +640,9 @@ export async function createNativeCopilotSession({
     }
   } catch (error) {
     await stop();
+    if (prepareSdk && !sessionSignal.aborted) {
+      throw new NativeCopilotPreparationFailure(preparationPhase, error);
+    }
     throw error;
   }
   const lifetime = new AbortController();

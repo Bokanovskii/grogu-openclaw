@@ -686,7 +686,7 @@ struct ControlRequest {
             let type = frame["type"] as? String,
             ["ready", "delta", "reasoning", "usage", "activity", "tool", "complete",
               "requestFailed", "sparkyRequest", "sdkTiming", "parked", "parkSkipped",
-              "resumeMiss", "githubToolsUnavailable"].contains(type)
+              "resumeMiss", "githubToolsUnavailable", "prepareFailed"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
           if type == "parked" || type == "parkSkipped" {
             try require(Set(frame.keys) == ["type", "turnId"] && canonicalUUID(frame["turnId"]),
@@ -697,6 +697,11 @@ struct ControlRequest {
           }
           if type == "githubToolsUnavailable" {
             try require(Set(frame.keys) == ["type"], "Invalid native GitHub tool admission failure.")
+          }
+          if type == "prepareFailed" {
+            try require(Set(frame.keys) == ["type", "phase"]
+              && ["session", "model-catalog", "github-catalog", "github-auth", "github-tools"]
+                .contains(frame["phase"] as? String ?? ""), "Invalid native SDK preparation failure.")
           }
         }
       case "orchestration.exchange":

@@ -670,22 +670,28 @@ test("a Sparky GitHub identity failure reports no readiness or private error det
   });
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
-  const { send, receive, worker } = await nativeSocketFixture(t);
-  send({
-    type: "open",
-    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
-    model: "sparky/fixture",
-    github: { kind: "member-oauth", token: "gho_syntheticoauth" },
-    sparky: { model: "fixture" },
-  });
-  const frame = await Promise.race([
-    receive(),
-    worker.then(() => assert.fail("Worker closed before reporting the admission failure.")),
-  ]);
-  assert.deepEqual(frame, { type: "githubToolsUnavailable" });
-  assert.equal(createSession.mock.callCount(), 1);
-  send({ type: "close" });
-  await worker;
+  for (const prepared of [false, true]) {
+    const { send, receive, worker } = await nativeSocketFixture(t);
+    send({
+      type: "open",
+      sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+      model: "sparky/fixture",
+      github: { kind: "member-oauth", token: "gho_syntheticoauth" },
+      sparky: { model: "fixture" },
+      ...(prepared && { prepareSdk: true }),
+    });
+    const frame = await Promise.race([
+      receive(),
+      worker.then(() => assert.fail("Worker closed before reporting the admission failure.")),
+    ]);
+    assert.deepEqual(
+      frame,
+      prepared ? { type: "prepareFailed", phase: "session" } : { type: "githubToolsUnavailable" },
+    );
+    send({ type: "close" });
+    await worker;
+  }
+  assert.equal(createSession.mock.callCount(), 2);
 });
 
 test("the native socket acknowledges idle retention only for the last completed turn", async (t) => {
@@ -793,7 +799,15 @@ test("only a prepared native open waits for its bound model and GitHub tool", as
     github: { kind: "member-oauth", token: "gho_syntheticfixture" },
     sparky: null,
   };
-  for (const mode of ["cold", "ready", "missing", "cancelled", "missing-tool", "extra-server"]) {
+  for (const mode of [
+    "cold",
+    "ready",
+    "missing",
+    "cancelled",
+    "missing-tool",
+    "extra-server",
+    "auth-failed",
+  ]) {
     await t.test(mode, async (subtest) => {
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
@@ -812,7 +826,7 @@ test("only a prepared native open waits for its bound model and GitHub tool", as
           },
           mcp: {
             async listConfigured() {
-              assert.ok(["ready", "missing-tool", "extra-server"].includes(mode));
+              assert.ok(["ready", "missing-tool", "extra-server", "auth-failed"].includes(mode));
               return {
                 servers: [
                   { name: "github", enabled: true, source: "builtin" },
@@ -825,6 +839,9 @@ test("only a prepared native open waits for its bound model and GitHub tool", as
             async startServer(request) {
               assert.notEqual(mode, "extra-server");
               assert.deepEqual(request, { serverName: "github" });
+              if (mode === "auth-failed") {
+                throw new Error(`Authorization rejected: ${opening.github.token}`);
+              }
             },
           },
           tools: {
@@ -876,20 +893,24 @@ test("only a prepared native open waits for its bound model and GitHub tool", as
         assert.equal((await observed).frame, undefined);
       } else if (mode === "missing") {
         catalog.resolve({ list: [{ id: "different-model" }] });
-        assert.match((await observed).error.message, /not in the session catalog/);
+        assert.deepEqual((await observed).frame, { type: "prepareFailed", phase: "model-catalog" });
+        send({ type: "close" });
+        await worker;
       } else {
         catalog.resolve({ list: [{ id: opening.model }] });
         const result = await observed;
         if (mode === "missing-tool") {
-          assert.match(result.error.message, /did not prepare GitHub web search/);
+          assert.deepEqual(result.frame, { type: "prepareFailed", phase: "github-tools" });
         } else if (mode === "extra-server") {
-          assert.match(result.error.message, /cannot prepare only built-in GitHub tools/);
+          assert.deepEqual(result.frame, { type: "prepareFailed", phase: "github-catalog" });
+        } else if (mode === "auth-failed") {
+          assert.deepEqual(result.frame, { type: "prepareFailed", phase: "github-auth" });
         } else {
           assert.ifError(result.error);
           assert.equal(result.frame.prepareSdk, true);
-          send({ type: "close" });
-          await worker;
         }
+        send({ type: "close" });
+        await worker;
       }
     });
   }

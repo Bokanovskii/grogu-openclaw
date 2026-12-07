@@ -419,6 +419,39 @@ class FramingTest(unittest.TestCase):
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertIsNone(exchange(turn)["frame"])
 
+        job.native_failed = True
+        job.native_channel.admitted = False
+        self.assertFalse(job.status()["settled"])
+        self.assertEqual(exchange(None)["error"], "execution-failed")
+        self.assertEqual(relay.dispatch({
+            **start, "op": "native.exchange", "jobId": TRANSFER_ID, "frame": None,
+        })["error"], "not-ready")
+
+    def test_native_channel_distinguishes_worker_exit_from_truncated_frame(self):
+        ipc = sys.modules["member_worker_relay_ipc"]
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            (root / "relay/channels").mkdir(parents=True)
+            job = SimpleNamespace(identity=REQUEST_ID)
+            with patch.object(ipc, "GUEST_ROOT", root), patch.object(os, "chown"):
+                channel = ipc.NativeJobChannel(job)
+            process, marker = socket.socketpair()
+            channel.pidfd = process.detach()
+            try:
+                for payload, reason in ((b"", "execution-failed"), (b"\x00", "truncated_frame")):
+                    with self.subTest(reason=reason):
+                        client, worker = socket.socketpair()
+                        with client, worker:
+                            channel.connection = client
+                            worker.sendall(payload)
+                            worker.shutdown(socket.SHUT_WR)
+                            with self.assertRaisesRegex(protocol.Refused, f"^{reason}$"):
+                                channel.exchange(None, time.monotonic() + 1)
+            finally:
+                channel.connection = None
+                marker.close()
+                channel.settle()
+
     def test_resident_native_job_requires_claim_and_yields_only_while_idle(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
         policy = SimpleNamespace(admit=MagicMock(return_value=True))

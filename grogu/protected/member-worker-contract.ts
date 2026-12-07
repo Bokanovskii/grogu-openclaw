@@ -271,6 +271,19 @@ const nativeEvent = Type.Union([
   Type.Object({ type: Type.Literal("githubToolsUnavailable") }, { additionalProperties: false }),
   Type.Object(
     {
+      type: Type.Literal("prepareFailed"),
+      phase: Type.Union([
+        Type.Literal("session"),
+        Type.Literal("model-catalog"),
+        Type.Literal("github-catalog"),
+        Type.Literal("github-auth"),
+        Type.Literal("github-tools"),
+      ]),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
       type: Type.Literal("requestFailed"),
       turnId: nativeId,
       reason: ProtectedProviderFailureReasonSchema,

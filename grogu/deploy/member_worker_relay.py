@@ -311,6 +311,9 @@ class Relay:
             if self.stopping or not self.engine.native_network or job is None or not job.native_session:
                 raise Refused("not-ready")
             with job.lock:
+                if (request["jobId"] == job.identity and not workspace.closing
+                        and not job.cancel.is_set() and job.native_failed):
+                    raise Refused("execution-failed")
                 job._require_current(workspace, request["jobId"])
                 channel = job.native_channel
                 if channel is None or not channel.admitted:
@@ -352,12 +355,15 @@ class Relay:
             else:
                 job._require_current(workspace, request["jobId"])
             if warm is not None and frame is not None:
-                if (not isinstance(frame, dict) or frame.get("type") != "ready"
-                        or frame.get("prepareSdk") is not True
-                        or not warm.opening_sdk or warm.sdk_ready
+                if (not isinstance(frame, dict) or not warm.opening_sdk or warm.sdk_ready
                         or time.monotonic() >= warm.deadline):
                     raise Refused("invalid-request")
-                warm.sdk_ready = True
+                if frame.get("type") == "ready" and frame.get("prepareSdk") is True:
+                    warm.sdk_ready = True
+                elif (frame.get("type") != "prepareFailed" or set(frame) != {"type", "phase"}
+                      or frame["phase"] not in ("session", "model-catalog", "github-catalog",
+                                                "github-auth", "github-tools")):
+                    raise Refused("invalid-request")
             if isinstance(frame, dict) and frame.get("type") in ("parked", "parkSkipped"):
                 if (job.sdk_park_turn is None or job.sdk_parked
                         or set(frame) != {"type", "turnId"} or frame["turnId"] != job.sdk_park_turn):

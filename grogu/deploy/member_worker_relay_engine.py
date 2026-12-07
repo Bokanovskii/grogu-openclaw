@@ -410,6 +410,7 @@ class Job:
         self.native_session = request.get("op") == "native.start"
         self.elastic_memory = False
         self.native_channel = None
+        self.native_failed = False
         self.warm_sdk_timing = False
         self.sdk_state = None
         self.sdk_park_turn = None
@@ -760,6 +761,9 @@ class Job:
                                   else error.code if isinstance(error, Refused) else type(error).__name__)
             failed = True
         finally:
+            if self.native_session and (failed or self.exit_code not in (0, None)):
+                with self.lock:
+                    self.native_failed = True
             if self.copilot_proof and not self.cancel.is_set() and (failed or self.exit_code not in (0, None)):
                 logging.getLogger(__name__).warning(
                     "Synthetic Copilot job failed at %s (%s); captured output: %r",

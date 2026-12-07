@@ -9,7 +9,7 @@
 !smoke.py
 !smoke.mjs
 !browser-process.mjs
-!browser-window-manager.py
+!browser-launch.json
 !copilot-control-proof.mjs
 !copilot-native-session.mjs
 !copilot-native-sparky.mjs

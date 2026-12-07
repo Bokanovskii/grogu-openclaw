@@ -1,0 +1,7 @@
+{
+  "browser": {
+    "launchOptions": {
+      "args": ["--disable-gpu-vsync", "--disable-frame-rate-limit"]
+    }
+  }
+}

@@ -70,7 +70,7 @@ COPY --from=build /opt/python-site /opt/python-site
 COPY --from=build /opt/chromium /opt/chromium
 COPY --chmod=0644 smoke.py smoke.mjs browser-process.mjs copilot-turn.mjs copilot-turn-proof.mjs copilot-control-proof.mjs copilot-owner-turn.mjs /opt/member-runtime/
 COPY --chmod=0644 copilot-native-session.mjs copilot-native-sparky.mjs copilot-sdk-timing.mjs /opt/member-runtime/
-COPY --chmod=0644 browser-window-manager.py /opt/member-runtime/
+COPY --chmod=0644 browser-launch.json /opt/member-runtime/
 RUN groupadd --gid 10001 member \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /work/home --shell /bin/bash member \
     && mkdir /work \

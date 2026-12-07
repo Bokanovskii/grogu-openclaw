@@ -52,7 +52,7 @@ const nativeSystemMessage = {
       action: "replace",
       content: [
         "Use the tools exposed to this session. Use tool search to load a tool that is not already in context.",
-        "If web_fetch returns an empty JavaScript shell, it has not read the rendered page. Use Playwright to load the URL and inspect its rendered content. Raw HTML returned after a conversion failure is not a rendered page either; use Playwright if it does not contain the requested information.",
+        "If web_fetch returns an empty JavaScript shell, it has not read the rendered page. Use Playwright to load the URL and inspect its rendered content.",
         "If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first.",
         "For a requested browser action, call the matching Playwright tool. A fetched page or an expected result does not confirm a click.",
         "If the browser tool is unavailable, denied, or fails, tell the user what did not complete. Do not report an unconfirmed action as complete.",
@@ -513,6 +513,21 @@ export async function createNativeCopilotSession({
       },
       events: { streaming: true },
       tools: { search: { enabled: true, deferThreshold: 1 } },
+      hooks: {
+        onPostToolUse({ toolName, toolResult }) {
+          if (
+            toolName === "web_fetch" &&
+            toolResult.textResultForLlm.startsWith(
+              "Failed to simplify HTML to markdown. Here is the raw content:\n",
+            )
+          ) {
+            return {
+              additionalContext:
+                "Web fetch returned raw HTML, not a rendered page. If it does not contain the requested information, use Playwright to inspect the rendered page.",
+            };
+          }
+        },
+      },
       permissions: {
         onRequest: (request) =>
           request.managedApprovalRequired ? { kind: "denied-by-rules" } : { kind: "approve-once" },

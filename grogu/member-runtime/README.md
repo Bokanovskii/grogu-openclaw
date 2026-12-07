@@ -68,6 +68,10 @@ the model should name the site and any observed HTTP status, and not infer
 current facts from unrelated sources. The SDK safety sections, tool schemas,
 and permission checks still apply.
 
+When the SDK cannot convert a page to Markdown, it keeps the original HTML.
+Alcove tells the model that the HTML is not a rendered page and to use
+Playwright if the requested information is missing.
+
 The worker connects to the native socket before loading or starting the SDK.
 The relay still authenticates the exact container process at that socket.
 It creates the model session only after the host sends the bound open frame.

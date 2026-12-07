@@ -203,6 +203,37 @@ test("native sends forward the logical journal turn ID separately from the promp
   }
 });
 
+test("native fetch adds browser guidance only to the SDK raw HTML fallback", async (t) => {
+  const start = t.mock.method(CopilotClient.prototype, "createSession", async () => ({}));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const session = await createNativeCopilotSession({
+    directory: process.cwd(),
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: "claude-haiku-5.5",
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    signal: new AbortController().signal,
+  });
+  try {
+    const { onPostToolUse } = start.mock.calls[0].arguments[0].hooks;
+    const fallback = "Failed to simplify HTML to markdown. Here is the raw content:\n";
+    const capture = (toolName, textResultForLlm) =>
+      onPostToolUse({ toolName, toolResult: { resultType: "success", textResultForLlm } });
+    assert.match(
+      capture("web_fetch", `${fallback}<div id="root"></div>`).additionalContext,
+      /raw HTML, not a rendered page.*use Playwright/u,
+    );
+    assert.equal(capture("web_fetch", `<div>${fallback}</div>`), undefined);
+    assert.equal(
+      capture("web_fetch", "Failed to fetch https://example.org/ - status code 403"),
+      undefined,
+    );
+    assert.equal(capture("browser_navigate", fallback), undefined);
+  } finally {
+    await session.close();
+  }
+});
+
 test("a timed-out native send retires the session before a second turn can install tools", async (t) => {
   const timeout = new Error("Timeout after 8000ms waiting for response completion");
   const setTools = t.mock.fn(async () => {});

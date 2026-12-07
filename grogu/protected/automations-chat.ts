@@ -392,11 +392,13 @@ export function createProtectedAutomationAuthoringBindings(input: {
             ],
           };
         }
+        const researchTopicIds = params.draft.researchTopicIds ?? draft.researchTopicIds;
         const validation = validate(
           {
             ...params.draft,
             ...(draft.contextAccess ? { contextAccess: draft.contextAccess } : {}),
             ...(draft.pacing ? { pacing: draft.pacing } : {}),
+            ...(researchTopicIds ? { researchTopicIds } : {}),
           },
           await readSaved(),
         );
@@ -407,6 +409,10 @@ export function createProtectedAutomationAuthoringBindings(input: {
             errors: validation.errors,
           };
         }
+        const updatedDraft =
+          researchTopicIds?.length === 0
+            ? { ...validation.draft, researchTopicIds: [] }
+            : validation.draft;
         const base = draftRevision;
         const next = base + 1n;
         if (String(next).length > 16) {
@@ -426,10 +432,10 @@ export function createProtectedAutomationAuthoringBindings(input: {
           type: "automation-draft-update",
           baseDraftRevision: String(base),
           draftRevision: String(next),
-          draft: validation.draft,
+          draft: updatedDraft,
         });
         draftRevision = next;
-        draft = validation.draft;
+        draft = updatedDraft;
         return {
           status: "draft_updated" as const,
           writeApplied: false as const,
@@ -513,6 +519,9 @@ export function createProtectedAutomationAuthoringBindings(input: {
                     }
                   : {}),
                 schedule: sentDraft.schedule,
+                ...(sentDraft.researchTopicIds !== undefined
+                  ? { researchTopicIds: sentDraft.researchTopicIds }
+                  : {}),
                 ...(input.catalog.schedule.pacing ? { pacing: sentDraft.pacing ?? null } : {}),
               },
               catalog: input.catalog,

@@ -4272,7 +4272,10 @@ characters and 6 KiB) and the sender handle by default; recent reads accept
 `include_text: false` for metadata only. Count returns totals by direction.
 Each incoming message also carries `sender`, the owner's Contacts name for its
 handle, or `null` when no contact matches; a count filtered by `handle` adds
-`contact` with that name. The dispatcher reads names from the
+`contact` with that name. Recent and search replies list `chats`, one
+`{chat_id, name}` entry per chat on the page, and a conversation reply carries
+`name`. The name is the group's own name, else its members' Contacts names or
+handles, capped at 256 characters, or `null` for a chat with neither. The dispatcher reads names from the
 `AddressBook-v22.abcddb` files under the same home as `chat.db`, which the
 launcher's Full Disk Access covers. It matches email addresses without case and
 phone numbers by digits, treating a leading North American `1` as optional. An

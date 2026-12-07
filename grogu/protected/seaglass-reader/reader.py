@@ -143,6 +143,44 @@ def _sender(contacts, handle):
     return contacts.get(_contact_key(handle) or "")
 
 
+MAX_CHAT_NAME = 256
+
+
+def _clip_utf16(text, limit):
+    """Cut text to `limit` UTF-16 code units, the length the reply schema checks, without splitting a character."""
+    units = 0
+    for index, character in enumerate(text):
+        units += 2 if ord(character) > 0xFFFF else 1
+        if units > limit:
+            return text[:index]
+    return text
+
+
+def _chat_names(connection, contacts, chat_ids):
+    """Readable chat names: the group's own name, else its members' Contacts names or handles."""
+    ids = sorted({chat_id for chat_id in chat_ids if chat_id is not None})
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    names = {
+        chat_id: (display_name or "").strip()
+        for chat_id, display_name in connection.execute(
+            f"SELECT ROWID, display_name FROM im.chat WHERE ROWID IN ({marks})", ids,
+        )
+    }
+    members = {}
+    for chat_id, handle in connection.execute(
+        "SELECT chj.chat_id, h.id FROM im.chat_handle_join chj JOIN im.handle h ON h.ROWID = chj.handle_id "
+        f"WHERE chj.chat_id IN ({marks}) ORDER BY chj.chat_id, h.ROWID",
+        ids,
+    ):
+        members.setdefault(chat_id, []).append(_sender(contacts, handle) or handle)
+    return {
+        chat_id: _clip_utf16(names.get(chat_id) or ", ".join(members.get(chat_id, [])), MAX_CHAT_NAME) or None
+        for chat_id in ids
+    }
+
+
 def _messages(connection, name, arguments, chat_id, handle):
     window = _resolve_window(
         day=arguments.get("day"), since=arguments.get("since"), until=arguments.get("until"),
@@ -174,12 +212,17 @@ def _messages(connection, name, arguments, chat_id, handle):
         contains=query, include_text=include_text,
     )
     contacts = _contacts(connection)
-    reply = {"since": window.since, "until": window.until, "limit": limit, "next_cursor": None, "messages": []}
+    chat_names = _chat_names(connection, contacts, (row.chat_id for row in rows))
+    reply = {
+        "since": window.since, "until": window.until, "limit": limit, "next_cursor": None,
+        "chats": [], "messages": [],
+    }
     if name == "recent_messages":
         reply = {"source": "live_chat_db", "newest_source_ts": newest, **reply}
     else:
         reply["query"] = query
     used = _size(reply) + 64
+    named = set()
     for row in rows:
         message = {
             "message_id": row.rowid, "chat_id": row.chat_id, "ts": row.ts,
@@ -192,6 +235,10 @@ def _messages(connection, name, arguments, chat_id, handle):
             if truncated:
                 message["text_truncated"] = True
         size = _size(message) + 1
+        chat = None
+        if row.chat_id is not None and row.chat_id not in named:
+            chat = {"chat_id": row.chat_id, "name": chat_names.get(row.chat_id)}
+            size += _size(chat) + 1
         if reply["messages"] and used + size > MAX_REPLY_BYTES:
             # Resume after the last row that fit.
             reply["next_cursor"] = reply["messages"][-1].pop("_cursor")
@@ -199,6 +246,9 @@ def _messages(connection, name, arguments, chat_id, handle):
                 kept.pop("_cursor", None)
             return reply
         used += size
+        if chat is not None:
+            named.add(row.chat_id)
+            reply["chats"].append(chat)
         message["_cursor"] = row.cursor
         reply["messages"].append(message)
     for kept in reply["messages"]:
@@ -228,8 +278,9 @@ def read(connection: _Connection, name: str, arguments: dict[str, object]) -> di
         connection, chat_id, around_ts=_timestamp(arguments.get("around_ts")), limit=limit,
     )
     contacts = _contacts(connection)
+    chat_name = _chat_names(connection, contacts, [payload["chat_id"]]).get(payload["chat_id"])
     messages = []
-    used = 64
+    used = 64 + _size(chat_name)
     # Newest rows matter most; drop the oldest if the reply would be too large.
     for row in reversed(payload["messages"]):
         text, truncated = _text(row["text"])
@@ -247,4 +298,4 @@ def read(connection: _Connection, name: str, arguments: dict[str, object]) -> di
             break
         messages.append(message)
     messages.reverse()
-    return {"chat_id": payload["chat_id"], "n_messages": len(messages), "messages": messages}
+    return {"chat_id": payload["chat_id"], "name": chat_name, "n_messages": len(messages), "messages": messages}

@@ -29,9 +29,9 @@ export const MAIN_CONNECTOR_DESCRIPTIONS = {
     "Read up to 10 events from the first reviewed calendar over the next 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned events here.",
   gmail_search_threads:
     "Read up to 10 Gmail inbox thread previews from the past 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned subjects and message counts here.",
-  recent_messages: `Read the owner's Apple Messages in a time window, newest first: text, time, direction and chat; incoming messages carry the sender's handle and their Contacts name in sender. Refer to people by sender; show the handle only when sender is null. ${window} Filter by chat_id or handle. If next_cursor is not null, pass it as cursor with the same filters for the next page.`,
+  recent_messages: `Read the owner's Apple Messages in a time window, newest first: text, time, direction and chat_id; incoming messages carry the sender's handle and their Contacts name in sender, and chats names each chat_id by its group name or its members' Contacts names. Refer to people by sender and to chats by name; show a handle only when no name is given, and never show chat_id. ${window} Filter by chat_id or handle. If next_cursor is not null, pass it as cursor with the same filters for the next page.`,
   count_messages: `Count the owner's Apple Messages in a time window: total, incoming and outgoing. ${window} Filter by chat_id or handle. Use this for questions such as how many texts arrived today.`,
-  search_messages: `Find the owner's Apple Messages whose text contains query (case-insensitive), newest first, with handle and sender as in recent_messages. ${window} Filter by chat_id or handle. If next_cursor is not null, pass it as cursor with the same arguments for the next page.`,
+  search_messages: `Find the owner's Apple Messages whose text contains query (case-insensitive), newest first, with handle, sender and chats as in recent_messages. ${window} Filter by chat_id or handle. If next_cursor is not null, pass it as cursor with the same arguments for the next page.`,
 } satisfies Record<MainConnectorToolName, string>;
 
 const selection = {

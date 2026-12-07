@@ -1467,6 +1467,10 @@ export function createCanonicalProtectedTurns(options: {
     ...(options.scripts ? { stopScripts: options.scripts.closeTurn } : {}),
     ...(warmBroker
       ? {
+          async retireIdleNativeChat(profileId: string, chatId: string) {
+            const { retireIdleNativeChat } = await import("./native-protected-turn.js");
+            await retireIdleNativeChat(warmBroker, profileId, chatId);
+          },
           requestNativeChatWarm(
             invocation: Parameters<typeof warmBroker.requestHot>[0],
             binding: string,

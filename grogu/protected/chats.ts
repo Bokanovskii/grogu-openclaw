@@ -539,6 +539,7 @@ export function createProtectedChats(options: {
   agentCatalog: ProtectedAgentCatalog;
   usersRoot: Parameters<typeof createAuthorizedUserFiles>[0]["usersRoot"];
   maxFileBytes: number | null;
+  retireIdleNativeChat?: (profileId: string, chatId: string) => Promise<void>;
   chatDisclosures?: Pick<ReturnType<typeof createProtectedChatDisclosures>, "withTranscriptWrite">;
 }) {
   if (!path.isAbsolute(options.stateDir) || options.maxChatsPerUser < 1) {
@@ -3235,11 +3236,14 @@ export function createProtectedChats(options: {
               commitGuard: authority.assertCurrent,
               requireWriteSuccess: true,
             });
+            if (result.deletedEntry) {
+              sdkProjection.clear({ profileId: authority.profileId, chatId: selected.id });
+              await options.retireIdleNativeChat?.(authority.profileId, selected.id);
+            }
             authority.assertCurrent();
             if (!result.deletedEntry) {
               throw conflict();
             }
-            sdkProjection.clear({ profileId: authority.profileId, chatId: selected.id });
           }
         },
       });

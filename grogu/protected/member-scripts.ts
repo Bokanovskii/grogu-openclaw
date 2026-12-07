@@ -1212,7 +1212,13 @@ export function createProtectedScriptBroker(options: {
               settled = true;
               break;
             }
-            if (attempt === 2 || !(error instanceof MemberWorkerFailure)) {
+            // The guest acknowledges repeated closes for the same workspace.
+            const residentCloseDisconnected =
+              scope.nativeResidentIdle && error instanceof MemberWorkerConnectionLost;
+            if (
+              attempt === 2 ||
+              (!(error instanceof MemberWorkerFailure) && !residentCloseDisconnected)
+            ) {
               throw error;
             }
             options.onCleanupError(error);

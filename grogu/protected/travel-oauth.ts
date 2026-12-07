@@ -52,6 +52,34 @@ function failed() {
   );
 }
 
+function startFailed(
+  phase: "configuration" | "resource_metadata" | "stored_challenge" | "authorization" | "redirect",
+  status?: number,
+  method?: "GET" | "POST",
+) {
+  process.stderr.write(
+    `${JSON.stringify({
+      event: "travel-oauth-start-failed",
+      provider: "seats-aero",
+      phase,
+      ...(status !== undefined && { upstreamStatus: status }),
+      ...(method && { upstreamMethod: method }),
+    })}\n`,
+  );
+  const http = status !== undefined && status >= 400 ? ` (HTTP ${status})` : "";
+  const message =
+    phase === "configuration"
+      ? "Alcove needs a secure callback URL to start Seats.aero sign-in. Ask the operator to check Settings."
+      : phase === "resource_metadata"
+        ? `Alcove could not read the Seats.aero sign-in discovery information${http}. Try again later.`
+        : phase === "stored_challenge"
+          ? "The saved Seats.aero connection does not match its current sign-in settings. Ask the operator to check it."
+          : phase === "redirect"
+            ? "Seats.aero returned an invalid sign-in link. No sign-in was opened."
+            : `Seats.aero could not prepare the sign-in${http}. Try again later.`;
+  return new ProtectedError(502, "travel_oauth_failed", message);
+}
+
 function unavailable() {
   return new ProtectedError(
     409,
@@ -143,15 +171,21 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal, redirect
         throw unavailable();
       }
       busy = true;
+      let phase: Parameters<typeof startFailed>[0] = "configuration";
+      let upstreamStatus: number | undefined;
+      let upstreamMethod: "GET" | "POST" | undefined;
       try {
         if (new URL(redirectUrl).protocol !== "https:") {
           throw failed();
         }
+        phase = "resource_metadata";
         const fetchMetadata = buildMcpOAuthAuthorizationFetch(
           transport(redirectUrl),
           op.assertCurrent,
         );
         const response = await fetchMetadata(resourceMetadataUrl, { signal: op.signal });
+        upstreamStatus = response.status;
+        upstreamMethod = "GET";
         if (!response.ok) {
           void cancelUnreadResponseBody(response);
           throw failed();
@@ -166,15 +200,25 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal, redirect
         if (metadata.resource !== seatsAeroEndpoint || !scope) {
           throw failed();
         }
+        phase = "stored_challenge";
+        upstreamStatus = undefined;
+        upstreamMethod = undefined;
         const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
         safeChallenge(store.pendingAuthorizationChallenge, scope);
         const config = transport(redirectUrl, scope);
         await op.revalidate();
         const expiresAt = Date.now() + MCP_OAUTH_PENDING_STATE_TTL_MS;
         pending = undefined;
+        phase = "authorization";
         const started = await startMcpOAuthAuthorization(identity, config, {
           redirectUrl,
           login: op.login,
+          onHttpResponse(method, status) {
+            if (method === "GET" || method === "POST") {
+              upstreamStatus = status;
+              upstreamMethod = method;
+            }
+          },
         });
         op.assertCurrent();
         if (started.status === "authorized") {
@@ -184,6 +228,9 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal, redirect
             "Seats.aero is already connected.",
           );
         }
+        phase = "redirect";
+        upstreamStatus = undefined;
+        upstreamMethod = undefined;
         const authorization = URL.parse(started.authorizationUrl);
         if (
           !authorization ||
@@ -205,7 +252,10 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal, redirect
         return { authorizationUrl: started.authorizationUrl, expiresAt, completion: "redirect" };
       } catch (error) {
         op.assertCurrent();
-        throw error instanceof ProtectedError ? error : failed();
+        if (error instanceof ProtectedError && error.code !== "travel_oauth_failed") {
+          throw error;
+        }
+        throw startFailed(phase, upstreamStatus, upstreamMethod);
       } finally {
         busy = false;
       }

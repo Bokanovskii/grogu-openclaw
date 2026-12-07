@@ -357,7 +357,11 @@ async function runMcpOAuthAuthorizationAttempt(
 export async function startMcpOAuthAuthorization(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,
-  opts: { redirectUrl?: string; login?: McpOAuthLoginLifecycle },
+  opts: {
+    redirectUrl?: string;
+    login?: McpOAuthLoginLifecycle;
+    onHttpResponse?: (method: string, status: number) => void;
+  },
 ): Promise<McpOAuthAuthorizationStartResult> {
   const storeKey = identity.storeKey;
   return await withMcpOAuthLease(
@@ -386,10 +390,17 @@ export async function startMcpOAuthAuthorization(
         ...config.oauth,
         ...(configuredRedirectUrl ? { redirectUrl: configuredRedirectUrl } : {}),
       };
+      const fetchAuthorization = buildMcpOAuthAuthorizationFetch(config, opts.login?.assertCurrent);
       const attempt = {
         identity,
         config: oauthConfig,
-        fetchFn: buildMcpOAuthAuthorizationFetch(config, opts.login?.assertCurrent),
+        fetchFn: opts.onHttpResponse
+          ? ((async (url, init) => {
+              const response = await fetchAuthorization(url, init);
+              opts.onHttpResponse?.(init?.method ?? "GET", response.status);
+              return response;
+            }) satisfies FetchLike)
+          : fetchAuthorization,
         resourceMetadataUrl: pendingChallenge?.resourceMetadataUrl
           ? new URL(pendingChallenge.resourceMetadataUrl)
           : undefined,

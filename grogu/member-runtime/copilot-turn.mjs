@@ -656,6 +656,11 @@ export async function createNativeCopilotSession({
     session = retainedState?.resume
       ? await client.resumeSession(sessionId, {
           ...config,
+          inference: {
+            ...config.inference,
+            // Omission preserves the previous BYOK default, which is invalid with CAPI.
+            defaultProvider: historyOnly ? journalProvider.name : sparky ? "sparky" : null,
+          },
           continuePendingWork: false,
           allowTranscriptRecovery: false,
         })

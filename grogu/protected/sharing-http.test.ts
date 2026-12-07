@@ -8086,13 +8086,18 @@ void test("Main inbox copies hold the exact target through HTTP and Web Push set
 void test("Main reports bind the alert provenance rather than an unrelated chat prompt", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
-  const { call, ok, stateDir, id, chats } = await createSharingFixture(t, undefined, undefined, {
-    reportReader: createProtectedReportReader({
-      digest,
-      ownerSubject: subjects.admin,
-      testClientId,
-    }),
-  });
+  const { call, ok, stateDir, id, chats, databasePath } = await createSharingFixture(
+    t,
+    undefined,
+    undefined,
+    {
+      reportReader: createProtectedReportReader({
+        digest,
+        ownerSubject: subjects.admin,
+        testClientId,
+      }),
+    },
+  );
   const profileId = id("admin");
   const capabilities = "feedback-v1, report-chat-v1, automation-conversations-v1";
   const main = await ok(await call("admin", "/conversations/main", {}, capabilities));
@@ -8303,4 +8308,40 @@ void test("Main reports bind the alert provenance rather than an unrelated chat 
   );
   assert.deepEqual(runChatDetail.report.automation, { automationId, runId });
   assert.equal(runChatDetail.automationRun.run.id, runId);
+
+  const db = new DatabaseSync(databasePath);
+  try {
+    db.prepare(
+      "INSERT INTO protected_owner_private_chats (owner_profile_id, chat_id) VALUES (?, ?)",
+    ).run(profileId, runChatId);
+  } finally {
+    db.close();
+  }
+  const reader = "/report-reader/reports";
+  const target = `${reader}/${submitted.report.id}`;
+  const headers = { Authorization: `Bearer ${token}` };
+  const openBefore = (await ok(await call("development", reader, { headers }))).openCount;
+  assert.equal((await ok(await call("development", target, { headers }))).report.status, "open");
+  assert.equal(
+    (
+      await call(
+        "admin",
+        `/admin/reports/${submitted.report.id}`,
+        {
+          method: "PATCH",
+          body: { status: "reviewed" },
+        },
+        capabilities,
+      )
+    ).status,
+    404,
+  );
+  assert.deepEqual(
+    await ok(
+      await call("development", target, { method: "PATCH", headers, body: { status: "reviewed" } }),
+    ),
+    { report: { id: submitted.report.id, status: "reviewed" } },
+  );
+  const openAfter = (await ok(await call("development", reader, { headers }))).openCount;
+  assert.equal(openAfter, openBefore - 1);
 });

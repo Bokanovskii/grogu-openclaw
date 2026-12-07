@@ -1788,8 +1788,10 @@ to restore.
 Use `--resolve REPORT_ID` to mark a report as reviewed. The same grant permits
 `PATCH /api/protected/v1/report-reader/reports/:id` with `{"status":"reviewed"}`
 or `{"status":"open"}` to reopen it. The request requires the exact service
-`Origin` and returns only the report ID and status. The endpoint uses the same
-status update rules as the owner admin route.
+`Origin` and returns only the report ID and status. The reader can update
+reports it can read, including reports on the owner's private automation
+chats. The owner admin route still excludes reports on private chats.
+On an HTTP error, the command prints the method, API path, and status.
 
 The grant cannot change report content or open an arbitrary member chat. It can read
 the owner's private chats, such as chats with Messages or Gmail content.

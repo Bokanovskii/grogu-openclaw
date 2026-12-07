@@ -88,8 +88,10 @@ async function main() {
       url.searchParams.set(key, value);
     }
   }
+  const method = resolving ? "PATCH" : "GET";
   const response = await fetch(url, {
-    ...(resolving ? { method: "PATCH", body: JSON.stringify({ status: "reviewed" }) } : {}),
+    method,
+    ...(resolving ? { body: JSON.stringify({ status: "reviewed" }) } : {}),
     headers: {
       "CF-Access-Client-Id": clientId,
       "CF-Access-Client-Secret": clientSecret,
@@ -102,10 +104,12 @@ async function main() {
     signal: AbortSignal.timeout(id || telemetry ? 60_000 : 15_000),
   });
   if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) {
-    await response.body?.cancel();
-    throw new Error(
-      `Reports request failed (${response.status}); check the grant and Access credentials.`,
+    process.stderr.write(
+      `Alcove reports request failed: ${method} ${url.pathname} (HTTP ${response.status}).\n`,
     );
+    process.exitCode = 1;
+    await response.body?.cancel();
+    return;
   }
   process.stdout.write(`${JSON.stringify(await response.json(), null, 2)}\n`);
 }

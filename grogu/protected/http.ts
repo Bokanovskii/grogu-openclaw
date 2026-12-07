@@ -7898,9 +7898,8 @@ export function createProtectedHttp(options: {
             assertReportOwner();
             const updated = await setProtectedFeedbackReportStatus(
               options.stateDir,
-              reportId,
-              input.status,
-              Date.now(),
+              { id: reportId, status: input.status, now: Date.now(), ownerProfileId },
+              assertReportOwner,
             );
             await revalidateReport();
             if (!updated) {
@@ -8694,9 +8693,8 @@ export function createProtectedHttp(options: {
           }
           const updated = await setProtectedFeedbackReportStatus(
             options.stateDir,
-            reportId,
-            input.status,
-            Date.now(),
+            { id: reportId, status: input.status, now: Date.now() },
+            assertCurrent,
           );
           await revalidate();
           if (!updated) {

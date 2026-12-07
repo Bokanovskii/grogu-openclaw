@@ -592,32 +592,33 @@ export function readProtectedFeedbackReport(
 
 export function setProtectedFeedbackReportStatus(
   database: OpenClawStateDatabase,
-  input: { id: string; status: ProtectedFeedbackStatus; now: number },
+  input: { id: string; status: ProtectedFeedbackStatus; now: number; ownerProfileId?: string },
 ): ProtectedReportRecord | undefined {
   ensureProtectedFeedbackSchema(database);
   const updated = runOpenClawStateWriteTransaction(
-    ({ db }) =>
-      executeSqliteQuerySync(
+    ({ db }) => {
+      const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
+      const eligible = visibleReports(db, queries, input.ownerProfileId)
+        .select("r.id")
+        .where("r.id", "=", input.id);
+      const result = executeSqliteQuerySync(
         db,
-        getNodeSqliteKysely<FeedbackDatabase>(db)
+        queries
           .updateTable("protected_feedback_reports")
           .set({
             status: input.status,
             reviewed_at: input.status === "reviewed" ? input.now : null,
           })
-          .where("id", "=", input.id)
-          .where(
-            isNotProtectedOwnerPrivateChat(
-              db,
-              "protected_feedback_reports.profile_id",
-              "protected_feedback_reports.chat_id",
-            ),
-          ),
-      ).numAffectedRows === 1n,
+          .where("id", "in", eligible),
+      );
+      return result.numAffectedRows === 1n;
+    },
     { path: database.path },
     { operationLabel: "protected.feedback.report.status" },
   );
-  return updated ? readProtectedFeedbackReport(database, input.id) : undefined;
+  return updated
+    ? readProtectedFeedbackReport(database, input.id, input.ownerProfileId)
+    : undefined;
 }
 
 export function removeProtectedChatFeedbackEvidence(

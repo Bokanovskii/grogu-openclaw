@@ -137,6 +137,9 @@ export function turnErrorIssue(
         summary: "Access to this model was revoked.",
       };
     case "provider_credential_required":
+    case "provider_credential_expired":
+    case "model_account_reconnect_required":
+      return { phase: "provider_request", reason: "auth", summary: error.message };
     case "provider_rejected":
       return providerTurnIssue({ reason: "auth", status: null });
     case "plan_limit":

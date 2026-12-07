@@ -257,6 +257,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       outcome: "complete" | "failed" | "interrupted",
       issue?: Pick<ProtectedTurnIssue, "phase" | "reason">,
       workerFailure?: ProtectedWorkerStartFailure,
+      requestId?: string,
     ) {
       const result = {
         ...phases,
@@ -284,6 +285,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           accessChecks,
           accessValidationMs: Math.round(accessValidationMs),
           outcome,
+          ...(requestId && { requestId }),
           ...(issue && { failurePhase: issue.phase, failureReason: issue.reason }),
           ...(workerFailure && { workerFailure }),
           ...notes,

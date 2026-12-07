@@ -1,7 +1,7 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { jsonResult, textResult } from "openclaw/plugin-sdk/tool-results";
 import { Value } from "typebox/value";
+import { ownerSdkConnectorResult } from "../owner-sdk-connectors.js";
 import {
   MAIN_CONNECTOR_DESCRIPTIONS,
   MAIN_CONNECTOR_PARAMETERS,
@@ -70,10 +70,7 @@ export default definePluginEntry({
                 assertReleaseCurrent(name);
                 context.assertInvocationCurrent();
                 return textResult(
-                  JSON.stringify({
-                    status: "ok",
-                    result: wrapExternalContent(outcome.text, { source: "api" }),
-                  }),
+                  ownerSdkConnectorResult({ status: "ok", text: outcome.text }),
                   undefined,
                 );
               } catch {

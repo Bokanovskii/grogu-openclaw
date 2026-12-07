@@ -22,6 +22,8 @@ import { openTestGmailCredentialStore } from "./gmail-credential-store.test-supp
 import { readOwnerGmailOperator } from "./gmail-operator.js";
 import { createProtectedHttp } from "./http.js";
 import type { VerifiedProtectedIdentity } from "./identity.js";
+import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
+import { ownerSdkConnectorResult } from "./owner-sdk-connectors.js";
 import { createProtectedReleaseEntry } from "./release-entry.js";
 import { createProtectedServer } from "./server.js";
 
@@ -180,6 +182,8 @@ async function exerciseOwnerGmail(
   let oversized = false;
   let approvalRequired = false;
   let mainRead = false;
+  let threadRead: "matching" | "escaping-heavy" | "mismatched" | undefined;
+  const threadId = "synthetic-private-thread-id";
   const requestState = '{"synthetic":"private-continuation"}';
   const choices = [
     { value: "DENY_ONCE", label: "Deny once" },
@@ -194,12 +198,14 @@ async function exerciseOwnerGmail(
     const requestBody = options.init?.body;
     assert.ok(typeof requestBody === "string");
     const { id, params } = JSON.parse(requestBody);
-    assert.equal(params.name, "search_threads");
+    assert.equal(params.name, threadRead ? "get_thread" : "search_threads");
     assert.deepEqual(
       params.arguments,
-      mainRead
-        ? { query: "in:inbox newer_than:7d", pageSize: 10, view: "THREAD_VIEW_MINIMAL" }
-        : { query: "is:unread", pageSize: 1, view: "THREAD_VIEW_MINIMAL" },
+      threadRead
+        ? { threadId, messageFormat: "PLAIN_TEXT" }
+        : mainRead
+          ? { query: "in:inbox newer_than:7d", pageSize: 10, view: "THREAD_VIEW_SUMMARY" }
+          : { query: "is:unread", pageSize: 1, view: "THREAD_VIEW_MINIMAL" },
     );
     gmailRequests.push(id);
     if (approvalRequired && id === 1) {
@@ -243,13 +249,15 @@ async function exerciseOwnerGmail(
       });
     }
     const thread = {
-      id: "synthetic-private-thread-id",
+      id: threadId,
       messageCount: 1,
       messages: [
         {
           id: "synthetic-private-message-id",
           subject: "Example subject",
-          snippet: "not released",
+          sender: "Synthetic Sender",
+          date: "2026-11-30T09:00:00Z",
+          snippet: "Synthetic preview",
         },
       ],
     };
@@ -259,7 +267,18 @@ async function exerciseOwnerGmail(
         id,
         result: {
           resultType: "complete",
-          structuredContent: { threads: Array.from({ length: oversized ? 11 : 1 }, () => thread) },
+          structuredContent: threadRead
+            ? {
+                id: threadRead === "mismatched" ? "different-thread" : threadId,
+                messageCount: 6,
+                messages: Array.from({ length: 6 }, () => ({
+                  ...thread.messages[0],
+                  plaintextBody:
+                    threadRead === "escaping-heavy" ? "\\".repeat(5000) : "é".repeat(2500),
+                  htmlBody: "<p>not projected</p>",
+                })),
+              }
+            : { threads: Array.from({ length: oversized ? 11 : 1 }, () => thread) },
         },
       }),
       finalUrl: options.url,
@@ -564,9 +583,51 @@ async function exerciseOwnerGmail(
     });
     assert.ok(mainInbox);
     assert.deepEqual(JSON.parse(await mainInbox.read()), {
-      threads: [{ subject: "Example subject", messageCount: 1 }],
+      threads: [
+        {
+          subject: "Example subject",
+          messageCount: 1,
+          threadId,
+          from: "Synthetic Sender",
+          date: "2026-11-30T09:00:00Z",
+          snippet: "Synthetic preview",
+        },
+      ],
     });
     assert.deepEqual(gmailRequests.slice(requestStart), [1, 2]);
+    requestStart = gmailRequests.length;
+    threadRead = "matching";
+    const opened = JSON.parse(await mainInbox.read(undefined, threadId));
+    assert.equal(opened.threadId, threadId);
+    assert.equal(opened.messageCount, 6);
+    assert.equal(opened.messagesTruncated, true);
+    assert.equal(opened.messages.length, 5);
+    assert.deepEqual(opened.messages[0], {
+      subject: "Example subject",
+      from: "Synthetic Sender",
+      date: "2026-11-30T09:00:00Z",
+      body: "é".repeat(2048),
+      bodyTruncated: true,
+    });
+    assert.equal(
+      opened.messages.reduce(
+        (bytes: number, item: { body: string }) => bytes + Buffer.byteLength(item.body),
+        0,
+      ),
+      6144,
+    );
+    assert.deepEqual(gmailRequests.slice(requestStart), [1, 2]);
+    threadRead = "escaping-heavy";
+    const escaped = await mainInbox.read(undefined, threadId);
+    assert.ok(
+      Buffer.byteLength(ownerSdkConnectorResult({ status: "ok", text: escaped })) <=
+        MEMBER_WORKER_TOOL_RESULT_BYTES,
+    );
+    assert.ok(JSON.parse(escaped).messages[0].body.startsWith("\\"));
+    assert.equal(JSON.parse(escaped).messages[0].bodyTruncated, true);
+    threadRead = "mismatched";
+    await assert.rejects(mainInbox.read(undefined, threadId));
+    threadRead = undefined;
     oversized = true;
     await assert.rejects(mainInbox.read(), {
       message: "Gmail answered with a response that could not be read. Try again.",

@@ -1,20 +1,89 @@
+import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import type { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
 import type { GmailSearchProgress } from "./gmail-search-diagnostics.js";
+import { GMAIL_THREAD_ID_MAX_LENGTH } from "./main-connector-tools/contract.js";
+import { MEMBER_WORKER_TOOL_RESULT_BYTES } from "./member-worker-contract.js";
+import { ownerSdkConnectorResult } from "./owner-sdk-connectors.js";
 
 type Execute = ReturnType<typeof createGmailCredentialCustody>["execute"];
 type Connection = Parameters<Execute>[0]["connection"];
 type Binding = Readonly<Connection & { sessionHash: string; runId: string }>;
 type Result = Parameters<NonNullable<Parameters<Execute>[2]>["release"]>[0];
 
-export function projectGmailSearchPreviews(result: Result, limit: number) {
+export function projectGmailSearchPreviews(result: Result, limit: number, includeDetails = false) {
   if (result.kind !== "search_page" || result.threads.length > limit) {
     throw new Error("Gmail returned an invalid search page.");
   }
   return result.threads.map((thread) => ({
     subject: thread.messagePreview[0]?.subject?.slice(0, 256) ?? null,
     messageCount: thread.messageCount ?? null,
+    ...(includeDetails && {
+      threadId: thread.id.length <= GMAIL_THREAD_ID_MAX_LENGTH ? thread.id : null,
+      from: thread.messagePreview[0]?.sender?.slice(0, 256) ?? null,
+      date: thread.messagePreview[0]?.date?.slice(0, 128) ?? null,
+      snippet: thread.messagePreview[0]?.snippet?.slice(0, 256) ?? null,
+    }),
   }));
+}
+
+function fitsGmailToolResult(text: string) {
+  return (
+    Buffer.byteLength(ownerSdkConnectorResult({ status: "ok", text })) <=
+    MEMBER_WORKER_TOOL_RESULT_BYTES
+  );
+}
+
+export function serializeGmailInbox(result: Result, limit: number) {
+  const threads = projectGmailSearchPreviews(result, limit, true);
+  let text = JSON.stringify({ threads });
+  while (!fitsGmailToolResult(text) && threads.length) {
+    threads.pop();
+    text = JSON.stringify({ threads, threadsTruncated: true });
+  }
+  return text;
+}
+
+export function serializeGmailThread(result: Result) {
+  if (result.kind !== "thread") {
+    throw new Error("Gmail returned an invalid thread.");
+  }
+  const messageCount = result.messageCount ?? result.messages.length;
+  let messageLimit = Math.min(5, result.messages.length);
+  let bodyLimit = 6 * 1024;
+  for (;;) {
+    let bodyBytesRemaining = bodyLimit;
+    const messages = result.messages.slice(0, messageLimit).map((message) => {
+      const body = message.plaintextBody ?? null;
+      const text =
+        body === null ? null : truncateUtf8Prefix(body, Math.min(4096, bodyBytesRemaining));
+      bodyBytesRemaining -= Buffer.byteLength(text ?? "");
+      return {
+        subject: message.subject?.slice(0, 256) ?? null,
+        from: message.sender?.slice(0, 256) ?? null,
+        date: message.date?.slice(0, 128) ?? null,
+        body: text,
+        bodyTruncated: text !== body,
+      };
+    });
+    const text = JSON.stringify({
+      threadId: result.id,
+      messageCount,
+      messagesTruncated: Math.max(messageCount, result.messages.length) > messages.length,
+      messages,
+    });
+    if (fitsGmailToolResult(text)) {
+      return text;
+    }
+    // JSON escaping and the external-content wrapper both count against delivery.
+    if (bodyLimit > 0) {
+      bodyLimit = Math.floor(bodyLimit / 2);
+    } else if (messageLimit > 1) {
+      messageLimit--;
+    } else {
+      throw new Error("Gmail thread exceeds the tool result limit.");
+    }
+  }
 }
 
 /** Only a protected owner can supply a deliberate action and live authority. */

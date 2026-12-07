@@ -6,7 +6,11 @@ import {
 import { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import type { createProtectedGmailCredentialStore } from "./gmail-credential-store.js";
 import { createForegroundGmailSearch } from "./gmail-foreground-http.js";
-import { prepareGmailForegroundRead, projectGmailSearchPreviews } from "./gmail-foreground-read.js";
+import {
+  prepareGmailForegroundRead,
+  serializeGmailInbox,
+  serializeGmailThread,
+} from "./gmail-foreground-read.js";
 import { createGmailGoogleOAuth, createGmailGoogleOfflineRefresh } from "./gmail-google-oauth.js";
 import { executeGmailMcpOperation } from "./gmail-mcp.js";
 import { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
@@ -246,7 +250,7 @@ export function createOwnerGmail({
             throw unavailable();
           }
         },
-        async read(toolSignal?: AbortSignal) {
+        async read(toolSignal?: AbortSignal, threadId?: string) {
           const signal = AbortSignal.any([
             login.signal,
             ...(toolSignal ? [toolSignal] : []),
@@ -261,20 +265,25 @@ export function createOwnerGmail({
             pinnedVersion: version,
             action: {
               binding,
-              request: {
-                tool: "search_threads",
-                query: mainInboxQuery,
-                pageSize: mainInboxPreviewLimit,
-              },
+              request:
+                threadId !== undefined
+                  ? { tool: "get_thread", threadId }
+                  : {
+                      tool: "search_threads",
+                      query: mainInboxQuery,
+                      pageSize: mainInboxPreviewLimit,
+                      view: "THREAD_VIEW_SUMMARY",
+                    },
               signal,
             },
             assertCurrent: login.assertCurrent,
             revalidate: login.revalidate,
             releasePrivateResult(result) {
               diagnostic.progress.stage("preview-projection");
-              released = JSON.stringify({
-                threads: projectGmailSearchPreviews(result, mainInboxPreviewLimit),
-              });
+              released =
+                threadId !== undefined
+                  ? serializeGmailThread(result)
+                  : serializeGmailInbox(result, mainInboxPreviewLimit);
               return undefined;
             },
           });

@@ -22,6 +22,7 @@ const eagerHostTools = new Set([
   "next_check",
   "gmail_search_threads",
   "gmail_read_thread",
+  "skills_read",
 ]);
 
 const isId = (value) => typeof value === "string" && idPattern.test(value);

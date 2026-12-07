@@ -533,7 +533,7 @@ async function nativeSocketFixture(
   return { send, receive, worker, disconnect: () => host.end() };
 }
 
-test("native Copilot preloads admitted Gmail tools without making other connectors eager", async (t) => {
+test("native Copilot preloads the admitted skill reader and Gmail tools", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const registered = [];
   const session = new CopilotSession("fixture", {
@@ -558,7 +558,7 @@ test("native Copilot preloads admitted Gmail tools without making other connecto
     sparky: null,
   });
   assert.equal((await receive()).type, "ready");
-  const names = ["gmail_search_threads", "gmail_read_thread", "recent_messages"];
+  const names = ["skills_read", "gmail_search_threads", "gmail_read_thread", "recent_messages"];
   send({
     type: "turn",
     turnId: "owner-inbox",
@@ -570,6 +570,7 @@ test("native Copilot preloads admitted Gmail tools without making other connecto
   assert.deepEqual(
     registered.filter(({ name }) => names.includes(name)).map(({ name, defer }) => [name, defer]),
     [
+      ["skills_read", "never"],
       ["gmail_search_threads", "never"],
       ["gmail_read_thread", "never"],
       ["recent_messages", undefined],

@@ -395,6 +395,29 @@ const nativeEvent = Type.Union([
     {
       type: Type.Literal("journalOpenFailed"),
       phase: Type.Union([Type.Literal("create"), Type.Literal("resume")]),
+      errorClass: Type.Optional(
+        Type.Union([
+          Type.Literal("range"),
+          Type.Literal("type"),
+          Type.Literal("aborted"),
+          Type.Literal("error"),
+          Type.Literal("non_error"),
+        ]),
+      ),
+      rpcCode: Type.Optional(Type.Integer({ minimum: -2_147_483_647, maximum: 2_147_483_647 })),
+      sdkCode: Type.Optional(
+        Type.Union([
+          Type.Literal("authentication"),
+          Type.Literal("authorization"),
+          Type.Literal("context_limit"),
+          Type.Literal("policy"),
+          Type.Literal("query"),
+          Type.Literal("quota"),
+          Type.Literal("rate_limit"),
+          Type.Literal("session_limits"),
+        ]),
+      ),
+      httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
       reason: Type.Union([
         Type.Literal("provider_registry"),
         Type.Literal("github_identity"),

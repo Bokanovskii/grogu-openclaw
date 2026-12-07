@@ -561,6 +561,35 @@ export async function runNativeCopilotSocket(
               type: "journalOpenFailed",
               phase: retainedState.resume ? "resume" : "create",
               reason,
+              errorClass:
+                error instanceof RangeError
+                  ? "range"
+                  : error instanceof TypeError
+                    ? "type"
+                    : error?.name === "AbortError" || error?.name === "TimeoutError"
+                      ? "aborted"
+                      : error instanceof Error
+                        ? "error"
+                        : "non_error",
+              ...(Number.isInteger(error?.code) &&
+                Math.abs(error.code) <= 2_147_483_647 && {
+                  rpcCode: error.code,
+                }),
+              ...([
+                "authentication",
+                "authorization",
+                "context_limit",
+                "policy",
+                "query",
+                "quota",
+                "rate_limit",
+                "session_limits",
+              ].includes(error?.data?.errorType) && { sdkCode: error.data.errorType }),
+              ...(Number.isInteger(error?.data?.statusCode) &&
+                error.data.statusCode >= 100 &&
+                error.data.statusCode <= 599 && {
+                  httpStatus: error.data.statusCode,
+                }),
             });
           } else if (frame.prepareSdk && error instanceof NativeCopilotPreparationFailure) {
             writeFrame(socket, { type: "prepareFailed", phase: error.phase });

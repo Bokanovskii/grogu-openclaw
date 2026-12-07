@@ -560,8 +560,9 @@ test("Main journal open exposes only a bounded SDK reason, not the exception tex
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   t.mock.method(CopilotClient.prototype, "resumeSession", async () => {
-    throw new Error(
-      'Default BYOK provider "synthetic-private-exception-marker" is not registered.',
+    throw Object.assign(
+      new Error('Default BYOK provider "synthetic-private-exception-marker" is not registered.'),
+      { code: -32603, data: { errorType: "authentication", statusCode: 401, private: "omit" } },
     );
   });
   const { send, receive, disconnect, worker } = await nativeSocketFixture(t, {
@@ -580,6 +581,10 @@ test("Main journal open exposes only a bounded SDK reason, not the exception tex
     type: "journalOpenFailed",
     phase: "resume",
     reason: "provider_registry",
+    errorClass: "error",
+    rpcCode: -32603,
+    sdkCode: "authentication",
+    httpStatus: 401,
   });
   disconnect();
   await retired;

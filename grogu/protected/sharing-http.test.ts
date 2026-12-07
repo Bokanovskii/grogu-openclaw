@@ -1250,7 +1250,16 @@ void test("protected Research pages encrypted member lanes with quota and retire
           (scope) =>
             scope.execute({
               type: "request",
-              input: { request: parseRequest(value), now: Date.now() },
+              input: {
+                request: parseRequest(value),
+                now: Date.now(),
+                observationSource: {
+                  kind: "automation",
+                  automationId: "synthetic-automation",
+                  runId: "synthetic-run",
+                  automationName: "Synthetic monitor",
+                },
+              },
             }),
           assertCurrent,
           true,
@@ -1265,9 +1274,16 @@ void test("protected Research pages encrypted member lanes with quota and retire
       action: "add",
       id: "synthetic-goal",
       title: "Synthetic goal",
-      brief: "Initial evidence",
+      brief:
+        "Initial evidence\n\n## Fetch and continue\nRead the source.\nCheck the date.\n\n## Notes\nKeep this separate.",
     });
     await request({ action: "add", id: "zz-goal", title: "Second member goal" });
+    await request({
+      action: "record_check",
+      id: "synthetic-goal",
+      expectedRevision: 1,
+      operationId: "synthetic-check",
+    });
     await request(
       { action: "add", id: "synthetic-goal", title: "Isolated goal", brief: "Private run context" },
       "isolated",
@@ -1310,9 +1326,31 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.ok(Value.Check(ProtectedResearchTopicDetailResponseSchema, opened));
     assert.equal(opened.topic.lane, "member");
     assert.equal(opened.topic.title, "Synthetic goal");
-    assert.equal(opened.topic.brief, "Initial evidence");
+    assert.match(opened.topic.brief, /^Initial evidence/u);
     assert.equal(opened.topic.revision, "1");
     assert.equal(opened.topic.linkedConversationCount, 0);
+    assert.equal(Object.hasOwn(opened.topic, "history"), false);
+    const history = await ok(
+      await call(
+        "owner",
+        "/research/topics/synthetic-goal?lane=member",
+        {},
+        "automation-conversations-v1,research-topic-history-v1",
+      ),
+    );
+    assert.ok(Value.Check(ProtectedResearchTopicDetailResponseSchema, history));
+    assert.equal(history.topic.learnedFetchFlow, "Read the source.\nCheck the date.");
+    assert.deepEqual(
+      history.topic.history.map(({ text, source }: { text: string; source: unknown }) => ({
+        text,
+        source,
+      })),
+      ["Recorded a check.", "Created the topic."].map((text) => ({
+        text,
+        source: { kind: "automation", id: "synthetic-automation", name: "Synthetic monitor" },
+      })),
+    );
+    assert.deepEqual(history.topic.relatedAutomations, []);
     const isolatedDetail = await ok(await detail("owner", "synthetic-goal", "?lane=isolated"));
     assert.equal(isolatedDetail.topic.title, "Isolated goal");
     assert.equal(isolatedDetail.topic.brief, "Private run context");
@@ -1374,7 +1412,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
     );
     assert.ok(isRecord(topic));
     assert.equal(topic.revision, 1);
-    assert.equal(topic.brief, "Initial evidence");
+    assert.equal(topic.brief, opened.topic.brief);
     userLimit = storageLimits.userBytes;
     const retired = { ...authority, profileId: id("recipient") };
     const oldRecipientLedger = research.ledger(retired, "member");

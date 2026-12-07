@@ -528,12 +528,13 @@ class Ledger {
         const result = r.bump(topic, now, {
           ...changes,
           ...scheduling,
-          ...(observation || merged
+          ...(observation || merged || evidence.observationSource
             ? {
                 observationsJson: recordTopicObservations(
                   now,
                   evidence.observationSource,
-                  observation,
+                  observation ??
+                    (merged ? "Merged this topic with a related goal." : "Updated the topic."),
                   readTopicObservations(topic.observationsJson),
                   ...(merged ? [readTopicObservations(merged.observationsJson)] : []),
                 ),
@@ -639,12 +640,12 @@ class Ledger {
             .updateTable("topics")
             .set({
               ...next,
-              ...(request.observation
+              ...(request.observation || evidence.observationSource
                 ? {
                     observationsJson: recordTopicObservations(
                       now,
                       evidence.observationSource,
-                      request.observation,
+                      request.observation ?? "Recorded a check.",
                       readTopicObservations(topic.observationsJson),
                     ),
                   }

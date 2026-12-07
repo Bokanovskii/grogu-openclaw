@@ -75,6 +75,10 @@ Only a successful, authenticated guest readiness response returns `bootGeneratio
 using the native worker's boot UUID. This value identifies the worker VM, not
 an account or workspace. A workspace request with a different
 `expectedBootGeneration` receives `not-ready` without reaching the guest.
+The protected broker binds native workspaces to the generation returned at
+readiness. If a bound close is refused, the broker can release the old
+workspace only after authenticated readiness confirms a replacement VM.
+A missing workspace on the same boot does not confirm settlement.
 These optional fields stay on the host control socket; older host requests
 and guest media keep their existing wire shape.
 Installed boot acceptance remains a separate gate.

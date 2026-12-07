@@ -107,6 +107,8 @@ type Scope = {
   memberKey: string;
   parent?: Scope;
   native?: true;
+  bootGeneration?: string;
+  retiredBoot?: true;
   memoryAdmission?: true;
   warm?: string;
   nativeResidentIdle?: true;
@@ -329,6 +331,32 @@ export function createProtectedScriptBroker(options: {
     return parseMemberWorkerResponse(operation, fields, value);
   }
 
+  function nativeReadiness(assertCurrent: () => void, signal: AbortSignal, warm?: string) {
+    return request(
+      {
+        version,
+        requestId: randomUUID(),
+        op: "readiness.native",
+        includeBootGeneration: true,
+      },
+      {
+        ready: Type.Literal(true),
+        sdkCache: Type.Optional(Type.Literal(true)),
+        memoryAdmission: Type.Optional(Type.Literal(true)),
+        warmAdmission: Type.Optional(Type.Literal(true)),
+        residentAdmission: Type.Optional(Type.Literal(true)),
+        contextTiers: Type.Optional(Type.Literal(true)),
+        bootGeneration: Type.Optional(
+          Type.String({ pattern: "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$" }),
+        ),
+      },
+      assertCurrent,
+      signal,
+      undefined,
+      warm,
+    );
+  }
+
   const currentInvocation = (scope: Scope) => {
     if (closed) {
       unavailable();
@@ -382,6 +410,7 @@ export function createProtectedScriptBroker(options: {
         version,
         requestId: randomUUID(),
         workspaceId: scope.workspaceId,
+        ...(scope.bootGeneration && { expectedBootGeneration: scope.bootGeneration }),
         ...operation,
       },
       fields,
@@ -1160,6 +1189,24 @@ export function createProtectedScriptBroker(options: {
             }
           } catch (error) {
             if (
+              scope.bootGeneration &&
+              error instanceof MemberWorkerFailure &&
+              error.operation === "workspace.close" &&
+              error.reason === "not-ready"
+            ) {
+              const current = await nativeReadiness(() => {
+                if (!scopes.has(scope)) {
+                  unavailable();
+                }
+              }, AbortSignal.timeout(5_000));
+              // A replacement VM cannot own a workspace from the retired boot.
+              if (current.bootGeneration && current.bootGeneration !== scope.bootGeneration) {
+                scope.retiredBoot = true;
+                settled = true;
+                break;
+              }
+            }
+            if (
               allowMissing &&
               error instanceof MemberWorkerFailure &&
               error.operation === "workspace.close" &&
@@ -1595,19 +1642,9 @@ export function createProtectedScriptBroker(options: {
           }
         }
         const pendingWarmFailure = warm && warmReadinessFailure;
-        const native = await request(
-          { version, requestId: randomUUID(), op: "readiness.native" },
-          {
-            ready: Type.Literal(true),
-            sdkCache: Type.Optional(Type.Literal(true)),
-            memoryAdmission: Type.Optional(Type.Literal(true)),
-            warmAdmission: Type.Optional(Type.Literal(true)),
-            residentAdmission: Type.Optional(Type.Literal(true)),
-            contextTiers: Type.Optional(Type.Literal(true)),
-          },
+        const native = await nativeReadiness(
           assertCurrent,
           AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-          undefined,
           warm,
         );
         if (testAdmission) {
@@ -1629,7 +1666,12 @@ export function createProtectedScriptBroker(options: {
         }
         const scope = openScope(
           { ...invocation, runId: randomUUID(), inputs: [] },
-          { native: true, memoryAdmission: native.memoryAdmission, warm },
+          {
+            native: true,
+            bootGeneration: native.bootGeneration,
+            memoryAdmission: native.memoryAdmission,
+            warm,
+          },
         );
         try {
           await (warm ? open(scope) : openNativeWorkspace(scope, markSetup));
@@ -1674,7 +1716,10 @@ export function createProtectedScriptBroker(options: {
               return track(
                 scope,
                 exchange(
-                  operation,
+                  {
+                    ...operation,
+                    ...(scope.bootGeneration && { expectedBootGeneration: scope.bootGeneration }),
+                  },
                   assertOwned,
                   operationSignal,
                   undefined,
@@ -1732,7 +1777,26 @@ export function createProtectedScriptBroker(options: {
               scope.removeAbort = () => current.signal.removeEventListener("abort", abort);
               scope.nativeResidentIdle = undefined;
             }
-            const claimed = await session.claim(current, resolveSparkyCredential);
+            let claimed: boolean;
+            try {
+              claimed = await session.claim(current, resolveSparkyCredential);
+            } catch (error) {
+              if (
+                !scope.bootGeneration ||
+                !(error instanceof MemberWorkerFailure) ||
+                error.operation !== "native.claim" ||
+                error.reason !== "not-ready"
+              ) {
+                throw error;
+              }
+              await close(scope);
+              if (!scope.retiredBoot) {
+                throw error;
+              }
+              current.signal.throwIfAborted();
+              current.assertCurrent();
+              return false;
+            }
             if (claimed) {
               if (scope.warm) {
                 scope.warm = undefined;
@@ -2048,9 +2112,10 @@ export function createProtectedScriptBroker(options: {
     {
       parent,
       native,
+      bootGeneration,
       memoryAdmission,
       warm,
-    }: Pick<Scope, "parent" | "native" | "memoryAdmission" | "warm"> = {},
+    }: Pick<Scope, "parent" | "native" | "bootGeneration" | "memoryAdmission" | "warm"> = {},
   ) {
     if (!ready || closed || failure || (invocation.networkless && !networklessReady)) {
       unavailable();
@@ -2104,6 +2169,7 @@ export function createProtectedScriptBroker(options: {
       memberKey,
       parent,
       native,
+      bootGeneration,
       memoryAdmission,
       warm,
       inputs,

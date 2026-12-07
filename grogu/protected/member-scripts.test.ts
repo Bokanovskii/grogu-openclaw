@@ -1263,6 +1263,91 @@ test("a complete native reply survives an unconfirmed close without releasing wo
   await (await open()).close();
 });
 
+test("a stopped native worker cannot strand foreground admissions on its old workspace", async (t) => {
+  const originalBoot = randomUUID();
+  let bootGeneration = originalBoot;
+  let oldWorkspace: string | undefined;
+  let allowOldClose = false;
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return {
+        ready: true,
+        warmAdmission: true,
+        ...(request.includeBootGeneration && { bootGeneration }),
+      };
+    }
+    if (request.op === "workspace.open") {
+      oldWorkspace ??= request.workspaceId;
+      return { opened: true };
+    }
+    if (request.op === "native.start") {
+      if (bootGeneration === originalBoot) {
+        throw new MemberWorkerConnectionLost("Worker stopped before dispatch.");
+      }
+      return { accepted: true };
+    }
+    if (
+      (request.op === "workspace.close" || request.op === "native.claim") &&
+      request.expectedBootGeneration &&
+      request.expectedBootGeneration !== bootGeneration
+    ) {
+      return { error: "not-ready" };
+    }
+    if (
+      request.op === "workspace.close" &&
+      request.workspaceId === oldWorkspace &&
+      !allowOldClose
+    ) {
+      return { error: "not-found" };
+    }
+    if (request.op === "native.exchange") {
+      return {
+        admitted: true,
+        frame:
+          request.frame?.type === "open"
+            ? { type: "ready", ...(request.frame.prepareSdk && { prepareSdk: true }) }
+            : null,
+      };
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    allowOldClose = true;
+    await broker.shutdown();
+  });
+  const open = () =>
+    broker.openNativeCopilot(invocation().scope, {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "fixture",
+      github: null,
+      sparky: null,
+    });
+  await assert.rejects(open(), { message: "Native session retirement was not confirmed." });
+  await assert.rejects(open(), { reason: "not-found" });
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
+  bootGeneration = randomUUID();
+  await (await open()).close();
+  assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 2);
+  assert.equal(calls.filter(({ op }) => op === "native.start").length, 2);
+  for (const request of calls) {
+    if ("workspaceId" in request && request.op !== "network.exchange") {
+      assert.equal(
+        request.expectedBootGeneration,
+        request.workspaceId === oldWorkspace ? originalBoot : bootGeneration,
+      );
+    }
+  }
+  const { scope } = invocation();
+  broker.requestHot(scope, "binding", "fixture", null);
+  await setImmediate();
+  const warm = await broker.takeReadyHot(scope, "binding", "fixture", null);
+  assert.equal(warm.outcome, "ready");
+  bootGeneration = randomUUID();
+  assert.equal(await warm.session.claim(scope), false);
+  await (await open()).close();
+});
+
 test("native turns relay named activity and retire before handing off a private read", async () => {
   const { scope } = invocation();
   const closing = Promise.withResolvers<void>();

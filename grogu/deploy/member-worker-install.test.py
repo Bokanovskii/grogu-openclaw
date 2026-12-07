@@ -91,7 +91,7 @@ class WorkerCustodyTest(unittest.TestCase):
 
     def test_production_media_transition_is_forward_only(self):
         _, _, changed = worker.media_replacement_contract()
-        self.assertEqual(changed, {"seed.iso", "control.iso"})
+        self.assertEqual(changed, {"worker", "seed.iso", "control.iso"})
         with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
             with self.assertRaisesRegex(worker.Refused, "forward-only"):
                 worker.main(["rollback-guest-media"])

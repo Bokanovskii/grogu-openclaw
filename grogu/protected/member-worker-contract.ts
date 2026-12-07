@@ -380,13 +380,19 @@ export type MemberWorkerRequest =
         | "readiness.ownerDocuments"
         | "readiness.ownerWeb"
         | "readiness.ownerFetch"
-        | "readiness.disk"
-        | "readiness.native";
+        | "readiness.disk";
+    }
+  | {
+      version: typeof MEMBER_WORKER_VERSION;
+      requestId: string;
+      op: "readiness.native";
+      includeBootGeneration?: true;
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
       workspaceId: string;
+      expectedBootGeneration?: string;
     });
 
 export const OWNER_RESEARCH_TOOL = "research_topics";

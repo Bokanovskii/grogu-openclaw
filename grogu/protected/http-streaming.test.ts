@@ -1059,7 +1059,9 @@ void test("protected chunks publish without remote access work and stop at local
   t.mock.timers.reset();
 
   assert.doesNotMatch(
-    timingLogs.join("").replace(/"(?:profile|sessionAdmission|sessionEntry)":/gu, ""),
+    timingLogs
+      .join("")
+      .replace(/"(?:profile|sessionAdmission|sessionEntry)":|"failurePhase":"sdk_session"/gu, ""),
     /synthetic|smooth|chunk-|draft|authorization|subject|profile|session|credential/iu,
   );
   assert.equal(streamingChecks, 0, "Chunks must not trigger identity requests or SQLite checks.");

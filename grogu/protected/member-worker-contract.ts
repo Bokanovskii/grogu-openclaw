@@ -178,6 +178,38 @@ export type NativeSdkTiming = Static<typeof nativeSdkTiming>;
 export const isNativeSdkTiming = (value: unknown): value is NativeSdkTiming =>
   Value.Check(nativeSdkTiming, value);
 const nativeText = Type.String({ maxLength: OWNER_WORKER_INFERENCE_REQUEST_BYTES });
+export const NativeBrowserFailureSchema = Type.Object(
+  {
+    stage: Type.Union([
+      Type.Literal("open"),
+      Type.Literal("navigate"),
+      Type.Literal("wait"),
+      Type.Literal("click"),
+    ]),
+    error: Type.Union([
+      Type.Literal("no-page"),
+      Type.Literal("closed"),
+      Type.Literal("timeout"),
+      Type.Literal("not-actionable"),
+      Type.Literal("input-timeout"),
+      Type.Literal("navigation-timeout"),
+      Type.Literal("target-missing"),
+      Type.Literal("unknown"),
+    ]),
+    pageState: Type.Union([
+      Type.Literal("requested"),
+      Type.Literal("navigated"),
+      Type.Literal("no-page"),
+      Type.Literal("closed"),
+      Type.Literal("unknown"),
+    ]),
+    origin: Type.Optional(Type.String({ pattern: "^https?://[a-z0-9.:\\[\\]-]{1,240}$" })),
+    timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 30_000 })),
+  },
+  { additionalProperties: false },
+);
+export type NativeBrowserFailure = Static<typeof NativeBrowserFailureSchema>;
+
 const nativeToolExposure = Type.Array(
   Type.Object(
     {
@@ -265,6 +297,7 @@ const nativeEvent = Type.Union([
       name: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]+$" }),
       status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
       target: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+      browserFailure: Type.Optional(NativeBrowserFailureSchema),
     },
     { additionalProperties: false },
   ),

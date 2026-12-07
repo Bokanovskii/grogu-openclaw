@@ -38,6 +38,7 @@ import {
   memberWorkerAdmissionCode,
   nativeSessionCredential,
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
+  type NativeBrowserFailure,
 } from "./member-worker-contract.js";
 import {
   NativeGithubToolsUnavailable,
@@ -183,8 +184,9 @@ function visibleTool(
   callId: string,
   status: ProtectedActivity["status"],
   browserTarget?: string,
+  browserFailure?: NativeBrowserFailure,
 ) {
-  return projectNativeToolActivity(name, callId, status, { target: browserTarget });
+  return projectNativeToolActivity(name, callId, status, { target: browserTarget }, browserFailure);
 }
 
 async function collectInput(turn: ProtectedTurn, history: readonly ProtectedMessage[]) {
@@ -350,6 +352,7 @@ export async function runNativeProtectedTurn(options: {
       failed: boolean;
       timestamp: number;
       browserTarget?: string;
+      browserFailure?: NativeBrowserFailure;
       skillName?: string;
       script?: ProtectedActivity["script"];
       researchTrace?: ResearchTrace;
@@ -669,6 +672,7 @@ export async function runNativeProtectedTurn(options: {
           event.status,
           event.target ??
             (previousActivity?.name === event.name ? previousActivity.browserTarget : undefined),
+          event.browserFailure,
         );
       if (activity) {
         if (activityOrder.size < 128 && !activityOrder.has(activity.id)) {
@@ -691,7 +695,8 @@ export async function runNativeProtectedTurn(options: {
           name: event.name,
           failed: activity.status !== "done",
           timestamp: Date.now(),
-          browserTarget: enriched ? undefined : activity.detail?.target,
+          browserTarget: enriched || event.browserFailure ? undefined : activity.detail?.target,
+          browserFailure: event.browserFailure,
           skillName:
             event.name === "skills_read" && activity.status === "done"
               ? activity.detail?.skill
@@ -1293,6 +1298,9 @@ export async function runNativeProtectedTurn(options: {
                         timestamp: activity.timestamp,
                         excludeFromContext: true,
                         idempotencyKey: `${idempotencyKey}:${index}:result`,
+                        ...(activity.browserFailure && {
+                          protectedBrowserFailure: activity.browserFailure,
+                        }),
                         ...(widget && {
                           details: {
                             kind: "canvas",

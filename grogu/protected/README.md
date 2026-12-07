@@ -2574,6 +2574,11 @@ The owner also sees a short, redacted target, such as `browser_click · Log in`.
 Navigation shows only the host. Form steps show only element references, not
 selectors, descriptions, or values.
 Saved native steps retain the redacted target, not the tool arguments.
+Failed open, navigate, wait, and click steps show a fixed error category and any
+known timeout limit in the owner's live and saved tool rows. Page evidence is
+the requested or last successful navigation origin within the turn, not a
+claim about the current URL. Long summaries remain available in owner activity
+details. Raw errors and URL paths are not retained.
 Update the protected runtime before the member worker image. Older workers omit
 the target, so their rows still show the tool name.
 

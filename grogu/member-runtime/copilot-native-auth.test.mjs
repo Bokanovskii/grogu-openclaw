@@ -1569,6 +1569,20 @@ for await (const line of createInterface({ input: process.stdin })) {
     tool.name.endsWith("browser_navigate"),
   );
   assert.ok(navigate);
+  const wait = browser.body.tools.find(({ function: tool }) =>
+    tool.name.endsWith("browser_wait_for"),
+  );
+  assert.ok(wait);
+  callTool(browser.requestId, "wait-without-page", wait.function.name, {
+    text: "synthetic-private-wait-text",
+    time: 2,
+  })();
+  const beforeNavigate = await readRequest();
+  assert.deepEqual(
+    activities.find(({ callId, status }) => callId === "wait-without-page" && status === "failed")
+      ?.browserFailure,
+    { stage: "wait", error: "no-page", pageState: "no-page", timeoutMs: 2000 },
+  );
   const page = `<script>
     addEventListener("DOMContentLoaded", () => {
       document.body.innerHTML = '<a href="#clicked">Fixture link</a><h1>Before click</h1>';
@@ -1578,7 +1592,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       };
     });
   </script>`;
-  callTool(browser.requestId, "nav-call", navigate.function.name, {
+  callTool(beforeNavigate.requestId, "nav-call", navigate.function.name, {
     url: `data:text/html,${encodeURIComponent(page)}`,
   })();
   const navigated = await readRequest();

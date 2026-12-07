@@ -50,7 +50,11 @@ import type {
   SyntheticForegroundCalendarList,
   SyntheticForegroundRecentMessages,
 } from "./personal-mcp.js";
-import { readReportReaderToolEvents } from "./report-chat.js";
+import {
+  captureProtectedReportChatReference,
+  projectProtectedReportChat,
+  readReportReaderToolEvents,
+} from "./report-chat.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import { createProtectedResearchStorage } from "./research-storage.js";
 import { parseRuntimeSettings, protectedOpenClawConfig, sparkyRef } from "./settings.js";
@@ -1450,7 +1454,16 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                       name: "browser_click",
                       ...(step === 2
                         ? { status: "running", target: "  Log in\nbutton  " }
-                        : { status: "failed" }),
+                        : {
+                            status: "failed",
+                            browserFailure: {
+                              stage: "click",
+                              error: "navigation-timeout",
+                              pageState: "navigated",
+                              timeoutMs: 5000,
+                              origin: "https://example.com",
+                            },
+                          }),
                     },
                   };
                 case 4:
@@ -1646,8 +1659,21 @@ test("native turns preserve chat history and read owner connectors as ordinary t
         ["Searching the web", "Web search", "running"],
         ["Searching the web", "Web search", "done"],
         ["browser_click · Log in button", "browser_click · Log in button", "running"],
-        ["browser_click · Log in button", "browser_click · Log in button", "failed"],
+        [
+          "browser_click · Navigation timed out · 5s limit · Last nav: https://example.com",
+          "browser_click · Navigation timed out · 5s limit",
+          "failed",
+        ],
       ],
+    );
+    assert.equal(
+      events.find(
+        (event) =>
+          event.type === "activity" &&
+          event.tool?.startsWith("browser_click") &&
+          event.status === "failed",
+      )?.detail?.target,
+      "Navigation timed out · 5s limit · Last nav: https://example.com",
     );
   }
   assert.ok(timedChatId);
@@ -1717,10 +1743,31 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       reply.activity.map(({ tool, status }: { tool: string; status: string }) => [tool, status]),
       [
         ["Web search", "done"],
-        ["browser_click · Log in button", "failed"],
+        ["browser_click · Navigation timed out · 5s limit", "failed"],
       ],
     );
+    assert.equal(
+      reply.activity.at(-1)?.detail?.target,
+      "Navigation timed out · 5s limit · Last nav: https://example.com",
+    );
   }
+  const reportEvents = await loadTranscriptEvents({
+    ...fixture.chats.scope({ profileId: fixture.id("admin"), assertCurrent() {} }, chat.id),
+    sessionId: chat.id,
+  });
+  const evidence = projectProtectedReportChat({
+    events: reportEvents,
+    chat: result.chat,
+    reference: captureProtectedReportChatReference(reportEvents, [], Date.now(), "Synthetic chat"),
+    responseId: replies[0].id,
+    reportedFileIds: [],
+  });
+  assert.equal(evidence.state, "available");
+  assert.match(JSON.stringify(evidence), /browser_click/u);
+  assert.doesNotMatch(
+    JSON.stringify(evidence),
+    /example\.com|navigation-timeout|protectedBrowserFailure/u,
+  );
   const previousNormal = await ok(
     await call("admin", `/chats/${chat.id}`, {}, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY),
   );
@@ -1795,7 +1842,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       "sharing-v1,activity-details-v1",
     ),
   );
-  assert.doesNotMatch(JSON.stringify(shared), /Log in button/u);
+  assert.doesNotMatch(JSON.stringify(shared), /Log in button|example\.com|Navigation timed out/u);
   assert.match(JSON.stringify(shared), /"label":"browser_click"/u);
   failure = undefined;
   const member = await ok(await call("recipient", "/chats", { method: "POST", body: {} }));

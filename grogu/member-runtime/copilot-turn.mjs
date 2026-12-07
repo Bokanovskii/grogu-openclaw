@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
 export const nativeBrowserServer = "alcove_browser";
+export const nativeBrowserTimeouts = { action: 5000, navigation: 10000 };
 const nativeBrowserTools = [
   "click",
   "close",
@@ -57,9 +58,9 @@ function nativeBrowserServerConfig(directory) {
       "--isolated",
       "--sandbox",
       "--timeout-action",
-      "5000",
+      String(nativeBrowserTimeouts.action),
       "--timeout-navigation",
-      "10000",
+      String(nativeBrowserTimeouts.navigation),
     ],
     env: { HOME: directory, TMPDIR: directory, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
     workingDirectory: directory,

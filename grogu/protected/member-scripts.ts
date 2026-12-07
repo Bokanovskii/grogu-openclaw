@@ -1145,7 +1145,12 @@ export function createProtectedScriptBroker(options: {
     }
   }
 
-  async function close(scope: Scope, cancel = false, allowMissing = false) {
+  async function close(
+    scope: Scope,
+    cancel = false,
+    allowMissing = false,
+    retainJobStatus = false,
+  ) {
     if (scope.closing) {
       return scope.closing;
     }
@@ -1251,13 +1256,42 @@ export function createProtectedScriptBroker(options: {
           );
         }
         scope.opened = false;
+        if (
+          retainJobStatus &&
+          scope.job?.startedAt !== undefined &&
+          !scope.job.receipt?.executionSettled
+        ) {
+          try {
+            const status = await command(
+              scope,
+              { op: "workspace.status", jobId: scope.job.request.jobId },
+              statusFields,
+              true,
+            );
+            if (
+              !status.settled ||
+              !status.executionSettled ||
+              !status.workspaceClosed ||
+              status.state === "running"
+            ) {
+              throw new Error("The script worker did not confirm the final job state.");
+            }
+            scope.job.receipt = status;
+            scope.job.status = status;
+          } catch (error) {
+            // A missing exit receipt cannot undo confirmed workspace cleanup.
+            options.onCleanupError(error);
+          }
+        }
       }
       if (errors.length) {
         throw new AggregateError(errors, "Script cleanup encountered an unconfirmed operation.");
       }
       if (scope.job) {
         active.delete(scope.job);
-        scope.job.status = { ...emptyStatus("cancelled", true), workspaceClosed: true };
+        scope.job.status = scope.job.status.executionSettled
+          ? { ...scope.job.status, settled: true, workspaceClosed: true }
+          : { ...emptyStatus("cancelled", true), workspaceClosed: true };
       }
       scopes.delete(scope);
       await dispatch();
@@ -2461,7 +2495,14 @@ export function createProtectedScriptBroker(options: {
         return { ...job.status };
       },
     };
-    return { bindings, close: () => close(scope) };
+    return {
+      bindings,
+      close: () => close(scope),
+      async settleForTranscript() {
+        await close(scope, false, false, true);
+        return scope.job?.receipt?.executionSettled ? scope.job.status : undefined;
+      },
+    };
   }
 
   async function closeTurn(invocation: { memberId: string; runId: string }) {

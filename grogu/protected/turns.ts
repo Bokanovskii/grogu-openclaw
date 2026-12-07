@@ -1970,6 +1970,7 @@ export function createCanonicalProtectedTurns(options: {
                     return runNativeProtectedTurn({
                       turn,
                       scriptBroker: native.scripts,
+                      scriptSession,
                       history: native.history,
                       systemPrompt,
                       tools,

@@ -680,11 +680,12 @@ export async function openMemberWorkerNativeSession(options: {
             case "sdkTiming": {
               const { report } = event;
               if (
-                !traceSdk ||
                 timingReceived ||
-                (report.status !== "unavailable" &&
+                (!traceSdk && (report.status === "unavailable" || report.sendMs !== 0)) ||
+                (report.status === "boundaries" && traceSdk) ||
+                ((report.status === "recorded" || report.status === "truncated") &&
                   report.spans.some((span) =>
-                    warm
+                    warm && traceSdk
                       ? span.stage !== (span.startMs < report.sendMs ? "warm" : "send")
                       : span.stage !== undefined,
                   ))

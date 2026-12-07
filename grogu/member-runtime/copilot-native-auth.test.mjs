@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { createConnection, createServer as createSocketServer } from "node:net";
@@ -94,6 +94,22 @@ test("a promoted SDK report separates buffered warm-up from Send without exporti
     ...report,
     sdkSendMs: 35,
   });
+  await appendFile(timing.telemetry.filePath, '\n{"type":"span","attributes":{"prompt":"partial');
+  assert.deepEqual(
+    await timing.report(30, false, { sdkSendMs: 35, firstPublicDeltaMs: 61, turnWindow: true }),
+    {
+      status: "recorded",
+      sendMs: 0,
+      sdkSendMs: 5,
+      firstPublicDeltaMs: 31,
+      spans: [{ phase, startMs: 0, durationMs: 10 }],
+    },
+  );
+  await timing.discard();
+  assert.deepEqual(
+    await timing.report(60, false, { sdkSendMs: 64, firstPublicDeltaMs: 98, turnWindow: true }),
+    { status: "boundaries", sendMs: 0, sdkSendMs: 4, firstPublicDeltaMs: 38, spans: [] },
+  );
   await timing.dispose();
 });
 
@@ -503,7 +519,7 @@ test("a later native provider refusal cannot switch models without visible outpu
 
 async function nativeSocketFixture(
   t,
-  { moduleUrl = "./copilot-native-session.mjs", onConnect, retainedState } = {},
+  { moduleUrl = "./copilot-native-session.mjs", onConnect, retainedState, timingScratch } = {},
 ) {
   const { runNativeCopilotSocket } = await import(moduleUrl);
   const server = createSocketServer();
@@ -515,7 +531,7 @@ async function nativeSocketFixture(
   if (onConnect) {
     socket.once("connect", onConnect);
   }
-  const worker = runNativeCopilotSocket(socket, false, retainedState);
+  const worker = runNativeCopilotSocket(socket, { retainedState, timingScratch });
   const [host] = await connected;
   t.after(() => host.destroy());
   const incoming = host.iterator();
@@ -711,20 +727,37 @@ test("a Sparky GitHub identity failure reports no readiness or private error det
 });
 
 test("the native socket acknowledges idle retention only for the last completed turn", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "native-socket-timing-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  let clock = 0;
+  let sendDelay = 0;
+  let failSend = false;
+  t.mock.method(performance, "now", () => clock);
   t.mock.method(CopilotClient.prototype, "start", async () => {});
-  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {
+    clock += 1_500;
+  });
   const disconnect = t.mock.fn(async () => {});
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools: async () => {},
     on: () => () => {},
-    sendAndWait: async () => ({ data: { content: "Complete." } }),
+    sendAndWait: async () => {
+      clock += sendDelay;
+      if (failSend) {
+        throw new Error("Synthetic failure");
+      }
+      return { data: { content: "Complete." } };
+    },
     disconnect,
   }));
   for (const retention of ["stale", "resident", "resident-without-disk", "disk"]) {
+    failSend = false;
     const resident = retention.startsWith("resident");
     const hasDisk = retention !== "resident-without-disk";
+    const slow = !hasDisk;
     const { send, receive, worker } = await nativeSocketFixture(t, {
       ...(hasDisk && { retainedState: { directory: "/unused-cache", resume: false } }),
+      ...(slow && { timingScratch: scratch }),
     });
     const outcome = worker.then(
       () => null,
@@ -739,7 +772,15 @@ test("the native socket acknowledges idle retention only for the last completed 
       sparky: null,
     });
     assert.equal((await receive()).retainedState, hasDisk ? true : undefined);
+    sendDelay = slow ? 1_500 : 0;
     send({ type: "turn", turnId: "saved-turn", model, prompt: "Answer.", tools: [] });
+    if (slow) {
+      assert.deepEqual(await receive(), {
+        type: "sdkTiming",
+        turnId: "saved-turn",
+        report: { status: "boundaries", sendMs: 0, sdkSendMs: 0, spans: [] },
+      });
+    }
     assert.equal((await receive()).type, "complete");
     send({
       type: "park",
@@ -754,12 +795,20 @@ test("the native socket acknowledges idle retention only for the last completed 
     assert.deepEqual(await receive(), { type: "parked", turnId: "saved-turn" });
     assert.equal(disconnect.mock.callCount(), retention === "disk" ? 1 : 0);
     if (resident) {
+      sendDelay = 1_499;
       send({ type: "turn", turnId: "follow-up", model, prompt: "Continue.", tools: [] });
       assert.deepEqual(await receive(), {
         type: "complete",
         turnId: "follow-up",
         text: "Complete.",
       });
+    }
+    if (slow) {
+      failSend = true;
+      send({ type: "turn", turnId: "fast-failure", model, prompt: "Fail.", tools: [] });
+      const failure = await receive();
+      assert.equal(failure.type, "requestFailed");
+      assert.equal(failure.turnId, "fast-failure");
     }
     send({ type: "close" });
     assert.equal(await outcome, null);

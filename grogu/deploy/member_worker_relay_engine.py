@@ -542,6 +542,8 @@ class Job:
                 args[args.index("--network=none")] = f"--network={self.engine.native_network}"
                 # Xvfb uses /tmp for its X11 socket and display lock.
                 args.append("--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777")
+                args.append("--tmpfs=/run/grogu-sdk-timing:rw,nosuid,nodev,noexec,"
+                            "size=4m,mode=0700,uid=10001,gid=10001")
                 args += ["--sysctl=net.ipv6.conf.all.disable_ipv6=1",
                          "--sysctl=net.ipv6.conf.default.disable_ipv6=1"]
             if self.request.get("language") == "browser":

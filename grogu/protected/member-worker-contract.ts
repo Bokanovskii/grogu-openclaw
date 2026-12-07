@@ -150,14 +150,26 @@ export type NativeSessionFrame =
 
 const nativeId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" });
 const nativeSdkTimingMs = Type.Integer({ minimum: 0, maximum: maxSdkTimingMs });
+const nativeSdkBoundaries = {
+  sdkSendMs: Type.Optional(nativeSdkTimingMs),
+  firstPublicDeltaMs: Type.Optional(nativeSdkTimingMs),
+};
 const nativeSdkTiming = Type.Union([
   Type.Object({ status: Type.Literal("unavailable") }, { additionalProperties: false }),
   Type.Object(
     {
+      status: Type.Literal("boundaries"),
+      sendMs: Type.Literal(0),
+      ...nativeSdkBoundaries,
+      spans: Type.Tuple([]),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
       status: Type.Union([Type.Literal("recorded"), Type.Literal("truncated")]),
       sendMs: nativeSdkTimingMs,
-      sdkSendMs: Type.Optional(nativeSdkTimingMs),
-      firstPublicDeltaMs: Type.Optional(nativeSdkTimingMs),
+      ...nativeSdkBoundaries,
       spans: Type.Array(
         Type.Object(
           {

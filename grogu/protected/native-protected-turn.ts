@@ -1,5 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { ProtectedActivity, ProtectedMessage } from "@openclaw/gateway-protocol/protected";
+import {
+  ProtectedResearchTopicIdSchema,
+  type ProtectedActivity,
+  type ProtectedMessage,
+} from "@openclaw/gateway-protocol/protected";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import {
   chargeTranscriptWrite,
@@ -322,6 +327,7 @@ export async function runNativeProtectedTurn(options: {
     parameters,
   }));
   let usage = makeZeroUsageSnapshot();
+  type ResearchTrace = { arguments: object; result?: string };
   const retainedActivity = new Map<
     string,
     {
@@ -330,12 +336,14 @@ export async function runNativeProtectedTurn(options: {
       timestamp: number;
       browserTarget?: string;
       script?: ProtectedActivity["script"];
+      researchTrace?: ResearchTrace;
     }
   >();
   const retainedWidgets = new Map<string, { id: string; title: string }>();
   const activityOrder = new Map<string, number>();
   let reasoningOffset = 0;
   const hostActivity = new Map<string, ProtectedActivity>();
+  const researchTrace = new Map<string, ResearchTrace>();
   const activityStartedAt = new Map<string, number>();
   let started = 0;
   let recorded = false;
@@ -410,6 +418,35 @@ export async function runNativeProtectedTurn(options: {
     return issue;
   };
   const dispatch: Send["onTool"] = async (event, signal) => {
+    const research = event.name === "research_topics";
+    const trace: ResearchTrace | undefined =
+      research && turn.automationContextAccess === "member" && researchTrace.size < 128
+        ? { arguments: {} }
+        : undefined;
+    if (trace) {
+      researchTrace.set(event.callId, trace);
+      if (isRecord(event.arguments)) {
+        const { action, id, expectedRevision, operationId } = event.arguments;
+        trace.arguments = {
+          ...(typeof action === "string" && /^[a-z_]{1,32}$/u.test(action) ? { action } : {}),
+          ...(Value.Check(ProtectedResearchTopicIdSchema, id) ? { id } : {}),
+          ...(Number.isSafeInteger(expectedRevision) ? { expectedRevision } : {}),
+          ...(action === "record_check"
+            ? { hasOperationId: typeof operationId === "string" && Boolean(operationId.trim()) }
+            : {}),
+        };
+      }
+    }
+    const failResearch = (text: string) => {
+      if (trace) {
+        trace.result = text;
+      }
+      const activity = visibleTool(event.name, event.callId, "failed");
+      if (activity) {
+        hostActivity.set(event.callId, activity);
+      }
+      return { type: "reply" as const, text };
+    };
     const recordScriptFailure = (text: string) => {
       if (!SCRIPT_TOOL_NAMES.some((name) => name === event.name)) {
         return undefined;
@@ -423,6 +460,11 @@ export async function runNativeProtectedTurn(options: {
     };
     const tool = tools.get(event.name);
     if (!tool || !Value.Check(tool.parameters, event.arguments)) {
+      if (research) {
+        return failResearch(
+          "Invalid Research tool arguments. Read the tool schema and use the exact topic ID and current revision for a check.",
+        );
+      }
       const text =
         recordScriptFailure(
           "Invalid temporary script request. Check the required arguments and limits.",
@@ -443,6 +485,15 @@ export async function runNativeProtectedTurn(options: {
       signal.throwIfAborted();
       turn.assertCurrent();
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
+      if (research) {
+        return failResearch(
+          error instanceof Error &&
+            error.message ===
+              "Research ledger revision changed. Reread and reconcile before editing."
+            ? error.message
+            : "The Research tool could not confirm the operation. Read the topic before retrying a write.",
+        );
+      }
       const scriptError =
         error instanceof ProtectedError
           ? redactSensitiveText(error.message, { mode: "tools" }).slice(0, 2000)
@@ -460,7 +511,23 @@ export async function runNativeProtectedTurn(options: {
     const text = result.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
+    if (trace) {
+      const details = isRecord(result.details) ? result.details : undefined;
+      const { id, revision, status, serviceCount, replayed } = details ?? {};
+      trace.result = JSON.stringify({
+        ...(Value.Check(ProtectedResearchTopicIdSchema, id) ? { id } : {}),
+        ...(Number.isSafeInteger(revision) ? { revision } : {}),
+        ...(typeof status === "string" && /^[a-z_-]{1,32}$/u.test(status) ? { status } : {}),
+        ...(Number.isSafeInteger(serviceCount) ? { serviceCount } : {}),
+        ...(replayed === true ? { replayed } : {}),
+      });
+    }
     if (Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
+      if (research) {
+        return failResearch(
+          "The Research result is too large to return. Read a smaller page. If this was a write, reread before retrying it.",
+        );
+      }
       return {
         type: "reply",
         text: "The tool result is too large to return. Request a smaller result.",
@@ -581,6 +648,7 @@ export async function runNativeProtectedTurn(options: {
           timestamp: Date.now(),
           browserTarget: enriched ? undefined : activity.detail?.target,
           script: activity.script,
+          researchTrace: researchTrace.get(event.callId),
         });
       }
     }
@@ -1120,9 +1188,9 @@ export async function runNativeProtectedTurn(options: {
                             type: "toolCall",
                             id,
                             name: activity.name,
-                            arguments: activity.browserTarget
-                              ? { target: activity.browserTarget }
-                              : {},
+                            arguments:
+                              activity.researchTrace?.arguments ??
+                              (activity.browserTarget ? { target: activity.browserTarget } : {}),
                           },
                         ],
                         stopReason: "toolUse",
@@ -1138,7 +1206,9 @@ export async function runNativeProtectedTurn(options: {
                         content:
                           activity.script?.kind === "error"
                             ? [{ type: "text", text: activity.script.text }]
-                            : [],
+                            : activity.researchTrace?.result
+                              ? [{ type: "text", text: activity.researchTrace.result }]
+                              : [],
                         isError: activity.failed,
                         timestamp: activity.timestamp,
                         excludeFromContext: true,

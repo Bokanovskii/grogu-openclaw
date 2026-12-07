@@ -20,6 +20,7 @@ import {
 } from "../../packages/gateway-protocol/src/protected-model-accounts.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
+import { loadTranscriptEvents } from "../../src/config/sessions/session-accessor.js";
 import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
 import {
   authorizedUserFilesDirectory,
@@ -44,6 +45,7 @@ import type {
   SyntheticForegroundCalendarList,
   SyntheticForegroundRecentMessages,
 } from "./personal-mcp.js";
+import { readReportReaderToolEvents } from "./report-chat.js";
 import { createProtectedResearchStorage } from "./research-storage.js";
 import { parseRuntimeSettings, protectedOpenClawConfig, sparkyRef } from "./settings.js";
 import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";
@@ -701,6 +703,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   let interactiveMessagesRead = false;
   let interactiveCalendarRead = false;
   let scheduledMessagesRead = false;
+  let scheduledResearchTurn: string | undefined;
   let sawIsolatedTurn = false;
   let expectDelegatedGithub = false;
   const scriptOutput = "42\n";
@@ -1074,8 +1077,41 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                 ...base,
                 admitted: true,
                 frame: {
-                  type: "complete",
+                  type: "tool",
                   turnId: frame.turnId,
+                  callId: "scheduled-research-invalid-check",
+                  name: "research_topics",
+                  arguments: { action: "record_check", id: "synthetic-topic" },
+                },
+              };
+            }
+            if (
+              frame?.type === "toolResult" &&
+              frame.callId === "scheduled-research-invalid-check"
+            ) {
+              assert.match(frame.text, /Invalid Research tool arguments/u);
+              scheduledResearchTurn = frame.turnId;
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "activity",
+                  turnId: frame.turnId,
+                  callId: frame.callId,
+                  name: "research_topics",
+                  status: "done",
+                },
+              };
+            }
+            if (frame === null && scheduledResearchTurn && scheduleMessagesRead) {
+              const turnId = scheduledResearchTurn;
+              scheduledResearchTurn = undefined;
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "complete",
+                  turnId,
                   text: "Synthetic scheduled reply.",
                 },
               };
@@ -1873,6 +1909,33 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.equal(scheduledMessagesRead, true);
   assert.equal(messagesReads, 2);
   assert.ok(scheduledWorkspaceClosed);
+  const { runs: researchRuns } = await ok(
+    await call("admin", `/automations/${automation.id}/run-history`, {}, capabilities),
+  );
+  const { chat: researchChat } = await ok(
+    await call("admin", `/chats/${researchRuns[0].runChatId}`, {}, "activity-details-v1"),
+  );
+  const researchActivity = researchChat.messages
+    .flatMap((message: { activity?: { id: string; status: string }[] }) => message.activity ?? [])
+    .find(({ id }: { id: string }) => id === "scheduled-research-invalid-check");
+  assert.equal(researchActivity?.status, "failed");
+  const runChatId = researchRuns[0].runChatId;
+  const trace = readReportReaderToolEvents(
+    await loadTranscriptEvents({
+      ...fixture.chats.scope({ profileId: fixture.id("admin"), assertCurrent() {} }, runChatId),
+      sessionId: runChatId,
+    }),
+  );
+  assert.ok(
+    trace.some(({ calls }) =>
+      calls?.some((call) => JSON.stringify(call).includes('"action":"record_check"')),
+    ),
+  );
+  const refusal = trace.find(
+    ({ result }) => result?.toolCallId === "scheduled-research-invalid-check",
+  );
+  assert.equal(refusal?.result?.isError, true);
+  assert.match(JSON.stringify(refusal?.result?.content), /Invalid Research tool arguments/u);
 
   scheduleMessagesRead = false;
   await ok(

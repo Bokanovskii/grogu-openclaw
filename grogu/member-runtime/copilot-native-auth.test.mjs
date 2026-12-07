@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { createConnection, createServer as createSocketServer } from "node:net";
@@ -588,6 +597,88 @@ test("Main journal open exposes only a bounded SDK reason, not the exception tex
   });
   disconnect();
   await retired;
+});
+
+test("native SDK resume preserves history when switching between BYOK and Copilot", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "native-journal-provider-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sessionId = "07aa519e-2baa-4f44-a60c-a432e7c101c9";
+  const first = join(root, "editor");
+  const second = join(root, "restored");
+  const third = join(root, "sparky");
+  const journalPath = (directory) => join(directory, "session-state", sessionId);
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const editor = await createNativeCopilotSession({
+    directory: root,
+    sessionId,
+    model: "grogu-journal",
+    historyOnly: true,
+    retainedState: { directory: first, journal: true },
+    signal: AbortSignal.timeout(10_000),
+  });
+  const content = "Synthetic earlier Main delivery.";
+  try {
+    await editor.importMessage({
+      type: "assistant.message",
+      data: { messageId: "c57d4f20-39fa-4f5e-80bb-556465513201", content },
+    });
+    await editor.flushJournal();
+  } finally {
+    await editor.close();
+  }
+  await mkdir(journalPath(second), { recursive: true });
+  for (const name of ["events.jsonl", "workspace.yaml"]) {
+    await copyFile(join(journalPath(first), name), join(journalPath(second), name));
+  }
+  const resume = CopilotClient.prototype.resumeSession;
+  const transitions = [];
+  t.mock.method(CopilotClient.prototype, "resumeSession", async function (id, config) {
+    // Keep real CAPI-mode resume and journal processing, without authentication or inference.
+    const session = await resume.call(this, id, {
+      ...config,
+      github: { capi: config.github.capi, telemetryEnabled: false },
+    });
+    transitions.push({
+      capi: config.github.capi.enabled,
+      defaultProvider: config.inference.defaultProvider,
+      retained: (await session.getEvents()).some((event) => event.data?.content === content),
+    });
+    return session;
+  });
+  const restored = await createNativeCopilotSession({
+    directory: root,
+    sessionId,
+    model: "gpt-6-luna",
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    retainedState: { directory: second, journal: true, resume: true },
+    signal: AbortSignal.timeout(10_000),
+  });
+  try {
+    await restored.flushJournal();
+  } finally {
+    await restored.close();
+  }
+  await mkdir(journalPath(third), { recursive: true });
+  for (const name of ["events.jsonl", "workspace.yaml"]) {
+    await copyFile(join(journalPath(second), name), join(journalPath(third), name));
+  }
+  const byok = await createNativeCopilotSession({
+    directory: root,
+    sessionId,
+    model: "sparky/fixture",
+    sparky: { model: "fixture", baseUrl: "http://127.0.0.1:1/v1", key: "synthetic-only" },
+    retainedState: { directory: third, journal: true, resume: true },
+    signal: AbortSignal.timeout(10_000),
+  });
+  try {
+    await byok.flushJournal();
+  } finally {
+    await byok.close();
+  }
+  assert.deepEqual(transitions, [
+    { capi: true, defaultProvider: null, retained: true },
+    { capi: false, defaultProvider: "sparky", retained: true },
+  ]);
 });
 
 test("a journal worker restores imported Main history and truncates only the selected native tail", async (t) => {

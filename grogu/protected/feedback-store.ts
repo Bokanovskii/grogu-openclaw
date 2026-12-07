@@ -185,14 +185,14 @@ export function readProtectedOwnerReportTelemetry(
 
 export function setProtectedFeedbackReportStatus(
   stateDir: string,
-  id: string,
-  status: ProtectedFeedbackStatus,
-  now: number,
+  input: { id: string; status: ProtectedFeedbackStatus; now: number; ownerProfileId?: string },
+  assertCurrent: () => void,
 ) {
-  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
-    type: "protectedFeedback.setReportStatus",
-    input: { id, status, now },
-  });
+  return runOpenClawStateWorkerOperation(
+    captureProtectedStateWorkerContext(stateDir),
+    (scope) => scope.execute({ type: "protectedFeedback.setReportStatus", input }),
+    { assertCurrent },
+  );
 }
 
 export function removeProtectedChatFeedback(stateDir: string, profileId: string, chatId: string) {

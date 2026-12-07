@@ -27,6 +27,7 @@ type ExpectedSession = Pick<SessionEntry, "sessionId"> &
     Pick<SessionEntry, "lifecycleRevision" | "activeWriterRunId" | "updatedAt" | "createdVia">
   > & {
     createdActorProfileId?: string;
+    protectedLatestTurnRunId?: string;
   };
 
 /** Closed internal operations; arbitrary updater callbacks retain prepare/CAS. */
@@ -87,6 +88,8 @@ export function reduceSessionEntryPatch(
         entry.activeWriterRunId !== expected.activeWriterRunId) ||
       (Object.hasOwn(expected, "updatedAt") && entry.updatedAt !== expected.updatedAt) ||
       (Object.hasOwn(expected, "createdVia") && entry.createdVia !== expected.createdVia) ||
+      (expected.protectedLatestTurnRunId !== undefined &&
+        entry.protectedLatestTurn?.runId !== expected.protectedLatestTurnRunId) ||
       (expected.createdActorProfileId !== undefined &&
         !(
           entry.createdActor?.type === "human" &&

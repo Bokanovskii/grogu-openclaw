@@ -45,9 +45,14 @@ export const ProtectedTurnIssueSchema = node({
   toolName: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
 });
 
-export const ProtectedTurnDiagnosticsSchema = node({
+const protectedTurnIssueIdentity = {
   runId: id,
   outcome: Type.Union([Type.Literal("failed"), Type.Literal("degraded")]),
+};
+
+export const ProtectedLatestTurnIssueSchema = node(protectedTurnIssueIdentity);
+export const ProtectedTurnDiagnosticsSchema = node({
+  ...protectedTurnIssueIdentity,
   durationMs: Type.Integer({ minimum: 0 }),
   issue: ProtectedTurnIssueSchema,
   attempts: Type.Array(
@@ -61,6 +66,7 @@ export const ProtectedTurnDiagnosticsSchema = node({
 });
 
 export type ProtectedTurnIssue = Static<typeof ProtectedTurnIssueSchema>;
+export type ProtectedLatestTurnIssue = Static<typeof ProtectedLatestTurnIssueSchema>;
 export type ProtectedTurnDiagnostics = Static<typeof ProtectedTurnDiagnosticsSchema>;
 export const ProtectedChatTurnDiagnosticsResponseSchema = node({
   diagnostics: Type.Array(ProtectedTurnDiagnosticsSchema, { maxItems: 50 }),

@@ -2161,6 +2161,7 @@ function pauseNextNativeCommand(t: TestContext, matches: (command: unknown) => b
 void test("chat publications drain exact ordinary recovery", async (t) => {
   const mainEntered = createDeferredCore<void>();
   const releaseMain = createDeferredCore<void>();
+  const detachOrdinary = createDeferredCore<void>();
   const afterTurnDrain =
     createDeferredCore<
       ReturnType<ReturnType<typeof createProtectedChatDisclosures>["closeTrackedAdmission"]>
@@ -2182,6 +2183,7 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
         assertCurrent: turn.assertCurrent,
       });
       if (turn.input.text === "ordinary recovery") {
+        await detachOrdinary.promise;
         afterTurnDrain.resolve(
           app.chatDisclosures.closeTrackedAdmission(
             { ownerProfileId: authority.profileId, chatId: turn.id },
@@ -2193,21 +2195,30 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
   );
   const authority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
   await app.startAutomations(() => {});
-  const capabilities = "profile-v1,automation-runs-v1,automation-conversations-v1";
-  const invoke = (route: string, init?: { method?: string; body?: object }) =>
+  const capabilities =
+    "profile-v1,automation-runs-v1,automation-conversations-v1,latest-turn-issue-v1";
+  const invoke = (route: string, init?: { method?: string; body?: object; signal?: AbortSignal }) =>
     call("owner", route, init, capabilities);
   const { chatId: main } = await ok(await invoke("/conversations/main"));
-  const send = async (chatId: string, text: string) => {
+  const send = async (chatId: string, text: string, signal?: AbortSignal) => {
     const response = await invoke(`/chats/${chatId}/turns`, {
       method: "POST",
       body: { text, provider: "sparky", model: "synthetic" },
+      signal,
     });
     assert.equal(response.status, 200);
     return response;
   };
   const postFromChat = async (text: string) => {
     const { chat } = await ok(await invoke("/chats", { method: "POST", body: {} }));
-    assert.match(await (await send(chat.id, text)).text(), /"type":"done"/u);
+    const disconnect = new AbortController();
+    try {
+      const response = await send(chat.id, text, disconnect.signal);
+      disconnect.abort();
+      await response.body?.cancel();
+    } finally {
+      detachOrdinary.resolve();
+    }
     return chat.id;
   };
   const pruneRunReceipt = async (chatId: string) => {
@@ -2280,6 +2291,11 @@ void test("chat publications drain exact ordinary recovery", async (t) => {
   assert.equal(diagnostics.diagnostics.length, 1);
   assert.equal(diagnostics.diagnostics[0]?.outcome, "degraded");
   assert.equal(diagnostics.diagnostics[0]?.issue.reason, "delivery_failed");
+  const { latestTurnIssue } = await ok(await invoke(`/chats/${ordinary}`));
+  assert.deepEqual(latestTurnIssue, {
+    runId: diagnostics.diagnostics[0]?.runId,
+    outcome: "degraded",
+  });
 
   const { chat: unrelatedChat } = await ok(await invoke("/chats", { method: "POST", body: {} }));
   const confirmation = pauseNextNativeCommand(
@@ -7546,7 +7562,14 @@ void test("exact private markers hide retained reports and telemetry without rew
   const { token, digest } = issueProtectedReportReader(subjects.admin, "d".repeat(32) + ".access");
   const { call, ok, id, stateDir, databasePath, chats } = await createSharingFixture(
     t,
-    undefined,
+    async (turn) => {
+      if (turn.input.text === "Synthetic private provider failure") {
+        throw new ProtectedError(504, "provider_timeout", "Synthetic provider timeout");
+      }
+      if (turn.input.text === "Synthetic private fallback") {
+        turn.answeringModel?.({ provider: "sparky", id: "synthetic" }, "rate_limit");
+      }
+    },
     undefined,
     {
       reportReader: createProtectedReportReader({
@@ -7720,12 +7743,48 @@ void test("exact private markers hide retained reports and telemetry without rew
   assert.deepEqual(feedback.feedback, [{ responseId, rating: "down", reportId: null }]);
   assert.equal((await call("owner", memberRoute, replay, caps)).status, 404);
   assert.equal((await seed("owner", "Synthetic retry")).kind, "owner_private_chat");
+  const turnIssueCaps = "latest-turn-issue-v1";
+  const chatPath = `/chats/${chatId}`;
+  const diagnosticsPath = `${chatPath}/turn-diagnostics`;
+  const readTurnIssue = async () => await ok(await call("owner", chatPath, {}, turnIssueCaps));
+  const sendPrivateTurn = (text: string) =>
+    call("owner", `${chatPath}/turns`, {
+      method: "POST",
+      body: { text, provider: "sparky", model: "synthetic" },
+    });
+  const initial = await readTurnIssue();
+  assert.equal(initial.latestTurnIssue, null);
+  const assistantCount = initial.chat.messages.filter(
+    (message: ProtectedMessage) => message.role === "assistant",
+  ).length;
+  for (const [text, expected] of [
+    ["Synthetic private provider failure", "failed"],
+    ["Synthetic private fallback", "degraded"],
+  ] as const) {
+    const reply = await sendPrivateTurn(text);
+    assert.equal(reply.status, 200);
+    await reply.text();
+    const { chat: currentChat, latestTurnIssue } = await readTurnIssue();
+    const details: unknown = await ok(await call("owner", diagnosticsPath));
+    assert.ok(Value.Check(ProtectedChatTurnDiagnosticsResponseSchema, details));
+    assert.equal(details.diagnostics.length, 1);
+    assert.equal(details.diagnostics[0]?.outcome, expected);
+    assert.deepEqual(latestTurnIssue, { runId: details.diagnostics[0]?.runId, outcome: expected });
+    assert.equal((await call("recipient", diagnosticsPath)).status, 404);
+    if (expected === "failed") {
+      assert.equal(
+        currentChat.messages.filter((message: ProtectedMessage) => message.role === "assistant")
+          .length,
+        assistantCount,
+      );
+      assert.ok(!Object.hasOwn(await ok(await call("owner", chatPath)), "latestTurnIssue"));
+    }
+  }
   const timingLines = t.mock.method(console, "info");
-  const turn = await call("owner", `/chats/${chatId}/turns`, {
-    method: "POST",
-    body: { text: "Synthetic private question", provider: "sparky", model: "synthetic" },
-  });
+  const turn = await sendPrivateTurn("Synthetic private question");
   assert.match(await turn.text(), /"type":"done"/u);
+  assert.equal((await readTurnIssue()).latestTurnIssue, null);
+  assert.deepEqual(await ok(await call("owner", diagnosticsPath)), { diagnostics: [] });
   const timing = timingLines.mock.calls
     .filter((line) => line.arguments[0] === "[protected-turn-timing]")
     .map((line) => line.arguments[1]);

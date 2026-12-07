@@ -185,12 +185,18 @@ export async function createSharingFixture(
   const call = (
     member: Member,
     pathname: string,
-    init: { method?: string; body?: object; headers?: Record<string, string> } = {},
+    init: {
+      method?: string;
+      body?: object;
+      headers?: Record<string, string>;
+      signal?: AbortSignal;
+    } = {},
     capabilities = "sharing-v1",
   ) =>
     app.fetch(
       new Request(`${origin}/api/protected/v1${pathname}`, {
         method: init.method ?? "GET",
+        signal: init.signal,
         headers: {
           origin,
           "x-test-subject": subjects[member],

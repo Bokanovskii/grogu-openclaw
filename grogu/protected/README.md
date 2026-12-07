@@ -1765,6 +1765,12 @@ The turn stream and own automation run history use the same shape. These summari
 are built from structured events, not tool inputs, tool results, or exception text.
 Chat owners can retrieve the latest 50 retained diagnostics at
 `GET /api/protected/v1/chats/:chatId/turn-diagnostics` without slowing chat opens.
+On owned chat reads, `X-Alcove-Capabilities: latest-turn-issue-v1` adds a
+`latestTurnIssue` field next to `chat`. An issue contains its `runId` and
+`failed` or `degraded` outcome, even if no reply was saved. A healthy turn clears
+the field to `null`; stopping a turn does not replace the last outcome.
+Match details by `runId`, not by message or list position. An owner-private chat
+keeps only its current diagnostic in its own metadata, outside shared telemetry.
 If storage cannot accept a diagnostic, the host logs the run ID, phase,
 reason, and observed timing or HTTP status after checking chat privacy. It sends
 the owner a rate-limited notification without chat or member details.

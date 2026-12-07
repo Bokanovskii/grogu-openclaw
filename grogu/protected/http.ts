@@ -575,6 +575,7 @@ function assertRunChatWritable(
 const authoringAgentId = "grogu";
 type Run = {
   id: string;
+  terminal?: true;
   requestId?: string;
   profileId: string;
   sessionHash?: string;
@@ -2669,6 +2670,20 @@ export function createProtectedHttp(options: {
       (candidate) =>
         candidate.provider === provider && (model === undefined || candidate.id === model),
     );
+  const latestTurnResult = (
+    runId: string,
+    diagnostics: ProtectedTurnDiagnostics | undefined,
+    ownerPrivate: boolean,
+  ): Parameters<typeof chats.saveLatestTurn>[3] =>
+    diagnostics
+      ? {
+          runId,
+          outcome: diagnostics.outcome,
+          ...(ownerPrivate && {
+            privateDiagnostics: { ...diagnostics, attempts: diagnostics.attempts.slice(-20) },
+          }),
+        }
+      : { runId, outcome: "complete" };
   const prepareProtectedTurn = async (context: {
     request: Request;
     id: string;
@@ -2710,7 +2725,11 @@ export function createProtectedHttp(options: {
     completeAutomation?: AutomationCompleteBindings["completeAutomation"];
     specialistRetry?: { taskId: string; data: ProtectedSpecialistRetryRequest };
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
-    replySource: { admission?: ProtectedChatWriteAdmission; validTurn?: true };
+    replySource: {
+      admission?: ProtectedChatWriteAdmission;
+      validTurn?: true;
+      diagnostics?: ProtectedTurnDiagnostics;
+    };
   }): Promise<{
     response: Response;
     completion: Promise<ProtectedTurnCompletion>;
@@ -3508,6 +3527,43 @@ export function createProtectedHttp(options: {
         };
       } catch (error) {
         chatWrite?.recordFailure(error);
+        const issue = publicError(error);
+        if (
+          !context.first &&
+          !request.signal.aborted &&
+          issue.code !== "busy" &&
+          issue.status !== 401 &&
+          (issue.status !== 403 || issue.code === "model_account_grant_revoked") &&
+          issue.status !== 404
+        ) {
+          try {
+            await revalidate();
+            const current = await chats.readEntry(authority, id);
+            const diagnostics: ProtectedTurnDiagnostics = {
+              runId: context.automationRunId ?? randomUUID(),
+              outcome: "failed",
+              durationMs: timing.elapsedMs(),
+              issue: turnErrorIssue(issue, "admission", error),
+              attempts: [],
+            };
+            replySource.diagnostics = diagnostics;
+            await chats.saveLatestTurn(
+              authority,
+              id,
+              current.lifecycleRevision,
+              latestTurnResult(
+                diagnostics.runId,
+                diagnostics,
+                await chats.isOwnerPrivate(authority, id),
+              ),
+            );
+          } catch (saveError) {
+            recordWriteFailure(saveError);
+            process.stderr.write(
+              `Protected admission issue could not be saved (${publicError(saveError).code}).\n`,
+            );
+          }
+        }
         try {
           if (context.first && firstAbsent) {
             storage?.rollbackFirstTurn();
@@ -4934,6 +4990,7 @@ export function createProtectedHttp(options: {
                 ? providerTurnIssue({ reason: fallbackReason, status: null })
                 : degradedIssue,
             );
+            run.terminal = true;
             send({
               type: "done",
               chatVersion: chat.version,
@@ -5074,6 +5131,21 @@ export function createProtectedHttp(options: {
                 // Do not disclose the failure details after losing access.
               }
             }
+            if (signal.aborted) {
+              outcome = "interrupted";
+              errorCode = "interrupted";
+              diagnostics = turnDiagnostics(
+                run.id,
+                timing.elapsedMs(),
+                modelRequests,
+                attemptIssues,
+                turnErrorIssue(
+                  new ProtectedError(409, "interrupted", "The turn was interrupted."),
+                  phase,
+                ),
+              );
+            }
+            run.terminal = true;
             send(terminalEvent);
           } finally {
             closePrivatePersonalRead();
@@ -5263,6 +5335,35 @@ export function createProtectedHttp(options: {
                 diagnostics,
               );
             }
+            if (outcome !== "interrupted") {
+              const assertCurrent = () => {
+                assertGrant();
+                profileAuthority.assertCurrent();
+                if (runs.get(id) !== run) {
+                  unauthorized();
+                }
+              };
+              try {
+                await checkGrant(assertCurrent);
+                const settlementAuthority = { profileId: profile.id, assertCurrent };
+                await chats.saveLatestTurn(
+                  settlementAuthority,
+                  id,
+                  sessionEntry.lifecycleRevision,
+                  latestTurnResult(
+                    run.id,
+                    diagnostics,
+                    diagnostics !== undefined &&
+                      (await chats.isOwnerPrivate(settlementAuthority, id)),
+                  ),
+                );
+              } catch (error) {
+                recordWriteFailure(error);
+                process.stderr.write(
+                  `Protected latest turn could not be saved (${publicError(error).code}).\n`,
+                );
+              }
+            }
             clearInterval(keepalive);
             storage?.release();
             clearInterval(liveCheck);
@@ -5305,17 +5406,47 @@ export function createProtectedHttp(options: {
                     );
                   }
                   if (publicationPending && result.outcome === "complete") {
-                    await recordLateTurnDiagnostics(
-                      context,
-                      {
-                        runId: run.id,
-                        durationMs: timing.elapsedMs(),
-                        outcome: "degraded",
-                        issue: resultDeliveryIssue,
-                        attempts: [],
-                      },
-                      "delivery_pending",
-                    );
+                    const diagnostics: ProtectedTurnDiagnostics = {
+                      runId: run.id,
+                      durationMs: timing.elapsedMs(),
+                      outcome: "degraded",
+                      issue: resultDeliveryIssue,
+                      attempts: [],
+                    };
+                    try {
+                      const assertCurrent = () => {
+                        assertGrant();
+                        profileAuthority.assertCurrent();
+                      };
+                      const revalidateSettlement = () => checkGrant(assertCurrent);
+                      const settlementAuthority = { profileId: profile.id, assertCurrent };
+                      await revalidateSettlement();
+                      const ownerPrivate = await chats.isOwnerPrivate(settlementAuthority, id);
+                      if (!ownerPrivate) {
+                        await recordLateTurnDiagnostics(
+                          {
+                            ...context,
+                            authority: settlementAuthority,
+                            assertCurrent,
+                            revalidate: revalidateSettlement,
+                          },
+                          diagnostics,
+                          "delivery_pending",
+                        );
+                      }
+                      await chats.saveLatestTurn(
+                        settlementAuthority,
+                        id,
+                        sessionEntry.lifecycleRevision,
+                        latestTurnResult(run.id, diagnostics, ownerPrivate),
+                        true,
+                      );
+                    } catch (error) {
+                      recordWriteFailure(error);
+                      process.stderr.write(
+                        `Protected late turn issue could not be saved (${publicError(error).code}).\n`,
+                      );
+                    }
                   }
                 }
                 return result;
@@ -5370,7 +5501,7 @@ export function createProtectedHttp(options: {
         (issue.status !== 403 || issue.code === "model_account_grant_revoked") &&
         issue.status !== 404
       ) {
-        const diagnostics: ProtectedTurnDiagnostics = {
+        const diagnostics: ProtectedTurnDiagnostics = replySource.diagnostics ?? {
           runId: context.automationRunId ?? randomUUID(),
           outcome: "failed",
           durationMs: context.timing.elapsedMs(),
@@ -13618,6 +13749,7 @@ export function createProtectedHttp(options: {
         // If a run finishes during the read, keep the client polling for its final transcript.
         const wasBusy = runs.has(id) || mutations.has(id);
         const { chat, usage, entry, page } = await readChat(id, authority, pageRequest);
+        const latest = entry.protectedLatestTurn;
         await revalidate();
         if (usage && !hasClientCapability(request.headers, "model-context-v1")) {
           delete usage.contextSize;
@@ -13640,6 +13772,14 @@ export function createProtectedHttp(options: {
         }
         return profileJson({
           chat,
+          ...(hasClientCapability(request.headers, "latest-turn-issue-v1")
+            ? {
+                latestTurnIssue:
+                  latest && latest.outcome !== "complete"
+                    ? { runId: latest.runId, outcome: latest.outcome }
+                    : null,
+              }
+            : {}),
           ...(page ? { page } : {}),
           ...(usage ? { usage } : {}),
           ...(supportsDraftRecovery(request) && chat.authoring && !chat.authoring.automationId
@@ -13656,6 +13796,11 @@ export function createProtectedHttp(options: {
       if (rest === "turn-diagnostics" && method === "GET") {
         requireProfile();
         await holdChatDisclosure(profile.id, id);
+        const { protectedLatestTurn: latest } = await chats.readEntry(authority, id);
+        if (latest && latest.outcome !== "complete" && latest.privateDiagnostics) {
+          await revalidate();
+          return profileJson({ diagnostics: [latest.privateDiagnostics] });
+        }
         const diagnostics = await readProtectedChatTurnDiagnostics(options.stateDir, {
           profileId: profile.id,
           chatId: id,
@@ -14549,12 +14694,12 @@ export function createProtectedHttp(options: {
       }
       if (control[2] === "stop" && !control[3] && method === "POST") {
         await revalidate();
-        if (runs.get(id) !== run) {
+        if (runs.get(id) !== run || run.terminal) {
           return notFound();
         }
         await options.turns.stopScripts?.({ memberId: profile.id, runId: run.id });
         await revalidate();
-        if (runs.get(id) !== run) {
+        if (runs.get(id) !== run || run.terminal) {
           return notFound();
         }
         run.controller.abort();

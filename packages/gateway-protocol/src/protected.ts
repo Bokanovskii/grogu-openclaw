@@ -33,7 +33,10 @@ import {
   ProtectedModelAccountGrantPartySchema,
 } from "./protected-model-accounts.js";
 import { ProtectedSpecialistTaskSchema } from "./protected-specialists.js";
-import { ProtectedTurnDiagnosticsSchema } from "./protected-turn-diagnostics.js";
+import {
+  ProtectedLatestTurnIssueSchema,
+  ProtectedTurnDiagnosticsSchema,
+} from "./protected-turn-diagnostics.js";
 import {
   ProtectedTurnErrorEventSchema,
   ProtectedTurnProgressEventSchema,
@@ -547,6 +550,8 @@ export const ProtectedChatStorageSchema = node({
 export const ProtectedExportSchema = node({ chats: Type.Array(ProtectedChatSchema) });
 export const ProtectedChatResponseSchema = node({
   chat: ProtectedChatSchema,
+  // Sent on owned chat reads for latest-turn-issue-v1 clients.
+  latestTurnIssue: Type.Optional(Type.Union([ProtectedLatestTurnIssueSchema, Type.Null()])),
   // Sent only to chat-pages-v1 clients that asked for a page; `start` indexes the chat's messages.
   page: Type.Optional(
     node({

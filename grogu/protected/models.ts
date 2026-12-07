@@ -46,7 +46,27 @@ export type ProtectedCopilotModel = {
 // Only GitHub's public account-tier endpoints can receive a parallel probe. Tenant-specific
 // credentials and alternate endpoints always wait for fresh GitHub account discovery.
 const recentAccountMs = 60_000;
+const warmRefreshAheadMs = 10_000;
+const maxConcurrentCatalogWarms = 4;
 const catalogRetryTimeoutMs = 5_000;
+
+function copilotLookupScope(accessToken: string, profileId: string, pinned: boolean) {
+  let bound: ReturnType<typeof parseGithubCopilotBoundToken>;
+  try {
+    bound = parseGithubCopilotBoundToken(accessToken);
+  } catch {
+    throw new ProtectedError(401, "provider_auth_failed", "Reconnect this provider first.");
+  }
+  const domain =
+    bound?.githubDomain ?? normalizeGithubCopilotDomain(process.env.COPILOT_GITHUB_DOMAIN);
+  const key =
+    !pinned && domain === DEFAULT_GITHUB_COPILOT_DOMAIN
+      ? createHash("sha256")
+          .update(JSON.stringify([profileId, accessToken]))
+          .digest("hex")
+      : undefined;
+  return { bound, domain, key };
+}
 
 function pinnedCopilotQualificationFetch(
   expectedUrl: string,
@@ -151,7 +171,8 @@ export function createProtectedCopilotModelLookup(
   // catalog for that long removes both checks from the turn's critical path; inference still
   // authenticates every request, and any denial evicts the entry.
   const recent = new LruCache<{ baseUrl: string; catalog: CatalogModel[]; until: number }>(64);
-  return async function fetchProtectedCopilotModels(
+  const warming = new Map<string, { current: boolean }>();
+  async function fetchProtectedCopilotModels(
     credential: { accessToken: string; expiresAt?: number },
     authority: {
       profileId: string;
@@ -166,6 +187,7 @@ export function createProtectedCopilotModelLookup(
       freshPublicAccountEndpoint?: string;
       note?: (name: "copilotAccountMs" | "copilotCatalogMs", ms: number) => void;
     },
+    warm?: { current: boolean },
   ): Promise<ProtectedCopilotModel[]> {
     const assertCredential = () => {
       authority.assertCurrent?.();
@@ -179,22 +201,29 @@ export function createProtectedCopilotModelLookup(
       }
     };
     assertCredential();
-    let bound: ReturnType<typeof parseGithubCopilotBoundToken>;
-    try {
-      bound = parseGithubCopilotBoundToken(credential.accessToken);
-    } catch {
-      throw new ProtectedError(401, "provider_auth_failed", "Reconnect this provider first.");
-    }
+    const pinnedEndpoint = options?.freshPublicAccountEndpoint;
+    const { bound, domain, key } = copilotLookupScope(
+      credential.accessToken,
+      authority.profileId,
+      pinnedEndpoint !== undefined,
+    );
     const api = await loadApi();
     const githubToken = bound?.token ?? credential.accessToken;
-    let key: string | undefined;
     const probe = new AbortController();
+    const mayPublish = (cacheKey: string) => {
+      if (warm) {
+        return warm.current;
+      }
+      // A completed foreground confirmation takes precedence over an older warm probe.
+      const pending = warming.get(cacheKey);
+      if (pending) {
+        pending.current = false;
+      }
+      return true;
+    };
     try {
       await authority.revalidate();
       assertCredential();
-      const domain =
-        bound?.githubDomain ?? normalizeGithubCopilotDomain(process.env.COPILOT_GITHUB_DOMAIN);
-      const pinnedEndpoint = options?.freshPublicAccountEndpoint;
       let retried = false;
       const readWithRetry = async <T>(
         stage: "account" | "catalog",
@@ -252,11 +281,6 @@ export function createProtectedCopilotModelLookup(
           "model_unavailable",
           "The private model route is unavailable.",
         );
-      }
-      if (pinnedEndpoint === undefined && domain === DEFAULT_GITHUB_COPILOT_DOMAIN) {
-        key = createHash("sha256")
-          .update(JSON.stringify([authority.profileId, credential.accessToken]))
-          .digest("hex");
       }
       const readCatalog = async (baseUrl: string, apiKey: string, signal: AbortSignal) => {
         const start = performance.now();
@@ -353,31 +377,34 @@ export function createProtectedCopilotModelLookup(
         options?.note?.("copilotCatalogMs", ms);
         await authority.revalidate();
         assertCredential();
-        if (key && isPublicCopilotAccountEndpoint(auth.baseUrl)) {
-          routes.set(key, {
-            baseUrl: auth.baseUrl,
-            until: Math.min(Date.now() + 5 * 60_000, credential.expiresAt ?? Infinity),
-          });
-        } else if (key) {
-          routes.delete(key);
-        }
         return { auth, catalog, qualifiedRuntimeAuth };
       };
       const reused = pinnedEndpoint === undefined && key ? recent.get(key) : undefined;
       let auth: { baseUrl: string };
       let catalog: CatalogModel[];
       let qualifiedRuntimeAuth: QualifiedCopilotRuntimeAuth | undefined;
-      if (reused && reused.until > Date.now()) {
+      if (!warm && reused && reused.until > Date.now()) {
         ({ catalog } = reused);
         auth = { baseUrl: reused.baseUrl };
       } else {
         ({ auth, catalog, qualifiedRuntimeAuth } = await confirmAccount());
-        if (key && isPublicCopilotAccountEndpoint(auth.baseUrl)) {
-          recent.set(key, {
-            baseUrl: auth.baseUrl,
-            catalog,
-            until: Math.min(Date.now() + recentAccountMs, credential.expiresAt ?? Infinity),
-          });
+        assertCredential();
+        if (key && mayPublish(key)) {
+          if (isPublicCopilotAccountEndpoint(auth.baseUrl)) {
+            const now = Date.now();
+            routes.set(key, {
+              baseUrl: auth.baseUrl,
+              until: Math.min(now + 5 * 60_000, credential.expiresAt ?? Infinity),
+            });
+            recent.set(key, {
+              baseUrl: auth.baseUrl,
+              catalog,
+              until: Math.min(now + recentAccountMs, credential.expiresAt ?? Infinity),
+            });
+          } else {
+            routes.delete(key);
+            recent.delete(key);
+          }
         }
       }
       return catalog.filter(api.isCopilotCatalogModelVisible).map((definition) => {
@@ -409,7 +436,11 @@ export function createProtectedCopilotModelLookup(
         return row;
       });
     } catch (error) {
-      if (key) {
+      const denied =
+        (error instanceof api.CopilotRuntimeAuthError ||
+          error instanceof LiveModelCatalogHttpError) &&
+        (error.status === 401 || error.status === 403);
+      if (key && (!warm || denied) && mayPublish(key)) {
         routes.delete(key);
         recent.delete(key);
       }
@@ -418,17 +449,48 @@ export function createProtectedCopilotModelLookup(
       if (error instanceof ProtectedError) {
         throw error;
       }
-      if (
-        (error instanceof api.CopilotRuntimeAuthError ||
-          error instanceof LiveModelCatalogHttpError) &&
-        (error.status === 401 || error.status === 403)
-      ) {
-        await authority.invalidate?.();
+      if (denied) {
+        if (!warm || warm.current) {
+          await authority.invalidate?.();
+        }
         throw new ProtectedError(401, "provider_auth_failed", "Reconnect this provider first.");
       }
       throw new ProtectedError(502, "provider_failed", "The model list could not be loaded.");
     } finally {
       probe.abort();
     }
-  };
+  }
+  return Object.assign(fetchProtectedCopilotModels, {
+    async warm(
+      credential: Parameters<typeof fetchProtectedCopilotModels>[0],
+      authority: Parameters<typeof fetchProtectedCopilotModels>[1],
+    ): Promise<void> {
+      const { key } = copilotLookupScope(credential.accessToken, authority.profileId, false);
+      const runway = Date.now() + warmRefreshAheadMs;
+      if (
+        !key ||
+        (credential.expiresAt ?? Infinity) <= runway ||
+        (recent.get(key)?.until ?? 0) > runway ||
+        warming.has(key) ||
+        warming.size >= maxConcurrentCatalogWarms
+      ) {
+        return;
+      }
+      const warm = { current: true };
+      warming.set(key, warm);
+      try {
+        await fetchProtectedCopilotModels(
+          credential,
+          {
+            ...authority,
+            signal: AbortSignal.any([authority.signal, AbortSignal.timeout(catalogRetryTimeoutMs)]),
+          },
+          undefined,
+          warm,
+        );
+      } finally {
+        warming.delete(key);
+      }
+    },
+  });
 }

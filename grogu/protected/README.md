@@ -3470,6 +3470,11 @@ both checks succeed, a turn or model list with the same profile and credential
 reuses that account endpoint and model list, so a quick follow-up turn skips both
 network checks. The turn still checks Alcove access, and the provider still
 authenticates every model request. Any denial forgets the entry.
+Composer focus can prepare the public Copilot model catalog for a connected
+server account, or refresh it within ten seconds of expiration. This does not
+delay the warm-up response or extend a catalog's lifetime without a successful
+recheck. Send still checks current account access and uses the regular lookup
+if no fresh catalog is ready.
 After that minute, a lookup can check the account and read the catalog in parallel.
 Both checks must succeed. If GitHub reports a different endpoint, Alcove reads
 that catalog instead. Enterprise tenant credentials always resolve the account

@@ -82,6 +82,7 @@ async function serverAccountFixture(
 ) {
   t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
   const account = { revoked: false };
+  let catalogWarm: () => Promise<void> = async () => {};
   t.mock.module(new URL("./model-accounts.ts", import.meta.url).href, {
     namedExports: {
       ...modelAccountStorage,
@@ -127,7 +128,7 @@ async function serverAccountFixture(
     namedExports: {
       ...models,
       createProtectedCopilotModelLookup() {
-        return async (
+        const lookup = async (
           _credential: unknown,
           authority: { signal: AbortSignal; revalidate: () => Promise<void> },
         ): Promise<models.ProtectedCopilotModel[]> => {
@@ -155,6 +156,7 @@ async function serverAccountFixture(
             },
           ];
         };
+        return Object.assign(lookup, { warm: () => catalogWarm() });
       },
     },
   });
@@ -255,6 +257,9 @@ async function serverAccountFixture(
   return {
     stateDir,
     account,
+    onCatalogWarm: (warm: () => Promise<void>) => {
+      catalogWarm = warm;
+    },
     capabilities,
     memberRequest,
     firstTurn,
@@ -636,11 +641,26 @@ void test("server-account first turns preserve warm routing and account lifetime
     async () => {
       assert.equal(fixture.capabilities.chatWarm, true);
       const draftRequestId = randomUUID();
-      const warm = await fixture.memberRequest("/chat-warm", {
-        method: "POST",
-        body: JSON.stringify({ draftRequestId, provider: "github-copilot", model: modelId }),
+      const catalog = createDeferred<void>();
+      let catalogStarted = false;
+      fixture.onCatalogWarm(() => {
+        catalogStarted = true;
+        return catalog.promise;
       });
-      assert.equal(warm.status, 204);
+      try {
+        const warm = await withinTest(
+          fixture.memberRequest("/chat-warm", {
+            method: "POST",
+            body: JSON.stringify({ draftRequestId, provider: "github-copilot", model: modelId }),
+          }),
+          t.signal,
+        );
+        assert.equal(warm.status, 204);
+        assert.equal(catalogStarted, true);
+      } finally {
+        catalog.resolve();
+        fixture.onCatalogWarm(async () => {});
+      }
       assert.equal(warmups.length, 1);
       assert.equal(warmups[0]?.[2], modelId);
       assert.equal((await fixture.memberRequest(`/first-turns/${draftRequestId}`)).status, 404);

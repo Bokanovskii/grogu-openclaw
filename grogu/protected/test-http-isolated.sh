@@ -114,7 +114,6 @@ node --input-type=module -e '
     PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY: "string",
     PROTECTED_OWNER_GMAIL_CONNECTION_CAPABILITY: "string",
     isProtectedForegroundGmailSearchInput: "function",
-    isProtectedForegroundGmailSearchAnswer: "function",
     isProtectedForegroundGmailSearchFrame: "function",
     PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY: "string",
     PROTECTED_FOREGROUND_RECENT_MESSAGES_MAX_ROWS: "number",

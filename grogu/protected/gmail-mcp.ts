@@ -166,8 +166,6 @@ export type AdmittedGmailMcpOperation = Readonly<{
   diagnostics?: Omit<GmailSearchProgress, "stage">;
   /** Rechecks the grant before replaying an auto-approved read. */
   revalidateApproval?: () => Promise<void>;
-  /** Notes that Google asked for, and received, single-read approval. */
-  approved?: () => undefined;
 }>;
 
 function providerCall(request: GmailMcpRequest) {
@@ -344,7 +342,6 @@ function approveGmailRead(operation: AdmittedGmailMcpOperation, result: unknown)
     throw new Error("Gmail MCP did not offer approval for a single read.");
   }
   operation.diagnostics?.parsed("approval");
-  operation.approved?.();
   return {
     requestState: challenge.data.requestState,
     inputResponses: {

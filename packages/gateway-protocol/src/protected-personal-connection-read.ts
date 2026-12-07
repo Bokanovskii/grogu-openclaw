@@ -238,48 +238,9 @@ export const isProtectedForegroundGmailSearchInput = (
   Value.Check(ProtectedForegroundGmailSearchInputSchema, value) &&
   value.query.length <= gmailSearchMaxTextLength;
 
-const allowOnce = Type.Literal("ALLOW_ONCE");
-const denyOnce = Type.Literal("DENY_ONCE");
-export const ProtectedForegroundGmailSearchAnswerSchema = node({
-  choice: Type.Union([allowOnce, denyOnce]),
-});
-export type ProtectedForegroundGmailSearchAnswer = Static<
-  typeof ProtectedForegroundGmailSearchAnswerSchema
->;
-export const isProtectedForegroundGmailSearchAnswer = (
-  value: unknown,
-): value is ProtectedForegroundGmailSearchAnswer =>
-  Value.Check(ProtectedForegroundGmailSearchAnswerSchema, value);
-
-const gmailChoiceMaxLabelLength = 128;
-const gmailChoiceLabel = Type.String({
-  minLength: 1,
-  maxLength: gmailChoiceMaxLabelLength,
-  pattern: withoutControls,
-});
-const allowOnceChoice = node({ value: allowOnce, label: gmailChoiceLabel });
-const denyOnceChoice = node({ value: denyOnce, label: gmailChoiceLabel });
-const gmailSearchApproval = node({
-  kind: Type.Literal("approval"),
-  id: Type.String({ minLength: 36, maxLength: 36, pattern: "^[a-f0-9-]{36}$" }),
-  expiresAt,
-  choices: Type.Union([
-    Type.Tuple([allowOnceChoice]),
-    Type.Tuple([allowOnceChoice, denyOnceChoice]),
-    Type.Tuple([denyOnceChoice, allowOnceChoice]),
-  ]),
-});
-const gmailProviderApproval = Type.Union([
-  Type.Literal("not-requested"),
-  Type.Literal("allowed-once"),
-]);
-export type ProtectedForegroundGmailProviderApproval = Static<typeof gmailProviderApproval>;
-
 export const ProtectedForegroundGmailSearchFrameSchema = Type.Union([
-  gmailSearchApproval,
   node({
     kind: Type.Literal("result"),
-    providerApproval: gmailProviderApproval,
     threads: Type.Array(
       node({
         subject: Type.Union([Type.String({ maxLength: gmailSearchMaxTextLength }), Type.Null()]),
@@ -288,7 +249,6 @@ export const ProtectedForegroundGmailSearchFrameSchema = Type.Union([
       { maxItems: gmailSearchMaxThreads },
     ),
   }),
-  node({ kind: Type.Literal("denied") }),
   node({ kind: Type.Literal("unavailable") }),
 ]);
 export type ProtectedForegroundGmailSearchFrame = Static<
@@ -298,9 +258,7 @@ export const isProtectedForegroundGmailSearchFrame = (
   value: unknown,
 ): value is ProtectedForegroundGmailSearchFrame =>
   Value.Check(ProtectedForegroundGmailSearchFrameSchema, value) &&
-  (value.kind === "approval"
-    ? value.choices.every(({ label }) => label.length <= gmailChoiceMaxLabelLength)
-    : value.kind !== "result" ||
-      value.threads.every(
-        ({ subject }) => subject === null || subject.length <= gmailSearchMaxTextLength,
-      ));
+  (value.kind !== "result" ||
+    value.threads.every(
+      ({ subject }) => subject === null || subject.length <= gmailSearchMaxTextLength,
+    ));

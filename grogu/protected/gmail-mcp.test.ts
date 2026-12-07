@@ -360,18 +360,11 @@ test("discards the error body without reading it outside Settings diagnostics", 
 
 test("every Gmail read answers Google's per-read approval with ALLOW_ONCE", async () => {
   reply = ({ id }) => (id === 1 ? rpcResponse(id, challenge) : complete(id, message));
-  let approvals = 0;
-  assert.deepEqual(
-    await executeGmailMcpOperation({
-      ...admitted(),
-      approved: () => {
-        approvals += 1;
-        return undefined;
-      },
-    }),
-    { kind: "message", id: "message-7", plaintextBody: syntheticBody },
-  );
-  assert.equal(approvals, 1);
+  assert.deepEqual(await executeGmailMcpOperation(admitted()), {
+    kind: "message",
+    id: "message-7",
+    plaintextBody: syntheticBody,
+  });
   assert.deepEqual(captured[1]?.rpc.params.inputResponses, {
     approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
   });
@@ -485,7 +478,7 @@ test("a foreground read snapshots its binding and auto-approves only the exact c
   await assert.rejects(f.run(), /already used/);
   assert.equal(await pending, "completed");
   assert.deepEqual(f.released, [
-    [{ kind: "message", id: "message-7", plaintextBody: syntheticBody }, "allowed-once"],
+    [{ kind: "message", id: "message-7", plaintextBody: syntheticBody }],
   ]);
   assert.deepEqual(
     captured.map(({ rpc }) => [rpc.id, rpc.method, rpc.params.name]),
@@ -511,10 +504,10 @@ test("a foreground read snapshots its binding and auto-approves only the exact c
   );
 });
 
-test("direct completion releases without a Google approval and stale actions send nothing", async () => {
+test("direct completion releases once and stale actions send nothing", async () => {
   const direct = foregroundFixture();
   assert.equal(await direct.run(), "completed");
-  assert.equal(direct.released[0]?.[1], "not-requested");
+  assert.equal(direct.released.length, 1);
   const wrongRun = foregroundFixture();
   wrongRun.changeRun();
   await assert.rejects(wrongRun.run(), /no longer authorized/);

@@ -1,4 +1,3 @@
-import type { ProtectedForegroundGmailProviderApproval } from "@openclaw/gateway-protocol/protected";
 import type { createGmailCredentialCustody } from "./gmail-credential-custody.js";
 import type { AdmittedGmailMcpOperation } from "./gmail-mcp.js";
 import type { GmailSearchProgress } from "./gmail-search-diagnostics.js";
@@ -38,21 +37,13 @@ export function prepareGmailForegroundRead({
   assertCurrent: (binding: Binding) => undefined;
   revalidate: (assertCurrent: () => undefined) => Promise<void>;
   pinnedVersion?: string;
-  releasePrivateResult: (
-    result: Result,
-    approval: ProtectedForegroundGmailProviderApproval,
-  ) => undefined;
+  releasePrivateResult: (result: Result) => undefined;
 }) {
   const { profileId, connectionId, googleAccountId, sessionHash, runId } = action.binding;
   const binding = Object.freeze({ profileId, connectionId, googleAccountId, sessionHash, runId });
   const request = Object.freeze({ ...action.request });
   const { signal } = action;
   let started = false;
-  let approval: ProtectedForegroundGmailProviderApproval = "not-requested";
-  const approved = () => {
-    approval = "allowed-once";
-    return undefined;
-  };
 
   return async () => {
     if (started) {
@@ -62,12 +53,12 @@ export function prepareGmailForegroundRead({
     const assertAction = () => assertCurrent(binding);
     const outcome = await custody.execute(
       { connection: binding, sessionHash, signal, assertCurrent: assertAction },
-      { request, approved },
+      { request },
       {
         pinnedVersion,
         diagnostics,
         revalidate: () => revalidate(assertAction),
-        release: (result) => releasePrivateResult(result, approval),
+        release: releasePrivateResult,
       },
     );
     return outcome.kind;

@@ -1,9 +1,7 @@
-import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import {
   MAIN_CONNECTOR_DESCRIPTIONS,
   MAIN_CONNECTOR_PARAMETERS,
   type MainConnectorBindings,
-  type MainConnectorReadOutcome,
 } from "./main-connector-tools/contract.js";
 
 const names = [
@@ -22,12 +20,4 @@ export function ownerSdkConnectorDefinitions(binding?: MainConnectorBindings) {
       description: MAIN_CONNECTOR_DESCRIPTIONS[name],
       parameters: MAIN_CONNECTOR_PARAMETERS[name],
     }));
-}
-
-export function ownerSdkConnectorResult(outcome: MainConnectorReadOutcome) {
-  return JSON.stringify(
-    outcome.status === "ok"
-      ? { status: "ok", result: wrapExternalContent(outcome.text, { source: "api" }) }
-      : { status: "unavailable", message: outcome.message },
-  );
 }

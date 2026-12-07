@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { cp, mkdir } from "node:fs/promises";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
+import {
+  createPluginCache,
+  retirePluginCache,
+  withPluginCache,
+} from "../../src/plugins/plugin-cache.js";
+import { bindPluginInstanceModuleLoader } from "../../src/plugins/plugin-instance-module-loader.js";
+import { PluginInstance } from "../../src/plugins/plugin-instance.js";
+import type { OpenClawPluginToolFactory } from "../../src/plugins/tool-types.js";
+import { captureEnv } from "../../src/test-utils/env.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { MainConnectorBindings } from "./main-connector-tools/contract.js";
+
+void test("the captured connector package supplies Calendar, Messages, and Gmail tools", async (t) => {
+  const dirs = createTempDirTracker();
+  const artifacts = fileURLToPath(new URL("../../.artifacts/", import.meta.url));
+  await mkdir(artifacts, { recursive: true });
+  const fixture = dirs.make("alcove-main-connectors-", artifacts);
+  const packageRoot = path.join(fixture, "main-connector-tools");
+  const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+  process.env.OPENCLAW_STATE_DIR = path.join(fixture, "state");
+  const cache = createPluginCache();
+  const instance = new PluginInstance("alcove-main-connectors", { cache });
+  t.after(async () => {
+    try {
+      await instance.dispose();
+      await retirePluginCache(cache);
+    } finally {
+      env.restore();
+      dirs.cleanup();
+    }
+  });
+  await cp(fileURLToPath(new URL("./main-connector-tools/", import.meta.url)), packageRoot, {
+    recursive: true,
+  });
+  const source = path.join(packageRoot, "index.ts");
+  const loaded = withPluginCache(cache, () => {
+    bindPluginInstanceModuleLoader({
+      instance,
+      origin: "config",
+      source,
+      rootDir: path.dirname(source),
+    });
+    return instance.loadModule(source);
+  });
+  assert.ok(isRecord(loaded) && isRecord(loaded.default));
+  const { register } = loaded.default;
+  assert.ok(typeof register === "function");
+
+  let factory: OpenClawPluginToolFactory<2> | undefined;
+  register(
+    createTestPluginApi({
+      registerTool(tool) {
+        if (typeof tool === "object" && "create" in tool && tool.contextVersion === 2) {
+          factory = tool;
+        }
+      },
+    }),
+  );
+  assert.ok(factory);
+  const binding: MainConnectorBindings = {
+    names: [
+      "calendar_list_events",
+      "count_messages",
+      "gmail_read_thread",
+      "gmail_search_threads",
+      "recent_messages",
+      "search_messages",
+    ],
+    async read() {
+      return { status: "ok", text: "Synthetic thread body." };
+    },
+    assertReleaseCurrent() {},
+  };
+  const tools = factory.create({
+    assertInvocationCurrent() {},
+    toolRuntimeBindings: { "alcove-main-connectors": binding },
+  });
+  assert.ok(Array.isArray(tools));
+  assert.deepEqual(tools.map(({ name }) => name).toSorted(), binding.names);
+  const gmail = tools.find(({ name }) => name === "gmail_read_thread");
+  assert.ok(gmail);
+  const result = await gmail.execute("fixture-call", { threadId: "fixture-thread" });
+  const block = result.content[0];
+  assert.ok(block?.type === "text");
+  const output: unknown = JSON.parse(block.text);
+  assert.ok(isRecord(output));
+  assert.equal(output.status, "ok");
+  assert.ok(typeof output.result === "string");
+  assert.match(output.result, /EXTERNAL_UNTRUSTED_CONTENT/u);
+  assert.match(output.result, /Synthetic thread body\./u);
+});

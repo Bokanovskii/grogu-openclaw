@@ -24,6 +24,7 @@ import type {
   MainConnectorBindings,
   MainConnectorToolName,
 } from "./main-connector-tools/contract.js";
+import { serializeMainConnectorResult } from "./main-connector-tools/result.js";
 import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   OWNER_WORKER_EXTENDED_PROMPT,
@@ -34,7 +35,7 @@ import {
   ownerWorkerToolLimit,
 } from "./member-worker-contract.js";
 import { createOwnerReasoningSummary } from "./member-worker-reasoning-summary.js";
-import { ownerSdkConnectorDefinitions, ownerSdkConnectorResult } from "./owner-sdk-connectors.js";
+import { ownerSdkConnectorDefinitions } from "./owner-sdk-connectors.js";
 import { ownerScriptTools, type OwnerScriptToolName } from "./script-tools/contract.js";
 
 const responseLimit = 4 * 1024 * 1024;
@@ -556,7 +557,7 @@ export function createOwnerWorkerInference(options: {
         if (result.status === "ok") {
           releasedConnector = connector.name;
         }
-        output = ownerSdkConnectorResult(result);
+        output = serializeMainConnectorResult(result);
       } else if (automation) {
         const result = await automation.execute(
           call.call_id,

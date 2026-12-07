@@ -3976,6 +3976,12 @@ export function createProtectedHttp(options: {
                 status: "staged" as const,
                 state: "pending-source-commit" as const,
                 operationId: post.operationId,
+                ...(context.automationRunId && postInput.destination.kind === "main"
+                  ? {
+                      message:
+                        "The post to Main is queued. Alcove will deliver it after this run completes successfully. No need to send it again.",
+                    }
+                  : {}),
               };
             },
           }

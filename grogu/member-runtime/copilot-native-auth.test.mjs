@@ -1432,9 +1432,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     t.mock.method(session.rpc.mcp, "startServer", async (request) => {
       const { config: browser } = request;
       browserStarts++;
+      const node = browser.args.indexOf(process.execPath);
+      assert.equal(browser.command, "/usr/bin/xvfb-run");
+      assert.ok(browser.args[node - 1].endsWith("/browser-window-manager.py"));
       if (process.platform !== "linux") {
         // The macOS fixture exercises MCP dispatch, not the guest's X11 display.
-        const node = browser.args.indexOf(process.execPath);
         browser.command = process.execPath;
         browser.args = [...browser.args.slice(node + 1), "--headless"];
       }

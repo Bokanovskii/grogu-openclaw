@@ -648,6 +648,32 @@ class BootstrapTests(unittest.TestCase):
                     process.assert_not_called()
                 self.assertFalse(stage.exists())
 
+    def test_owner_service_oci_refuses_a_missing_or_empty_measured_workspace_label(self):
+        for labels in ({}, {control.WORKSPACE_PEAK_LABEL: ""}, {control.WORKSPACE_PEAK_LABEL: "0"}):
+            with self.subTest(labels=labels), self.assertRaisesRegex(
+                    ValueError, "measured native workspace peak"):
+                control.require_measured_workspace({"config": {"Labels": labels}})
+        self.assertEqual(control.require_measured_workspace({
+            "config": {"Labels": {control.WORKSPACE_PEAK_LABEL: "536870912"}},
+        }), 536870912)
+        with tempfile.TemporaryDirectory() as directory:
+            script = """
+import importlib.util
+import sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("media", sys.argv[1])
+media = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(media)
+try:
+    media.require_owner_workspace_label(Path(sys.argv[2]), "sha256:" + "a" * 64)
+except FileNotFoundError:
+    pass
+else:
+    raise AssertionError("Expected OCI inspection to reject the missing archive")
+"""
+            subprocess.run([sys.executable, "-B", "-I", "-S", "-c", script, media.__file__,
+                            str(Path(directory) / "absent.tar")], check=True, timeout=10)
+
     def test_service_copilot_composition_refuses_unqualified_archive_before_source_fetch(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory).resolve() / "new-stage"

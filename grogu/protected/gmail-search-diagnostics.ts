@@ -8,8 +8,8 @@ type Stage =
   | "preview-projection";
 type HttpClass = "not-observed" | "1xx" | "2xx" | "3xx" | "4xx" | "5xx" | "other";
 type Parse = "not-observed" | "unusable" | "approval" | "result";
-type Timeout = "none" | "settings" | "provider" | "approval";
-type Outcome = "refused" | "unavailable" | "result" | "denied" | "canceled";
+type Timeout = "none" | "settings" | "provider";
+type Outcome = "refused" | "unavailable" | "result" | "canceled";
 
 type ProviderStage = "initial-tool-call" | "approval-replay";
 

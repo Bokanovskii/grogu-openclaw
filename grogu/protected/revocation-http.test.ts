@@ -881,7 +881,6 @@ void test("standalone foreground Gmail search releases only the exact live priva
   };
   const completed = {
     kind: "result",
-    providerApproval: "allowed-once",
     threads: [{ subject: thread.messages[0]!.subject, messageCount: 2 }],
   };
   const unavailable = { kind: "unavailable" };
@@ -1036,7 +1035,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   const direct = await privateResponse(directResponse, 200);
   const directFrame: unknown = JSON.parse(direct);
   assert.ok(isProtectedForegroundGmailSearchFrame(directFrame));
-  assert.deepEqual(directFrame, { ...completed, providerApproval: "not-requested" });
+  assert.deepEqual(directFrame, completed);
   assert.ok(direct.endsWith("\n"));
   assert.deepEqual(latestDiagnostic(), { ...projected, outcome: "result" });
   heldReply = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };

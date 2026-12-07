@@ -531,7 +531,6 @@ async function exerciseOwnerGmail(
   const result = await record("bounded-private-search", await search(), 200);
   assert.deepEqual(JSON.parse(String(result)), {
     kind: "result",
-    providerApproval: "not-requested",
     threads: [{ subject: "Example subject", messageCount: 1 }],
   });
   if (!enrollment) {
@@ -546,7 +545,6 @@ async function exerciseOwnerGmail(
     assert.equal(approvedSearch.headers.get("content-type"), "application/x-ndjson; charset=utf-8");
     assert.deepEqual(JSON.parse(await approvedSearch.text()), {
       kind: "result",
-      providerApproval: "allowed-once",
       threads: [{ subject: "Example subject", messageCount: 1 }],
     });
     assert.deepEqual(gmailRequests.slice(requestStart), [1, 2]);

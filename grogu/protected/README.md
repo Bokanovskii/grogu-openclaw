@@ -4753,16 +4753,12 @@ or pagination fields. There is one action slot for the source.
 Keep the original no-store response stream open. It carries one JSON object per
 line. Gmail reads are always auto-approved: when Google asks for per-read
 approval, the adapter in `gmail-mcp.ts` answers `ALLOW_ONCE` itself and replays
-the call. The stream never carries an approval prompt. The same login can
-cancel at `DELETE .../gmail-search/:id`, which returns `204` when accepted.
-Disconnecting the original stream, logout, revocation, shutdown, or the
+the call. The stream never carries an approval prompt, and there is no answer
+or cancel route; close the stream to cancel. Disconnecting the original stream, logout, revocation, shutdown, or the
 deadline ends the action. The deadline is at most 60 seconds after the start.
 
-The terminal object has `kind: "result"`, `providerApproval`, and `threads`
-with only `subject` (up to 256 characters) and `messageCount`. Missing values
-are `null`. `providerApproval: "not-requested"` means a direct result, not
-Google approval. The value `"allowed-once"` means that Google asked and the
-server granted that single read. Before release, the server revalidates the login and
+The terminal object has `kind: "result"` and `threads` with only `subject`
+(up to 256 characters) and `messageCount`. Missing values are `null`. Before release, the server revalidates the login and
 makes sure that the same Gmail grant is still current.
 A failed action returns `kind: "unavailable"` without mail. The adapter keeps the opaque continuation
 private. The result is not persisted or sent to a conversation or model.

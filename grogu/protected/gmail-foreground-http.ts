@@ -69,10 +69,7 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
       let ended = false;
       const write = (value: ProtectedForegroundGmailSearchFrame) =>
         output.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
-      const finish = (
-        value?: Exclude<ProtectedForegroundGmailSearchFrame, { kind: "approval" }>,
-        canceled = false,
-      ) => {
+      const finish = (value?: ProtectedForegroundGmailSearchFrame, canceled = false) => {
         if (ended) {
           return false;
         }
@@ -123,12 +120,11 @@ export function createForegroundGmailSearch(source: ForegroundGmailSearchSource)
         },
         assertCurrent,
         revalidate: authority.revalidate,
-        releasePrivateResult(result, providerApproval) {
+        releasePrivateResult(result) {
           assertCurrent();
           diagnostic?.progress.stage("preview-projection");
           finish({
             kind: "result",
-            providerApproval,
             threads: projectGmailSearchPreviews(result, limit),
           });
           return undefined;

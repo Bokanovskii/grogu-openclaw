@@ -23,6 +23,7 @@ import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
 import { MemberWorkerFailure } from "./member-worker-contract.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
+import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
 import {
   prepareProtectedRuntimeDistribution,
   ProtectedWorkerBuildError,
@@ -415,9 +416,13 @@ async function startProtectedRuntimeWithEntries({
     control: createMemberWorkerControl(),
     loadBrowserModule: loadGuestBrowserModule,
     onCleanupError: (error) => {
-      const reason = error instanceof MemberWorkerFailure ? `: ${error.reason}` : "";
+      const reason =
+        error instanceof MemberWorkerFailure
+          ? `: ${error.reason}${error.operation ? ` (${error.operation})` : ""}`
+          : "";
+      const phase = error instanceof NativeSparePreparationFailure ? ` at ${error.phase}` : "";
       process.stderr.write(
-        `Protected script cleanup failed (${publicError(error).code}${reason}).\n`,
+        `Protected script cleanup failed (${publicError(error).code}${reason}${phase}).\n`,
       );
     },
   });

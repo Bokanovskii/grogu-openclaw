@@ -3,6 +3,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { Type } from "typebox";
 import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
+import { ProtectedError } from "./errors.js";
 import {
   MEMBER_WORKER_CHUNK_BYTES,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
@@ -124,6 +125,8 @@ export class NativeWorkerRequestFailure extends Error {
 }
 
 const unexpected = () => new MemberWorkerFailure("invalid-request");
+// Bound replay tracking for the whole turn. The guest's 32-call limit is concurrent only.
+const maxNativeToolCallsPerTurn = 128;
 
 export async function openMemberWorkerNativeSession(options: {
   control: MemberWorkerControl;
@@ -722,8 +725,26 @@ export async function openMemberWorkerNativeSession(options: {
             }
             case "tool": {
               replaySafe = false;
-              if (!tools.has(event.name) || handled.size >= 32 || handled.has(event.callId)) {
-                throw unexpected();
+              if (!tools.has(event.name)) {
+                throw new ProtectedError(
+                  502,
+                  "native_tool_not_admitted",
+                  "The private worker requested a tool that was not available for this turn.",
+                );
+              }
+              if (handled.has(event.callId)) {
+                throw new ProtectedError(
+                  502,
+                  "native_tool_duplicate",
+                  "The private worker repeated a tool call ID. The call was not executed again.",
+                );
+              }
+              if (handled.size >= maxNativeToolCallsPerTurn) {
+                throw new ProtectedError(
+                  422,
+                  "native_tool_limit",
+                  "This turn reached the 128-tool-call limit. Narrow what the automation checks in one run.",
+                );
               }
               handled.add(event.callId);
               await admitted.revalidate();

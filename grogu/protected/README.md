@@ -116,6 +116,8 @@ an explicit grant. Sparky still handles inference. Isolated automations keep
 GitHub tools without gaining access to member memory, Research topics, or
 personal connections. The managed Research job keeps its own topic access.
 If GitHub admission fails, Alcove reports the error and does not send the prompt.
+Service-token test profiles cannot use the default owner delegation. Use a test
+profile with an approved connection for a live Sparky proof.
 The server applies the same account and grant checks as Send. It prepares one
 speculative workspace and SDK session globally for a recently active member.
 It does not create a chat, load its transcript, send a provider turn, or start
@@ -3587,6 +3589,7 @@ Each admitted turn, including private Main, writes one `[protected-turn-timing]`
 completion. `admissionMs` counts from
 request handling start; `providerRequestStartMs`, `firstProviderOutputMs`,
 `firstClientVisibleOutputMs`, and `completionMs` count from the end of admission.
+If the client supplied a UUID request ID, `requestId` links the record to that request.
 It also has `accessChecks`, `accessValidationMs`, and the fixed `complete`,
 `failed`, or `interrupted` outcome. Failed turns include a fixed `failurePhase`
 and `failureReason` when known. A failed native workspace start also includes

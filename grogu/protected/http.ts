@@ -1110,8 +1110,15 @@ export function createProtectedHttp(options: {
       await own.revalidateOwnSelection();
       return { github: ownGithub, assertCurrent: own.assertCurrent };
     }
+    if (await isDevelopmentModelRecipient(authority.profileId)) {
+      throw new ProtectedError(
+        401,
+        "provider_credential_required",
+        "This test account has no GitHub Copilot connection for Sparky. Use a test account with an approved connection.",
+      );
+    }
     const delegatedGithub = options.ownerCopilotDelegation;
-    if (delegatedGithub && !(await isDevelopmentModelRecipient(authority.profileId))) {
+    if (delegatedGithub) {
       const owner = await readCopilotTestAdmission(options.ownerSubject);
       if (owner && owner.profileId !== authority.profileId) {
         await revalidateCopilotTestAdmission(owner);
@@ -1128,7 +1135,7 @@ export function createProtectedHttp(options: {
     throw new ProtectedError(
       401,
       "provider_credential_required",
-      "Connect GitHub Copilot or ask the owner to restore the default connection.",
+      "Sparky needs a GitHub Copilot connection. Connect it in Settings or ask the Alcove owner to restore the shared connection.",
     );
   };
   const delegatedLimits = createDelegatedModelLimits();
@@ -4887,6 +4894,7 @@ export function createProtectedHttp(options: {
               outcome,
               outcome === "complete" ? undefined : diagnostics?.issue,
               workerStartFailure,
+              run.requestId && uuidPattern.test(run.requestId) ? run.requestId : undefined,
             );
             const telemetryRequests = modelRequests.map((record) => ({
               requestId: record.requestId,

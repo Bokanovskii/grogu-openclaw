@@ -333,6 +333,7 @@ test("native idle cache uses only exact saved chat history and falls back before
     undefined,
     {
       stateDir,
+      ownerCopilotDelegation: { kind: "delegated-copilot", token: "github_pat_syntheticDedicated" },
       reportReader: createProtectedReportReader({
         digest,
         ownerSubject: subjects.admin,
@@ -578,8 +579,10 @@ test("native idle cache uses only exact saved chat history and falls back before
   );
   nativeReady = true;
   const timingRecords: {
+    requestId?: string;
     failurePhase?: string;
     failureReason?: string;
+    providerRequestStartMs?: number | null;
     workerFailure?: unknown;
   }[] = [];
   const originalInfo = console.info;
@@ -651,6 +654,42 @@ test("native idle cache uses only exact saved chat history and falls back before
   assert.equal(closeRefusals, 3);
   assert.equal(prompts.length, promptsBeforeFailures);
   startFailure = undefined;
+
+  const noConnectionRequestId = randomUUID();
+  const denied = await call(
+    "development",
+    "/first-turns",
+    {
+      method: "POST",
+      body: {
+        provider: "sparky",
+        model: "synthetic",
+        text: "Test the travel skill without an approved connection.",
+        requestId: noConnectionRequestId,
+      },
+    },
+    "first-turn-v1",
+  );
+  assert.equal(denied.status, 200);
+  const deniedEvents = (await denied.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const deniedStart = deniedEvents.find(({ type }) => type === "start");
+  const deniedError = deniedEvents.at(-1);
+  assert.equal(deniedStart.requestId, noConnectionRequestId);
+  assert.equal(deniedError.type, "error");
+  assert.equal(deniedError.code, "provider_credential_required");
+  assert.match(deniedError.message, /Use a test account with an approved connection/u);
+  const settled = await ok(
+    await call("development", `/chats/${deniedStart.chatId}/turn-diagnostics`),
+  );
+  assert.equal(settled.diagnostics[0].issue.summary, deniedError.message);
+  const deniedTiming = timingRecords.find(({ requestId }) => requestId === noConnectionRequestId);
+  assert.equal(deniedTiming?.failurePhase, "provider_request");
+  assert.equal(deniedTiming.failureReason, "auth");
+  assert.equal(deniedTiming.providerRequestStartMs, null);
+  assert.equal(prompts.length, promptsBeforeFailures);
 });
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {

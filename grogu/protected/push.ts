@@ -497,8 +497,8 @@ export async function notifyProtectedAutomationAlert(params: {
   await notifyProtectedOwner({
     ...owner,
     payload: {
-      title: "Grogu",
-      body: `${automationName}: ${headline}`,
+      title: `Grogu · ${automationName}`,
+      body: headline,
       tag: `automation-alert:${owner.main.messageId}`,
       url: `/#main/${encodeURIComponent(owner.main.chatId)}/${encodeURIComponent(owner.main.messageId)}`,
     },

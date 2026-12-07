@@ -3855,8 +3855,8 @@ void test("quiet decisions retain results without owner or follower notification
     {
       subscription,
       payload: JSON.stringify({
-        title: "Grogu",
-        body: "Rain watch: 🌧️ Rain threshold met now",
+        title: "Grogu · Rain watch",
+        body: "🌧️ Rain threshold met now",
         tag: "automation-alert:synthetic-message",
         url: "/#main/synthetic-main/synthetic-message",
       }),

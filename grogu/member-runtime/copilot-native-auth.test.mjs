@@ -203,7 +203,7 @@ test("native sends forward the logical journal turn ID separately from the promp
   }
 });
 
-test("native fetch adds browser guidance only to the SDK raw HTML fallback", async (t) => {
+test("native fetch distinguishes blocked sites from raw HTML and ordinary results", async (t) => {
   const start = t.mock.method(CopilotClient.prototype, "createSession", async () => ({}));
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
@@ -224,10 +224,12 @@ test("native fetch adds browser guidance only to the SDK raw HTML fallback", asy
       /raw HTML, not a rendered page.*use Playwright/u,
     );
     assert.equal(capture("web_fetch", `<div>${fallback}</div>`), undefined);
-    assert.equal(
-      capture("web_fetch", "Failed to fetch https://example.org/ - status code 403"),
-      undefined,
+    const blocked = "Error: Failed to fetch https://example.org/ - status code 403";
+    assert.match(
+      capture("web_fetch", blocked).additionalContext,
+      /site blocked access \(HTTP 403\).*independent public source.*Do not reopen/u,
     );
+    assert.equal(capture("web_fetch", `<article>${blocked}</article>`), undefined);
     assert.equal(capture("browser_navigate", fallback), undefined);
   } finally {
     await session.close();
@@ -1523,7 +1525,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.ok(systemBytes < 37_000, `Native system prompt used ${systemBytes} bytes.`);
   const instructions = systemMessages.map(({ content }) => content).join("\n");
   assert.match(instructions, /web_fetch.*empty JavaScript shell.*Use Playwright/u);
-  assert.match(instructions, /denies access.*report the site and any observed HTTP status/u);
+  assert.match(instructions, /denies access.*site blocked access.*independent public source/u);
   assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "gmail_search_threads"));

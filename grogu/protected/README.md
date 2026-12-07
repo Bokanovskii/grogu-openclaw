@@ -4768,8 +4768,10 @@ The owner's Gmail connection is read-only. Without a query, `gmail_search_thread
 returns up to 10 inbox previews from the last seven days. A Gmail query searches
 outside the inbox unless it includes `in:inbox`. Each page includes sender, date,
 subject, snippet, and thread ID when available. Pass `nextPageToken` back as
-`pageToken` with the same query to continue. `gmail_read_thread` takes a thread ID and returns
-plain text for up to five messages, with at most 4 KiB per body and 6 KiB
+`pageToken` with the same query to continue. For a personal delivery or tracking
+question, search Gmail for the relevant message even if the request does not
+mention email. `gmail_read_thread` takes a thread ID and returns plain text for
+up to five messages, with at most 4 KiB per body and 6 KiB
 across the thread. The result flags truncation and excludes HTML and attachments.
 These tools are available without tool search; the Gmail grant stays on the
 host and is rechecked before releasing each result.

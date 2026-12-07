@@ -22,6 +22,7 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   const bearer = "fixture-access";
   const calls: string[] = [];
   const registrations: string[][] = [];
+  let discoveryStatus = 200;
   let beforeTokenResponse: () => void | Promise<void> = () => {};
   t.mock.module("../../src/infra/net/fetch-guard.js", {
     exports: {
@@ -37,11 +38,18 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
         });
         switch (url) {
           case "https://seats.aero/.well-known/oauth-protected-resource/mcp":
-            return reply({
-              resource,
-              authorization_servers: [issuer],
-              scopes_supported: ["seats.account.read", "seats.awards.read", "seats.reference.read"],
-            });
+            return reply(
+              {
+                resource,
+                authorization_servers: [issuer],
+                scopes_supported: [
+                  "seats.account.read",
+                  "seats.awards.read",
+                  "seats.reference.read",
+                ],
+              },
+              discoveryStatus,
+            );
           case `${issuer}/.well-known/oauth-authorization-server`:
             return reply({
               issuer,
@@ -200,6 +208,36 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   const start = (extra?: Record<string, string>) =>
     fetchApp(route, { method: "POST", headers: { ...headers, ...extra }, body: "{}" });
   assert.equal((await start({ "x-fixture-test-lane": "owner" })).status, 404);
+  discoveryStatus = 429;
+  const diagnostics: string[] = [];
+  const stderr = t.mock.method(process.stderr, "write", (line: string) => {
+    diagnostics.push(line);
+    return true;
+  });
+  try {
+    const refused = await start();
+    assert.equal(refused.status, 502);
+    const { error } = await refused.json();
+    assert.equal(error.code, "travel_oauth_failed");
+    assert.match(error.message, /discovery information \(HTTP 429\)/u);
+    assert.deepEqual(
+      diagnostics
+        .filter((line) => line.includes('"event":"travel-oauth-start-failed"'))
+        .map((line) => JSON.parse(line)),
+      [
+        {
+          event: "travel-oauth-start-failed",
+          provider: "seats-aero",
+          phase: "resource_metadata",
+          upstreamStatus: 429,
+          upstreamMethod: "GET",
+        },
+      ],
+    );
+  } finally {
+    stderr.mock.restore();
+    discoveryStatus = 200;
+  }
   const started = await start();
   assert.equal(started.status, 200, await started.clone().text());
   const first = await started.json();

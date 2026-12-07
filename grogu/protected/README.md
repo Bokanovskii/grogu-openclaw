@@ -2310,6 +2310,13 @@ are opaque and change when the service restarts. Refresh the list after a 404.
 An account mismatch returns 403 `profile_mismatch`; an unavailable review owner
 returns 503 `unavailable`.
 
+For a native turn with member memory enabled, Alcove can read a coarse
+`Home location:` or `Home city:` from that member's private `USER.md`. If
+the field is absent, Alcove checks the imported personal profile and can
+search the member's saved notes when a request needs a location. A time
+zone is only a search hint. If official sources leave several places
+plausible, Alcove distinguishes them or asks which place the member means.
+
 Clients that support deletion opt in with `memory-v2`. The memory capability
 also includes `delete`, and note reads include an opaque `revision`. Send that
 revision in `If-Match` to `DELETE /api/protected/v1/memory/:id`. The service

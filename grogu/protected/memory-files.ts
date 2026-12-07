@@ -4,6 +4,7 @@ import { FsSafeError } from "../../src/infra/fs-safe.js";
 import type { StorageFiles } from "./capacity.js";
 
 const root = "member-memory";
+export const PERSONAL_GROGU_MEMORY_IMPORT_ROOT = "memory/imports/personal-grogu";
 
 /** Restrict a member's authorized files to the virtual memory workspace. */
 export function createMemberMemoryReadFiles(files: AuthorizedUserFiles): MemberMemoryReadFiles {

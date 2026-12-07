@@ -17,13 +17,12 @@ import {
   withOfflineProtectedMember,
 } from "./maintain-member.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
+import { PERSONAL_GROGU_MEMORY_IMPORT_ROOT } from "./memory-files.js";
 import type { parseRuntimeSettings } from "./settings.js";
 
 const maxExportBytes = 4 * 1024 * 1024;
 const maxNoteBytes = 256 * 1024;
 const maxNotes = 500;
-/** Imported notes stay separate, like Memory Core's own `memory/imports/<source>/` layout. */
-const importRoot = "memory/imports/personal-grogu";
 
 const inputSchema = Type.Object(
   {
@@ -177,7 +176,7 @@ export async function importProtectedMemoryNotes(
       const importNotes = (files?: AuthorizedUserFiles) => async () => {
         for (const note of candidates) {
           await revalidate();
-          const name = `member-memory/${importRoot}/${note.path}`;
+          const name = `member-memory/${PERSONAL_GROGU_MEMORY_IMPORT_ROOT}/${note.path}`;
           const current = files ? await readExisting(files, name) : undefined;
           if (current === note.content) {
             exists.push(note.path);

@@ -4,6 +4,7 @@ import { resolveMemorySearchIndexConfig } from "../../src/agents/memory-search.j
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { createSubsystemLogger } from "../../src/logging/subsystem.js";
 import {
+  assertMemoryAudienceCurrent,
   assertMemoryAudienceDelegation,
   mintMemberMemoryAudience,
 } from "../../src/plugins/memory-audience.js";
@@ -13,12 +14,42 @@ import {
   readUserProfileAliasRevision,
 } from "../../src/state/user-profile-events.js";
 import type { StorageFiles } from "./capacity.js";
-import { createMemberMemoryFiles } from "./memory-files.js";
+import { createMemberMemoryFiles, PERSONAL_GROGU_MEMORY_IMPORT_ROOT } from "./memory-files.js";
 
 const log = createSubsystemLogger("protected/member-memory");
 const loadMemoryCore = () => import("../../extensions/memory-core/api.js");
 const workspaceGeneration = (profileId: string, revision: number) =>
   createHash("sha256").update(profileId).update("\0").update(String(revision)).digest("hex");
+const maxProfileBytes = 16 * 1024;
+const homeLocationLine = /^(?:[-*]\s+)?(?:\*\*)?home (?:city|location):(?:\*\*)?\s*(.*)$/iu;
+const locality = /^[\p{L}\p{M}][\p{L}\p{M}\p{Zs}.,'’()-]{0,119}$/u;
+
+async function readHomeLocation(files: MemberMemoryBinding["files"]) {
+  for (const path of ["USER.md", `${PERSONAL_GROGU_MEMORY_IMPORT_ROOT}/USER.md`]) {
+    const stat = await files.stat(path);
+    if (!stat?.isFile || stat.size > maxProfileBytes) {
+      continue;
+    }
+    const profile = await files.read(path);
+    if (!profile || Buffer.byteLength(profile) > maxProfileBytes) {
+      continue;
+    }
+    let location: string | undefined;
+    for (const line of profile.split(/\r?\n/u)) {
+      const value = homeLocationLine.exec(line.trim())?.[1]?.trim();
+      if (value !== undefined) {
+        if (!locality.test(value) || (location && location !== value)) {
+          return undefined;
+        }
+        location = value;
+      }
+    }
+    if (location) {
+      return location;
+    }
+  }
+  return undefined;
+}
 
 /** Owns member grants and retires derived plaintext when profile authority changes. */
 export function createProtectedMemberMemory() {
@@ -99,6 +130,14 @@ export function createProtectedMemberMemory() {
         let released = false;
         return {
           binding,
+          async readHomeLocation() {
+            assertCurrent();
+            assertMemoryAudienceCurrent(binding.audience);
+            const location = await readHomeLocation(binding.files);
+            assertCurrent();
+            assertMemoryAudienceCurrent(binding.audience);
+            return location;
+          },
           bindDelegated(audience: MemoryAudience): MemberMemoryBinding {
             assertCurrent();
             assertMemoryAudienceDelegation(binding.audience, audience);

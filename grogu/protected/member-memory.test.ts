@@ -134,7 +134,7 @@ async function setup(t: TestContext) {
     assert.ok(created, `${name} should be available to a member turn`);
     return created;
   };
-  return { memberMemory, open, tool };
+  return { memberMemory, open, tool, userFiles };
 }
 
 void test("a turn holds its grant without opening a memory index", async (t) => {
@@ -145,6 +145,27 @@ void test("a turn holds its grant without opening a memory index", async (t) => 
   lease.release();
   lease.release();
   assert.equal(fakeSessionOwner.activeLeases, 0);
+  assert.deepEqual(spy.opened, []);
+});
+
+void test("turns read only coarse home areas from the admitted private profile", async (t) => {
+  const { open, userFiles } = await setup(t);
+  const lease = await open();
+  assert.equal(await lease.readHomeLocation(), undefined);
+  await userFiles.create(
+    "member-memory/memory/imports/personal-grogu/USER.md",
+    "- **Home location:** Porto, Portugal\n",
+  );
+  assert.equal(await lease.readHomeLocation(), "Porto, Portugal");
+  await userFiles.create("member-memory/USER.md", "- Home city: Montréal, Canada\n");
+  assert.equal(await lease.readHomeLocation(), "Montréal, Canada");
+  await userFiles.write(
+    "member-memory/USER.md",
+    "- Home city: Montréal, Canada\n- Home location: Toronto, Canada\n",
+  );
+  assert.equal(await lease.readHomeLocation(), undefined);
+  lease.release();
+  await assert.rejects(lease.readHomeLocation());
   assert.deepEqual(spy.opened, []);
 });
 

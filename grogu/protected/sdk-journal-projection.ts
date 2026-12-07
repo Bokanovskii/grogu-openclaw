@@ -112,7 +112,12 @@ export async function verifySdkJournalImport(
   if (
     identities.size !== source.length ||
     projected.messages.length !== visible.length ||
-    projected.messages.some(({ id }, index) => visible[index]?.id !== id)
+    !isDeepStrictEqual(
+      projected.messages,
+      visible.map(({ text, nativeImages: _nativeImages, ...message }) =>
+        publicImportedMessage(message, text),
+      ),
+    )
   ) {
     throw new Error("The SDK journal did not preserve every Main message target.");
   }
@@ -183,6 +188,7 @@ function publicImportedMessage(
     delivery: _delivery,
     operation: _operation,
     creationIntents: _creationIntents,
+    ownerTestSessionHash: _ownerTestSessionHash,
     native: _native,
     ...message
   }: SdkJournalImportedMessage,

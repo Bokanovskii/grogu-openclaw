@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -192,6 +192,150 @@ after(async () => {
       process.env[name] = value;
     }
   }
+});
+
+void test("Main open imports once and keeps history readable if migration cannot start", async (t) => {
+  const { app, call, ok, chats, id, useCanonicalTurns } = await createSharingFixture(t);
+  useCanonicalTurns({
+    models: [],
+    requiresMainJournal: true,
+    async run() {
+      assert.fail("Import does not run a model.");
+    },
+    async steer() {
+      assert.fail("This fixture has no steering.");
+    },
+  });
+  const caps = "profile-v1, automation-conversations-v1, main-history-issue-v1";
+  const { chatId } = await ok(await call("admin", "/conversations/main", {}, caps));
+  const authority = { profileId: id("admin"), assertCurrent() {} };
+  const earlier = await chats.appendConversationMessage(authority, chatId, {
+    operationId: randomUUID(),
+    text: "Earlier synthetic Main history.",
+  });
+  const version = String((await chats.readEntry(authority, chatId)).updatedAt);
+  const response = await ok(await call("admin", `/chats/${chatId}`, {}, caps));
+  assert.equal(response.mainHistoryIssue?.code, "main_history_migration");
+  assert.equal(response.chat.version, version);
+  const oldClient = await ok(await call("admin", `/chats/${chatId}`, {}, "profile-v1"));
+  assert.equal("mainHistoryIssue" in oldClient, false);
+  assert.deepEqual(oldClient.chat.messages, response.chat.messages);
+  assert.deepEqual(
+    response.chat.messages.map(({ id: messageId }: { id: string }) => messageId),
+    [earlier.messageId],
+  );
+  const send = await call(
+    "admin",
+    `/chats/${chatId}/turns`,
+    {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", text: "Do not write this." },
+    },
+    caps,
+  );
+  assert.equal(send.status, 409);
+  assert.equal((await send.json()).error.code, "main_history_migration");
+  const manual = await call(
+    "admin",
+    `/chats/${chatId}/journal/import`,
+    {
+      method: "POST",
+      body: { confirm: true },
+      headers: { "if-match": version },
+    },
+    caps,
+  );
+  assert.equal(manual.status, 404);
+  assert.equal((await chats.readEntry(authority, chatId)).protectedSdkJournal, undefined);
+  assert.equal((await chats.read(authority, chatId)).messages.length, 1);
+  let opens = 0;
+  useCanonicalTurns({
+    models: [],
+    async run() {
+      assert.fail("Import does not run a model.");
+    },
+    async steer() {
+      assert.fail("This fixture has no steering.");
+    },
+    mainJournalWorker: {
+      async openNativeCopilot(_invocation, opening, _sparky, _mark, _warm, _notes, prepare) {
+        opens++;
+        assert.ok(prepare);
+        assert.equal(opening.historyOnly, true);
+        const worker = {
+          bootGeneration: randomUUID(),
+          workspaceId: randomUUID(),
+          jobId: randomUUID(),
+        };
+        const { leaseId, restore } = await prepare(worker, () => worker);
+        assert.equal(restore, undefined);
+        const files = {
+          "events.jsonl": Buffer.alloc(0),
+          "workspace.yaml": Buffer.from("fixture: true\n"),
+        };
+        const source = {
+          assertCurrent: authority.assertCurrent,
+          async restore() {
+            assert.fail("One-time import does not restore.");
+          },
+          async read(name: keyof typeof files, offset: number, limit: number) {
+            const data = files[name].subarray(offset, offset + limit);
+            return {
+              data,
+              totalBytes: files[name].length,
+              eof: offset + data.length === files[name].length,
+            };
+          },
+          async manifest() {
+            return {
+              leaseId,
+              sdkSessionId: opening.sessionId,
+              files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
+                name,
+                bytes: files[name].length,
+                sha256: createHash("sha256").update(files[name]).digest("hex"),
+              })),
+            };
+          },
+        };
+        return {
+          sessionId: opening.sessionId,
+          async importHistoryMessage(message) {
+            assert.equal(message.role, "assistant");
+            files["events.jsonl"] = Buffer.from(
+              `${JSON.stringify({
+                type: "assistant.message",
+                id: randomUUID(),
+                data: { content: message.text },
+              })}\n`,
+            );
+          },
+          async sealJournal() {
+            return { manifest: await source.manifest(), source };
+          },
+          async close() {},
+          async claim() {
+            assert.fail("History import must not claim a warm worker.");
+          },
+          async send() {
+            assert.fail("Import does not run a model.");
+          },
+        };
+      },
+    },
+  });
+  const migrated = await ok(await call("admin", `/chats/${chatId}`, {}, caps));
+  assert.equal(migrated.mainHistoryIssue, undefined);
+  assert.notEqual(migrated.chat.version, version);
+  assert.deepEqual(migrated.chat.messages, response.chat.messages);
+  assert.ok((await chats.readEntry(authority, chatId)).protectedSdkJournal);
+  await ok(await call("admin", `/chats/${chatId}`, {}, caps));
+  assert.equal(opens, 1);
+  const other = await ok(await call("recipient", "/conversations/main", {}, caps));
+  await app.drainUserRequests();
+  const duringMaintenance = await ok(await call("recipient", `/chats/${other.chatId}`, {}, caps));
+  assert.equal(duringMaintenance.mainHistoryIssue?.code, "main_history_migration");
+  assert.equal(opens, 1);
 });
 
 void test("the service owner can start chats above the member count limit", async (t) => {

@@ -2123,6 +2123,7 @@ export function createProtectedChats(options: {
             requestId: string;
             runId?: string;
             creationIntents?: readonly ProtectedAutomationStartRequest[];
+            ownerTestSessionHash?: string;
             userText: string;
             answer: string;
             attachments?: ProtectedMessage["attachments"];
@@ -2174,7 +2175,15 @@ export function createProtectedChats(options: {
                 ...(previous.importedIdentities ?? []),
                 [
                   nativeUser,
-                  { id: user.id, role: "user", native: true, attachments: expected.attachments },
+                  {
+                    id: user.id,
+                    role: "user",
+                    native: true,
+                    attachments: expected.attachments,
+                    ...(expected.ownerTestSessionHash && {
+                      ownerTestSessionHash: expected.ownerTestSessionHash,
+                    }),
+                  },
                 ],
                 [
                   nativeReply,
@@ -2183,6 +2192,9 @@ export function createProtectedChats(options: {
                     role: "assistant",
                     native: true,
                     runId: expected.runId,
+                    ...(expected.ownerTestSessionHash && {
+                      ownerTestSessionHash: expected.ownerTestSessionHash,
+                    }),
                     ...(expected.creationIntents?.length && {
                       creationIntents: expected.creationIntents,
                     }),
@@ -2222,6 +2234,7 @@ export function createProtectedChats(options: {
             version?: string;
             userMessageId: string;
             replyMessageId: string;
+            ownerTestSessionHash?: string;
           };
       admittedTurn?: ProtectedChatWriteAdmission;
     }) {
@@ -2308,6 +2321,24 @@ export function createProtectedChats(options: {
               );
             }
             const previousJournal = entry.protectedSdkJournal;
+            if (
+              edit.type === "truncate" &&
+              edit.ownerTestSessionHash !== undefined &&
+              ![edit.userMessageId, edit.replyMessageId].every((id) =>
+                previousJournal?.importedIdentities?.some(
+                  ([, item]) =>
+                    item.id === id &&
+                    item.native &&
+                    item.ownerTestSessionHash === edit.ownerTestSessionHash,
+                ),
+              )
+            ) {
+              throw new ProtectedError(
+                403,
+                "forbidden",
+                "Only this test session's own Main turn can be deleted.",
+              );
+            }
             if (
               edit.type === "truncate" &&
               previousJournal?.importedIdentities?.some(
@@ -3851,6 +3882,17 @@ export function createProtectedChats(options: {
       const parentEntry = await readEntry(authority, parentId);
       return await withTrackedChatWrite(authority, parentEntry, async (admittedTurn) => {
         const parent = await readEntry(authority, parentId);
+        if (
+          appendJournal &&
+          isExactProtectedMainChat(parent, authority.profileId) &&
+          !parent.protectedSdkJournal
+        ) {
+          throw new ProtectedError(
+            409,
+            "main_history_migration",
+            "Open Main to upgrade its history before returning a reply.",
+          );
+        }
         const source = parent.protectedSdkJournal
           ? undefined
           : await readTranscriptSource(authority, parentId, parent);

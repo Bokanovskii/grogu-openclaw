@@ -74,6 +74,7 @@ export type ProtectedSdkJournalMessage = Omit<ProtectedMessage, "text"> & {
   delivery?: { operationId: string; completedAtMs: number };
   operation?: ProtectedSdkJournalOperation;
   creationIntents?: readonly ProtectedAutomationStartRequest[];
+  ownerTestSessionHash?: string;
   native?: true;
 };
 export const SESSION_TOTAL_TOKENS_VERSION = 1 as const;

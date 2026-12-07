@@ -15,6 +15,12 @@ const idPattern = /^[a-zA-Z0-9_-]{1,128}$/u;
 const toolNamePattern = /^[a-zA-Z0-9_.:-]{1,128}$/u;
 const modelPattern = /^[a-zA-Z0-9._/-]{1,128}$/u;
 const decoder = new TextDecoder("utf-8", { fatal: true });
+const eagerAutomationTools = new Set([
+  "notification_decision",
+  "sessions_send",
+  "automation_complete",
+  "next_check",
+]);
 
 const isId = (value) => typeof value === "string" && idPattern.test(value);
 const isModel = (value) => typeof value === "string" && modelPattern.test(value);
@@ -119,6 +125,7 @@ function bindTools(definitions, turn, socket) {
       name,
       description,
       parameters,
+      ...(eagerAutomationTools.has(name) && { defer: "never" }),
       handler(args, invocation) {
         invocation.signal.throwIfAborted();
         if (!turn.acceptingTools) {

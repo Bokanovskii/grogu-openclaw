@@ -92,7 +92,9 @@ const unknownProviderError = {
   badRequestFields: ["other"],
 } as const satisfies ProviderError;
 
-export function createGmailSearchDiagnostics() {
+export type GmailReadSurface = "settings" | "main";
+
+export function createGmailSearchDiagnostics(surface: GmailReadSurface) {
   const refused = createFixedWindowBudget({
     maxRequests: 24,
     windowMs: 60_000,
@@ -142,24 +144,25 @@ export function createGmailSearchDiagnostics() {
     return {
       progress,
       finish(outcome: Outcome) {
+        const record = {
+          event: "protected-gmail-read",
+          surface,
+          stage,
+          providerStage,
+          providerHttp,
+          providerHttpStatus,
+          providerErrorStatus: providerError?.status,
+          providerErrorReason: providerError?.reason,
+          providerRpcErrorCode: providerError?.rpcCode,
+          providerBadRequestFields: providerError?.badRequestFields,
+          responseParse,
+          timeout,
+          outcome,
+        };
         if (outcome !== "refused" || refused.consume().allowed) {
-          process.stderr.write(
-            `${JSON.stringify({
-              event: "protected-settings-gmail-search",
-              stage,
-              providerStage,
-              providerHttp,
-              providerHttpStatus,
-              providerErrorStatus: providerError?.status,
-              providerErrorReason: providerError?.reason,
-              providerRpcErrorCode: providerError?.rpcCode,
-              providerBadRequestFields: providerError?.badRequestFields,
-              responseParse,
-              timeout,
-              outcome,
-            })}\n`,
-          );
+          process.stderr.write(`${JSON.stringify(record)}\n`);
         }
+        return record;
       },
     };
   };

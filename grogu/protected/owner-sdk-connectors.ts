@@ -2,7 +2,6 @@ import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import {
   MAIN_CONNECTOR_DESCRIPTIONS,
   MAIN_CONNECTOR_PARAMETERS,
-  MAIN_CONNECTOR_READ_NOT_RELEASED,
   type MainConnectorBindings,
   type MainConnectorReadOutcome,
 } from "./main-connector-tools/contract.js";
@@ -28,6 +27,6 @@ export function ownerSdkConnectorResult(outcome: MainConnectorReadOutcome) {
   return JSON.stringify(
     outcome.status === "ok"
       ? { status: "ok", result: wrapExternalContent(outcome.text, { source: "api" }) }
-      : { status: "unavailable", message: MAIN_CONNECTOR_READ_NOT_RELEASED },
+      : { status: "unavailable", message: outcome.message },
   );
 }

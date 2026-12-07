@@ -93,7 +93,6 @@ function complete(id: number, structuredContent: Record<string, unknown>) {
 function admitted(request: AdmittedGmailMcpOperation["request"] = getMessage) {
   return {
     request,
-    mode: "unattended",
     accessToken: syntheticToken,
     signal: new AbortController().signal,
     assertCurrent: () => undefined,
@@ -359,49 +358,51 @@ test("discards the error body without reading it outside Settings diagnostics", 
   assert.equal(releases, 1);
 });
 
-test("unattended, canceled, persistent or no longer authorized approvals cannot replay the read", async () => {
+test("every Gmail read answers Google's per-read approval with ALLOW_ONCE", async () => {
+  reply = ({ id }) => (id === 1 ? rpcResponse(id, challenge) : complete(id, message));
+  let approvals = 0;
+  assert.deepEqual(
+    await executeGmailMcpOperation({
+      ...admitted(),
+      approved: () => {
+        approvals += 1;
+        return undefined;
+      },
+    }),
+    { kind: "message", id: "message-7", plaintextBody: syntheticBody },
+  );
+  assert.equal(approvals, 1);
+  assert.deepEqual(captured[1]?.rpc.params.inputResponses, {
+    approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+  });
+});
+
+test("persistent-only offers and lost authority cannot replay the read", async () => {
+  const persistentOnly = structuredClone(challenge);
+  persistentOnly.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice = {
+    type: "string",
+    enum: ["ALLOW_TOOL_ALWAYS"],
+    enumNames: ["Always allow"],
+  };
+  reply = ({ id }) => rpcResponse(id, persistentOnly);
+  await assert.rejects(executeGmailMcpOperation(admitted()), /did not offer approval/);
   reply = ({ id }) => rpcResponse(id, challenge);
-  await assert.rejects(executeGmailMcpOperation(admitted()), /requires foreground human approval/);
-  await assert.rejects(
-    executeGmailMcpOperation({
-      ...admitted(),
-      mode: "foreground",
-      approveForm: async () => ({ action: "cancel" }),
-    }),
-    /approval was declined or canceled/,
-  );
-  await assert.rejects(
-    executeGmailMcpOperation({
-      ...admitted(),
-      mode: "foreground",
-      approveForm: async () => ({
-        action: "accept",
-        content: { approval_choice: "ALLOW_TOOL_ALWAYS" },
-      }),
-    }),
-    /approval was declined or canceled/,
-  );
   const controller = new AbortController();
   await assert.rejects(
     executeGmailMcpOperation({
       ...admitted(),
       signal: controller.signal,
-      mode: "foreground",
-      approveForm: async () => {
-        controller.abort();
-        return { action: "accept", content: { approval_choice: "ALLOW_ONCE" } };
-      },
+      revalidateApproval: async () => controller.abort(),
     }),
     /no longer authorized/,
   );
   assert.deepEqual(
     captured.map(({ rpc }) => rpc.id),
-    [1, 1, 1, 1],
+    [1, 1],
   );
 });
 
 type Foreground = Parameters<typeof prepareGmailForegroundRead>[0];
-type Prompt = Parameters<Foreground["presentApproval"]>[0];
 const foregroundBinding = {
   profileId: "member-1",
   sessionHash: "session-1",
@@ -412,11 +413,11 @@ const foregroundBinding = {
 
 function foregroundFixture() {
   let version = "grant-1";
+  const expiresAt = Date.now() + 60_000;
   let account = foregroundBinding.googleAccountId;
   let current = { ...foregroundBinding };
   let revalidateDelivery = async () => {};
   const controller = new AbortController();
-  const shown = Promise.withResolvers<Prompt>();
   const released: Array<Parameters<Foreground["releasePrivateResult"]>> = [];
   const store: Parameters<typeof createGmailCredentialCustody>[0]["store"] = {
     read: async () => ({
@@ -424,7 +425,7 @@ function foregroundFixture() {
       googleAccountId: account,
       ...(version === "revoked"
         ? { credential: null, retiredGrantVersion: "grant-1" }
-        : { credential: { accessToken: syntheticToken, expiresAt: Date.now() + 60_000 } }),
+        : { credential: { accessToken: syntheticToken, expiresAt } }),
     }),
     assertCurrent: (_slot, expectedVersion) => {
       assert.equal(expectedVersion, version);
@@ -456,10 +457,6 @@ function foregroundFixture() {
       assertCurrent();
       await revalidateDelivery();
     },
-    presentApproval: (prompt) => {
-      shown.resolve(prompt);
-      return undefined;
-    },
     releasePrivateResult: (...args) => {
       released.push(args);
       return undefined;
@@ -468,7 +465,6 @@ function foregroundFixture() {
   return {
     action,
     run,
-    prompt: shown.promise,
     released,
     controller,
     changeAccount: () => (account = "google-2"),
@@ -479,39 +475,14 @@ function foregroundFixture() {
   };
 }
 
-test("a deliberate foreground read snapshots its binding and releases only the exact approved call", async () => {
+test("a foreground read snapshots its binding and auto-approves only the exact call", async () => {
   requireRequestHeaders = true;
   reply = ({ id }) => (id === 1 ? rpcResponse(id, challenge) : complete(id, message));
   const f = foregroundFixture();
   const pending = f.run();
   f.action.binding.runId = "different-run";
   f.action.request.messageId = "different-message";
-  const prompt = await Promise.race([
-    f.prompt,
-    pending.then((outcome) => assert.fail(`Gmail read ended before approval: ${outcome}`)),
-  ]);
-  assert.deepEqual(Object.keys(prompt).toSorted(), ["form", "respond"]);
-  assert.doesNotMatch(
-    JSON.stringify(prompt.form),
-    /session-1|synthetic-challenge|synthetic-binding/,
-  );
-  assert.equal(prompt.form.method, "elicitation/create");
-  assert.equal(prompt.form.params.mode, "form");
-  assert.deepEqual(prompt.form.params.requestedSchema, {
-    type: "object",
-    required: ["approval_choice"],
-    properties: {
-      approval_choice: {
-        type: "string",
-        enum: ["DENY_ONCE", "ALLOW_ONCE"],
-        enumNames: ["Do not allow", "Allow once"],
-      },
-    },
-  });
-  assert.equal(captured.length, 1);
   await assert.rejects(f.run(), /already used/);
-  prompt.respond(foregroundBinding, "ALLOW_ONCE");
-  prompt.respond(foregroundBinding, "DENY_ONCE");
   assert.equal(await pending, "completed");
   assert.deepEqual(f.released, [
     [{ kind: "message", id: "message-7", plaintextBody: syntheticBody }, "allowed-once"],
@@ -556,47 +527,29 @@ test("direct completion releases without a Google approval and stale actions sen
   );
 });
 
-test("deny, malformed, mismatched, canceled and replaced approvals cannot resume or be replayed", async () => {
+test("a replaced grant or changed run before the approved replay releases nothing", async () => {
   reply = ({ id }) => rpcResponse(id, challenge);
-  const actions: Array<(f: ReturnType<typeof foregroundFixture>, prompt: Prompt) => void> = [
-    (_f, prompt) => prompt.respond(foregroundBinding, "DENY_ONCE"),
-    (_f, prompt) => prompt.respond(foregroundBinding, { approval_choice: "ALLOW_ONCE" }),
-    (_f, prompt) =>
-      prompt.respond({ ...foregroundBinding, sessionHash: "session-2" }, "ALLOW_ONCE"),
-    (f) => f.controller.abort(),
-    (f, prompt) => {
-      prompt.respond(foregroundBinding, "ALLOW_ONCE");
-      f.changeRun();
-    },
-    (f, prompt) => {
-      prompt.respond(foregroundBinding, "ALLOW_ONCE");
-      f.replaceGrant();
-    },
-  ];
-  for (const act of actions) {
+  for (const change of ["replaceGrant", "changeRun"] as const) {
     const f = foregroundFixture();
-    const pending = assert.rejects(f.run(), /Gmail read could not finish/);
-    const prompt = await f.prompt;
-    act(f, prompt);
-    prompt.respond(foregroundBinding, "ALLOW_ONCE");
-    await pending;
+    f.onDeliveryRevalidation(async () => {
+      f[change]();
+    });
+    await assert.rejects(f.run(), /Gmail read could not finish|Gmail connection changed/);
     assert.deepEqual(f.released, []);
   }
-  assert.deepEqual(
-    captured.map(({ rpc }) => rpc.id),
-    actions.map(() => 1),
-  );
 });
 
 test("revocation during delivery revalidation blocks private data under the old grant", async () => {
   reply = ({ id }) => (id === 1 ? rpcResponse(id, challenge) : complete(id, message));
   const f = foregroundFixture();
+  let revalidations = 0;
   f.onDeliveryRevalidation(async () => {
-    f.retireGrant();
+    // The first recheck guards the approved replay; revoke at delivery.
+    if (++revalidations === 2) {
+      f.retireGrant();
+    }
   });
-  const pending = assert.rejects(f.run(), /Gmail connection changed/);
-  (await f.prompt).respond(foregroundBinding, "ALLOW_ONCE");
-  await pending;
+  await assert.rejects(f.run(), /Gmail connection changed/);
   assert.deepEqual(
     captured.map(({ rpc }) => rpc.id),
     [1, 2],

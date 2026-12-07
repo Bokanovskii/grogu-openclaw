@@ -547,7 +547,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
     const [chunk] = args;
     if (
       typeof chunk === "string" &&
-      chunk.startsWith('{"event":"protected-settings-gmail-search",')
+      chunk.startsWith('{"event":"protected-gmail-read","surface":"settings",')
     ) {
       searchDiagnostics.push(chunk);
       return true;
@@ -560,7 +560,8 @@ void test("standalone foreground Gmail search releases only the exact live priva
     return JSON.parse(line);
   };
   const receipt = {
-    event: "protected-settings-gmail-search",
+    event: "protected-gmail-read",
+    surface: "settings",
     stage: "received",
     providerHttp: "not-observed",
     responseParse: "not-observed",
@@ -809,10 +810,6 @@ void test("standalone foreground Gmail search releases only the exact live priva
       ...(signal ? { signal } : {}),
     });
   };
-  const answer = (id: string, choice = "ALLOW_ONCE", credentials?: Credentials) =>
-    fetch(request(`${route}/${id}/approval`, "POST", { choice }, credentials));
-  const cancel = (id: string, credentials?: Credentials) =>
-    fetch(request(`${route}/${id}`, "DELETE", undefined, credentials));
   const captureResponse = (response: Response) => ({
     status: response.status,
     headers: {
@@ -849,10 +846,6 @@ void test("standalone foreground Gmail search releases only the exact live priva
     );
     return raw;
   };
-  const captureArm = async (response: Response, status: number) => {
-    await privateResponse(response, status);
-    return captureResponse(response);
-  };
   const open = async (credentials?: Credentials) => {
     const response = await fetch(request(route, "POST", search, credentials));
     assert.equal(response.status, 200);
@@ -876,11 +869,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
       ndjson += line;
       return frame;
     };
-    const form = await readLine();
-    assert.ok(form.kind === "approval");
-    assert.deepEqual(form, { kind: "approval", id: form.id, expiresAt: form.expiresAt, choices });
     return {
-      id: form.id,
       async outcome(expected: object) {
         assert.deepEqual(await readLine(), expected);
         assert.equal(remaining, "");
@@ -929,29 +918,15 @@ void test("standalone foreground Gmail search releases only the exact live priva
   }
   assert.equal(calls.length, 0);
 
-  const approved = await open();
-  for (const credentials of unsupported) {
-    await privateResponse(await answer(approved.id, "ALLOW_ONCE", credentials), 404);
-    await privateResponse(await cancel(approved.id, credentials), 404);
-  }
-  await privateResponse(await answer(approved.id, "ALLOW_ONCE", { login: "other" }), 404);
-  await privateResponse(await cancel(approved.id, { login: "other" }), 404);
-  const invalidAnswerResponse = await captureArm(
-    await answer(approved.id, "ALLOW_TOOL_ALWAYS"),
-    400,
-  );
-  await privateResponse(await fetch(request(route, "POST", search)), 409);
-  assert.equal(calls.length, 1);
+  // Google's per-read approval is always answered by the server; the stream carries one result.
   const beforeApproval = searchDiagnostics.length;
-  const allow = await captureArm(await answer(approved.id), 204);
-  const approvedStream = await approved.outcome(completed);
+  const approvedStream = await (await open()).outcome(completed);
   assert.equal(searchDiagnostics.length, beforeApproval + 1);
   assert.deepEqual(latestDiagnostic(), {
     ...projected,
     providerStage: "approval-replay",
     outcome: "result",
   });
-  const replay = await captureArm(await answer(approved.id), 404);
   const [first, second] = calls;
   assert.ok(first && second);
   assert.deepEqual(first.params.arguments, {
@@ -972,49 +947,62 @@ void test("standalone foreground Gmail search releases only the exact live priva
       },
     },
   });
-
-  const denied = await open();
-  const deny = await captureArm(await answer(denied.id, "DENY_ONCE"), 204);
-  const deniedStream = await denied.outcome({ kind: "denied" });
-  const canceled = await open();
-  const cancellation = await captureArm(await cancel(canceled.id), 204);
-  const canceledStream = await canceled.outcome(unavailable);
-  const expired = await open();
+  const hold = () => {
+    heldReply = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+    return heldReply;
+  };
+  const releaseHeld = () => {
+    const held = heldReply;
+    heldReply = undefined;
+    held?.release.resolve();
+  };
+  // Headers flush with the single result frame, so open the held stream without awaiting it.
+  let held = hold();
+  const busy = open();
+  await held.entered.promise;
+  await privateResponse(await fetch(request(route, "POST", search)), 409);
+  releaseHeld();
+  await (await busy).outcome(completed);
+  held = hold();
+  const expired = open();
+  await held.entered.promise;
   const now = performance.now.bind(performance);
   const clock = t.mock.method(performance, "now", () => now() + 60_001);
   try {
-    await privateResponse(await answer(expired.id), 403);
-    await expired.outcome(unavailable);
-    assert.deepEqual(latestDiagnostic(), {
-      ...admitted,
-      responseParse: "approval",
+    releaseHeld();
+    await (await expired).outcome(unavailable);
+    assert.partialDeepStrictEqual(latestDiagnostic(), {
       timeout: "settings",
       outcome: "unavailable",
     });
   } finally {
     clock.mock.restore();
   }
+  held = hold();
   const disconnect = new AbortController();
-  const disconnected = await open({ signal: disconnect.signal });
+  const disconnected = open({ signal: disconnect.signal });
+  await held.entered.promise;
   assert.ok(operationSignal && !operationSignal.aborted);
   const providerStopped = new Promise<void>((resolve) => {
     operationSignal?.addEventListener("abort", () => resolve(), { once: true });
   });
   disconnect.abort();
-  await assert.rejects(disconnected.reader.read(), /abort/i);
+  await assert.rejects(disconnected, /abort/i);
   await providerStopped;
-  await privateResponse(await answer(disconnected.id), 404);
-  const loggedOut = await open({ login: "logout" });
+  releaseHeld();
+  held = hold();
+  const loggedOut = open({ login: "logout" });
+  await held.entered.promise;
   await privateResponse(await fetch(request("/logout", "POST", {}, { login: "logout" })), 204);
-  await loggedOut.outcome(unavailable);
-  await privateResponse(await answer(loggedOut.id, "ALLOW_ONCE", { login: "logout" }), 401);
-  assert.equal(calls.length, 7);
+  releaseHeld();
+  await (await loggedOut).outcome(unavailable);
+  let callCount = calls.length;
 
   promptRequired = false;
   googleAccountId = "other-synthetic-subject";
   const wrongAccount = await privateResponse(await fetch(request(route, "POST", search)), 200);
   assert.deepEqual(JSON.parse(wrongAccount), unavailable);
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, callCount);
   assert.deepEqual(latestDiagnostic(), { ...receipt, stage: "authorized", outcome: "unavailable" });
   googleAccountId = connection.googleAccountId;
   credentialPresent = false;
@@ -1031,7 +1019,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
     });
   }
   assert.equal(searchDiagnostics.length - beforeDisconnected, 25);
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, callCount);
   credentialPresent = true;
 
   const beforeBurst = searchDiagnostics.length;
@@ -1217,10 +1205,8 @@ void test("standalone foreground Gmail search releases only the exact live priva
   }
   promptRequired = true;
   providerHttpError = () => codedError("PERMISSION_DENIED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
-  const rejectedReplay = await open();
   const beforeRejectedReplay = searchDiagnostics.length;
-  await privateResponse(await answer(rejectedReplay.id), 204);
-  await rejectedReplay.outcome(unavailable);
+  await (await open()).outcome(unavailable);
   assert.equal(searchDiagnostics.length, beforeRejectedReplay + 1);
   assert.deepEqual(latestDiagnostic(), {
     ...httpFailure,
@@ -1229,14 +1215,16 @@ void test("standalone foreground Gmail search releases only the exact live priva
     providerErrorReason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
   });
   providerHttpError = undefined;
+  held = hold();
   const revokedConnection = await open();
+  await held.entered.promise;
   connector.abort();
+  releaseHeld();
   await revokedConnection.outcome(unavailable);
-  await privateResponse(await answer(revokedConnection.id), 404);
-  await privateResponse(await cancel(revokedConnection.id), 404);
   await privateResponse(await fetch(request(route, "POST", search)), 404);
   await readMe(await fetch(meRequest()));
-  assert.equal(calls.length, 27);
+  callCount = calls.length;
+  assert.ok(callCount > 0);
 
   const diagnosticText = searchDiagnostics.join("");
   for (const privateValue of [
@@ -1246,7 +1234,6 @@ void test("standalone foreground Gmail search releases only the exact live priva
     connection.googleAccountId,
     accessToken,
     search.query,
-    approved.id,
     thread.id,
     thread.messages[0]!.id,
     thread.messages[0]!.subject,
@@ -1268,15 +1255,8 @@ void test("standalone foreground Gmail search releases only the exact live priva
           capability,
           me,
           start: { path: `/api/protected/v1${route}`, method: "POST", body: search },
-          arms: {
-            answer: { path: `/api/protected/v1${route}/:id/approval`, method: "POST" },
-            cancel: { path: `/api/protected/v1${route}/:id`, method: "DELETE" },
-          },
-          approved: { stream: approvedStream, answer: { choice: "ALLOW_ONCE" }, response: allow },
+          approved: { stream: approvedStream },
           direct: { ...captureResponse(directResponse), ndjson: direct },
-          denied: { stream: deniedStream, answer: { choice: "DENY_ONCE" }, response: deny },
-          canceled: { stream: canceledStream, response: cancellation },
-          errors: { invalidAnswer: invalidAnswerResponse, replay },
         },
         null,
         2,

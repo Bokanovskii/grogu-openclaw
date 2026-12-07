@@ -1488,7 +1488,10 @@ export function createProtectedHttp(options: {
           signal: AbortSignal.any([authority.signal, signal]),
         });
         if (!read) {
-          throw connectorReadFailure("connection-unavailable", "Owner Gmail is unavailable.");
+          throw connectorReadFailure(
+            "connection-unavailable",
+            "Gmail is not connected or its sign-in expired. Reconnect Gmail in Alcove Settings.",
+          );
         }
         return await read.read(signal);
       });
@@ -1504,23 +1507,29 @@ export function createProtectedHttp(options: {
         const reader = readers.get(name);
         try {
           if (!reader) {
-            return { status: "unavailable" };
+            return { status: "unavailable", message: `The ${name} connection is not set up.` };
           }
           return { status: "ok", text: await reader(args, signal) };
         } catch (error) {
-          // Stage and error class only: messages can echo connector or host content.
+          const stage = connectorReadFailureStage(error);
+          // Classified failures carry fixed host messages; others can echo connector content.
+          const message =
+            stage === "unclassified" || !(error instanceof Error)
+              ? `The ${name} read failed unexpectedly. Try again.`
+              : error.message;
           process.stderr.write(
             `${JSON.stringify({
               event: "native-connector-read-failed",
               tool: name,
-              stage: connectorReadFailureStage(error),
+              stage,
+              reason: message,
               error: error instanceof Error ? error.name : typeof error,
               at: Date.now(),
             })}\n`,
           );
           signal.throwIfAborted();
           authority.assertCurrent();
-          return { status: "unavailable" };
+          return { status: "unavailable", message };
         }
       },
       assertReleaseCurrent: () => authority.assertCurrent(),
@@ -7328,7 +7337,7 @@ export function createProtectedHttp(options: {
     });
     return { runId, completion };
   }
-  const receiveGmailSearch = createGmailSearchDiagnostics();
+  const receiveGmailSearch = createGmailSearchDiagnostics("settings");
   const handle = async (
     request: Request,
     onSettled?: OnProtectedResponseSettled,
@@ -7655,9 +7664,7 @@ export function createProtectedHttp(options: {
         );
       const conversationChoices =
         method === "GET" && pathname === "/personal-connections/messages-conversation/choices";
-      const gmailRoute =
-        (method === "POST" || method === "DELETE") &&
-        /^\/personal-connections\/gmail-search(?:\/([a-f0-9-]{36})(\/approval)?)?$/u.exec(pathname);
+      const gmailRoute = method === "POST" && pathname === "/personal-connections/gmail-search";
       if (
         admitStorage &&
         assertStorageHostCurrent &&
@@ -9447,39 +9454,26 @@ export function createProtectedHttp(options: {
           }
         };
         const login = { profileId: profile.id, sessionHash: identity.sessionId };
-        const [, id, approvalSuffix] = gmailRoute;
         try {
-          if (method === "POST" && !id) {
-            const input = await body(request, false, 2048);
-            await checkGrant(assertGmailGrant);
-            gmailSearchDiagnostic?.progress.stage("authorized");
-            const { stream, done } = gmail.start(
-              login,
-              {
-                signal: AbortSignal.any([request.signal, shutdown.signal]),
-                expiresAt: identity.expiresAt,
-                assertCurrent: assertGmailGrant,
-                revalidate: checkGrant,
-              },
-              input,
-              gmailSearchDiagnostic,
-            );
-            gmailSearchStarted = true;
-            void track(done);
-            return new Response(stream, {
-              headers: { ...commonHeaders, "content-type": "application/x-ndjson; charset=utf-8" },
-            });
-          }
-          if (id && method === "POST" && approvalSuffix) {
-            const answer = await body(request, false, 1024);
-            await checkGrant(assertGmailGrant);
-            return gmail.answer(login, id, answer) ? noContent() : notFound();
-          }
-          if (id && method === "DELETE" && !approvalSuffix) {
-            await checkGrant(assertGmailGrant);
-            return gmail.cancel(login, id) ? noContent() : notFound();
-          }
-          return notFound();
+          const input = await body(request, false, 2048);
+          await checkGrant(assertGmailGrant);
+          gmailSearchDiagnostic?.progress.stage("authorized");
+          const { stream, done } = gmail.start(
+            login,
+            {
+              signal: AbortSignal.any([request.signal, shutdown.signal]),
+              expiresAt: identity.expiresAt,
+              assertCurrent: assertGmailGrant,
+              revalidate: checkGrant,
+            },
+            input,
+            gmailSearchDiagnostic,
+          );
+          gmailSearchStarted = true;
+          void track(done);
+          return new Response(stream, {
+            headers: { ...commonHeaders, "content-type": "application/x-ndjson; charset=utf-8" },
+          });
         } catch (error) {
           return privatePersonalReadError(error);
         }

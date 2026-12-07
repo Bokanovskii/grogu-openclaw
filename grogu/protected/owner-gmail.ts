@@ -11,6 +11,8 @@ import { createGmailGoogleOAuth, createGmailGoogleOfflineRefresh } from "./gmail
 import { executeGmailMcpOperation } from "./gmail-mcp.js";
 import { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 import type { OwnerGmailOperator } from "./gmail-operator.js";
+import { createGmailSearchDiagnostics } from "./gmail-search-diagnostics.js";
+import { connectorReadFailure } from "./personal-mcp-foreground-admission.js";
 
 type Login = Readonly<{ profileId: string; sessionHash: string }>;
 const mainInboxQuery = "in:inbox newer_than:7d";
@@ -25,6 +27,42 @@ type Authority = Login &
   }>;
 function unavailable() {
   return new Error("Owner Gmail is unavailable. Try again or start sign-in again.");
+}
+
+type GmailReadRecord = ReturnType<
+  ReturnType<ReturnType<typeof createGmailSearchDiagnostics>>["finish"]
+>;
+const reconnect = "Reconnect Gmail in Alcove Settings.";
+
+/** A plain reason built only from fixed provider codes, never from mail or provider text. */
+export function ownerGmailReadFailureMessage(
+  outcome: string | undefined,
+  record: GmailReadRecord,
+): string {
+  if (outcome === "disconnected") {
+    return `Gmail is not connected. ${reconnect}`;
+  }
+  if (outcome === "reauthorization-required") {
+    return `Google did not renew the Gmail sign-in. ${reconnect}`;
+  }
+  if (record.timeout === "provider") {
+    return "Gmail did not answer within the time limit. Try again.";
+  }
+  const status = record.providerHttpStatus;
+  if (status !== undefined) {
+    const reason =
+      record.providerErrorReason && record.providerErrorReason !== "other"
+        ? ` (${record.providerErrorReason})`
+        : record.providerErrorStatus && record.providerErrorStatus !== "other"
+          ? ` (${record.providerErrorStatus})`
+          : "";
+    const next = status === 401 || status === 403 ? ` ${reconnect}` : " Try again.";
+    return `Gmail refused the inbox read with HTTP ${status}${reason}.${next}`;
+  }
+  if (record.responseParse === "unusable" || record.stage === "preview-projection") {
+    return "Gmail answered with a response that could not be read. Try again.";
+  }
+  return `The Gmail inbox read stopped at ${record.providerStage ?? record.stage}. Try again.`;
 }
 
 export function createOwnerGmail({
@@ -91,6 +129,7 @@ export function createOwnerGmail({
     execute: executeGmailMcpOperation,
   });
   const shutdown = new AbortController();
+  const diagnoseMainRead = createGmailSearchDiagnostics("main");
   const connection = {
     profileId: operator.profileId,
     connectionId: "owner-gmail",
@@ -174,11 +213,14 @@ export function createOwnerGmail({
             AbortSignal.timeout(60_000),
           ]);
           let released: string | undefined;
+          const binding = { ...connection, sessionHash: login.sessionHash, runId };
+          const diagnostic = diagnoseMainRead();
           const read = prepareGmailForegroundRead({
             custody,
+            diagnostics: diagnostic.progress,
             pinnedVersion: version,
             action: {
-              binding: { ...connection, sessionHash: login.sessionHash, runId },
+              binding,
               request: {
                 tool: "search_threads",
                 query: mainInboxQuery,
@@ -188,20 +230,29 @@ export function createOwnerGmail({
             },
             assertCurrent: login.assertCurrent,
             revalidate: login.revalidate,
-            presentApproval() {
-              // Main has no owner-bound presenter for Google's one-time challenge.
-              throw unavailable();
-            },
             releasePrivateResult(result) {
+              diagnostic.progress.stage("preview-projection");
               released = JSON.stringify({
                 threads: projectGmailSearchPreviews(result, mainInboxPreviewLimit),
               });
               return undefined;
             },
           });
-          if ((await read()) !== "completed" || released === undefined) {
-            throw unavailable();
+          let outcome: string | undefined;
+          try {
+            outcome = await read();
+          } catch {
+            outcome = undefined;
           }
+          if (outcome !== "completed" || released === undefined) {
+            const record = diagnostic.finish("unavailable");
+            signal.throwIfAborted();
+            throw connectorReadFailure(
+              "read-failed",
+              ownerGmailReadFailureMessage(outcome, record),
+            );
+          }
+          diagnostic.finish("result");
           signal.throwIfAborted();
           assertCurrent();
           return released;

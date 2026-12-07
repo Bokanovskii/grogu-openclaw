@@ -13329,15 +13329,20 @@ void test("automation authoring chats hold a server binding and save only the se
     (await turn("alice", chat.id, "Hello", { draft, draftRevision: "7" })).code,
     "version_required",
   );
-  const resaved = await turn("alice", chat.id, "Please save", {
-    draft,
-    draftRevision: "7",
-    automationVersion: savedEvent.automation.version,
-  });
+  const researchDraft = { ...draft, researchTopicIds: ["course-watch"] };
+  const researchCapabilities = `${negotiated}, automation-research-topics-v1`;
+  const resaved = await turn(
+    "alice",
+    chat.id,
+    "Please save",
+    { draft: researchDraft, draftRevision: "7", automationVersion: savedEvent.automation.version },
+    researchCapabilities,
+  );
   const [resavedEvent] = ofType(resaved.events, "automation-saved");
   assert.ok(resavedEvent);
   assert.equal(resavedEvent.automation.name, draft.name);
   assert.equal(resavedEvent.automation.enabled, false);
+  assert.deepEqual(resavedEvent.automation.researchTopicIds, ["course-watch"]);
   assert.notEqual(resavedEvent.automation.version, savedEvent.automation.version);
   assert.equal(
     (
@@ -13350,6 +13355,22 @@ void test("automation authoring chats hold a server binding and save only the se
     412,
   );
   assert.deepEqual(routed, [false, false, false, false, false, false]);
+  const clearFollows = await turn(
+    "alice",
+    chat.id,
+    "Please save",
+    {
+      draft: { ...researchDraft, researchTopicIds: [] },
+      draftRevision: "9",
+      automationVersion: resavedEvent.automation.version,
+    },
+    researchCapabilities,
+  );
+  assert.equal(ofType(clearFollows.events, "automation-saved").length, 1);
+  const { automation: cleared } = await (
+    await call("alice", `/automations/${chat.id}`, {}, researchCapabilities)
+  ).json();
+  assert.equal(cleared.researchTopicIds, undefined);
 
   // Saved items reopen their one bound chat; other members cannot see or bind them.
   const reopened = await call("alice", `/automations/${chat.id}/authoring`, { method: "POST" });

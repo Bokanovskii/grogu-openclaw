@@ -40,7 +40,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const resume = createDeferred();
   const detachedReply = createDeferred();
   const detachedSaved = createDeferred();
-  const spendRemainder = createDeferred();
+  const spendRemainder = createDeferred<number | undefined>();
   const draftFile = Buffer.from("Retry these same bytes.");
   const requestedFile = "Requested first-turn result.";
   let expireAfterUpload: string | undefined;
@@ -82,9 +82,12 @@ void test("first turn admission at the member storage limit", async (t) => {
       models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
       async run(turn) {
         if (turn.input.text === "Hold reservation") {
-          await spendRemainder.promise;
+          const remaining = await spendRemainder.promise;
+          if (remaining === undefined) {
+            return;
+          }
           const file = `chats/${turn.id}/quota-proof`;
-          const bytes = availableAfterHold - 3 * 4096 - turn.files.storedSize(0);
+          const bytes = remaining - 3 * 4096 - turn.files.storedSize(0);
           const contents = Buffer.alloc(bytes);
           await turn.files.create(file, contents);
           assert.ok(
@@ -159,7 +162,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   scope.defer(() => app.shutdown());
   scope.defer(() => resume.resolve());
   scope.defer(() => detachedReply.resolve());
-  scope.defer(() => spendRemainder.resolve());
+  scope.defer(() => spendRemainder.resolve(undefined));
   const call = (subject: string, route: string, profile?: string, data?: object) =>
     app.fetch(
       new Request(`${origin}/api/protected/v1${route}`, {
@@ -243,11 +246,23 @@ void test("first turn admission at the member storage limit", async (t) => {
   });
   assert.equal(held.status, 200, held.ok ? "" : await held.text());
   const directories = await readdir(path.dirname(dir));
-  const invalidAttachment = await call("alice", "/first-turns", alice, {
-    ...draft,
-    attachments: [{ ...draft.attachments[0], data: "not base64" }],
-  });
-  assert.equal((await invalidAttachment.json()).error.code, "attachment_invalid");
+  const usedWhileHeld = async (): Promise<number> => {
+    const response = await call("alice", "/storage/chats", alice);
+    assert.equal(response.status, 200, await response.clone().text());
+    return (await response.json()).usedBytes;
+  };
+  const beforeFailures = await usedWhileHeld();
+  const memberDirectory = authorizedUserFilesDirectory(alice);
+  const target = firstTurnChatId(memberDirectory, draft.requestId);
+  const actualFiles = path.join(usersDir, memberDirectory, chatArtifactsDirectory(target));
+  // Revoke before the other failures use quota to store their admission diagnostics.
+  expireAfterUpload = actualFiles;
+  const revoked = await call("alice", "/first-turns", alice, draft);
+  expireAfterUpload = undefined;
+  assert.equal(revoked.status, 401, await revoked.clone().text());
+  assert.equal((await revoked.json()).error.code, "unauthorized");
+  assert.equal((await call("alice", recovery, alice)).status, 404);
+  assert.deepEqual(await readdir(path.dirname(dir)), directories);
   const rollback = await call("alice", "/first-turns", alice, {
     ...draft,
     text: "x".repeat(12 * 1024),
@@ -256,18 +271,14 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.equal((await rollback.json()).error.code, "quota_exceeded");
   assert.equal((await call("alice", recovery, alice)).status, 404);
   assert.deepEqual(await readdir(path.dirname(dir)), directories);
-  const memberDirectory = authorizedUserFilesDirectory(alice);
-  const target = firstTurnChatId(memberDirectory, draft.requestId);
-  const actualFiles = path.join(usersDir, memberDirectory, chatArtifactsDirectory(target));
-  expireAfterUpload = actualFiles;
-  const revoked = await call("alice", "/first-turns", alice, draft);
-  expireAfterUpload = undefined;
-  assert.equal(revoked.status, 401, await revoked.clone().text());
-  assert.equal((await revoked.json()).error.code, "unauthorized");
-  assert.equal((await call("alice", recovery, alice)).status, 404);
-  assert.deepEqual(await readdir(path.dirname(dir)), directories);
-  // The other active turn can immediately reserve every byte available before all three rejections.
-  spendRemainder.resolve();
+  const invalidAttachment = await call("alice", "/first-turns", alice, {
+    ...draft,
+    attachments: [{ ...draft.attachments[0], data: "not base64" }],
+  });
+  assert.equal((await invalidAttachment.json()).error.code, "attachment_invalid");
+  // Only durable diagnostics, not the rolled-back reservations, reduce the active turn's budget.
+  const diagnosticsBytes = (await usedWhileHeld()) - beforeFailures;
+  spendRemainder.resolve(availableAfterHold - diagnosticsBytes);
   assert.match(await held.text(), /"type":"done"/u);
   await rm(fill);
   const competing = await Promise.all([

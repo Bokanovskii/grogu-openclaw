@@ -4240,6 +4240,13 @@ They can filter by `chat_id` or `handle`. Recent and search reads page with
 not snapshot-stable. Owner reads return message text (capped at 2,000
 characters and 6 KiB) and the sender handle by default; recent reads accept
 `include_text: false` for metadata only. Count returns totals by direction.
+Each incoming message also carries `sender`, the owner's Contacts name for its
+handle, or `null` when no contact matches; a count filtered by `handle` adds
+`contact` with that name. The dispatcher reads names from the
+`AddressBook-v22.abcddb` files under the same home as `chat.db`, which the
+launcher's Full Disk Access covers. It matches email addresses without case and
+phone numbers by digits, treating a leading North American `1` as optional. An
+unreadable Contacts database is skipped, so names fall back to handles.
 Replies are capped at 16 KiB, counted after the host's ASCII JSON and the
 tool result's second JSON encoding, so they fit the 24 KiB owner tool limit.
 

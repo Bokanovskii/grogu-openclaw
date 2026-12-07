@@ -58,7 +58,22 @@ class ReaderTest(unittest.TestCase):
         source.decode_attributed_body = lambda body: "synthetic decoded body"
 
         cls.reader = load_reader(HERE / "reader.py")
-        db = root / "synthetic.db"
+        home = root / "home"
+        db = home / "Library" / "Messages" / "chat.db"
+        db.parent.mkdir(parents=True)
+        book = home / "Library" / "Application Support" / "AddressBook" / "Sources" / "S" / "AddressBook-v22.abcddb"
+        book.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(book)) as writer, writer:
+            writer.executescript("""
+                CREATE TABLE ZABCDRECORD (Z_PK INTEGER PRIMARY KEY, ZFIRSTNAME, ZLASTNAME, ZNICKNAME, ZORGANIZATION);
+                CREATE TABLE ZABCDPHONENUMBER (Z_PK INTEGER PRIMARY KEY, ZOWNER, ZFULLNUMBER);
+                CREATE TABLE ZABCDEMAILADDRESS (Z_PK INTEGER PRIMARY KEY, ZOWNER, ZADDRESS);
+                INSERT INTO ZABCDRECORD VALUES (1, 'Synthetic', 'Friend', NULL, NULL), (2, NULL, NULL, NULL, NULL);
+                INSERT INTO ZABCDPHONENUMBER VALUES (1, 1, '(555) 000-0002'), (2, 2, '+1 555 000 0003');
+            """)
+        # A second, unreadable book is skipped.
+        (book.parent.parent / "Broken").mkdir()
+        (book.parent.parent / "Broken" / "AddressBook-v22.abcddb").write_bytes(b"not a database")
         with closing(sqlite3.connect(db)) as writer, writer:
             writer.executescript("""
                 CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text, attributedBody, date,
@@ -86,15 +101,18 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(page["messages"], [{
             "message_id": 3, "chat_id": 8, "ts": APPLE_EPOCH + 600, "is_from_me": False,
             "handle": "+15550000002", "has_attachment": False, "text": "synthetic decoded body",
+            "sender": "Synthetic Friend",
         }])
         self.assertEqual(page["source"], "live_chat_db")
         rest = self.reader.read(self.db, "recent_messages", {
             **self.WINDOW, "limit": 50, "cursor": page["next_cursor"],
         })
         # Message 2 is in chats 7 and 8 and is listed once.
-        self.assertEqual([(m["message_id"], m["chat_id"], m["handle"]) for m in rest["messages"]], [
-            (2, 7, None), (1, 7, "synthetic-handle@example.invalid"),
-        ])
+        # Outgoing rows have no handle; an unknown handle keeps a null name.
+        self.assertEqual(
+            [(m["message_id"], m["chat_id"], m["handle"], m.get("sender", "absent")) for m in rest["messages"]],
+            [(2, 7, None, "absent"), (1, 7, "synthetic-handle@example.invalid", None)],
+        )
         self.assertIsNone(rest["next_cursor"])
         metadata = self.reader.read(self.db, "recent_messages", {**self.WINDOW, "include_text": False})
         self.assertTrue(all("text" not in m for m in metadata["messages"]))
@@ -108,6 +126,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(totals.keys(), {"since", "until", "total", "incoming", "outgoing"})
         by_handle = self.reader.read(self.db, "count_messages", {**self.WINDOW, "handle": "+15550000002"})
         self.assertEqual((by_handle["incoming"], by_handle["outgoing"]), (1, 1))
+        self.assertEqual(by_handle["contact"], {"handle": "+15550000002", "name": "Synthetic Friend"})
         found = self.reader.read(self.db, "search_messages", {**self.WINDOW, "query": "PRIVATE"})
         self.assertEqual([m["message_id"] for m in found["messages"]], [1])
         self.assertEqual(found["query"], "PRIVATE")
@@ -163,6 +182,7 @@ class ReaderTest(unittest.TestCase):
             {
                 "message_id": row_id, "ts": APPLE_EPOCH + seconds, "is_from_me": from_me,
                 "handle": handle, "text": text, "has_attachment": False, "attachment_kind": None,
+                **({"sender": None} if handle else {}),
             }
             for row_id, seconds, from_me, handle, text in [
                 (1, 400, False, "synthetic-handle@example.invalid", "synthetic private body"),
@@ -173,6 +193,17 @@ class ReaderTest(unittest.TestCase):
             "chat_id": 7, "around_ts": APPLE_EPOCH + 400, "limit": 1,
         })
         self.assertEqual(anchored["messages"], result["messages"][:1])
+        conversation = sys.modules["seaglass.imessage.conversation"]
+        decode = conversation.decode_attributed_body
+        try:
+            conversation.decode_attributed_body = lambda _: "synthetic decoded body"
+            named = self.reader.read(self.db, "get_conversation", {"chat_id": 8})
+        finally:
+            conversation.decode_attributed_body = decode
+        self.assertEqual(
+            [(m["handle"], m.get("sender", "absent")) for m in named["messages"]],
+            [(None, "absent"), ("+15550000002", "Synthetic Friend")],
+        )
 
     def test_unknown_commands_and_arguments_fail_before_any_database_access(self):
         for name, arguments in [

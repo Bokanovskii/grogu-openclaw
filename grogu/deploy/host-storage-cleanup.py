@@ -33,6 +33,14 @@ PATTERN = re.compile(
     r"|(?:" + "|".join(P0_KINDS) + r")-[A-Za-z0-9_]{8}"
 )
 ROOT_STATE = Path("/private/var/db/ai.grogu.host-storage")
+HOST_DB = ROOT_STATE.parent
+LIVE_IMAGE = "ai.grogu.member-worker/state/disk.img"
+IMAGE_STAGE = re.compile(
+    r"ai\.grogu\.(?:retained-proof|p0|member-worker-recovery|haiku-cutover)-[a-z0-9-]+"
+)
+IMAGE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:img|iso|raw|qcow2|vmdk|dmg)")
+IMAGE_RECEIPT = re.compile(r"[0-9a-f]{64}\.json")
+IMAGE_BATCH = 4
 PROTECTED = Path("/Users/groguProtected")
 PINS = (PROTECTED / "service", PROTECTED / "releases/previous", PROTECTED / "releases/candidate")
 RELEASE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
@@ -159,7 +167,11 @@ def save(receipt):
         output.flush()
         os.fsync(output.fileno())
     staging.replace(ROOT_STATE / "state.json")
-    fd = os.open(ROOT_STATE, os.O_RDONLY | os.O_DIRECTORY)
+    sync_directory(ROOT_STATE)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(fd)
     finally:
@@ -208,6 +220,161 @@ def release_lock(apply):
             RELEASE_LOCK.rmdir()
 
 
+def custody_directory(path):
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022
+            or path.resolve(strict=True) != path):
+        raise ValueError("Invalid image custody directory.")
+
+
+def image_version(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            info.st_mode, info.st_uid, info.st_nlink)
+
+
+def image_receipt(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                or info.st_mode & 0o077 or not 0 < info.st_size <= 16 * 1024):
+            raise ValueError("Invalid private image receipt.")
+        data = stream.read(16 * 1024 + 1)
+        if len(data) != info.st_size or image_version(os.fstat(stream.fileno())) != image_version(info):
+            raise ValueError("Image receipt changed while reading.")
+    return json.loads(data)
+
+
+def image_path(relative, *, protected=False):
+    if not isinstance(relative, str):
+        raise ValueError("Invalid image path.")
+    parts = relative.split("/")
+    if (len(parts) < 2 or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", p)
+                                  and p not in {".", ".."} for p in parts)
+            or not IMAGE_FILE.fullmatch(parts[-1])
+            or not (IMAGE_STAGE.fullmatch(parts[0]) or protected and relative == LIVE_IMAGE)):
+        raise ValueError("Image is outside known worker proof or recovery custody.")
+    parent = HOST_DB
+    for part in parts[:-1]:
+        parent /= part
+        custody_directory(parent)
+    return parent / parts[-1]
+
+
+def image_pin(path, expected, *, mutable=False):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != HOST_DB.stat().st_dev:
+        raise ValueError("Invalid image file custody.")
+    actual = [info.st_dev, info.st_ino, info.st_size]
+    if not mutable:
+        actual.append(info.st_mtime_ns)
+    if not isinstance(expected, list) or any(type(value) is not int for value in expected) or actual != expected:
+        raise ValueError("Image identity changed.")
+    return info
+
+
+def image_unheld(path):
+    probe = subprocess.run(["/usr/sbin/lsof", "-F", "pc", "--", str(path)],
+                           capture_output=True, timeout=30, check=False)
+    if probe.returncode == 0 and probe.stdout and not probe.stderr:
+        return False
+    if probe.returncode != 1 or probe.stdout or probe.stderr:
+        raise ValueError("Could not establish image holder status.")
+    return True
+
+
+def verify_image_bytes(path, expected, digest):
+    before = image_version(image_pin(path, expected))
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if image_version(os.fstat(stream.fileno())) != before:
+            raise ValueError("Image changed before hashing.")
+        checksum = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(block)
+        if image_version(os.fstat(stream.fileno())) != before or checksum.hexdigest() != digest:
+            raise ValueError("Image bytes changed or do not match the receipt.")
+
+
+def protected_image_identities(policy):
+    if not isinstance(policy, dict) or set(policy) != {"current", "predecessor", "recovery"}:
+        raise ValueError("Current, predecessor and recovery image pins are required.")
+    protected = set()
+    for role, record in policy.items():
+        if not isinstance(record, dict) or set(record) != {"path", "identity"}:
+            raise ValueError("Invalid protected image pin.")
+        if role == "current" and record["path"] != LIVE_IMAGE:
+            raise ValueError("Protected policy does not pin the live worker disk.")
+        path = image_path(record["path"], protected=True)
+        pin = image_pin(path, record["identity"], mutable=True)
+        protected.add((pin.st_dev, pin.st_ino))
+    if len(protected) != 3:
+        raise ValueError("Protected image pins must name three distinct files.")
+    return protected
+
+
+def settled_image(entry):
+    if (not isinstance(entry, dict) or set(entry) != {"path", "identity", "sha256", "settlement"}
+            or not isinstance(entry["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+            or not isinstance(entry["settlement"], str) or not entry["settlement"].strip()):
+        raise ValueError("Invalid image settlement.")
+    path = image_path(entry["path"])
+    return path, hashlib.sha256(entry["path"].encode()).hexdigest()
+
+
+def image_queue(*, create=False):
+    directory = ROOT_STATE / "images"
+    if create:
+        directory.mkdir(mode=0o700, exist_ok=True)
+    custody_directory(ROOT_STATE)
+    custody_directory(directory)
+    if directory.stat().st_mode & 0o077:
+        raise ValueError("Image receipts must be private.")
+    return directory
+
+
+def retire_images(apply, limit=None):
+    directory = ROOT_STATE / "images"
+    if not os.path.lexists(directory):
+        return 0
+    directory = image_queue()
+    protected = protected_image_identities(image_receipt(directory / "protected.json"))
+    count = 0
+    for receipt in sorted(directory.iterdir()):
+        if not IMAGE_RECEIPT.fullmatch(receipt.name):
+            continue
+        try:
+            entry = image_receipt(receipt)
+            source, key = settled_image(entry)
+            if receipt.stem != key:
+                raise ValueError("Image receipt does not match its path.")
+            held = directory / receipt.with_suffix(".held").name
+            if os.path.lexists(held) and os.path.lexists(source):
+                raise ValueError("Both original and quarantined image paths exist.")
+            path = held if os.path.lexists(held) else source
+            if not os.path.lexists(path):
+                continue
+            before = image_pin(path, entry["identity"])
+            if (before.st_dev, before.st_ino) in protected:
+                raise ValueError("Image is protected by the live worker lineage.")
+            if not image_unheld(path):
+                continue
+            verify_image_bytes(path, entry["identity"], entry["sha256"])
+            if apply:
+                if path == source:
+                    image_pin(source, entry["identity"])
+                    source.rename(held)
+                image_pin(held, entry["identity"])
+                if not image_unheld(held):
+                    continue
+                image_pin(held, entry["identity"])
+                held.unlink()
+            count += 1
+            if count == limit:
+                break
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"Image retirement skipped {receipt.name}: {error}", file=sys.stderr, flush=True)
+    return count
+
+
 def scan(user, now, apply):
     with release_lock(apply) as acquired:
         if not acquired:
@@ -218,7 +385,72 @@ def scan(user, now, apply):
                                "sweep", str(now), "apply" if apply else "preview", *pins],
                         timeout=900)
         print(f"Host scratch {'removed' if apply else 'eligible'}: {int(count)}.", flush=True)
+        try:
+            count = retire_images(apply, IMAGE_BATCH if apply else None)
+            print(f"Settled images {'retired' if apply else 'eligible'}: {count}.", flush=True)
+        except (OSError, ValueError) as error:
+            print(f"Image retirement deferred: {error}", file=sys.stderr, flush=True)
         return True
+
+
+def publish_image_record(directory, action):
+    data = sys.stdin.buffer.read(16 * 1024 + 1)
+    if not 0 < len(data) <= 16 * 1024:
+        raise ValueError("Image record must be at most 16 KiB.")
+    record = json.loads(data)
+    if action == "protect":
+        protected_image_identities(record)
+        target = directory / "protected.json"
+    elif action == "settle":
+        path, key = settled_image(record)
+        info = image_pin(path, record["identity"])
+        if ((info.st_dev, info.st_ino) in protected_image_identities(
+                image_receipt(directory / "protected.json")) or not image_unheld(path)):
+            raise ValueError("Cannot settle an open or protected image.")
+        target = directory / (key + ".json")
+        if os.path.lexists(target) or os.path.lexists(target.with_suffix(".held")):
+            raise ValueError("An image settlement already exists for this path.")
+    else:
+        if not isinstance(record, dict) or set(record) != {"path"}:
+            raise ValueError("An image revocation requires one path.")
+        image_path(record["path"])
+        key = hashlib.sha256(record["path"].encode()).hexdigest()
+        receipt = directory / (key + ".json")
+        revoked = directory / (key + ".revoked")
+        if os.path.lexists(receipt.with_suffix(".held")) or os.path.lexists(revoked):
+            raise ValueError("Review quarantined or previously revoked custody before revoking.")
+        receipt.rename(revoked)
+        sync_directory(directory)
+        print("Image settlement revoked.", flush=True)
+        return
+    fd, staging = tempfile.mkstemp(prefix=".image-record-", dir=directory)
+    temporary = Path(staging)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+        sync_directory(directory)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print("Image record published.", flush=True)
+
+
+def image_driver(action):
+    custody_directory(ROOT_STATE)
+    if ROOT_STATE.stat().st_mode & 0o077:
+        raise ValueError("Cleanup state must be private.")
+    with lease(ROOT_STATE / "daemon.lock", os.O_RDWR, shared=action == "preview"):
+        with release_lock(action != "preview") as acquired:
+            if not acquired:
+                raise RuntimeError("Image retirement deferred: protected release lock exists.")
+            if action in {"protect", "settle", "revoke"}:
+                publish_image_record(image_queue(create=action == "protect"), action)
+            else:
+                apply = action == "apply"
+                print(f"Settled images {'retired' if apply else 'eligible'}: {retire_images(apply)}.",
+                      flush=True)
 
 
 def prune_protected_store():
@@ -397,6 +629,10 @@ def main(args):
     if len(args) == 2 and args[0] in ("apply", "preview") and os.geteuid() == 0:
         signal.signal(signal.SIGTERM, terminate)
         driver(args[1], args[0] == "apply")
+    elif (len(args) == 2 and args[0] == "images"
+          and args[1] in ("preview", "apply", "protect", "settle", "revoke") and os.geteuid() == 0):
+        signal.signal(signal.SIGTERM, terminate)
+        image_driver(args[1])
     elif len(args) == 6 and args[0] == "sweep" and args[2] in ("apply", "preview") and os.geteuid() != 0:
         home = Path(pwd.getpwuid(os.getuid()).pw_dir)
         print(sweep(home, os.getuid(), int(args[1]), [Path(pin) for pin in args[3:]],

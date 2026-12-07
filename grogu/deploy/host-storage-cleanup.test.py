@@ -1,6 +1,8 @@
 import errno
 import hashlib
 import importlib.util
+import io
+import json
 import os
 import plistlib
 import sys
@@ -72,6 +74,134 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertTrue((outside / "proof").exists())
         self.assertTrue(alias.is_symlink())
         self.assertTrue(all(path.exists() for path in targets))
+
+    def image_fixture(self):
+        state = self.home / "cleanup"
+        queue = state / "images"
+        state.mkdir(mode=0o700)
+        queue.mkdir(mode=0o700)
+        for key, value in {"ROOT_STATE": state, "HOST_DB": self.home,
+                           "RELEASE_LOCK": self.home / "release.lock"}.items():
+            patcher = patch.object(cleanup, key, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        protected = {
+            "current": cleanup.LIVE_IMAGE,
+            "predecessor": "ai.grogu.member-worker-recovery-older/prior.img",
+            "recovery": "ai.grogu.haiku-cutover-older/disk-recovery/retained.img",
+        }
+        policy = {}
+        for role, relative in protected.items():
+            path = self.home / relative
+            path.parent.mkdir(parents=True)
+            path.write_bytes(role.encode())
+            policy[role] = {"path": relative, "identity": self.image_identity(path)[:3]}
+        self.write_image_receipt(queue / "protected.json", policy)
+        (state / "daemon.lock").touch()
+        return queue
+
+    @staticmethod
+    def image_identity(path):
+        info = path.stat()
+        return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+    @staticmethod
+    def write_image_receipt(path, fields):
+        path.write_text(json.dumps(fields))
+        path.chmod(0o600)
+
+    def seal_image(self, queue, path, *, digest=None):
+        relative = path.relative_to(self.home).as_posix()
+        receipt = queue / (hashlib.sha256(relative.encode()).hexdigest() + ".json")
+        self.write_image_receipt(receipt, {
+            "path": relative, "identity": self.image_identity(path),
+            "sha256": digest or hashlib.sha256(path.read_bytes()).hexdigest(),
+            "settlement": "Disposable proof stopped and exact file released by the producer.",
+        })
+        return receipt
+
+    def test_retires_only_the_exact_settled_image_and_preserves_receipts(self):
+        queue = self.image_fixture()
+        proof = self.home / "ai.grogu.retained-proof-older"
+        proof.mkdir()
+        eligible = proof / "root.img"
+        unrecorded = proof / "control.iso"
+        changed = proof / "old.img"
+        for path in (eligible, unrecorded, changed):
+            path.write_bytes(b"synthetic proof")
+        receipt = self.seal_image(queue, eligible)
+        self.seal_image(queue, changed, digest="0" * 64)
+        protected = self.home / "ai.grogu.haiku-cutover-older/disk-recovery/retained.img"
+        self.seal_image(queue, protected)
+        os.utime(self.home / cleanup.LIVE_IMAGE, (self.now + 10, self.now + 10))
+        with patch.object(cleanup, "image_unheld", return_value=True):
+            self.assertEqual(cleanup.retire_images(False), 1)
+            self.assertTrue(eligible.exists())
+            self.assertEqual(cleanup.retire_images(True), 1)
+            self.assertEqual(cleanup.retire_images(True), 0)
+        self.assertFalse(eligible.exists())
+        self.assertTrue(receipt.exists())
+        self.assertTrue(all(path.exists() for path in (protected, unrecorded, changed)))
+
+    def test_holder_discovered_after_move_keeps_the_quarantined_image(self):
+        queue = self.image_fixture()
+        source = self.home / "ai.grogu.p0-baseline/control.iso"
+        source.parent.mkdir()
+        source.write_bytes(b"synthetic installer")
+        receipt = self.seal_image(queue, source)
+        held = receipt.with_suffix(".held")
+        with patch.object(cleanup, "image_unheld", side_effect=[True, False]):
+            self.assertEqual(cleanup.retire_images(True), 0)
+        self.assertFalse(source.exists())
+        self.assertTrue(held.exists())
+        with patch.object(cleanup, "image_unheld", return_value=True):
+            self.assertEqual(cleanup.retire_images(True), 1)
+        self.assertFalse(held.exists())
+        self.assertTrue(receipt.exists())
+
+    def test_image_sweep_fails_closed_on_a_missing_live_lineage_or_release_lock(self):
+        queue = self.image_fixture()
+        source = self.home / "ai.grogu.p0-baseline/control.iso"
+        source.parent.mkdir()
+        source.write_bytes(b"synthetic installer")
+        self.seal_image(queue, source)
+        cleanup.RELEASE_LOCK.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "protected release lock exists"):
+            cleanup.image_driver("apply")
+        cleanup.RELEASE_LOCK.rmdir()
+        (self.home / cleanup.LIVE_IMAGE).rename(self.home / "old-live.img")
+        with self.assertRaises(FileNotFoundError):
+            cleanup.image_driver("apply")
+        self.assertFalse(cleanup.RELEASE_LOCK.exists())
+        self.assertTrue(source.exists())
+        with patch.object(cleanup, "as_user", return_value=b"1"):
+            self.assertTrue(cleanup.scan(None, self.now, True))
+
+    def test_protection_publication_and_revocation_share_the_retirement_lock(self):
+        queue = self.image_fixture()
+        candidate = self.home / "ai.grogu.p0-baseline/next-recovery.img"
+        candidate.parent.mkdir()
+        candidate.write_bytes(b"synthetic disk")
+        receipt = self.seal_image(queue, candidate)
+        policy = json.loads((queue / "protected.json").read_bytes())
+        relative = candidate.relative_to(self.home).as_posix()
+        policy["recovery"] = {"path": relative, "identity": self.image_identity(candidate)[:3]}
+
+        def publish(action, data):
+            with patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(data).encode()))):
+                cleanup.image_driver(action)
+
+        with cleanup.lease(queue.parent / "daemon.lock", os.O_RDWR):
+            with self.assertRaises(BlockingIOError):
+                publish("protect", policy)
+            with self.assertRaises(BlockingIOError):
+                publish("revoke", {"path": relative})
+        publish("protect", policy)
+        self.assertEqual(cleanup.retire_images(True), 0)
+        publish("revoke", {"path": relative})
+        self.assertFalse(receipt.exists())
+        self.assertTrue(receipt.with_suffix(".revoked").exists())
+        self.assertTrue(candidate.exists())
 
     def test_producer_removes_success_and_retains_failure_or_custody(self):
         command = [sys.executable, "-c",

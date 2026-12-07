@@ -693,6 +693,45 @@ cache verification as that same operator, with no root access to those caches.
 The job also runs `pnpm store prune` as `groguProtected` against only that
 account's package store. It holds the protected release lock during that prune.
 
+### Retire settled worker images
+
+The general scratch sweep keeps all disk images. Use the image retirement
+queue for a superseded Alcove proof or recovery image under `/private/var/db`.
+The release owner must verify that the producer stopped and released the
+image. A directory name, file age, or lack of an open file does not prove that.
+
+The helper stores private records in
+`/private/var/db/ai.grogu.host-storage/images`. Do not write to this queue
+directly. Use the installed helper to change the records under the cleanup
+and release locks.
+
+1. Prepare a JSON object with the keys `current`, `predecessor`, and `recovery`.
+2. Give each key a record with `path` and `identity`.
+3. Use a path relative to `/private/var/db`.
+4. Set each protected identity to `[device, inode, bytes]`.
+5. Set `current` to `ai.grogu.member-worker/state/disk.img`.
+
+Pass the JSON to `images protect` on standard input as root.
+If any protected pin is missing or stale, the cleaner does not retire images.
+Update the protected pins when the retained worker disk lineage changes.
+
+For each image ready to retire, set `path`, `identity`, `sha256`, and `settlement`
+in JSON. Set `identity` to `[device, inode, bytes, modifiedTimeNs]`. Set `sha256`
+to the image hash. Put the verified terminal receipt in `settlement` as short
+text. Do not include credentials, member data, or raw logs. Pass the JSON to
+`images settle` on standard input as root.
+
+Do not open or reuse a settled image. To cancel a settlement, pass an object
+with only `path` to `images revoke` as root. Reuse the image only if revocation
+succeeds and the original file still matches its recorded identity.
+
+The cleaner checks file identity, hash, and open holders. It moves the
+image into the private queue before it checks again and removes the file.
+If a holder appears, the cleaner keeps the image there for a later scan.
+The JSON receipt stays after removal. The scheduled sweep retires up to
+four images per scan. Use `images preview` and `images apply` as root for an
+explicit pass. These commands do not prune caches or send alerts.
+
 Install only from a verified release revision. Install the protected runtime
 and the compatible Alcove service worker before enabling the host job. The
 job uses the installed GroguBot Node 26.12.1 and pnpm 12.15.0 tools. Preview

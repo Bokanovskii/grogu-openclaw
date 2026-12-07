@@ -585,9 +585,13 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const started = [Promise.withResolvers(), Promise.withResolvers()];
   const finish = [Promise.withResolvers(), Promise.withResolvers()];
+  const catalog = Promise.withResolvers();
   let calls = 0;
   const session = new CopilotSession("fixture", {
     async sendRequest(method) {
+      if (method === "session.tools.getCurrentMetadata") {
+        return catalog.promise;
+      }
       assert.equal(method, "session.sendAndWait");
       const attempt = calls++;
       started[attempt].resolve();
@@ -612,6 +616,8 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   assert.equal((await receive()).type, "ready");
   send({ type: "turn", turnId: "progressing", model, prompt: "Answer.", tools: [] });
   await started[0].promise;
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
+  session._dispatchEvent({ type: "assistant.turn_start", data: { turnId: "0" } });
   for (const text of ["First", " second", " third"]) {
     t.mock.timers.tick(120_000);
     // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
@@ -619,6 +625,7 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
     const frame = await receive();
     assert.equal(frame.type, "delta");
     assert.equal(frame.text, text);
+    catalog.resolve({ tools: null });
   }
   const toolActivity = async (toolCallId, running) => {
     // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
@@ -1105,6 +1112,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
       return () => {};
     },
     sendAndWait: async ({ prompt }) => {
+      emit({ type: "assistant.turn_start", data: { turnId: "0" } });
       if (prompt === "Return a long reply.") {
         return { data: { content: largeReply } };
       }
@@ -1637,6 +1645,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(response.text, "Sparky replied.");
       const observed = (phase) =>
         response.sdkToolExposure.find((snapshot) => snapshot.phase === phase)?.tools;
+      const dispatch = observed("dispatch");
+      assert.ok(dispatch?.some(({ name }) => name === "web_fetch"));
+      assert.ok(
+        dispatch.some(
+          ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading !== true,
+        ),
+      );
+      assert.ok(!dispatch.some(({ name }) => name.endsWith("browser_navigate")));
       assert.ok(
         observed("first-response")?.some(
           ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading !== true,

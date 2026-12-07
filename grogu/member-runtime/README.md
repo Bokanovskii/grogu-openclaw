@@ -62,9 +62,11 @@ instead of opening the legacy host browser too. Playwright opens Chromium when
 a tool needs it.
 
 Native sessions tell the model to use Playwright for browser actions and to
-report when an action fails or the tool is unavailable. A fetched page does
-not prove that a click happened. The SDK safety sections, tool schemas, and
-permission checks still apply.
+inspect the rendered page when fetch returns an empty JavaScript shell. A
+fetched page does not prove that a click happened. If a site denies access,
+the model should name the site and any observed HTTP status, and not infer
+current facts from unrelated sources. The SDK safety sections, tool schemas,
+and permission checks still apply.
 
 The worker connects to the native socket before loading or starting the SDK.
 The relay still authenticates the exact container process at that socket.

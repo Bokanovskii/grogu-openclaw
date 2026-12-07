@@ -2795,6 +2795,12 @@ outcomes before it commits. It does not run a model. If import fails, Main is
 still readable and the response includes `mainHistoryIssue`. Sends and delivery
 wait for a successful import instead of writing to the old transcript.
 
+The host logs one `protected_main_journal_migration` record for each attempt.
+It records the chat ID, outcome, source and staged counts, journal generations,
+prefix check result, and timings. It does not include message text. An SDK
+refusal to reopen the committed journal returns `main_journal_resume_failed`.
+This failure does not dispatch a model request.
+
 If a Main reply asks to create an automation, the tool returns a queued
 result. The service saves the request with the reply before it creates or
 starts the automation. The final receipt appears in Main. If the operation

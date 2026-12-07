@@ -434,6 +434,7 @@ import { createProtectedMemberArtifacts } from "./member-artifacts.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import {
   MemberWorkerFailure,
+  MemberWorkerRetirementError,
   memberWorkerAdmissionCode,
   nativeWorkerStartFailure,
   nativeSessionCredential,
@@ -1798,29 +1799,42 @@ export function createProtectedHttp(options: {
     chatId: string,
     limit: () => Promise<number | null>,
     signal = shutdown.signal,
+    trigger: "open" | "send" | "publication" = "publication",
   ) => {
     const entry = await chats.readEntry(authority, chatId);
     if (!isExactProtectedMainChat(entry, authority.profileId) || entry.protectedSdkJournal) {
       return;
     }
-    const scripts = options.turns.mainJournalWorker;
-    if (!scripts || !admitStorage) {
-      throw new ProtectedError(
-        503,
-        "main_history_migration",
-        "Main history storage is unavailable.",
-      );
-    }
-    if (runs.has(chatId) || mutations.has(chatId)) {
-      throw new ProtectedError(409, "chat_busy", "Main is busy. No history was changed.");
-    }
-    if (releaseMaintenance.active) {
-      throw new ProtectedError(503, "service_maintenance", "The service is updating.");
-    }
-    const releaseDrain = releaseMaintenance.trackUser();
-    mutations.add(chatId);
+    const started = performance.now();
+    const facts: {
+      legacyCount: number | null;
+      importedCount: number | null;
+      prefixCheck: "not_run" | "passed" | "failed";
+      importMs?: number;
+      prefixCheckMs?: number;
+    } = { legacyCount: null, importedCount: null, prefixCheck: "not_run" };
+    let versionAfter: string | null = null;
+    let requiresReconciliation = false;
+    let errorCode: string | undefined;
+    let releaseDrain: (() => void) | undefined;
     let storage: StorageAdmission | undefined;
     try {
+      const scripts = options.turns.mainJournalWorker;
+      if (!scripts || !admitStorage) {
+        throw new ProtectedError(
+          503,
+          "main_history_migration",
+          "Main history storage is unavailable.",
+        );
+      }
+      if (runs.has(chatId) || mutations.has(chatId)) {
+        throw new ProtectedError(409, "chat_busy", "Main is busy. No history was changed.");
+      }
+      if (releaseMaintenance.active) {
+        throw new ProtectedError(503, "service_maintenance", "The service is updating.");
+      }
+      releaseDrain = releaseMaintenance.trackUser();
+      mutations.add(chatId);
       const targets = new Set<string>();
       let cursor: string | undefined;
       do {
@@ -1847,7 +1861,7 @@ export function createProtectedHttp(options: {
         await limit(),
       );
       storage = admitted;
-      await withProtectedFiles(
+      const next = await withProtectedFiles(
         authority.profileId,
         (owned) =>
           chats.editMainSdkJournal({
@@ -1856,23 +1870,48 @@ export function createProtectedHttp(options: {
             files: admitted.files(owned),
             scripts,
             retainForRecovery() {
-              process.stderr.write("Main journal import requires reconciliation.\n");
+              requiresReconciliation = true;
             },
             edit: {
               type: "import",
               version: String(entry.updatedAt),
               notificationTargets: [],
               linkedMessageTargets: [...targets],
+              report({ journalVersionAfter, ...progress }) {
+                versionAfter = journalVersionAfter ?? versionAfter;
+                Object.assign(facts, progress);
+              },
             },
           }),
         authority.assertCurrent,
         signal,
       );
+      versionAfter = next.generation;
       await authority.revalidate();
+    } catch (error) {
+      errorCode = publicError(error).code;
+      throw error;
     } finally {
       storage?.release();
-      mutations.delete(chatId);
-      releaseDrain();
+      if (releaseDrain) {
+        mutations.delete(chatId);
+        releaseDrain();
+      }
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "protected_main_journal_migration",
+          outcome: versionAfter ? "committed" : requiresReconciliation ? "uncertain" : "failed",
+          ...(requiresReconciliation && { requiresReconciliation: true }),
+          trigger,
+          chatId,
+          legacyChatVersion: String(entry.updatedAt),
+          journalVersionBefore: null,
+          journalVersionAfter: versionAfter,
+          ...facts,
+          durationMs: Math.round(performance.now() - started),
+          ...(errorCode && { code: errorCode }),
+        })}\n`,
+      );
     }
   };
   const conversations = createProtectedAutomationConversations({
@@ -5072,13 +5111,19 @@ export function createProtectedHttp(options: {
               failure = capacityError;
             }
             workerStartFailure = signal.aborted ? undefined : nativeWorkerStartFailure(failure);
+            const primary =
+              failure instanceof MemberWorkerRetirementError ? failure.primary : failure;
+            const resumeIssue =
+              primary instanceof ProtectedError && primary.code === "main_journal_resume_failed"
+                ? primary
+                : undefined;
             const workspaceStartMessage =
               "Grogu could not start its workspace for your reply. Try again.";
             const issue = signal.aborted
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
               : workerStartFailure
                 ? new ProtectedError(503, "script_worker_failed", workspaceStartMessage)
-                : publicError(failure);
+                : (resumeIssue ?? publicError(failure));
             errorCode = issue.code;
             const terminal = workerStartFailure
               ? {
@@ -5089,7 +5134,11 @@ export function createProtectedHttp(options: {
                       : ("worker_died" as const),
                   summary: workspaceStartMessage,
                 }
-              : !signal.aborted && failure === error && phase !== "persistence" && nativeIssue
+              : !signal.aborted &&
+                  !resumeIssue &&
+                  failure === error &&
+                  phase !== "persistence" &&
+                  nativeIssue
                 ? nativeIssue
                 : turnErrorIssue(issue, phase, failure);
             diagnostics = turnDiagnostics(
@@ -13810,20 +13859,14 @@ export function createProtectedHttp(options: {
             id,
             () => storageLimit(assertCurrent),
             AbortSignal.any([request.signal, shutdown.signal]),
+            mainSend ? "send" : "open",
           );
           chatEntry = await chats.readEntry(authority, id);
-        } catch (error) {
+        } catch {
           await revalidate();
           request.signal.throwIfAborted();
           chatEntry = await chats.readEntry(authority, id);
           if (!chatEntry.protectedSdkJournal) {
-            process.stderr.write(
-              `${JSON.stringify({
-                event: "protected_main_journal_migration_failed",
-                trigger: mainSend ? "send" : "open",
-                code: publicError(error).code,
-              })}\n`,
-            );
             const message =
               "Main history could not be upgraded. Your saved messages are unchanged. Reopen Main before sending.";
             if (mainSend) {

@@ -128,13 +128,12 @@ Only interactive Send may claim the spare. A compatible new or returning
 chat can claim the ready session after the guest confirms custody. A returning
 chat without resident state uses the same authorized history and attachments as
 a cold Send. The first real turn sets the selected model and binds its tools.
-An acknowledged hint is not proof that the spare is ready. If the worker has
-already accepted the matching job, one interactive Send can wait up to ten
-seconds for its existing SDK preparation instead of provisioning a duplicate
-session. An unadmitted or timed-out spare retires after its worker request
-settles; Send uses the normal cold path. A successful claim requests a
-replacement in the background. Unused spares expire; automations and Research
-do not create or claim them. An uncertain claim stops the turn rather than
+An acknowledged hint is not proof that the spare is ready. Send claims only
+a ready spare. If preparation is still pending, Send starts the normal cold
+path without waiting and the spare retires after its dispatched exchange
+settles. A successful claim requests a background replacement. Unused spares
+expire; automations and Research do not create or claim them. An uncertain
+claim stops the turn rather than
 trying a second session.
 After a workspace-open refusal for capacity or readiness, the broker retries
 once in the background if the spare is still pending and no foreground open

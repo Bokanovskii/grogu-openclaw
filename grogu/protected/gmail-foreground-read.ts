@@ -41,8 +41,24 @@ export function serializeGmailInbox(result: Result, limit: number) {
     threads.pop();
     text = JSON.stringify({ threads, threadsTruncated: true });
   }
-  return text;
+  const count = (field: "from" | "date" | "subject") =>
+    threads.filter((thread) => thread[field]?.trim()).length;
+  return {
+    text,
+    proof: {
+      kind: "search" as const,
+      entries: threads.length,
+      senderPresent: count("from"),
+      subjectPresent: count("subject"),
+      datePresent: count("date"),
+      threadId: threads[0]?.threadId ?? null,
+    },
+  };
 }
+
+export type GmailReadProof =
+  | ReturnType<typeof serializeGmailInbox>["proof"]
+  | { kind: "read"; threadId: string };
 
 export function serializeGmailThread(result: Result) {
   if (result.kind !== "thread") {

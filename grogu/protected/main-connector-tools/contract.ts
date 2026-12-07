@@ -29,7 +29,7 @@ export const MAIN_CONNECTOR_DESCRIPTIONS = {
   calendar_list_events:
     "Read up to 10 events from the first reviewed calendar over the next 7 days. Call only if useful for the user's request. This takes no arguments; filter the returned events here.",
   gmail_search_threads:
-    "List up to 10 Gmail inbox threads from the past 7 days with sender, date, subject, snippet, and thread ID. Present sender, date, and subject when asked for recent emails. Use the thread ID with gmail_read_thread to open one; do not guess IDs.",
+    "List up to 10 Gmail inbox threads from the past 7 days with sender, date, subject, snippet, and thread ID. When asked for recent emails, show one row per thread in the returned order, with Sender, Subject, and Date columns. Mark a missing field as unavailable. Keep thread IDs out of the reply. Pass the thread ID to gmail_read_thread to open one; do not guess IDs.",
   gmail_read_thread:
     "Read the plain-text messages in one Gmail thread. Use a thread ID returned by gmail_search_threads. When asked to open recent emails without a selection, start with the first listed thread.",
   recent_messages: `Read the owner's Apple Messages in a time window, newest first: text, time, direction and chat_id; incoming messages carry the sender's handle and their Contacts name in sender, and chats names each chat_id by its group name or its members' Contacts names. Refer to people by sender and to chats by name; show a handle only when no name is given, and never show chat_id. ${window} Filter by chat_id or handle. If next_cursor is not null, pass it as cursor with the same filters for the next page.`,

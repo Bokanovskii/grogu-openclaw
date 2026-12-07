@@ -10,6 +10,7 @@ import {
   prepareGmailForegroundRead,
   serializeGmailInbox,
   serializeGmailThread,
+  type GmailReadProof,
 } from "./gmail-foreground-read.js";
 import { createGmailGoogleOAuth, createGmailGoogleOfflineRefresh } from "./gmail-google-oauth.js";
 import { executeGmailMcpOperation } from "./gmail-mcp.js";
@@ -250,13 +251,18 @@ export function createOwnerGmail({
             throw unavailable();
           }
         },
-        async read(toolSignal?: AbortSignal, threadId?: string) {
+        async read(
+          toolSignal?: AbortSignal,
+          threadId?: string,
+          recordProof?: (proof: GmailReadProof) => void,
+        ) {
           const signal = AbortSignal.any([
             login.signal,
             ...(toolSignal ? [toolSignal] : []),
             AbortSignal.timeout(60_000),
           ]);
           let released: string | undefined;
+          let proof: GmailReadProof | undefined;
           const binding = { ...connection, sessionHash: login.sessionHash, runId };
           const diagnostic = diagnoseMainRead();
           const read = prepareGmailForegroundRead({
@@ -280,10 +286,14 @@ export function createOwnerGmail({
             revalidate: login.revalidate,
             releasePrivateResult(result) {
               diagnostic.progress.stage("preview-projection");
-              released =
-                threadId !== undefined
-                  ? serializeGmailThread(result)
-                  : serializeGmailInbox(result, mainInboxPreviewLimit);
+              if (threadId !== undefined) {
+                released = serializeGmailThread(result);
+                proof = { kind: "read", threadId };
+              } else {
+                const inbox = serializeGmailInbox(result, mainInboxPreviewLimit);
+                released = inbox.text;
+                proof = inbox.proof;
+              }
               return undefined;
             },
           });
@@ -304,6 +314,9 @@ export function createOwnerGmail({
           diagnostic.finish("result");
           signal.throwIfAborted();
           assertCurrent();
+          if (proof) {
+            recordProof?.(proof);
+          }
           return released;
         },
       };

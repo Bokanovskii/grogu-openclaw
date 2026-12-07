@@ -4743,6 +4743,13 @@ across the thread. The result flags truncation and excludes HTML and attachments
 These tools are available without tool search; the Gmail grant stays on the
 host and is rechecked before releasing each result.
 
+In an interactive owner chat, `alcove-reports --chat-id` can return a
+`gmail-proof:` turn diagnostic. It counts the sender, subject, and date fields
+present in the delivered search result. Compare `firstThreadRef` and
+`readThreadRef` from the same chat to make sure the read used the first result.
+These references are only comparable until the runtime restarts. The diagnostic
+does not store Gmail IDs or email content and does not appear in member replies.
+
 ### Standalone Gmail search
 
 The installed protected release uses the owner's admitted Google grant with

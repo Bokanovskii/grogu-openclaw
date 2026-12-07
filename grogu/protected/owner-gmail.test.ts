@@ -278,7 +278,19 @@ async function exerciseOwnerGmail(
                   htmlBody: "<p>not projected</p>",
                 })),
               }
-            : { threads: Array.from({ length: oversized ? 11 : 1 }, () => thread) },
+            : {
+                threads: oversized
+                  ? Array.from({ length: 11 }, () => thread)
+                  : mainRead
+                    ? [
+                        thread,
+                        {
+                          id: "preview-without-metadata",
+                          messages: [{ id: "message-without-metadata" }],
+                        },
+                      ]
+                    : [thread],
+              },
         },
       }),
       finalUrl: options.url,
@@ -582,7 +594,9 @@ async function exerciseOwnerGmail(
       revalidate: async () => undefined,
     });
     assert.ok(mainInbox);
-    assert.deepEqual(JSON.parse(await mainInbox.read()), {
+    const proof: unknown[] = [];
+    const recordProof = (sample: unknown) => proof.push(sample);
+    assert.deepEqual(JSON.parse(await mainInbox.read(undefined, undefined, recordProof)), {
       threads: [
         {
           subject: "Example subject",
@@ -592,12 +606,20 @@ async function exerciseOwnerGmail(
           date: "2026-11-30T09:00:00Z",
           snippet: "Synthetic preview",
         },
+        {
+          subject: null,
+          messageCount: null,
+          threadId: "preview-without-metadata",
+          from: null,
+          date: null,
+          snippet: null,
+        },
       ],
     });
     assert.deepEqual(gmailRequests.slice(requestStart), [1, 2]);
     requestStart = gmailRequests.length;
     threadRead = "matching";
-    const opened = JSON.parse(await mainInbox.read(undefined, threadId));
+    const opened = JSON.parse(await mainInbox.read(undefined, threadId, recordProof));
     assert.equal(opened.threadId, threadId);
     assert.equal(opened.messageCount, 6);
     assert.equal(opened.messagesTruncated, true);
@@ -626,7 +648,11 @@ async function exerciseOwnerGmail(
     assert.ok(JSON.parse(escaped).messages[0].body.startsWith("\\"));
     assert.equal(JSON.parse(escaped).messages[0].bodyTruncated, true);
     threadRead = "mismatched";
-    await assert.rejects(mainInbox.read(undefined, threadId));
+    await assert.rejects(mainInbox.read(undefined, threadId, recordProof));
+    assert.deepEqual(proof, [
+      { kind: "search", entries: 2, senderPresent: 1, subjectPresent: 1, datePresent: 1, threadId },
+      { kind: "read", threadId },
+    ]);
     threadRead = undefined;
     oversized = true;
     await assert.rejects(mainInbox.read(), {

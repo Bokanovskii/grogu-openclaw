@@ -372,6 +372,12 @@ void test("server-account first turns preserve warm routing and account lifetime
                   type: "ready",
                   ...(frame.prepareSdk && { prepareSdk: true }),
                   ...(!frame.prepareSdk && {
+                    launchTiming: {
+                      prepareMs: 11,
+                      containerCreateMs: 17,
+                      containerPidMs: 43,
+                      peerAdmissionMs: 7,
+                    },
                     openTiming: {
                       runtimeStartMs: 28,
                       runtimeWaitMs: 12,
@@ -449,7 +455,7 @@ void test("server-account first turns preserve warm routing and account lifetime
             ...turn,
             noteTiming(note, value) {
               turn.noteTiming?.(note, value);
-              if (holdWarm && note.startsWith("nativeSdk")) {
+              if (holdWarm && (note.startsWith("nativeSdk") || note.startsWith("nativeWorker"))) {
                 coldSetupNotes[note] = value;
               }
             },
@@ -571,6 +577,10 @@ void test("server-account first turns preserve warm routing and account lifetime
               "nativeSdkReady",
             ]);
             assert.deepEqual(coldSetupNotes, {
+              nativeWorkerPrepareMs: 11,
+              nativeWorkerContainerCreateMs: 17,
+              nativeWorkerContainerPidMs: 43,
+              nativeWorkerPeerAdmissionMs: 7,
               nativeSdkRuntimeStartMs: 28,
               nativeSdkRuntimeWaitMs: 12,
               nativeSdkSessionOpenMs: 31,

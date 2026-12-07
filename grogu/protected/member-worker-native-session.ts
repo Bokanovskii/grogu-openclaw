@@ -318,6 +318,12 @@ export async function openMemberWorkerNativeSession(options: {
     reasoningSummaries = event.reasoningSummaries === true;
     streamReasoningAvailable = event.streamReasoning === true;
     contextTiersAvailable = options.relayContextTiers === true && event.contextTiers === true;
+    if (event.launchTiming) {
+      options.noteSetup?.("nativeWorkerPrepareMs", event.launchTiming.prepareMs);
+      options.noteSetup?.("nativeWorkerContainerCreateMs", event.launchTiming.containerCreateMs);
+      options.noteSetup?.("nativeWorkerContainerPidMs", event.launchTiming.containerPidMs);
+      options.noteSetup?.("nativeWorkerPeerAdmissionMs", event.launchTiming.peerAdmissionMs);
+    }
     if (event.openTiming) {
       options.noteSetup?.("nativeSdkRuntimeStartMs", event.openTiming.runtimeStartMs);
       options.noteSetup?.("nativeSdkRuntimeWaitMs", event.openTiming.runtimeWaitMs);

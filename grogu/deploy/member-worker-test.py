@@ -190,6 +190,24 @@ class BootstrapTests(unittest.TestCase):
                     retained_proof.probe("next", child, "native")
                 self.assertEqual(control.call_args.args[0], last_operation)
 
+    def test_native_ready_receipt_preserves_launch_evidence_without_requiring_new_media(self):
+        legacy = {"type": "ready", "reasoningSummaries": True, "streamReasoning": True}
+        self.assertTrue(all(value is None
+                            for value in retained_proof.native_ready_timings(legacy).values()))
+        current = {
+            **legacy, "contextTiers": True,
+            "launchTiming": {"prepareMs": 11, "containerCreateMs": 17,
+                             "containerPidMs": 43, "peerAdmissionMs": 7},
+            "openTiming": {"runtimeStartMs": 28, "runtimeWaitMs": 12,
+                           "sessionMs": 31, "guestOpenMs": 47},
+        }
+        evidence = retained_proof.native_ready_timings(current)
+        self.assertEqual(evidence["launchTiming.containerPidMs"], 43)
+        self.assertEqual(evidence["openTiming.sessionMs"], 31)
+        current["launchTiming"]["peerAdmissionMs"] = True
+        with self.assertRaisesRegex(RuntimeError, "ready timing was invalid"):
+            retained_proof.native_ready_timings(current)
+
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
     def test_native_measurement_refuses_an_unreviewed_retained_disk_before_boot(self):
         original = Path.cwd()

@@ -28,6 +28,7 @@ class NativeJobChannel:
         self.directory.mkdir(mode=0o700)
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.connection = None
+        self.connected_at = None
         self.pidfd = None
         self.lock = threading.Lock()
         self.closed = False
@@ -60,6 +61,7 @@ class NativeJobChannel:
                             raise Refused("not-ready")
                         if select.select([pidfd], [], [], 0)[0]:
                             raise Refused("not-ready")
+                        self.connected_at = time.monotonic()
                         self.connection, connection = connection, None
                         self.pidfd, pidfd = pidfd, None
                         self.listener.close()

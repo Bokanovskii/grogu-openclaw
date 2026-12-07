@@ -476,7 +476,17 @@ class FramingTest(unittest.TestCase):
         job = workspace.job
         job.state = "running"
         channel = MagicMock()
-        job.native_channel = SimpleNamespace(admitted=True, exchange=channel)
+        job.native_launch = tuple(job.started + elapsed for elapsed in (0.1, 0.3, 0.6))
+        job.native_channel = SimpleNamespace(admitted=True, exchange=channel,
+                                             connected_at=job.started + 1)
+        opening = {"type": "open", "sessionId": REQUEST_ID, "model": "gpt-6-luna",
+                   "github": None, "sparky": None}
+        channel.return_value = {"type": "ready"}
+        self.assertEqual(exchange(opening)["frame"], {
+            "type": "ready",
+            "launchTiming": {"prepareMs": 100, "containerCreateMs": 200,
+                             "containerPidMs": 300, "peerAdmissionMs": 400},
+        })
         park = {"type": "park", "turnId": TRANSFER_ID, "resident": True}
         receipt = {"type": "parked", "turnId": TRANSFER_ID}
         channel.side_effect = [None, receipt, None, receipt]

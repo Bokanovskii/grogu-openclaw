@@ -31,6 +31,17 @@ export type AutomationStateBinding = {
   set(markers: AutomationState): void;
 };
 
+function isAutomationStateBinding(value: unknown): value is AutomationStateBinding {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "get" in value &&
+    typeof value.get === "function" &&
+    "set" in value &&
+    typeof value.set === "function"
+  );
+}
+
 export function parseAutomationState(text: string): AutomationState {
   const value: unknown = JSON.parse(text);
   if (!Value.Check(markers, value)) {
@@ -47,14 +58,7 @@ export function createAutomationStateTool(
     return null;
   }
   const { state } = binding;
-  if (
-    !state ||
-    typeof state !== "object" ||
-    !("get" in state) ||
-    typeof state.get !== "function" ||
-    !("set" in state) ||
-    typeof state.set !== "function"
-  ) {
+  if (!isAutomationStateBinding(state)) {
     return null;
   }
   return {

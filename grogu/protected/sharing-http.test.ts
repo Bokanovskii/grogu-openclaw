@@ -2938,6 +2938,7 @@ void test("member automation checks its followed Research topic on Run now", asy
     });
     assert.ok(state);
     assert.match(turn.input.text, /Save findings in Research topics, not automation state/u);
+    assert.match(turn.input.text, /Run started at .+ \(\d+ Unix milliseconds\)/u);
     if (turn.automationContextAccess === "isolated") {
       assert.equal(turn.researchTopics, undefined);
       assert.doesNotMatch(turn.input.text, /Followed Research topics/u);
@@ -3009,7 +3010,8 @@ void test("member automation checks its followed Research topic on Run now", asy
     let offset: number | null = 0;
     let encoded = "";
     while (offset !== null) {
-      const page = (await state.execute("get-marker-page", { action: "get", offset })).details;
+      const page: unknown = (await state.execute("get-marker-page", { action: "get", offset }))
+        .details;
       assert.ok(isRecord(page) && typeof page.chunk === "string");
       assert.ok(
         page.nextOffset === null ||

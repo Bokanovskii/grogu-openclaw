@@ -6156,6 +6156,32 @@ cannot start a turn is not verified. The ordinary member cannot use the
 owner-only telemetry reader or personal connectors. Do not weaken those access
 rules to fill gaps in this matrix.
 
+### Production warm path
+
+After each release, run the warm path check in the same serial Release window.
+A warm worker is a signed-in worker with tools ready when Send claims it. Use the
+isolated owner test lane, which has owner permissions but uses the test member's
+storage. Do not use the owner's real Main chat.
+
+```sh
+node scripts/alcove-production-warm-path.mjs \
+  --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC \
+  --witness NEW_PRIVATE_JSONL
+```
+
+Use the existing owner test grant and service-token credentials on the operator's
+Mac. The check reads exact turn timing records on GroguBot. Keep the private
+witness outside the repository. If a fixture does not settle, reconcile its
+exact identifiers from the witness before another run.
+
+The check sends with Luna and Claude Haiku in fresh, resumed, Main, and side
+chats. It also changes the model, reasoning level, and context size on the same
+chat in both directions. Each chat needs an exact `nativeHotClaimed` mark and
+tool registration. These records do not show whether Send waited for preparation.
+The client records the first reasoning and text tokens separately. An isolated
+automation must finish without a spare or resident worker claim. If any required
+case fails or lacks evidence, fail the release.
+
 ### First adoption of the release check
 
 The canonical bootstrap provides `--adopt-release-check` for the reviewed

@@ -2149,6 +2149,12 @@ test("native web and Playwright activity crosses the socket without host wrapper
   const setTools = t.mock.fn(async () => {});
   let searched = false;
   let browserStarted = false;
+  let browserToolsReady = false;
+  let browserStarts = 0;
+  let browserStartsBeforeMcp = false;
+  let browserMcpInitialized = false;
+  const discoveringBrowserTools = Promise.withResolvers();
+  const releaseBrowserTools = Promise.withResolvers();
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools,
     rpc: {
@@ -2165,11 +2171,23 @@ test("native web and Playwright activity crosses the socket without host wrapper
         },
       },
       mcp: {
+        async list() {
+          browserMcpInitialized = true;
+          return { servers: [] };
+        },
         async isServerRunning() {
           return { running: browserStarted };
         },
         async startServer() {
+          browserStarts++;
+          browserStartsBeforeMcp ||= !browserMcpInitialized;
           browserStarted = true;
+        },
+        async listTools() {
+          discoveringBrowserTools.resolve();
+          await releaseBrowserTools.promise;
+          browserToolsReady = true;
+          return { tools: [{ name: "browser_navigate" }] };
         },
       },
     },
@@ -2183,9 +2201,23 @@ test("native web and Playwright activity crosses the socket without host wrapper
         return { data: { content: largeReply } };
       }
       searched = true;
-      emit({ type: "tool_search.activated" });
+      emit({ type: "tool_search.activated", data: { toolNames: ["custom_fixture"] } });
       const browser = setTools.mock.calls[0].arguments[0][0];
-      await browser.handler({}, {});
+      const opened = browser.handler({}, {});
+      const attached = await Promise.race([
+        opened.then(() => false),
+        discoveringBrowserTools.promise.then(() => true),
+      ]);
+      assert.equal(attached, true, "The open result must wait for tool discovery.");
+      const { hooks } = createSession.mock.calls[0].arguments[0];
+      const navigate = { toolName: "alcove_browser-browser_navigate", toolCallId: "first-nav" };
+      assert.equal(hooks.onPreToolUse(navigate).permissionDecision, "deny");
+      assert.equal(browserToolsReady, false);
+      releaseBrowserTools.resolve();
+      await opened;
+      assert.equal(browserToolsReady, true);
+      assert.equal(browserStarts, 1);
+      assert.equal(browserStartsBeforeMcp, false);
       for (const status of ["in_progress", "searching", "completed", "completed"]) {
         emit({
           type: "assistant.server_tool_progress",
@@ -2384,7 +2416,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     tools: [],
   });
   const first = await receive();
-  assert.ok(first.callId);
+  assert.ok(first.callId, JSON.stringify(first));
   assert.deepEqual(first, {
     type: "activity",
     turnId,
@@ -2507,7 +2539,11 @@ test("native web and Playwright activity crosses the socket without host wrapper
     text: "Public sources read.",
     sdkToolExposure: [
       { phase: "dispatch", tools: [gmail, { ...custom, deferLoading: true }] },
-      { phase: "first-response", tools: [gmail, custom, navigate] },
+      {
+        phase: "first-response",
+        tools: [gmail, custom, navigate],
+        activatedTools: ["custom_fixture"],
+      },
       { phase: "tool-search", tools: [gmail, custom, navigate] },
       { phase: "playwright", tools: [gmail, custom, navigate] },
     ],

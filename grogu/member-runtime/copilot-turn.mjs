@@ -764,50 +764,50 @@ export async function createNativeCopilotSession({
     void close().catch(() => undefined);
   });
   let seatsAttached = false;
-  return {
-    async configureSeatsAero(config) {
-      if (!config && !seatsAttached) {
-        return;
-      }
-      if (!config) {
-        await session.rpc.mcp.stopServer({ serverName: nativeSeatsServer });
-        seatsAttached = false;
-      }
-      const availableTools = [...nativeAssistantToolFilter];
-      let unavailable = false;
-      if (config) {
-        try {
-          if (!seatsAttached) {
-            await session.rpc.mcp.startServer({
-              serverName: nativeSeatsServer,
-              config: { ...config, disableToolCache: true, deferTools: "never", timeout: 15_000 },
-            });
-            seatsAttached = true;
-          }
-          const { tools } = await session.rpc.mcp.listTools({ serverName: nativeSeatsServer });
-          for (const { name } of tools) {
-            if (/^[A-Za-z0-9_.:-]{1,128}$/u.test(name)) {
-              availableTools.push(`mcp:${nativeSeatsServer}-${name}`);
-            }
-          }
-        } catch (error) {
-          sessionSignal.throwIfAborted();
-          if (!(error instanceof Error)) {
-            throw error;
-          }
-          unavailable = true;
-          if (seatsAttached) {
-            await session.rpc.mcp.stopServer({ serverName: nativeSeatsServer });
-            seatsAttached = false;
+  async function configureSeatsAero(config) {
+    if (!config && !seatsAttached) {
+      return;
+    }
+    if (!config) {
+      await session.rpc.mcp.stopServer({ serverName: nativeSeatsServer });
+      seatsAttached = false;
+    }
+    const availableTools = [...nativeAssistantToolFilter];
+    let unavailable = false;
+    if (config) {
+      try {
+        if (!seatsAttached) {
+          await session.rpc.mcp.startServer({
+            serverName: nativeSeatsServer,
+            config: { ...config, disableToolCache: true, deferTools: "never", timeout: 15_000 },
+          });
+          seatsAttached = true;
+        }
+        const { tools } = await session.rpc.mcp.listTools({ serverName: nativeSeatsServer });
+        for (const { name } of tools) {
+          if (/^[A-Za-z0-9_.:-]{1,128}$/u.test(name)) {
+            availableTools.push(`mcp:${nativeSeatsServer}-${name}`);
           }
         }
+      } catch (error) {
+        sessionSignal.throwIfAborted();
+        if (!(error instanceof Error)) {
+          throw error;
+        }
+        unavailable = true;
+        if (seatsAttached) {
+          await session.rpc.mcp.stopServer({ serverName: nativeSeatsServer });
+          seatsAttached = false;
+        }
       }
-      const { success } = await session.rpc.options.update({ tools: { availableTools } });
-      if (!success) {
-        throw new Error("The SDK could not apply the Seats.aero tool filter.");
-      }
-      return unavailable ? "unavailable" : undefined;
-    },
+    }
+    const { success } = await session.rpc.options.update({ tools: { availableTools } });
+    if (!success) {
+      throw new Error("The SDK could not apply the Seats.aero tool filter.");
+    }
+    return unavailable ? "unavailable" : undefined;
+  }
+  return {
     ...(historyOnly && {
       async importMessage(event) {
         sessionSignal.throwIfAborted();
@@ -836,6 +836,7 @@ export async function createNativeCopilotSession({
       contextTier,
       onToolExposure,
       onBeforeFailureClose,
+      openSeats,
       tools = [],
       ...turn
     }) {
@@ -886,6 +887,9 @@ export async function createNativeCopilotSession({
         }
       };
       try {
+        if (seatsAttached && !openSeats) {
+          await Promise.race([setup.promise, configureSeatsAero(undefined)]);
+        }
         const effectiveTier =
           contextTier ?? (selectedModel?.contextTier === "long_context" ? "default" : undefined);
         if (reasoningSummary && !allowCopilotInference) {
@@ -927,8 +931,26 @@ export async function createNativeCopilotSession({
           };
         }
         signal.throwIfAborted();
+        let seatsStarting;
+        const openTravel = openSeats && {
+          name: "open_alcove_travel",
+          description: "Load the connected Seats.aero tools for award-flight availability.",
+          defer: "never",
+          parameters: { type: "object", properties: {}, additionalProperties: false },
+          async handler(_args, { signal: toolSignal }) {
+            seatsStarting ??= (async () => {
+              const config = await openSeats();
+              toolSignal.throwIfAborted();
+              if ((await configureSeatsAero(config)) === "unavailable") {
+                throw new Error("Seats.aero is unavailable.");
+              }
+              return "Seats.aero is ready. Use the matching tool to check award-flight availability.";
+            })();
+            return await seatsStarting;
+          },
+        };
         const boundTools = [];
-        for (const tool of [openBrowser, ...tools]) {
+        for (const tool of [openBrowser, ...(openTravel ? [openTravel] : []), ...tools]) {
           const handler = tool.handler;
           if (typeof handler !== "function") {
             throw new Error("Native Copilot host tools require a turn-bound handler.");

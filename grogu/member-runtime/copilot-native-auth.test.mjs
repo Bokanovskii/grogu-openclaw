@@ -1107,7 +1107,14 @@ test("the native socket acknowledges idle retention only for the last completed 
     });
     assert.equal((await receive()).retainedState, hasDisk ? true : undefined);
     sendDelay = slow ? 1_500 : 0;
-    send({ type: "turn", turnId: "saved-turn", model, prompt: "Answer.", tools: [] });
+    send({
+      type: "turn",
+      turnId: "saved-turn",
+      model,
+      prompt: "Answer.",
+      tools: [],
+      ...(!hasDisk && { seatsAero: true }),
+    });
     if (slow) {
       assert.deepEqual(await receive(), {
         type: "sdkTiming",
@@ -1130,7 +1137,14 @@ test("the native socket acknowledges idle retention only for the last completed 
     assert.equal(disconnect.mock.callCount(), retention === "disk" ? 1 : 0);
     if (resident) {
       sendDelay = 1_499;
-      send({ type: "turn", turnId: "follow-up", model, prompt: "Continue.", tools: [] });
+      send({
+        type: "turn",
+        turnId: "follow-up",
+        model,
+        prompt: "Continue.",
+        tools: [],
+        ...(!hasDisk && { seatsAero: true }),
+      });
       assert.deepEqual(await receive(), {
         type: "complete",
         turnId: "follow-up",
@@ -1484,7 +1498,7 @@ for (const provider of ["github-copilot", "sparky"]) {
     checkNativeToolCatalog(t, provider));
 }
 
-test("native SDK discovers and invokes a live Seats.aero MCP tool through the private endpoint", async (t) => {
+test("native SDK opens Seats.aero only when requested and scopes it to eligible turns", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "native-seats-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const signal = AbortSignal.timeout(20_000);
@@ -1524,7 +1538,7 @@ test("native SDK discovers and invokes a live Seats.aero MCP tool through the pr
               : undefined;
       endpoint.accept({
         ...frame,
-        status: result ? 200 : 202,
+        status: rpc?.method === "server/discover" ? 400 : result ? 200 : 202,
         contentType: "application/json",
         data: result
           ? Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result })).toString("base64")
@@ -1544,22 +1558,29 @@ test("native SDK discovers and invokes a live Seats.aero MCP tool through the pr
     catalogs.push(tools);
     const seats = tools.find(({ name }) => name.endsWith("fixture_availability"));
     const userAt = input.messages.findLastIndex(({ role }) => role === "user");
-    const result = input.messages.slice(userAt + 1).find(({ role }) => role === "tool");
+    const result = input.messages.slice(userAt + 1).findLast(({ role }) => role === "tool");
+    const userText = JSON.stringify(input.messages[userAt]?.content);
+    const openSeats = tools.find(({ name }) => name === "open_alcove_travel");
+    assert.equal(Boolean(openSeats), !userText.includes("Connector not admitted."));
+    const wantsSeats = userText.includes("Find award seats.");
+    const tool = wantsSeats && (seats ?? openSeats);
     const delta =
-      seats && !result
+      tool && (!result || (seats && !JSON.stringify(result.content).includes(availability)))
         ? {
             tool_calls: [
               {
                 index: 0,
-                id: "call_fixture_availability",
+                id: seats ? "call_fixture_availability" : "call_open_alcove_travel",
                 type: "function",
-                function: { name: seats.name, arguments: '{"route":"JFK-LHR"}' },
+                function: { name: tool.name, arguments: seats ? '{"route":"JFK-LHR"}' : "{}" },
               },
             ],
           }
         : {
             role: "assistant",
-            content: result?.content.includes(availability) ? availability : "No Seats tool.",
+            content: JSON.stringify(result?.content)?.includes(availability)
+              ? availability
+              : "Ordinary reply.",
           };
     response.writeHead(200, { "content-type": "text/event-stream" });
     const frame = (part, finish_reason = null) =>
@@ -1594,12 +1615,17 @@ test("native SDK discovers and invokes a live Seats.aero MCP tool through the pr
     signal,
   });
   try {
-    assert.equal(await session.configureSeatsAero(endpoint.config), undefined);
+    const openSeats = async () => endpoint.config;
     assert.match(
-      await session.send({ prompt: "Find award seats.", signal }),
+      await session.send({ prompt: "Say hello.", signal, openSeats }),
+      /Ordinary reply/u,
+    );
+    assert.deepEqual(observed, []);
+    assert.match(
+      await session.send({ prompt: "Find award seats.", signal, openSeats }),
       /2 fixture award seats/u,
     );
-    const discovered = catalogs[0].find(({ name }) => name.endsWith("fixture_availability"));
+    const discovered = catalogs.flat().find(({ name }) => name.endsWith("fixture_availability"));
     assert.deepEqual(discovered?.parameters.required, ["route"]);
     assert.equal(observed.filter((method) => method === "tools/call").length, 1);
     turn.acceptingTools = false;
@@ -1609,11 +1635,10 @@ test("native SDK discovers and invokes a live Seats.aero MCP tool through the pr
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
     });
     assert.equal(refused.status, 403);
-    await session.configureSeatsAero(undefined);
     turn.seatsAero = false;
     assert.match(
-      await session.send({ prompt: "Find award seats again.", signal }),
-      /No Seats tool/u,
+      await session.send({ prompt: "Connector not admitted.", signal }),
+      /Ordinary reply/u,
     );
     assert.ok(!catalogs.at(-1).some(({ name }) => name.endsWith("fixture_availability")));
   } finally {

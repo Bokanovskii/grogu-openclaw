@@ -5816,7 +5816,8 @@ does not change the protected OpenClaw agent identity or grant permissions
 beyond the protected runtime's existing policy.
 
 Travel planning uses the Travel skill in the current chat. When the owner connects
-Seats.aero, the native SDK discovers and calls its MCP tools in owner chats.
+Seats.aero, the native SDK loads its MCP tools on demand for award-flight requests
+in owner chats. Ordinary replies do not wait for Seats.aero discovery.
 Older saved replies and their files stay in chat history.
 
 ### Private browser

@@ -381,7 +381,7 @@ export async function runNativeProtectedTurn(options: {
     }
   }
   const systemPrompt = seatsAero
-    ? `${options.systemPrompt}\n\nFor award-flight availability, use the connected Seats.aero tools when they are available. Do not claim a Seats.aero result unless a tool returned it.`
+    ? `${options.systemPrompt}\n\nFor award-flight availability, call open_alcove_travel if the connected Seats.aero tools are not already available. Do not claim a Seats.aero result unless a tool returned it.`
     : options.systemPrompt;
   const journalRequestId = turn.prepareMainJournal && (turn.input.requestId ?? turn.runId);
   const { images, messages } = await collectInput(turn, journalRequestId ? [] : options.history);
@@ -1029,7 +1029,7 @@ export async function runNativeProtectedTurn(options: {
           github,
           options.sparkyBaseUrl,
           cacheKeyForSparky,
-          options.systemPrompt,
+          systemPrompt,
           definitions,
         ])
       : undefined;

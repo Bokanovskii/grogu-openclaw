@@ -697,7 +697,10 @@ def run_media(revision, command):
             try:
                 if media_held(media):
                     raise ValueError("a process still holds the media open")
-                remove_tree(media, media.lstat(), HOST_DB)
+                # Park under the state directory so the next tick finishes an interrupted removal.
+                retiring = ROOT_STATE / "retiring"
+                retiring.mkdir(mode=0o700, exist_ok=True)
+                remove_tree(media, media.lstat(), retiring)
                 print("Host media removed.", flush=True)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 print(f"Host media retained for the host job: {error}", file=sys.stderr, flush=True)

@@ -143,10 +143,13 @@ class HostStorageCleanup(unittest.TestCase):
         db, state, retiring, roles = self.media_fixture("a" * 40)
         command = [sys.executable, "-c",
                    "import os; from pathlib import Path; (Path(os.environ['GROGU_MEDIA']) / 'disk.img').touch()"]
-        with patch.object(cleanup, "HOST_DB", db), patch.object(cleanup, "media_held", return_value=False):
+        with patch.object(cleanup, "HOST_DB", db), patch.object(cleanup, "ROOT_STATE", state), \
+                patch.object(cleanup, "media_held", return_value=False):
             self.assertEqual(cleanup.run_media("a" * 40, command), 0)
             self.assertEqual(cleanup.run_media("a" * 40, [sys.executable, "-c", "raise SystemExit(3)"]), 3)
         self.assertEqual(sorted(db.glob("ai.grogu.media-*")), [])
+        self.assertEqual(sorted(p.name for p in db.iterdir() if p.name.startswith(".")), [])
+        self.assertEqual(list(retiring.iterdir()), [])
         abandoned = db / f"ai.grogu.media-{'e' * 40}-abcdefgh"
         running = db / f"ai.grogu.media-{'f' * 40}-abcdefgh"
         abandoned.mkdir()

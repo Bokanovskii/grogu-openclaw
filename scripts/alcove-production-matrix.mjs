@@ -18,9 +18,9 @@ const toolCases = [
   ],
   [
     "workspace",
-    "In /work create alcove-matrix.txt containing ALPHA. Use the edit tool to change ALPHA to BRAVO, grep the file for BRAVO, and use bash to report its line count. Reply BRAVO 1.",
+    "Use four separate tools, in order: (1) create /work/alcove-matrix.txt with one line ALPHA using create, (2) change ALPHA to BRAVO using edit, (3) find BRAVO in that file using grep, (4) run only wc -l on the file using bash. Do not use bash or another tool as a substitute for create, edit, or grep. If a required tool is unavailable, say which one and stop. Then reply exactly: BRAVO 1",
     /\bBRAVO\s+1\b/u,
-    [/^(?:create|file)$/iu, /^edit$/iu, /^grep$/iu, /^bash$/iu],
+    [/^create$/iu, /^edit$/iu, /^grep$/iu, /^bash$/iu],
   ],
   [
     "browser",
@@ -46,6 +46,39 @@ const uncovered = {
 };
 
 class MatrixError extends Error {}
+function diagnosticFacts(value) {
+  if (!value) {
+    return null;
+  }
+  const issue = (failure) =>
+    failure
+      ? {
+          phase: failure.phase,
+          reason: failure.reason,
+          httpStatus: failure.httpStatus ?? null,
+        }
+      : null;
+  return {
+    outcome: value.outcome,
+    durationMs: value.durationMs,
+    issue: issue(value.issue),
+    attempts: (value.attempts ?? []).map(({ provider, model, durationMs, issue: failure }) => ({
+      provider,
+      model,
+      durationMs,
+      issue: issue(failure),
+    })),
+  };
+}
+
+function activityFacts(event) {
+  const name = (event.tool ?? event.label ?? "").split(" · ")[0];
+  return /^[a-zA-Z][a-zA-Z0-9_ .-]{0,62}$/u.test(name) &&
+    ["running", "done", "failed"].includes(event.status)
+    ? { name, status: event.status }
+    : null;
+}
+
 function requireFact(condition, reason) {
   if (!condition) {
     throw new MatrixError(reason);
@@ -208,7 +241,7 @@ async function main() {
     "Model selection is empty or exceeds the serial run bound.",
   );
   async function turn(chatId, model, prompt, record) {
-    requireFact(deadline - Date.now() > 210_000, "Insufficient window for a turn and cleanup.");
+    requireFact(deadline - Date.now() > 240_000, "Insufficient window for a turn and cleanup.");
     const started = performance.now();
     record.requestId = randomUUID();
     save();
@@ -221,10 +254,24 @@ async function main() {
       ...(model.accountGrantId && { accountGrantId: model.accountGrantId }),
     });
     if (!response.ok || !response.body) {
-      await response.body?.cancel();
+      if (response.headers.get("content-type")?.startsWith("application/json")) {
+        const { error } = await response.json();
+        if (/^[a-z0-9_]{1,64}$/u.test(error?.code ?? "")) {
+          record.errorCode = error.code;
+        }
+        if (uuid.test(error?.diagnostics?.runId ?? "")) {
+          record.runId = error.diagnostics.runId;
+          record.admissionDiagnostic = diagnosticFacts(error.diagnostics);
+        }
+      } else {
+        await response.body?.cancel();
+      }
+      record.admissionHttpStatus = response.status;
+      save();
       throw new MatrixError(`Turn admission returned HTTP ${response.status}.`);
     }
     record.activities = [];
+    record.streamEvents = {};
     let carry = "";
     let answer = "";
     for await (const text of response.body.pipeThrough(new TextDecoderStream())) {
@@ -234,6 +281,13 @@ async function main() {
       carry = frames.pop();
       for (const frame of frames.filter(Boolean)) {
         const event = JSON.parse(frame);
+        if (
+          ["start", "delta", "reasoning", "activity", "sources", "file", "done", "error"].includes(
+            event.type,
+          )
+        ) {
+          record.streamEvents[event.type] = (record.streamEvents[event.type] ?? 0) + 1;
+        }
         if (event.type === "start" && uuid.test(event.runId ?? "")) {
           record.runId = event.runId;
           save();
@@ -242,12 +296,13 @@ async function main() {
           answer += event.text;
           requireFact(answer.length <= 1024 * 1024, "Reply exceeded the matrix limit.");
         } else if (event.type === "activity") {
-          const name = (event.tool ?? event.label ?? "").split(" · ")[0];
-          if (/^[a-zA-Z][a-zA-Z0-9_ .-]{0,62}$/u.test(name) && record.activities.length < 128) {
-            record.activities.push({ name, status: event.status });
+          const activity = activityFacts(event);
+          if (activity && record.activities.length < 128) {
+            record.activities.push(activity);
           }
         } else if (event.type === "done" || event.type === "error") {
           record.terminal = event.type;
+          record.streamDiagnostic = diagnosticFacts(event.diagnostics);
           if (event.type === "error" && /^[a-z0-9_]{1,64}$/u.test(event.code ?? "")) {
             record.errorCode = event.code;
           }
@@ -263,6 +318,10 @@ async function main() {
     }
     const { chat } = await json(`chats/${chatId}`);
     const saved = chat.messages.findLast((message) => message.role === "assistant");
+    record.savedActivities = (saved?.activity ?? [])
+      .slice(0, 128)
+      .map(activityFacts)
+      .filter(Boolean);
     const actual = saved?.answeringModel;
     record.actualModel = actual ? `${actual.provider}/${actual.id}` : null;
     record.modelFallback = Boolean(saved?.modelFallback);
@@ -279,7 +338,7 @@ async function main() {
   }
   async function fixture(name, model, exercise) {
     requireFact(
-      deadline - Date.now() > 240_000,
+      deadline - Date.now() > 270_000,
       "Insufficient Release window for another fixture and cleanup.",
     );
     verifyHost();
@@ -321,7 +380,7 @@ async function main() {
       const latest = record.turns.at(-1);
       let currentRead = await json(path);
       if (latest?.requestId && (currentRead.activeRun || !latest.terminal)) {
-        const recoverUntil = Math.min(Date.now() + 25_000, deadline - 80_000);
+        const recoverUntil = Math.min(Date.now() + 25_000, deadline - 95_000);
         let receipt;
         while (Date.now() < recoverUntil - 1000) {
           const probe = await request(
@@ -354,7 +413,7 @@ async function main() {
           await stop.body?.cancel();
           save();
           requireFact(stop.ok || stop.status === 404, "The exact fixture run did not stop.");
-          const settleUntil = Math.min(Date.now() + 25_000, deadline - 50_000);
+          const settleUntil = Math.min(Date.now() + 25_000, deadline - 65_000);
           let settled = false;
           while (Date.now() < settleUntil - 1000) {
             currentRead = await json(path, "GET", undefined, settleUntil);
@@ -388,6 +447,17 @@ async function main() {
           userTurns.every((message, index) => message.text === prompts[index]),
         "Fixture contains a turn this runner did not own; cleanup withheld.",
       );
+      const { diagnostics } = await json(`${path}/turn-diagnostics`);
+      requireFact(
+        Array.isArray(diagnostics),
+        "Saved diagnostics could not be confirmed; cleanup withheld.",
+      );
+      for (const step of record.turns) {
+        step.savedDiagnostic = step.runId
+          ? diagnosticFacts(diagnostics.find((row) => row.runId === step.runId))
+          : null;
+      }
+      save();
       const preview = await json(`chats/${record.chatId}/delete-preview`);
       requireFact(
         preview.version &&
@@ -446,12 +516,14 @@ async function main() {
           expected.test(reply.answer) && expected.test(reply.saved),
           "Tool result did not match the expected answer.",
         );
-        requireFact(
-          tools.every((tool) =>
-            record.turns[0].activities.some((row) => row.status === "done" && tool.test(row.name)),
-          ),
-          "The expected successful tool activity did not appear in the stream.",
-        );
+        let previous = -1;
+        for (const tool of tools) {
+          const position = record.turns[0].activities.findIndex(
+            (row, index) => index > previous && row.status === "done" && tool.test(row.name),
+          );
+          requireFact(position !== -1, `Missing ordered successful tool activity: ${tool.source}.`);
+          previous = position;
+        }
       });
     }
   }

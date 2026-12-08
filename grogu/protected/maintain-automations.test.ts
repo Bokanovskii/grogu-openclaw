@@ -105,7 +105,7 @@ async function createOfflineMaintenanceFixture(t: TestContext) {
     if (bound) {
       assert.ok(await bindProtectedProfile(stateDir, { ...identity, profileId: profile.id }));
     }
-    return { profileId: profile.id, subject };
+    return { profileId: profile.id, subject: identity.subject };
   };
   let member;
   let other;

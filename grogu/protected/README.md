@@ -2767,10 +2767,12 @@ even when the package exports that feature's schema. Research, topic outcomes
 and Close are not enabled by the Main/reply implementation alone.
 
 The `topics` flag enables `GET /research/topics?limit=50&cursor=...`. It reads only
-the signed-in member's encrypted member and isolated ledgers, in that lane order
-and then by topic ID. Each page contains at most 50 compact topic records and an
+both of the signed-in member's encrypted Research ledgers. It orders topics by
+latest finding, then latest check, creation time, and topic ID, all descending.
+Routine checks do not count as findings. Each page contains at most 50 compact topic records and an
 optional opaque continuation cursor bound to that member. Duplicate or unknown
-query parameters, noncanonical limits, and invalid cursors are rejected. Reading
+query parameters, noncanonical limits, and invalid cursors are rejected. If the
+server rejects an older cursor, reload the list from the first page. Reading
 an empty ledger does not create a database, schedule work, or call a model. These
 topic reads do not enable managed Research or Close.
 

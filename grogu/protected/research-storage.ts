@@ -29,6 +29,7 @@ import type {
   MemberMutationProjection,
   LedgerOperations,
   ResearchPublication,
+  TopicActivityKey,
   TopicRecord,
 } from "../plugins/research-topics/schema.js";
 import { parseRequest, researchAutomationEndRule } from "../plugins/research-topics/schema.js";
@@ -142,8 +143,8 @@ export async function readProtectedResearchTopics(
   }
   await authority.revalidate();
   authority.assertCurrent();
-  const cursorContext = JSON.stringify(["protected-research-topics-v1", authority.profileId]);
-  let position: { lane: ProtectedTopicOutcomeLane; after?: string } = { lane: "member" };
+  const cursorContext = JSON.stringify(["protected-research-topics-v2", authority.profileId]);
+  let position: (TopicActivityKey & { lane: ProtectedTopicOutcomeLane }) | undefined;
   if (cursor !== undefined) {
     try {
       if (!/^[A-Za-z0-9_-]{1,2048}$/u.test(cursor)) {
@@ -156,21 +157,23 @@ export async function readProtectedResearchTopics(
       const value: unknown = JSON.parse(encryption.decryptText(encoded, cursorContext));
       if (
         !isRecord(value) ||
-        value.version !== 1 ||
+        value.version !== 2 ||
         (value.lane !== "member" && value.lane !== "isolated") ||
-        Object.keys(value).some((key) => !["version", "lane", "after"].includes(key))
+        typeof value.id !== "string" ||
+        (value.lastFindingAtMs !== null && !validActivityTime(value.lastFindingAtMs)) ||
+        (value.lastCheckedAtMs !== null && !validActivityTime(value.lastCheckedAtMs)) ||
+        !validActivityTime(value.createdAtMs)
       ) {
         throw new Error("Invalid cursor position.");
       }
-      if (value.after !== undefined) {
-        parseRequest({ action: "list", limit: 1, after: value.after });
-        if (typeof value.after !== "string") {
-          throw new Error("Invalid cursor position.");
-        }
-        position = { lane: value.lane, after: value.after };
-      } else {
-        position = { lane: value.lane };
-      }
+      parseRequest({ action: "list", limit: 1, after: value.id });
+      position = {
+        lane: value.lane,
+        id: value.id,
+        lastFindingAtMs: value.lastFindingAtMs,
+        lastCheckedAtMs: value.lastCheckedAtMs,
+        createdAtMs: value.createdAtMs,
+      };
     } catch {
       throw new ProtectedError(
         400,
@@ -179,53 +182,69 @@ export async function readProtectedResearchTopics(
       );
     }
   }
-  const nextCursor = (lane: ProtectedTopicOutcomeLane, after?: string) =>
-    encryption
-      .encryptText(JSON.stringify({ version: 1, lane, ...(after ? { after } : {}) }), cursorContext)
-      .toString("base64url");
   const context = captureProtectedStateWorkerContext(stateDir);
-  const topics: ProtectedResearchTopic[] = [];
-  const lanes =
-    position.lane === "member" ? (["member", "isolated"] as const) : (["isolated"] as const);
-  for (const lane of lanes) {
-    authority.assertCurrent();
-    const remaining = limit - topics.length;
-    const after = lane === position.lane ? position.after : undefined;
-    const ledger = memberLedger(
-      context,
-      stateDir,
-      authority.profileId,
-      lane,
-      authority.assertCurrent,
-    );
-    let page;
-    try {
-      page = await ledger.listTopics(
-        { limit: Math.max(1, remaining), ...(after ? { after } : {}) },
+  const lanes = ["member", "isolated"] as const;
+  const pages = await Promise.all(
+    lanes.map(async (lane) => {
+      authority.assertCurrent();
+      const ledger = memberLedger(
+        context,
+        stateDir,
+        authority.profileId,
+        lane,
         authority.assertCurrent,
       );
-    } finally {
-      await ledger.close();
-    }
-    await authority.revalidate();
-    authority.assertCurrent();
-    if (remaining === 0) {
-      if (page.topics.length) {
-        return { topics, nextCursor: nextCursor(lane, after) };
+      try {
+        return await ledger.listTopics(
+          {
+            limit,
+            activity: {
+              after: position,
+              ...(position?.lane === "member" && lane === "isolated" && { includeEqual: true }),
+            },
+          },
+          authority.assertCurrent,
+        );
+      } finally {
+        await ledger.close();
       }
-      continue;
-    }
-    for (const topic of page.topics) {
-      const { status } = topic;
-      if (status !== "expired") {
-        topics.push({ ...topic, status, lane, revision: String(topic.revision) });
-      }
-    }
-    if (page.nextCursor) {
-      return { topics, nextCursor: nextCursor(lane, page.nextCursor) };
-    }
+    }),
+  );
+  await authority.revalidate();
+  authority.assertCurrent();
+  const candidates = pages
+    .flatMap((page, index) =>
+      page.topics.flatMap(({ status, ...topic }) =>
+        status === "expired"
+          ? []
+          : [{ ...topic, status, lane: lanes[index]!, revision: String(topic.revision) }],
+      ),
+    )
+    .toSorted(
+      (a, b) =>
+        (b.lastFindingAtMs ?? -1) - (a.lastFindingAtMs ?? -1) ||
+        (b.lastCheckedAtMs ?? -1) - (a.lastCheckedAtMs ?? -1) ||
+        b.createdAtMs - a.createdAtMs ||
+        (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) ||
+        (a.lane === b.lane ? 0 : a.lane === "member" ? -1 : 1),
+    );
+  const topics: ProtectedResearchTopic[] = candidates.slice(0, limit);
+  const last = candidates[limit - 1];
+  if (!last || (candidates.length <= limit && !pages.some((page) => page.nextCursor))) {
+    return { topics };
   }
-  return { topics };
+  const { lane, id, lastFindingAtMs, lastCheckedAtMs, createdAtMs } = last;
+  const nextCursor = encryption
+    .encryptText(
+      JSON.stringify({ version: 2, lane, id, lastFindingAtMs, lastCheckedAtMs, createdAtMs }),
+      cursorContext,
+    )
+    .toString("base64url");
+  return { topics, nextCursor };
+}
+
+function validActivityTime(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 /** Member-safe detail of one open topic; session keys and private delivery state stay native. */

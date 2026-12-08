@@ -26,7 +26,7 @@ const TABLES = [
   ],
   [
     "topics",
-    "id title brief why notes findingsRef priority purpose workState status completionRule monitoringReason origin notifyBar revision createdAtMs updatedAtMs lastCheckedAtMs nextDueAtMs lastNotifiedAtMs serviceCount waitingSinceMs lastCheckOperationId lastCheckFingerprint completionId completionReason ownerText completedAtMs expiresAtMs observationsJson",
+    "id title brief why notes findingsRef priority purpose workState status completionRule monitoringReason origin notifyBar revision createdAtMs updatedAtMs lastCheckedAtMs nextDueAtMs lastNotifiedAtMs serviceCount waitingSinceMs lastCheckOperationId lastCheckFingerprint completionId completionReason ownerText completedAtMs expiresAtMs observationsJson lastFindingAtMs",
   ],
   ["topic_sources", "topicId sourceId"],
   ["topic_aliases", "topicId alias"],
@@ -235,12 +235,14 @@ export class MemberStorage {
           // The original publication codec contained only real automation sources.
           const values =
             table === "topics" && row.length === 28
-              ? [...row, null, "[]"]
+              ? [...row, null, "[]", null]
               : table === "topics" && row.length === 29
-                ? [...row, "[]"]
-                : table === "research_publications" && row.length === 17
-                  ? [...row, null, null, null]
-                  : row;
+                ? [...row, "[]", null]
+                : table === "topics" && row.length === 30
+                  ? [...row, null]
+                  : table === "research_publications" && row.length === 17
+                    ? [...row, null, null, null]
+                    : row;
           if (values.length !== columns.length) {
             throw new Error("Invalid MEMBER ledger cells.");
           }

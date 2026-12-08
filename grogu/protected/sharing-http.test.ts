@@ -1423,7 +1423,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
   });
   try {
     const ledger = research.ledger(authority, "member");
-    const request = (value: unknown, lane: "member" | "isolated" = "member") =>
+    const request = (value: unknown, lane: "member" | "isolated" = "member", now = Date.now()) =>
       research.mutate(authority, lane, (assertCurrent, admission) =>
         research.ledger(authority, lane).run(
           (scope) =>
@@ -1431,7 +1431,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
               type: "request",
               input: {
                 request: parseRequest(value),
-                now: Date.now(),
+                now,
                 observationSource: {
                   kind: "automation",
                   automationId: "synthetic-automation",
@@ -1457,15 +1457,43 @@ void test("protected Research pages encrypted member lanes with quota and retire
         "Initial evidence\n\n## Fetch and continue\nRead the source.\nCheck the date.\n\n## Notes\nKeep this separate.",
     });
     await request({ action: "add", id: "zz-goal", title: "Second member goal" });
-    await request({
-      action: "record_check",
-      id: "synthetic-goal",
-      expectedRevision: 1,
-      operationId: "synthetic-check",
-    });
+    const activityTime = Date.now();
+    await request(
+      {
+        action: "record_check",
+        id: "synthetic-goal",
+        expectedRevision: 1,
+        operationId: "synthetic-check",
+      },
+      "member",
+      activityTime + 3,
+    );
     await request(
       { action: "add", id: "synthetic-goal", title: "Isolated goal", brief: "Private run context" },
       "isolated",
+      activityTime,
+    );
+    await request(
+      {
+        action: "record_check",
+        id: "synthetic-goal",
+        expectedRevision: 1,
+        operationId: "isolated-finding",
+        newInformation: true,
+        observation: "A new finding.",
+      },
+      "isolated",
+      activityTime,
+    );
+    await request(
+      {
+        action: "record_check",
+        id: "synthetic-goal",
+        expectedRevision: 1,
+        operationId: "isolated-routine-check",
+      },
+      "isolated",
+      activityTime + 2,
     );
     const first = await ok(await topics("owner", "?limit=1"));
     assert.ok(Value.Check(ProtectedResearchTopicsResponseSchema, first));
@@ -1473,20 +1501,24 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.ok(first.topics[0]);
     assert.equal(first.topics[0].id, "synthetic-goal");
     assert.equal(first.topics[0].revision, "1");
-    assert.equal(first.topics[0].lane, "member");
+    assert.equal(first.topics[0].lane, "isolated");
+    assert.equal(first.topics[0].lastFindingAtMs, activityTime);
+    assert.equal(first.topics[0].lastCheckedAtMs, activityTime + 2);
     assert.equal(Object.hasOwn(first.topics[0], "brief"), false);
     assert.ok(first.nextCursor);
     const second = await ok(await topics("owner", `?limit=1&cursor=${first.nextCursor}`));
     assert.ok(Value.Check(ProtectedResearchTopicsResponseSchema, second));
     assert.ok(second.topics[0]);
-    assert.equal(second.topics[0].id, "zz-goal");
+    assert.equal(second.topics[0].id, "synthetic-goal");
     assert.equal(second.topics[0].lane, "member");
+    assert.equal(second.topics[0].lastFindingAtMs, null);
+    assert.ok(second.topics[0].lastCheckedAtMs >= second.topics[0].createdAtMs);
     assert.ok(second.nextCursor);
     const third = await ok(await topics("owner", `?limit=1&cursor=${second.nextCursor}`));
     assert.ok(Value.Check(ProtectedResearchTopicsResponseSchema, third));
     assert.ok(third.topics[0]);
-    assert.equal(third.topics[0].id, "synthetic-goal");
-    assert.equal(third.topics[0].lane, "isolated");
+    assert.equal(third.topics[0].id, "zz-goal");
+    assert.equal(third.topics[0].lane, "member");
     assert.equal(third.nextCursor, undefined);
     const conversationCapabilities = async (capabilities: string) =>
       (await ok(await call("owner", "/me", {}, capabilities))).capabilities.conversations;
@@ -1730,8 +1762,8 @@ void test("protected Research pages encrypted member lanes with quota and retire
         item.id,
       ]),
       [
-        ["member", "zz-goal"],
         ["isolated", "synthetic-goal"],
+        ["member", "zz-goal"],
       ],
     );
     const isolatedClose = await ok(await close("owner", { ...closeRequest, lane: "isolated" }));

@@ -149,15 +149,64 @@ class Ledger {
   }
 
   memberTopics(input: LedgerOperations["memberTopics"]["input"]) {
-    const { automationEnd, ...paging } = input;
+    const { automationEnd, activity, ...paging } = input;
     parseRequest({ action: "list", ...paging });
-    const query = this.listing(paging).select([
+    let listing = this.listing(paging);
+    if (activity) {
+      listing = listing
+        .clearOrderBy()
+        .orderBy(
+          (eb) =>
+            eb.fn<number>("max", [
+              eb.fn.coalesce("lastFindingAtMs", eb.val(-1)),
+              eb.fn.coalesce("lastNotifiedAtMs", eb.val(-1)),
+            ]),
+          "desc",
+        )
+        .orderBy("lastCheckedAtMs", "desc")
+        .orderBy("createdAtMs", "desc")
+        .orderBy("id", "desc");
+      if (activity.after) {
+        const after = activity.after;
+        listing = listing.where((eb) => {
+          const finding = eb.fn<number>("max", [
+            eb.fn.coalesce("lastFindingAtMs", eb.val(-1)),
+            eb.fn.coalesce("lastNotifiedAtMs", eb.val(-1)),
+          ]);
+          const check = eb.fn.coalesce("lastCheckedAtMs", eb.val(-1));
+          return eb.or([
+            eb(finding, "<", after.lastFindingAtMs ?? -1),
+            eb.and([
+              eb(finding, "=", after.lastFindingAtMs ?? -1),
+              eb.or([
+                eb(check, "<", after.lastCheckedAtMs ?? -1),
+                eb.and([
+                  eb(check, "=", after.lastCheckedAtMs ?? -1),
+                  eb.or([
+                    eb("createdAtMs", "<", after.createdAtMs),
+                    eb.and([
+                      eb("createdAtMs", "=", after.createdAtMs),
+                      eb("id", activity.includeEqual ? "<=" : "<", after.id),
+                    ]),
+                  ]),
+                ]),
+              ]),
+            ]),
+          ]);
+        });
+      }
+    }
+    const query = listing.select([
       "id",
       "title",
       "revision",
       "status",
       "workState",
       "updatedAtMs",
+      "createdAtMs",
+      "lastCheckedAtMs",
+      "lastFindingAtMs",
+      "lastNotifiedAtMs",
     ]);
     const rows = executeSqliteQuerySync(
       this.records.db,
@@ -170,12 +219,18 @@ class Ledger {
       ).limit(input.limit + 1),
     ).rows;
     return {
-      topics: rows.slice(0, input.limit).map(({ completionRule, ...topic }) => {
-        const automationEndId = automationEnd
-          ? readResearchAutomationEndId(completionRule)
-          : undefined;
-        return automationEndId ? Object.assign(topic, { automationEndId }) : topic;
-      }),
+      topics: rows
+        .slice(0, input.limit)
+        .map(({ completionRule, lastNotifiedAtMs, lastFindingAtMs, ...topic }) => {
+          const automationEndId = automationEnd
+            ? readResearchAutomationEndId(completionRule)
+            : undefined;
+          const finding = Math.max(lastFindingAtMs ?? -1, lastNotifiedAtMs ?? -1);
+          return Object.assign(topic, {
+            lastFindingAtMs: finding < 0 ? null : finding,
+            ...(automationEndId && { automationEndId }),
+          });
+        }),
       nextCursor: rows.length > input.limit ? rows[input.limit - 1]!.id : null,
     };
   }
@@ -496,6 +551,7 @@ class Ledger {
           updatedAtMs: now,
           lastCheckedAtMs: null,
           lastNotifiedAtMs: null,
+          lastFindingAtMs: null,
           serviceCount: r.newTopicRound(now),
           waitingSinceMs: now,
           lastCheckOperationId: null,
@@ -578,10 +634,22 @@ class Ledger {
           changes: { ...changes, ...unionLinks(links) },
         });
         const scheduling = schedule(topic, changes);
+        const mergedFinding = merged
+          ? Math.max(
+              topic.lastFindingAtMs ?? -1,
+              merged.lastFindingAtMs ?? -1,
+              merged.lastNotifiedAtMs ?? -1,
+            )
+          : -1;
         r.setLinks(topic.id, links);
         const result = r.bump(topic, now, {
           ...changes,
           ...scheduling,
+          ...(newInformation
+            ? { lastFindingAtMs: now }
+            : mergedFinding >= 0
+              ? { lastFindingAtMs: mergedFinding }
+              : {}),
           ...(observation || merged || evidence.observationSource
             ? {
                 observationsJson: recordTopicObservations(
@@ -737,6 +805,7 @@ class Ledger {
                   }
                 : {}),
               lastCheckedAtMs: now,
+              ...(request.newInformation && { lastFindingAtMs: now }),
               serviceCount: topic.serviceCount + 1,
               waitingSinceMs: now,
               lastCheckOperationId: request.operationId,

@@ -212,10 +212,10 @@ export function createConversationsFixtureModel() {
     if (!tools.some((tool) => isRecord(tool.function) && tool.function.name === "sessions_send")) {
       throw new Error("Managed Research requires admitted host-owned result posting.");
     }
-    for (const name of ["web_search", "web_fetch"]) {
-      if (!tools.some((tool) => isRecord(tool.function) && tool.function.name === name)) {
-        throw new Error(`Managed Research did not receive ${name}.`);
-      }
+    // This embedded fixture has no GitHub MCP connection. The SDK wire test
+    // checks native web search; this runner can only exercise public fetch.
+    if (!tools.some((tool) => isRecord(tool.function) && tool.function.name === "web_fetch")) {
+      throw new Error("Managed Research did not receive web_fetch.");
     }
     const researchCalls = previous.filter(
       (call) => isRecord(call.function) && call.function.name === "research_topics",

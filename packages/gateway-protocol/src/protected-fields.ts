@@ -19,16 +19,17 @@ export const ProtectedCredentialSchema = node({
   generation: Type.Optional(Type.Integer({ minimum: 0 })),
   accountId: Type.Optional(id),
 });
-export const ProtectedThinkLevelSchema = Type.Union([
-  Type.Literal("off"),
-  Type.Literal("minimal"),
-  Type.Literal("low"),
-  Type.Literal("medium"),
-  Type.Literal("high"),
-  Type.Literal("xhigh"),
-  Type.Literal("adaptive"),
-  Type.Literal("max"),
-  Type.Literal("ultra"),
+// Flat enums keep nested automation proposals within the native worker's JSON depth limit.
+export const ProtectedThinkLevelSchema = Type.Enum([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "adaptive",
+  "max",
+  "ultra",
 ]);
 export const ProtectedServiceStatusSchema = node({
   status: Type.Union([

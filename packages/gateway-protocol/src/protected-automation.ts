@@ -97,7 +97,7 @@ export const ProtectedAutomationScheduleCatalogSchema = node({
   pacing: Type.Optional(node({ minimumMs: pacingDelayMs, maximumMs: pacingDelayMs })),
 });
 export const ProtectedAutomationModelSchema = node({
-  provider: Type.Union([Type.Literal("sparky"), Type.Literal("github-copilot")]),
+  provider: Type.Enum(["sparky", "github-copilot"]),
   id,
   accountGrantId: Type.Optional(id),
 });

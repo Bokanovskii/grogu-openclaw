@@ -740,7 +740,9 @@ function observeTools(
         navigation = undefined;
       }
       const httpStatus =
-        call.nativeFetch || browserCall ? data.toolTelemetry?.metrics?.httpStatusCode : undefined;
+        call.nativeFetch || browserCall || !success
+          ? data.toolTelemetry?.metrics?.httpStatusCode
+          : undefined;
       const fetchOutcome = call.nativeFetch
         ? classifyNativeFetchText(data.result?.content ?? data.error?.message)
         : undefined;

@@ -1243,13 +1243,8 @@ export async function runNativeProtectedTurn(options: {
             }),
           ...(browserFailure && { browserFailure }),
         });
-        if (
-          (event.status === "failed" ||
-            enriched?.status === "failed" ||
-            (httpStatus ?? 0) >= 400) &&
-          (tools.has(toolName) || toolName === "web_fetch" || event.browserFailure)
-        ) {
-          turn.toolFailure?.(toolName, httpStatus, browserFailure);
+        if (failure) {
+          turn.toolFailure?.(toolName, httpStatus, browserFailure, diagnostic?.reason);
         }
       }
       const previousActivity = retainedActivity.get(event.callId);

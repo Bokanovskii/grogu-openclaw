@@ -196,6 +196,7 @@ export type ProtectedTurn = {
     toolName: string,
     httpStatus?: number,
     browserFailure?: import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedBrowserFailureEvidence,
+    failureReason?: import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedToolFailureEvidence["reason"],
   ) => void;
   hasCappedDelegatedModel?: () => boolean;
   checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;

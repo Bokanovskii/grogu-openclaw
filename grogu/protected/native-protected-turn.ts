@@ -57,6 +57,7 @@ import {
   type NativeSession,
 } from "./member-worker-native-session.js";
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
+import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
 import {
   mergeActivityDetail,
   projectConnectorFailure,
@@ -1163,6 +1164,7 @@ export async function runNativeProtectedTurn(options: {
       const request = buildRequest(context);
       if (fits(request, turnImages.length)) {
         selectedStart = start;
+        let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
         input = {
           turn: request,
           images: turnImages,
@@ -1170,14 +1172,35 @@ export async function runNativeProtectedTurn(options: {
           onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
             console.info(
               "[protected-plugin-load]",
-              JSON.stringify({ requestId: turn.input.requestId ?? turn.runId, ...event }),
+              JSON.stringify({
+                requestId: turn.input.requestId ?? turn.runId,
+                ...event,
+                ...(event.phase === "settled" &&
+                  event.status === "connector_failed" &&
+                  event.plugin === "travel" && {
+                    connector: "seats-aero",
+                    lastDiscovery: lastSeatsDiscovery ?? null,
+                  }),
+              }),
             );
           },
           ...(seatsAero && {
+            onSeatsAeroDiscovery(result) {
+              lastSeatsDiscovery = result;
+              console.info(
+                "[protected-seats-aero-discovery]",
+                JSON.stringify({
+                  connector: "seats-aero",
+                  requestId: turn.input.requestId ?? turn.runId,
+                  ...result,
+                }),
+              );
+            },
             onSeatsAeroCall(call) {
               console.info(
                 "[protected-seats-aero-call]",
                 JSON.stringify({
+                  connector: "seats-aero",
                   requestId: turn.input.requestId ?? turn.runId,
                   memberId: turn.profileId,
                   ...call,

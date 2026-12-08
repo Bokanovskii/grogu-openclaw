@@ -8,6 +8,7 @@ import * as fetchGuard from "../../src/infra/net/fetch-guard.js";
 import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 
@@ -289,13 +290,21 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   });
   assert.equal(calls.filter((url) => url === `${issuer}/token`).length, 2);
 
+  let callAttempts = 0;
   const mockFetch = t.mock.method(
     globalThis,
     "fetch",
     async (url: string | URL, init?: RequestInit) => {
       assert.equal(String(url), resource);
       assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${bearer}`);
-      if (mockFetch.mock.callCount() === 0) {
+      const { method } = JSON.parse(String(init?.body));
+      if (method === "initialize") {
+        return new Response(null, { status: 429 });
+      }
+      if (method === "tools/list") {
+        return new Response("x".repeat(MEMBER_WORKER_CHUNK_BYTES + 1), { status: 200 });
+      }
+      if (callAttempts++ === 0) {
         throw new TypeError("fixture transport failure");
       }
       return new Response(null, { status: 401 });
@@ -306,6 +315,26 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     assertCurrent: owner.assertCurrent,
     revalidate: async () => owner.assertCurrent(),
   };
+  const discovery = [];
+  for (const [method, expectedStatus] of [
+    ["initialize", 429],
+    ["tools/list", 502],
+  ] as const) {
+    const response = await relaySeatsAeroMcp(
+      { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }) },
+      authority,
+      signal,
+      () => assert.fail("Discovery must not count as a provider tool call."),
+      ({ phase, httpStatus, relayStatus, reason }) => {
+        discovery.push({ phase, httpStatus, relayStatus, reason });
+      },
+    );
+    assert.equal(response.status, expectedStatus);
+  }
+  assert.deepEqual(discovery, [
+    { phase: "connect", httpStatus: 429, relayStatus: undefined, reason: "http_error" },
+    { phase: "list", httpStatus: 200, relayStatus: 502, reason: "response_too_large" },
+  ]);
   const reported: { tool: string; httpStatus: number | null; relayStatus?: number }[] = [];
   const callSeats = () =>
     relaySeatsAeroMcp(

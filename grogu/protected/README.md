@@ -3282,8 +3282,8 @@ deletion, and manual-run restrictions remain in force.
 
 ### Scheduling and lifecycle controls
 
-Clients that negotiate `automations-pacing-v1` can offer model-chosen checks when
-`catalog.schedule.pacing` is present. The owner sets `pacing: { minMs, maxMs }`
+The catalog offers model-chosen checks through `schedule.pacing` when the
+scheduler can accept them. The owner sets `pacing: { minMs, maxMs }`
 beside an interval `schedule`. Both limits and the fallback interval are whole
 milliseconds. The minimum is one minute and the maximum is 30 days. The fallback
 must fit between the limits. Omit `pacing` on PATCH to keep the bounds, or send
@@ -3300,7 +3300,7 @@ Only a scheduled run can propose its next delay. The scheduler clamps the delay
 to the owner's bounds after the run succeeds. A missing proposal uses the
 fallback interval. Failures use the longer of the fallback and native retry
 backoff, within the same bounds. Restart restores the accepted time for the
-current revision. Run now does not change it. A negotiated owner record returns
+current revision. Run now does not change it. A paced owner record returns
 `nextCheckReason` (`model`, `fallback`, or `backoff`) alongside an armed `nextCheckAt`.
 Run history, results, and public records do not expose pacing decisions.
 An automation's private run history can include `providerFailure` on a failed

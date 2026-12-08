@@ -574,7 +574,6 @@ const automationRunsCapability = "automation-runs-v1";
 const automationStartTimeoutMs = 60_000;
 const preparedAutomationModelsTtlMs = 60_000;
 const automationContextCapability = "automations-context-v1";
-const automationPacingCapability = "automations-pacing-v1";
 const automationQuietHoursCapability = "automations-quiet-hours-v1";
 const automationDeleteRunChatsCapability = "automation-delete-run-chats-v1";
 const sideChatsCapability = "side-chats-v1";
@@ -1067,9 +1066,7 @@ export function createProtectedHttp(options: {
   };
   const catalogFor = (request: Request): AutomationValidationCatalog | undefined => {
     const scheduled =
-      hasClientCapability(request.headers, automationPacingCapability) &&
-      automationSchedulerStarted &&
-      !automationStorageRecovery.status().admissionClosed
+      automationSchedulerStarted && !automationStorageRecovery.status().admissionClosed
         ? pacingCatalog
         : baseAutomationCatalog;
     // Older clients parse catalogs and records strictly, so quiet hours stay opt-in.
@@ -6676,7 +6673,6 @@ export function createProtectedHttp(options: {
         "Update Alcove before opening this automation.",
       );
     }
-    const includePacing = hasClientCapability(request.headers, automationPacingCapability);
     const includeModelSettings = hasClientCapability(
       request.headers,
       PROTECTED_AUTOMATION_MODEL_SETTINGS_CAPABILITY,
@@ -6710,9 +6706,7 @@ export function createProtectedHttp(options: {
       ...(hasClientCapability(request.headers, automationContextCapability)
         ? { contextAccess: contextAccess ?? "member" }
         : {}),
-      ...(includePacing && pacing
-        ? { pacing, ...(next?.reason ? { nextCheckReason: next.reason } : {}) }
-        : {}),
+      ...(pacing ? { pacing, ...(next?.reason ? { nextCheckReason: next.reason } : {}) } : {}),
       ...(quietHours && hasClientCapability(request.headers, automationQuietHoursCapability)
         ? { quietHours }
         : {}),

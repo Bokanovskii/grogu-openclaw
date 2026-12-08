@@ -3498,12 +3498,7 @@ void test(
     });
     assert.deepEqual(await ok(await invoke("/research")), upgraded);
     const paced = await ok(
-      await call(
-        "owner",
-        `/automations/${research.automationId}`,
-        {},
-        `${capabilities},automations-pacing-v1`,
-      ),
+      await call("owner", `/automations/${research.automationId}`, {}, capabilities),
     );
     assert.deepEqual(
       [paced.automation.schedule, paced.automation.pacing, paced.automation.model],

@@ -3657,7 +3657,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     { profileId: fixture.id("admin"), assertCurrent() {}, async revalidate() {} },
     { accessToken: token },
   );
-  const automationCapabilities = `automation-conversations-v1, automations-context-v1, automation-runs-v1, automation-results-v1, automations-pacing-v1, ${PROTECTED_AUTOMATION_MODELS_CAPABILITY}, ${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY}`;
+  const automationCapabilities = `automation-conversations-v1, automations-context-v1, automation-runs-v1, automation-results-v1, ${PROTECTED_AUTOMATION_MODELS_CAPABILITY}, ${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY}`;
   const automationCall = (route: string, init?: Parameters<typeof call>[2]) =>
     call("admin", route, init, automationCapabilities);
   await fixture.restart();

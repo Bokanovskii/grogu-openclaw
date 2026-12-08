@@ -1122,23 +1122,16 @@ void test(
         t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: scheduleNow });
         await app.startAutomations(() => {});
         const capabilities =
-          "automation-runs-v1, automation-results-v1, automations-context-v1, automations-pacing-v1, automation-delete-run-chats-v1";
+          "automation-runs-v1, automation-results-v1, automations-context-v1, automation-delete-run-chats-v1";
         const automationCall = (route: string, init?: RequestInit) =>
           call(route, {
             ...init,
             headers: mergeRequestHeaders({ "x-alcove-capabilities": capabilities }, init?.headers),
           });
-        assert.equal(
-          (await (await call("/automations/catalog")).json()).schedule.pacing,
-          undefined,
-        );
-        assert.deepEqual(
-          (await (await automationCall("/automations/catalog")).json()).schedule.pacing,
-          {
-            minimumMs: 60_000,
-            maximumMs: 2_592_000_000,
-          },
-        );
+        assert.deepEqual((await (await call("/automations/catalog")).json()).schedule.pacing, {
+          minimumMs: 60_000,
+          maximumMs: 2_592_000_000,
+        });
         const nextMinute = new Date(scheduleNow + 60_000);
         const cronParts = new Intl.DateTimeFormat("en-US", {
           timeZone: "America/Los_Angeles",
@@ -1309,7 +1302,7 @@ void test(
         assert.equal(read.nextCheckAt, expectedNextCheck);
         const pacing = { minMs: 60_000, maxMs: 180_000 };
         assert.equal(proposedNextCheck, false);
-        const calendarPaused = await automationCall(`/automations/${automation.id}`, {
+        const calendarPaused = await call(`/automations/${automation.id}`, {
           method: "PATCH",
           headers: { "if-match": enabledRecord.version },
           body: JSON.stringify({
@@ -1323,19 +1316,10 @@ void test(
         assert.equal(pausedRecord.nextCheckAt, null);
         assert.deepEqual(pausedRecord.pacing, pacing);
         assert.equal(pausedRecord.nextCheckReason, undefined);
-        const legacyPaced = (await (await call(`/automations/${automation.id}`)).json()).automation;
-        assert.deepEqual(legacyPaced.schedule, { kind: "every", everyMs: 60_000 });
-        assert.equal(legacyPaced.pacing, undefined);
-        assert.equal(
-          (
-            await call(`/automations/${automation.id}`, {
-              method: "PATCH",
-              headers: { "if-match": pausedRecord.version },
-              body: JSON.stringify({ schedule: legacyPaced.schedule }),
-            })
-          ).status,
-          422,
-        );
+        const pacedReadback = (await (await call(`/automations/${automation.id}`)).json())
+          .automation;
+        assert.deepEqual(pacedReadback.schedule, { kind: "every", everyMs: 60_000 });
+        assert.deepEqual(pacedReadback.pacing, pacing);
         const isolatedEnabled = await automationCall(`/automations/${isolatedId}`, {
           method: "PATCH",
           headers: { "if-match": isolatedAutomation.version },
@@ -4041,7 +4025,7 @@ async function exerciseMemberMemoryBoundary(
       const headers = {
         "x-grogu-profile": alice.id,
         "x-alcove-capabilities":
-          "automations-context-v1, automation-runs-v1, automation-results-v1, automations-pacing-v1",
+          "automations-context-v1, automation-runs-v1, automation-results-v1",
       };
       const automationCall = (route: string, init?: RequestInit) =>
         call("alice", route, { ...init, headers: mergeRequestHeaders(headers, init?.headers) });

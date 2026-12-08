@@ -5262,6 +5262,122 @@ void test("chat reads return one page only to clients that ask for it", async (t
   assert.equal("page" in sideRead.body, false);
 });
 
+void test("a new turn hides the previous issue before it publishes a successful terminal event", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-latest-turn-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  await prepareProtectedSharedState(stateDir, () => {});
+  const issuer = "https://identity.example";
+  await addProtectedSubject(stateDir, { issuer, subject: "alice" });
+  const origin = "https://family.example";
+  const answering = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const expiresAt = Date.now() + 120_000;
+  const app = createProtectedHttp({
+    origin,
+    accessIssuer: issuer,
+    stateDir,
+    usersRoot: await root(stateDir),
+    directory: { issuer, allowedSubjects: ["alice"] },
+    verifyIdentity: async () => ({
+      issuer,
+      subject: "alice",
+      kind: "human",
+      sessionId: createHash("sha256").update("alice").digest("hex"),
+      expiresAt,
+      assertCurrent() {},
+      async revalidate() {},
+    }),
+    maxChatsPerUser: 3,
+    maxFileBytes: 60_000,
+    storageLimits: { globalBytes: 400_000, userBytes: 200_000, freeFloorBytes: 1 },
+    turns: {
+      models: [{ provider: "anthropic", id: "synthetic", label: "Synthetic" }],
+      async run(turn) {
+        await turn.delta("A reply.");
+        if (turn.input.text === "Fail") {
+          throw new Error("Synthetic stream failure");
+        }
+        answering.resolve();
+        await finish.promise;
+        const timestamp = Date.now();
+        await appendTranscriptMessages(
+          { ...turn.target, sessionId: turn.id },
+          {
+            messages: [
+              { message: { role: "user", content: turn.input.text, timestamp } },
+              {
+                message: {
+                  role: "assistant",
+                  content: [{ type: "text", text: "A reply." }],
+                  api: "openai-completions",
+                  provider: turn.input.provider,
+                  model: "synthetic",
+                  usage: makeZeroUsageSnapshot(),
+                  stopReason: "stop",
+                  timestamp,
+                },
+              },
+            ],
+          },
+        );
+      },
+      async steer() {
+        assert.fail("Steering is not used by this fixture.");
+      },
+    },
+  });
+  t.after(() => app.shutdown());
+  const call = (route: string, body?: object, profileId?: string) =>
+    app.fetch(
+      new Request(`${origin}/api/protected/v1${route}`, {
+        ...(body && { method: "POST", body: JSON.stringify(body) }),
+        headers: {
+          origin,
+          cookie: "alice",
+          "content-type": "application/json",
+          "x-alcove-capabilities": "latest-turn-issue-v1",
+          ...(profileId && { "x-grogu-profile": profileId }),
+        },
+      }),
+    );
+  const profileId = (await (await call("/me")).json()).user.id;
+  const created = await call("/chats", {}, profileId);
+  assert.equal(created.status, 200, await created.clone().text());
+  const { chat } = await created.json();
+  const route = `/chats/${chat.id}`;
+  const send = (text: string) =>
+    call(
+      `${route}/turns`,
+      {
+        provider: "anthropic",
+        text,
+        credential: { accessToken: "synthetic-only" },
+      },
+      profileId,
+    );
+  const issue = async () =>
+    (await (await call(route, undefined, profileId)).json()).latestTurnIssue;
+  assert.match(await (await send("Fail")).text(), /"reason":"sdk_error"/u);
+  assert.equal((await issue())?.outcome, "failed");
+  const response = await send("Succeed");
+  assert.equal(response.status, 200);
+  try {
+    await answering.promise;
+    assert.equal(await issue(), null);
+  } finally {
+    finish.resolve();
+  }
+  const chunks = response.body!.pipeThrough(new TextDecoderStream());
+  for await (const chunk of chunks) {
+    if (chunk.includes('"type":"done"')) {
+      assert.equal(await issue(), null);
+      return;
+    }
+  }
+  assert.fail("The successful turn did not publish done.");
+});
+
 void test("the widget stream event names the earlier widget of the same title in its chat", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-widget-chain-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });

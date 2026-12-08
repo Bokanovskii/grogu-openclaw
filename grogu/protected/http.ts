@@ -4419,6 +4419,35 @@ export function createProtectedHttp(options: {
           const delegatedUsage: ProtectedDelegatedModelUsage[] = [];
           const timedActivity: { id: string; durationMs: number }[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
+          const saveLatestOutcome = async () => {
+            const assertCurrent = () => {
+              assertGrant();
+              profileAuthority.assertCurrent();
+              if (runs.get(id) !== run) {
+                unauthorized();
+              }
+            };
+            try {
+              await checkGrant(assertCurrent);
+              const settlementAuthority = { profileId: profile.id, assertCurrent };
+              await chats.saveLatestTurn(
+                settlementAuthority,
+                id,
+                sessionEntry.lifecycleRevision,
+                latestTurnResult(
+                  run.id,
+                  diagnostics,
+                  diagnostics !== undefined &&
+                    (await chats.isOwnerPrivate(settlementAuthority, id)),
+                ),
+              );
+            } catch (error) {
+              recordWriteFailure(error);
+              process.stderr.write(
+                `Protected latest turn could not be saved (${publicError(error).code}).\n`,
+              );
+            }
+          };
           try {
             assertRun();
             if (personalMcpScope) {
@@ -5048,6 +5077,8 @@ export function createProtectedHttp(options: {
                 : degradedIssue,
             );
             run.terminal = true;
+            // The reply is committed. Close Stop before saving the outcome that done exposes.
+            await saveLatestOutcome();
             send({
               type: "done",
               chatVersion: chat.version,
@@ -5377,34 +5408,8 @@ export function createProtectedHttp(options: {
                 diagnostics,
               );
             }
-            if (outcome !== "interrupted") {
-              const assertCurrent = () => {
-                assertGrant();
-                profileAuthority.assertCurrent();
-                if (runs.get(id) !== run) {
-                  unauthorized();
-                }
-              };
-              try {
-                await checkGrant(assertCurrent);
-                const settlementAuthority = { profileId: profile.id, assertCurrent };
-                await chats.saveLatestTurn(
-                  settlementAuthority,
-                  id,
-                  sessionEntry.lifecycleRevision,
-                  latestTurnResult(
-                    run.id,
-                    diagnostics,
-                    diagnostics !== undefined &&
-                      (await chats.isOwnerPrivate(settlementAuthority, id)),
-                  ),
-                );
-              } catch (error) {
-                recordWriteFailure(error);
-                process.stderr.write(
-                  `Protected latest turn could not be saved (${publicError(error).code}).\n`,
-                );
-              }
+            if (outcome === "failed") {
+              await saveLatestOutcome();
             }
             clearInterval(keepalive);
             storage?.release();
@@ -13969,7 +13974,7 @@ export function createProtectedHttp(options: {
           ...(hasClientCapability(request.headers, "latest-turn-issue-v1")
             ? {
                 latestTurnIssue:
-                  latest && latest.outcome !== "complete"
+                  latest && latest.outcome !== "complete" && (!active || latest.runId === active.id)
                     ? { runId: latest.runId, outcome: latest.outcome }
                     : null,
               }

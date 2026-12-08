@@ -11,6 +11,7 @@ import type {
 } from "@openclaw/gateway-protocol/protected";
 import { Type } from "typebox";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
+import { MEMORY_SEARCH_TOOL_CONTRACT } from "../../extensions/memory-core/src/memory-tool-contract.js";
 import {
   isProtectedFileAction,
   PROTECTED_FILES_CAPABILITY,
@@ -503,6 +504,7 @@ test("native idle cache uses only exact saved chat history and falls back before
     }
   >();
   const fixtureSources = [{ url: "https://studio.example/classes", title: "studio.example" }];
+  const memoryPrompt = "Search the synthetic member memory.";
   const inlineSource = { url: "https://studio.example/booking", title: "Book a class" };
   const filename = "studio.png";
   let parkedMemberKey: string | undefined;
@@ -623,6 +625,18 @@ test("native idle cache uses only exact saved chat history and falls back before
               Buffer.byteLength(JSON.stringify(request)) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES,
             );
             prompts.push(frame.prompt);
+            if (frame.prompt.includes(memoryPrompt)) {
+              return {
+                admitted: true,
+                frame: {
+                  type: "tool",
+                  turnId: frame.turnId,
+                  callId: "memory-search",
+                  name: "memory_search",
+                  arguments: { query: "synthetic trail", max_results: 2, min_score: 0.2 },
+                },
+              };
+            }
             if (frame.prompt.includes("Open the synthetic browser.")) {
               job.sourceTurn = frame.turnId;
               return {
@@ -745,6 +759,16 @@ test("native idle cache uses only exact saved chat history and falls back before
               },
             };
           case "toolResult":
+            if (frame.callId === "memory-search") {
+              return {
+                admitted: true,
+                frame: {
+                  type: "complete",
+                  turnId: frame.turnId,
+                  text: frame.text,
+                },
+              };
+            }
             if (frame.callId === "save-studio") {
               assert.ok(!frame.text.includes(INLINE_PNG_BASE64.slice(0, 20)));
               job.sourceTurn = frame.turnId;
@@ -889,21 +913,39 @@ test("native idle cache uses only exact saved chat history and falls back before
                 },
               },
             ]
-          : [
-              {
-                ...alcoveFileDefinition,
-                label: "File",
-                async execute(_callId, input) {
-                  assert.ok(turn.fileActions);
-                  assert.ok(isProtectedFileAction(input));
-                  const result = await turn.fileActions.execute(input);
-                  return {
-                    content: [{ type: "text", text: JSON.stringify(result) }],
-                    details: result,
-                  };
+          : turn.input.text === memoryPrompt
+            ? [
+                {
+                  ...MEMORY_SEARCH_TOOL_CONTRACT,
+                  description: "Search synthetic member memory.",
+                  async execute(_callId, input) {
+                    assert.deepEqual(input, {
+                      query: "synthetic trail",
+                      maxResults: 2,
+                      minScore: 0.2,
+                    });
+                    return {
+                      content: [{ type: "text", text: "Synthetic memory found." }],
+                      details: {},
+                    };
+                  },
                 },
-              },
-            ],
+              ]
+            : [
+                {
+                  ...alcoveFileDefinition,
+                  label: "File",
+                  async execute(_callId, input) {
+                    assert.ok(turn.fileActions);
+                    assert.ok(isProtectedFileAction(input));
+                    const result = await turn.fileActions.execute(input);
+                    return {
+                      content: [{ type: "text", text: JSON.stringify(result) }],
+                      details: result,
+                    };
+                  },
+                },
+              ],
         systemPrompt: "Answer from the admitted chat.",
         sparkyBaseUrl: "https://sparky.example/v1",
         resolveSparkyKey: async () => "synthetic-only",
@@ -1398,6 +1440,7 @@ test("native idle cache uses only exact saved chat history and falls back before
     savedBrowserDiagnostics.find((entry: { runId: string }) => entry.runId === browserRunId)?.issue,
     browserIssue,
   );
+  assert.match(await send(memoryPrompt), /Synthetic memory found\./u);
 });
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {

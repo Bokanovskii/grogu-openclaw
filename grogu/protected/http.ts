@@ -14015,6 +14015,7 @@ export function createProtectedHttp(options: {
         const pageRequest = hasClientCapability(request.headers, chatPagesCapability)
           ? parseChatPageQuery(new URL(request.url).searchParams)
           : undefined;
+        const wasBusy = runs.has(id) || mutations.has(id);
         const { chat, usage, entry, page } = await readChat(id, authority, pageRequest);
         const latest = entry.protectedLatestTurn;
         await revalidate();

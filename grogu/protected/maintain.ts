@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { SessionCanonicalKeyMigrationRequiredError } from "../../src/config/sessions/session-canonical-key-error.js";
 import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
-import { withFileLock } from "../../src/infra/file-lock.js";
+import { FILE_LOCK_TIMEOUT_ERROR_CODE, withFileLock } from "../../src/infra/file-lock.js";
 import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
 import { measureStorageLimits } from "./capacity.js";
@@ -138,6 +138,72 @@ async function main() {
       },
       run,
     );
+  if (action === "seats-aero-login" && arg === undefined && rest.length === 0) {
+    const [
+      { withConsoleLogsRoutedToStderr },
+      { ProtectedError },
+      { runProtectedTravelLoopbackLogin },
+    ] = await Promise.all([
+      import("../../src/cli/json-output-mode.js"),
+      import("./errors.js"),
+      import("./travel-oauth.js"),
+    ]);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    process.once("SIGINT", cancel);
+    process.once("SIGTERM", cancel);
+    try {
+      await withFileLock(
+        path.join(stateDir, "seats-aero-login"),
+        {
+          retries: { retries: 0, factor: 1, minTimeout: 0, maxTimeout: 0 },
+          stale: 15 * 60_000,
+          staleRecovery: "remove-if-definitely-stale",
+        },
+        async () => {
+          const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
+          if (settings.stateDir !== stateDir || !settings.ownerSubject) {
+            throw new MaintenanceRefused(
+              "Configure the protected Alcove owner before connecting Seats.aero.",
+            );
+          }
+          const encryption = requireProtectedStorageEncryption();
+          try {
+            await withConsoleLogsRoutedToStderr(() =>
+              runProtectedTravelLoopbackLogin(controller.signal, (url) => {
+                process.stderr.write("Finish signing in to Seats.aero in this Mac’s browser.\n");
+                process.stdout.write(`${url}\n`);
+              }),
+            );
+          } finally {
+            encryption.dispose();
+          }
+        },
+      );
+      process.stderr.write("Seats.aero is connected to Alcove.\n");
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new MaintenanceRefused(
+          "Seats.aero sign-in cancelled. Run the command again to retry.",
+        );
+      }
+      if (error instanceof ProtectedError && error.code === "travel_oauth_connected") {
+        process.stderr.write("Seats.aero is already connected to Alcove.\n");
+      } else if (error instanceof ProtectedError) {
+        throw new MaintenanceRefused(error.message);
+      } else if (hasErrnoCode(error, FILE_LOCK_TIMEOUT_ERROR_CODE)) {
+        throw new MaintenanceRefused(
+          "Another Seats.aero sign-in is running. Finish or cancel it first.",
+        );
+      } else {
+        throw error;
+      }
+    } finally {
+      process.removeListener("SIGINT", cancel);
+      process.removeListener("SIGTERM", cancel);
+    }
+    return;
+  }
   if (action === "worker-storage-sample" && arg === undefined && rest.length === 0) {
     const { readMemberWorkerDiskPressure } = await import("./member-worker-control.js");
     process.stdout.write(`${await readMemberWorkerDiskPressure(AbortSignal.timeout(10_000))}\n`);
@@ -1150,7 +1216,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, owner-test issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, owner-route-counts, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, research-import --json, memory-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, owner-test issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, seats-aero-login, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, owner-route-counts, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

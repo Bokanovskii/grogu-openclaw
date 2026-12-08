@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { OAuthProtectedResourceMetadataSchema } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { buildMcpOAuthAuthorizationFetch } from "../../src/agents/mcp-http-fetch.js";
 import { operatorMcpOAuthIdentity } from "../../src/agents/mcp-oauth-identity.js";
@@ -5,6 +6,7 @@ import type { McpOAuthLoginLifecycle } from "../../src/agents/mcp-oauth-provider
 import { readMcpOAuthStoreReadOnly } from "../../src/agents/mcp-oauth-store.js";
 import { MCP_OAUTH_PENDING_STATE_TTL_MS } from "../../src/agents/mcp-oauth-store.kernel.js";
 import {
+  cancelMcpOAuthAuthorization,
   completeOAuthCallback,
   readMcpOAuthCredentialsStatus,
   startMcpOAuthAuthorization,
@@ -17,12 +19,15 @@ import {
   cancelUnreadResponseBody,
   readResponseWithLimit,
 } from "../../src/infra/http-response-body.js";
+import { startOAuthLoopbackCallbackServer } from "../../src/infra/oauth-loopback-callback.js";
+import { renderOAuthPage } from "../../src/shared/oauth-page.js";
 import { seatsAeroEndpoint } from "../plugins/travel/seats-aero.js";
 import { ProtectedError } from "./errors.js";
 
 const serverName = "alcove-travel-seats-aero";
 const resourceMetadataUrl = new URL("/.well-known/oauth-protected-resource/mcp", seatsAeroEndpoint);
 const travelScopes = ["seats.reference.read", "seats.awards.read", "seats.awards.live"];
+const loopbackRedirect = "http://127.0.0.1:8989/callback";
 
 export type ProtectedTravelOAuthAuthority = Readonly<{
   sessionHash: string;
@@ -116,6 +121,10 @@ function safeChallenge(
 
 /** One shared operator grant and at most one browser authorization attempt per listener. */
 export function createProtectedTravelOAuth(listenerSignal: AbortSignal, redirectUrl: string) {
+  return createTravelOAuth(listenerSignal, redirectUrl, false);
+}
+
+function createTravelOAuth(listenerSignal: AbortSignal, redirectUrl: string, loopback: boolean) {
   const identity = resolveTravelOAuthIdentity();
   let pending: Pending | undefined;
   let busy = false;
@@ -138,6 +147,17 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal, redirect
       signal,
       assertCurrent,
       onAuthorizationPublished() {},
+      ...(loopback && {
+        validateTokens(hasRefreshToken: boolean) {
+          if (!hasRefreshToken) {
+            throw new ProtectedError(
+              502,
+              "travel_oauth_failed",
+              "Seats.aero did not return a refresh token. Run the sign-in command again.",
+            );
+          }
+        },
+      }),
       beforeTokensSaved: assertCurrent,
       onTokensSaved() {},
     };
@@ -175,7 +195,7 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal, redirect
       let upstreamStatus: number | undefined;
       let upstreamMethod: "GET" | "POST" | undefined;
       try {
-        if (new URL(redirectUrl).protocol !== "https:") {
+        if (!loopback && new URL(redirectUrl).protocol !== "https:") {
           throw failed();
         }
         phase = "resource_metadata";
@@ -235,6 +255,7 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal, redirect
         if (
           !authorization ||
           authorization.protocol !== "https:" ||
+          (loopback && authorization.origin !== resourceMetadataUrl.origin) ||
           authorization.username ||
           authorization.password ||
           authorization.hash ||
@@ -309,4 +330,79 @@ export function createProtectedTravelOAuth(listenerSignal: AbortSignal, redirect
       }
     },
   };
+}
+
+export async function runProtectedTravelLoopbackLogin(
+  signal: AbortSignal,
+  publishUrl: (url: string) => void,
+): Promise<void> {
+  const oauth = createTravelOAuth(signal, loopbackRedirect, true);
+  const authority = {
+    sessionHash: randomUUID(),
+    signal,
+    assertCurrent: () => signal.throwIfAborted(),
+    revalidate: async () => signal.throwIfAborted(),
+  };
+  const { authorizationUrl, expiresAt } = await oauth.start(authority);
+  const state = new URL(authorizationUrl).searchParams.get("state");
+  if (!state) {
+    throw failed();
+  }
+  let callbackServer: Awaited<ReturnType<typeof startOAuthLoopbackCallbackServer>> | undefined;
+  let connected = false;
+  try {
+    try {
+      callbackServer = await startOAuthLoopbackCallbackServer({
+        redirectUrl: loopbackRedirect,
+        expectedState: state,
+        timeoutMs: expiresAt - Date.now(),
+        signal,
+        deferResponse: true,
+      });
+    } catch {
+      signal.throwIfAborted();
+      throw new ProtectedError(
+        502,
+        "travel_oauth_failed",
+        "Could not listen on 127.0.0.1:8989. Close any other Seats.aero sign-in and try again.",
+      );
+    }
+    publishUrl(authorizationUrl);
+    const callback = await callbackServer.waitForCallback().catch(() => {
+      throw unavailable();
+    });
+    try {
+      if (
+        callback.type !== "authorization_code" ||
+        (await oauth.complete(authority, {
+          state: callback.state,
+          code: callback.code,
+          issuer: callback.parameters.get("iss"),
+        })) !== "connected"
+      ) {
+        throw failed();
+      }
+      connected = true;
+    } finally {
+      await callbackServer.complete({
+        status: connected ? 200 : 400,
+        contentType: "text/html; charset=utf-8",
+        body: renderOAuthPage({
+          title: "Seats.aero sign-in",
+          heading: connected ? "Seats.aero connected" : "Seats.aero not connected",
+          message: connected
+            ? "Seats.aero is connected to Alcove. You can close this page."
+            : "Seats.aero did not connect. Return to Terminal and try again.",
+        }),
+      });
+    }
+  } finally {
+    try {
+      await callbackServer?.close();
+    } finally {
+      if (!connected) {
+        await cancelMcpOAuthAuthorization(resolveTravelOAuthIdentity(), state);
+      }
+    }
+  }
 }

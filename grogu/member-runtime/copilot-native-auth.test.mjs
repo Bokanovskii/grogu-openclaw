@@ -2273,6 +2273,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   assert.deepEqual(await receive(), {
     type: "sources",
     turnId,
+    missingPages: ["https://example.test/discontinued"],
     sources: [
       "https://example.test/verified",
       "https://example.test/research",

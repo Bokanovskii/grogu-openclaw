@@ -352,11 +352,18 @@ function browserTimeout(stage, args, timeouts) {
   return undefined;
 }
 
-function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sources, overflow) {
+function observeTools(
+  turnId,
+  nativeBrowserServer,
+  browserTimeouts,
+  publish,
+  sources,
+  missingPages,
+  overflow,
+) {
   const calls = new Map();
   const browserCalls = new Map();
   const hostedSearches = new Map();
-  const missingPages = new Set();
   let navigation;
   const sourceUrl = (value) => {
     const url = webActivityUrl(value);
@@ -1056,12 +1063,14 @@ export async function runNativeCopilotSocket(
         publishTiming(report ?? { status: "unavailable" });
       };
       const sources = new Set();
+      const missingPages = new Set();
       const publishActivity = observeTools(
         accepted.id,
         nativeBrowserServer,
         nativeBrowserTimeouts,
         (event) => writeFrame(socket, event),
         sources,
+        missingPages,
         () => {
           toolEvidenceTruncated = true;
         },
@@ -1165,11 +1174,12 @@ export async function runNativeCopilotSocket(
             lifetime.signal.throwIfAborted();
             turn = undefined;
             completedTurnId = accepted.id;
-            if (sources.size) {
+            if (sources.size || missingPages.size) {
               writeFrame(socket, {
                 type: "sources",
                 turnId: accepted.id,
                 sources: [...sources.values()],
+                ...(missingPages.size && { missingPages: [...missingPages].slice(0, 20) }),
               });
             }
             writeFrame(socket, withExposure({ type: "complete", turnId: accepted.id, text }));

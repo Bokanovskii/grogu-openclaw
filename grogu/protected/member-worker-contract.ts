@@ -339,7 +339,8 @@ const nativeEvent = Type.Union([
     {
       type: Type.Literal("sources"),
       turnId: nativeId,
-      sources: Type.Array(Type.String({ maxLength: 1536 }), { minItems: 1, maxItems: 20 }),
+      sources: Type.Array(Type.String({ maxLength: 1536 }), { maxItems: 20 }),
+      missingPages: Type.Optional(Type.Array(Type.String({ maxLength: 1536 }), { maxItems: 20 })),
     },
     { additionalProperties: false },
   ),

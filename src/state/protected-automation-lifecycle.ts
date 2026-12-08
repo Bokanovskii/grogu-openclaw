@@ -301,6 +301,15 @@ export function prepareProtectedAutomationLifecycle(
       };
     }
   } else if (command.kind === "delete" || command.kind === "remove") {
+    if (
+      command.kind === "delete" &&
+      command.legacyChatId !== undefined &&
+      (chat?.chat_id !== command.legacyChatId ||
+        chat.profile_id !== command.profileId ||
+        rows.some((row) => row.status === "succeeded" && row.delivered_at_ms === null))
+    ) {
+      return { status: "conflict" };
+    }
     if (command.kind === "remove") {
       if (automation.definitionRevision !== command.expectedRevision) {
         return { status: "version-mismatch" };
@@ -664,7 +673,17 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
         .where("id", "in", write.pruneRunIds),
     );
   }
-  if (command.kind === "delete" || command.kind === "remove") {
+  if (command.kind === "delete" && command.legacyChatId !== undefined) {
+    executeSqliteQuerySync(
+      db,
+      k
+        .updateTable("protected_automation_run_chats")
+        .set({ chat_id: null, state_ciphertext: null })
+        .where("automation_id", "=", command.automationId)
+        .where("profile_id", "=", command.profileId)
+        .where("chat_id", "=", command.legacyChatId),
+    );
+  } else if (command.kind === "delete" || command.kind === "remove") {
     executeSqliteQuerySync(
       db,
       k

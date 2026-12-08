@@ -4335,7 +4335,7 @@ export function createProtectedChats(options: {
       authority: ProtectedChatAuthority,
       id: string,
       version: string,
-      removeChatFiles: () => Promise<void>,
+      removeChatFiles: (entry: SessionEntry) => Promise<void>,
       sideChatIds: readonly string[] = [],
       sideChatVersions?: readonly { id: string; version: string }[],
       onDeleted?: (id: string) => void,
@@ -4387,7 +4387,7 @@ export function createProtectedChats(options: {
               "Wait for temporary session cleanup before deleting.",
             );
           }
-          await removeChatFiles();
+          await removeChatFiles(entry);
           authority.assertCurrent();
           for (const selected of selectedEntries) {
             const selectedTarget = scope(authority, selected.id);

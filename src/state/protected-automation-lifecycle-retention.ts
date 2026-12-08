@@ -195,7 +195,11 @@ export function prepareProtectedAutomationLifecycleRetirements(
       bytes: row.charged_bytes,
     });
   }
-  if ((command.kind === "delete" || command.kind === "remove") && chat) {
+  if (
+    (command.kind === "remove" ||
+      (command.kind === "delete" && command.legacyChatId === undefined)) &&
+    chat
+  ) {
     write.retired.push({
       id: `protected-automation-chat:${command.automationId}`,
       profileId: chat.profile_id,

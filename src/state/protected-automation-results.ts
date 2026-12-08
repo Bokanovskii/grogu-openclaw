@@ -166,6 +166,15 @@ export function privateRecord(db: DatabaseSync, row: RunRow): ProtectedAutomatio
   };
 }
 
+export function automationResultUsesChat(
+  db: DatabaseSync,
+  row: RunRow,
+  chat: { sessionId: string; sessionKey: string },
+): boolean {
+  const { transcript } = openPayload(db, row);
+  return transcript.sessionId === chat.sessionId && transcript.sessionKey === chat.sessionKey;
+}
+
 function existingRun(
   db: DatabaseSync,
   input: { jobId: string; runAtMs: number; runId: string },

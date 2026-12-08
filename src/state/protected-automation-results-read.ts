@@ -10,9 +10,11 @@ import {
 } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
+import { admit as admitLifecycle, runRows } from "./protected-automation-lifecycle.js";
 import type { ProtectedAutomationLifecycleDatabase } from "./protected-automation-lifecycle.types.js";
 import {
   admitResults,
+  automationResultUsesChat,
   isOwner,
   privateRecord,
   typedDatabase,
@@ -20,6 +22,64 @@ import {
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import { readProtectedAutomationFollowerGrant } from "./protected-automation-sharing.js";
 import { admitTopicOutcomes, topicOutcomeDatabase } from "./protected-topic-outcomes.js";
+
+/** Disposable, owner-only inventory; no run text or member identifiers cross the worker boundary. */
+export function inspectLegacyAutomationHistory(
+  database: OpenClawStateDatabase,
+  input: {
+    profileId: string;
+    automationId: string;
+    cutoffMs: number;
+    chat?: { sessionId: string; sessionKey: string };
+    requireEmpty?: true;
+  },
+) {
+  admitResults(database);
+  admitLifecycle(database);
+  if (!isOwner(database, input.profileId, input.automationId)) {
+    return { status: "unbound" } as const;
+  }
+  const results = executeSqliteQuerySync(
+    database.db,
+    typedDatabase(database.db)
+      .selectFrom("protected_automation_runs")
+      .selectAll()
+      .where("automation_id", "=", input.automationId),
+  ).rows;
+  const runs = runRows(database, input.automationId);
+  const { chat, cutoffMs } = input;
+  if (!chat) {
+    return runs.some((row) => input.requireEmpty || row.queued_at_ms <= cutoffMs) ||
+      results.some((row) => input.requireEmpty || row.completed_at_ms <= cutoffMs)
+      ? { status: "unbound" as const }
+      : { status: "verified" as const, count: 0 };
+  }
+  if (
+    runs.some(
+      (row) =>
+        row.profile_id !== input.profileId ||
+        row.private_target_json != null ||
+        row.queued_at_ms > cutoffMs ||
+        (row.finished_at_ms ?? row.queued_at_ms) > cutoffMs ||
+        (row.status === "succeeded" && row.delivered_at_ms === null) ||
+        (row.delivered_at_ms !== null && row.delivered_at_ms > cutoffMs) ||
+        row.status === "queued" ||
+        row.status === "running",
+    ) ||
+    results.some(
+      (row) =>
+        row.central_owner_profile_id !== input.profileId ||
+        row.completed_at_ms > cutoffMs ||
+        !automationResultUsesChat(database.db, row, chat),
+    )
+  ) {
+    return { status: "changed" } as const;
+  }
+  return {
+    status: "verified" as const,
+    count: new Set([...runs.map((row) => row.id), ...results.map((row) => row.native_run_id)]).size,
+  };
+}
 
 /** Owner-only retained history, newest first. Foreign, unknown, or revoked ids return undefined. */
 export function listProtectedAutomationRuns(

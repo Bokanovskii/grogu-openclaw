@@ -314,6 +314,7 @@ import {
   type StorageAdmission,
   type StorageLimits,
 } from "./capacity.js";
+import { retireProtectedChatAssets } from "./chat-deletion.js";
 import {
   createProtectedChatDisclosures,
   kindDisclosureHeader,
@@ -327,7 +328,6 @@ import {
   chatArtifactsDirectory,
   chatWidgetsDirectory,
   isChatAttachmentFilename,
-  removeChatFilesDirectory,
 } from "./chat-files.js";
 import {
   canFallbackSparkyChat,
@@ -385,7 +385,6 @@ import {
   recordProtectedTurnTelemetry,
   readProtectedStoredTurnDiagnostics,
   replaceProtectedStoredTurnDiagnostics,
-  removeProtectedChatFeedback,
   setProtectedFeedback,
   setProtectedFeedbackReportStatus,
   submitProtectedFeedbackReport,
@@ -11945,34 +11944,16 @@ export function createProtectedHttp(options: {
           chatId,
           chatVersion,
           async () => {
-            retirement = await files((owned) =>
-              memberArtifacts.retireChats(
-                artifactScope(owned),
-                artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId],
-                artifactDeletion?.retention ?? "retain",
-                artifactDeletion,
-              ),
-            );
-            for (const selectedId of artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId]) {
-              await files((owned) => removeChatFilesDirectory(owned, selectedId));
-              await revalidate();
-              // Keep the entry discoverable until all dependent cleanup succeeds, so retries can finish.
-              const feedbackChanges = await removeProtectedChatFeedback(
-                options.stateDir,
-                profile.id,
-                selectedId,
-                storageEntryOverheadBytes,
-              );
-              admitStorage?.retiredStoredData(feedbackChanges);
-              retireSharing(
-                await sharing("protectedSharing.delete", {
-                  ownerProfileId: profile.id,
-                  chatId: selectedId,
-                  storageOverheadBytes: storageEntryOverheadBytes,
-                }),
-              );
-            }
-            await revalidate();
+            retirement = await retireProtectedChatAssets({
+              stateDir: options.stateDir,
+              authority: { profileId: profile.id, assertCurrent, revalidate },
+              withFiles: files,
+              artifacts: memberArtifacts,
+              storageLimit: () => storageLimit(assertCurrent),
+              accounting: admitStorage,
+              chatIds: artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId],
+              deletion: artifactDeletion,
+            });
           },
           sideChatIds,
           artifactDeletion?.chats.filter((chat) => chat.id !== chatId),

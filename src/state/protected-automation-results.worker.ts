@@ -1,4 +1,5 @@
 import {
+  inspectLegacyAutomationHistory,
   listProtectedAutomationRuns,
   listProtectedPublicAutomationRuns,
   readProtectedAutomationResultStorageUsage,
@@ -34,6 +35,10 @@ export const protectedAutomationResultOperations = {
     input: Parameters<typeof listProtectedAutomationRuns>[1],
     { open },
   ) => listProtectedAutomationRuns(open(), input),
+  "protectedAutomationResults.inspectLegacy": (
+    input: Parameters<typeof inspectLegacyAutomationHistory>[1],
+    { open },
+  ) => inspectLegacyAutomationHistory(open(), input),
   "protectedAutomationResults.publicRuns": (
     input: Parameters<typeof listProtectedPublicAutomationRuns>[1],
     { open },

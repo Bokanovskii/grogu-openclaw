@@ -159,7 +159,7 @@ export type ProtectedAutomationLifecycleCommand = {
       /** Followers whose own quota could not take the entry; the owner is never skipped. */
       skipRecipients?: string[];
     }
-  | { kind: "delete" }
+  | { kind: "delete"; legacyChatId?: string }
   | { kind: "remove"; expectedRevision: number }
 );
 

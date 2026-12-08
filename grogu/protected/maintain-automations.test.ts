@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import { patchSessionEntryCore } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
@@ -11,6 +12,7 @@ import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-d
 import { updateCanonicalUserProfileAccess } from "../../src/state/user-profile-access.js";
 import { readUserProfileSnapshot } from "../../src/state/user-profile-reads.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
+import { parseRequest } from "../plugins/research-topics/schema.js";
 import {
   addProtectedSubject,
   bindProtectedAdmission,
@@ -19,17 +21,30 @@ import {
   removeProtectedAdmission,
 } from "./admission-store.js";
 import { createProtectedAgentCatalog } from "./agents.js";
+import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import {
+  listProtectedAutomationLifecycleRuns,
+  readProtectedAutomationLastScheduledAttempt,
+  readProtectedAutomationRunChat,
   writeProtectedAutomationLifecycle,
   type ProtectedAutomationLifecycleAuthority,
 } from "./automation-lifecycle-store.js";
+import { readProtectedAutomationRunRecord } from "./automation-results-read.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
-import { readProtectedAutomationStorageUsage } from "./automations-store.js";
+import {
+  listOwnedProtectedAutomationStorageRecords,
+  readProtectedAutomationStorageUsage,
+} from "./automations-store.js";
 import { createStorageAdmission } from "./capacity.js";
+import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { createProtectedChats } from "./chats.js";
 import { maintainProtectedAutomations } from "./maintain-automations.js";
+import { deleteRetiredProtectedChats } from "./maintain-legacy-chat-delete.js";
+import { withOfflineProtectedMember } from "./maintain-member.js";
+import { createProtectedMemberArtifacts } from "./member-artifacts.js";
 import { withThinking } from "./models.js";
+import { createProtectedResearchStorage, readProtectedResearchTopics } from "./research-storage.js";
 import { parseRuntimeSettings, protectedMaxFileBytes, sparky, sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import {
@@ -144,6 +159,363 @@ async function createOfflineMaintenanceFixture(t: TestContext) {
   };
   return { environment, stateDir, settings, member, other, resetWorkers };
 }
+
+void test("the cutover deletes only inventoried legacy chats and normally recreates empty Main", async (t) => {
+  const { environment, stateDir, settings, member, resetWorkers } =
+    await createOfflineMaintenanceFixture(t);
+  const { profileId } = member;
+  const automationId = randomUUID();
+  const runId = randomUUID();
+  await resetWorkers();
+  const automation = await maintainProtectedAutomations(settings, {
+    operation: "create",
+    email: "member@example.test",
+    automationId,
+    definition: {
+      name: "Keep this automation",
+      instructions: "Summarize synthetic information.",
+      whenToNotify: "When a useful update appears.",
+      agentId: "grogu",
+      model: { provider: "sparky", id: "qwen3.8-flash-next" },
+      contextAccess: "isolated",
+      schedule: { kind: "every", everyMs: 1_800_000 },
+    },
+  });
+  assert.ok("automation" in automation);
+  await resetWorkers();
+  await maintainProtectedAutomations(settings, {
+    operation: "patch",
+    email: "member@example.test",
+    automationId,
+    expectedVersion: "1",
+    patch: { enabled: true },
+  });
+  const open = <T>(use: Parameters<typeof withOfflineProtectedMember<T>>[3]) =>
+    withOfflineProtectedMember(settings, { profileId }, "testing legacy cleanup", use);
+  const conversationsFor = (chats: ReturnType<typeof createProtectedChats>) =>
+    createProtectedAutomationConversations({
+      chats,
+      chatDisclosures: createProtectedChatDisclosures(),
+      async readResult() {
+        throw new Error("This test does not deliver an automation result.");
+      },
+      async assertPublicationSource() {
+        return undefined;
+      },
+      withStorage: (_authority, _kind, operation) => operation(),
+      assertIdle() {},
+    });
+  const cutoffMs = Date.now() - 1;
+  const fixture = await open(async ({ authority, recovery, openStorage, withFiles }) => {
+    const { chats, storage, limit } = await openStorage(createProtectedAgentCatalog());
+    const assertCurrent = authority.assertCurrent;
+    const { chatId } = await conversationsFor(chats).main(authority);
+    const originalLifecycle = (await chats.readEntry(authority, chatId)).lifecycleRevision;
+    const makeLegacy = async (id: string, updatedAt: number, parentId?: string) => {
+      await patchSessionEntryCore(
+        chats.scope(authority, id),
+        (entry) => {
+          assert.ok(entry);
+          return {
+            ...entry,
+            updatedAt,
+            protectedSdkJournalPending: undefined,
+            ...(parentId && {
+              protectedSideParentId: parentId,
+              protectedSideForkedAt: { messageId: randomUUID(), messageCount: 1, eventCount: 1 },
+            }),
+          };
+        },
+        { replaceEntry: true, requireWriteSuccess: true },
+      );
+      return { id, version: String(updatedAt) };
+    };
+    const main = await makeLegacy(chatId, cutoffMs - 1);
+    const side = await makeLegacy((await chats.create(authority)).id, cutoffMs - 1, chatId);
+    const changed = await makeLegacy((await chats.create(authority)).id, cutoffMs + 1);
+    const currentId = (await chats.create(authority)).id;
+    const current = {
+      id: currentId,
+      version: String((await chats.readEntry(authority, currentId)).updatedAt),
+    };
+    const legacyRunChatId = randomUUID();
+    await chats.create(authority, "Old run chat", "grogu", undefined, {
+      chatId: legacyRunChatId,
+      automationId,
+    });
+    const runChat = await makeLegacy(legacyRunChatId, cutoffMs - 1);
+    const lifecycle: ProtectedAutomationLifecycleAuthority = {
+      ...authority,
+      enrollPublication: recovery.enrollPublication,
+      retainUncertainCommit: recovery.retainUncertainCommit,
+      reserveStorage: (bytes) => storage.reserveStoredData(profileId, assertCurrent, bytes),
+      reserveReplacement: (change) =>
+        storage.reserveStoredDataReplacement(profileId, assertCurrent, change),
+      reserveBatchReplacement: (change) =>
+        storage.reserveStoredDataBatchReplacement(profileId, assertCurrent, change),
+      reserveRecipient: async () => assert.fail("Synthetic jobs have no followers"),
+      retireStorage: (entries) =>
+        storage.retiredStoredData(entries.map((removed) => ({ removed }))),
+    };
+    const binding = { profileId, automationId };
+    for (const command of [
+      {
+        ...binding,
+        kind: "refuse",
+        runId: randomUUID(),
+        trigger: "scheduled",
+        definitionRevision: 2,
+        scheduledAtMs: cutoffMs - 12,
+        now: cutoffMs - 11,
+        errorCode: "quota_exceeded",
+      },
+      {
+        ...binding,
+        kind: "queue",
+        runId,
+        contextAccess: "isolated",
+        trigger: "manual",
+        definitionRevision: 2,
+        scheduledAtMs: cutoffMs - 10,
+        now: cutoffMs - 10,
+      },
+      { ...binding, kind: "start", runId, chatId: runChat.id, now: cutoffMs - 9 },
+    ] satisfies Parameters<typeof writeProtectedAutomationLifecycle>[1][]) {
+      assert.equal(
+        (await writeProtectedAutomationLifecycle(stateDir, command, lifecycle)).status,
+        "committed",
+      );
+    }
+    const result = await commitProtectedAutomationFinishedResult(
+      stateDir,
+      {
+        automationId,
+        centralOwnerProfileId: profileId,
+        definitionRevision: 2,
+        jobId: automationId,
+        runId,
+        runAtMs: cutoffMs - 10,
+        completedAtMs: cutoffMs - 8,
+        automationName: "Keep this automation",
+        privateFinalText: "Old automation result",
+        transcript: {
+          sessionKey: chats.scope(authority, runChat.id).sessionKey,
+          sessionId: runChat.id,
+        },
+      },
+      { ...lifecycle, retainUncertainCommit: recovery.retainUncertainResultCommit },
+    );
+    assert.equal(result.status, "created");
+    assert.ok("id" in result);
+    assert.equal(
+      (
+        await writeProtectedAutomationLifecycle(
+          stateDir,
+          {
+            ...binding,
+            kind: "finish",
+            runId,
+            now: cutoffMs - 7,
+            outcome: { status: "succeeded", resultId: result.id },
+          },
+          lifecycle,
+        )
+      ).status,
+      "committed",
+    );
+    assert.equal(
+      (
+        await writeProtectedAutomationLifecycle(
+          stateDir,
+          { ...binding, kind: "deliver", runId, now: cutoffMs - 6 },
+          lifecycle,
+        )
+      ).status,
+      "committed",
+    );
+    const lastScheduled = await readProtectedAutomationLastScheduledAttempt(
+      stateDir,
+      automationId,
+      authority,
+    );
+    assert.equal(lastScheduled?.scheduledAtMs, cutoffMs - 11);
+    const definitions = await listOwnedProtectedAutomationStorageRecords(stateDir, authority);
+    const research = createProtectedResearchStorage({
+      stateDir,
+      assertCurrent,
+      admit: async (grant, operation) =>
+        storage(grant.profileId, grant.assertCurrent, operation, await limit()),
+      retireStoredData: (entries) =>
+        storage.retiredStoredData(entries.map((removed) => ({ removed }))),
+      enrollPublication: recovery.enrollPublication,
+      retainUncertainCommit: recovery.retainUncertainRemovalCommit,
+    });
+    try {
+      await research.mutate(authority, "member", (assertLedgerCurrent, admission) =>
+        research.ledger(authority, "member").run(
+          (scope) =>
+            scope.execute({
+              type: "request",
+              input: {
+                request: parseRequest({
+                  action: "add",
+                  id: "keep-topic",
+                  title: "Keep this topic",
+                }),
+                now: cutoffMs,
+              },
+            }),
+          assertLedgerCurrent,
+          true,
+          admission,
+        ),
+      );
+    } finally {
+      await research.close();
+    }
+    const topics = await readProtectedResearchTopics(
+      stateDir,
+      {},
+      authority,
+      requireProtectedStorageEncryption(),
+    );
+    assert.equal(topics.topics.length, 1);
+    const artifacts = createProtectedMemberArtifacts({ stateDir, chats });
+    await withFiles(async (files) => {
+      await files.write(`chats/${main.id}/test.txt`, Buffer.from("temporary chat file"));
+      await artifacts.execute(
+        { ...authority, chatId: main.id, files },
+        { action: "create", filename: "keep.txt", encoding: "utf8", content: "member file" },
+      );
+    });
+    return {
+      main,
+      side,
+      changed,
+      current,
+      runChat,
+      originalLifecycle,
+      definitions,
+      topics,
+      resultId: result.id,
+      lastScheduled,
+    };
+  });
+  const {
+    main,
+    side,
+    current,
+    changed,
+    runChat,
+    originalLifecycle,
+    definitions,
+    topics,
+    resultId,
+    lastScheduled,
+  } = fixture;
+  const membersBefore = await listProtectedAdmissions(stateDir);
+  const profilesBefore = (await readUserProfileSnapshot(undefined, { env: environment })).profiles;
+  const request = (chats: readonly { id: string; version: string }[]) => ({
+    profileId,
+    cutoffMs,
+    chats,
+  });
+  for (const selection of [[main], [main, side, changed], [main, side, current]]) {
+    await resetWorkers();
+    await assert.rejects(deleteRetiredProtectedChats(settings, request(selection)), {
+      code: "legacy_chat_changed",
+    });
+  }
+  await resetWorkers();
+  await assert.rejects(deleteRetiredProtectedChats(settings, request([main, side])), {
+    code: "legacy_run_unbound",
+  });
+  const selected = request([main, side, runChat]);
+  await resetWorkers();
+  assert.deepEqual(await deleteRetiredProtectedChats(settings, { ...selected, inspect: true }), {
+    selected: 3,
+    deleted: 0,
+    retainedFiles: 0,
+    oldRuns: 2,
+    deletedRuns: 0,
+  });
+  await resetWorkers();
+  assert.deepEqual(await deleteRetiredProtectedChats(settings, selected), {
+    selected: 3,
+    deleted: 3,
+    retainedFiles: 1,
+    oldRuns: 2,
+    deletedRuns: 2,
+  });
+  await open(async ({ authority, openStorage, withFiles }) => {
+    const { chats } = await openStorage(createProtectedAgentCatalog());
+    for (const { id } of [main, side, runChat]) {
+      await assert.rejects(chats.read(authority, id), { status: 404 });
+    }
+    for (const { id, version } of [changed, current]) {
+      assert.equal(String((await chats.readEntry(authority, id)).updatedAt), version);
+    }
+    const { chatId } = await conversationsFor(chats).main(authority);
+    assert.equal(chatId, main.id);
+    const recreated = await chats.readEntry(authority, chatId);
+    assert.notEqual(recreated.lifecycleRevision, originalLifecycle);
+    assert.equal(recreated.protectedSdkJournalPending, true);
+    assert.deepEqual((await chats.read(authority, chatId)).messages, []);
+    assert.deepEqual(
+      await listProtectedAutomationLifecycleRuns(stateDir, automationId, authority),
+      [],
+    );
+    await assert.rejects(
+      readProtectedAutomationRunRecord(stateDir, { automationId, id: resultId }, authority),
+      { status: 404 },
+    );
+    assert.deepEqual(await readProtectedAutomationRunChat(stateDir, automationId, authority), {
+      runChatId: null,
+    });
+    assert.deepEqual(
+      await readProtectedAutomationLastScheduledAttempt(stateDir, automationId, authority),
+      { ...lastScheduled, run: null },
+    );
+    assert.deepEqual(
+      await listOwnedProtectedAutomationStorageRecords(stateDir, authority),
+      definitions,
+    );
+    assert.deepEqual(
+      await readProtectedResearchTopics(
+        stateDir,
+        {},
+        authority,
+        requireProtectedStorageEncryption(),
+      ),
+      topics,
+    );
+    const artifacts = createProtectedMemberArtifacts({ stateDir, chats });
+    await withFiles(async (files) => {
+      await assert.rejects(files.read(`chats/${main.id}/test.txt`), { code: "not-found" });
+      const listed = await artifacts.execute(
+        { ...authority, files },
+        { action: "list", scope: "library" },
+      );
+      assert.ok("artifacts" in listed);
+      const file = listed.artifacts.find(
+        (item) => item.kind === "file" && item.name === "keep.txt",
+      );
+      assert.ok(file);
+      assert.deepEqual(file.chatIds, []);
+      const saved = await artifacts.execute(
+        { ...authority, files },
+        { action: "read", id: file.id },
+      );
+      assert.ok("content" in saved);
+      assert.equal(Buffer.from(saved.content, "base64").toString("utf8"), "member file");
+    });
+  });
+  assert.deepEqual(await listProtectedAdmissions(stateDir), membersBefore);
+  assert.deepEqual(
+    (await readUserProfileSnapshot(undefined, { env: environment })).profiles,
+    profilesBefore,
+  );
+});
 
 void test("offline automation maintenance preserves member ownership, retries, revisions and quotas", async (t) => {
   const { environment, stateDir, settings, member, other, resetWorkers } =

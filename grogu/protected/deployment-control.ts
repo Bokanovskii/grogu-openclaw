@@ -6,6 +6,8 @@ import path from "node:path";
 import { racePromiseWithAbortSignal, waitForAbortSignal } from "../../src/infra/abort-signal.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
+import { uuidPattern } from "../../src/state/protected-feedback.js";
+import { isProtectedToolEvidence } from "../../src/state/protected-tool-telemetry.js";
 import {
   kindDisclosureHeader,
   proxyDisclosureHeader,
@@ -26,6 +28,16 @@ import type { OnProtectedResponseSettled } from "./server.js";
 const acceptanceAction = "member-worker-acceptance";
 export const ownerCopilotQualificationAction = "qualify-owner-copilot";
 export const seatsAeroLoginAction = "seats-aero-login";
+const turnToolEvidencePrefix = "turn-tool-evidence/";
+
+export function getTurnToolEvidenceRunId(action: string): string | undefined {
+  if (!action.startsWith(turnToolEvidencePrefix)) {
+    return;
+  }
+  const runId = action.slice(turnToolEvidencePrefix.length);
+  return uuidPattern.test(runId) ? runId : undefined;
+}
+
 const storageAlertActions = {
   "host-storage-alert-20": { thresholdGiB: 20 },
   "host-storage-alert-30": { thresholdGiB: 30 },
@@ -200,6 +212,7 @@ export async function createProtectedDeploymentControl(
       }
     });
     const action = request.url?.slice(1) ?? "";
+    const isTurnToolEvidence = target === "runtime" && getTurnToolEvidenceRunId(action);
     const fence = action === disclosureFenceAction ? closeEntryDisclosure : undefined;
     const disclosures =
       action === disclosureHoldAction || action === disclosureStatusAction
@@ -208,7 +221,7 @@ export async function createProtectedDeploymentControl(
     if (
       closing ||
       request.method !== "POST" ||
-      (!actions.includes(action) && !disclosures && !fence) ||
+      (!actions.includes(action) && !disclosures && !fence && !isTurnToolEvidence) ||
       (fence
         ? request.headers["transfer-encoding"] !== "chunked" ||
           request.headers["content-length"] !== undefined
@@ -396,6 +409,18 @@ export function callProtectedDeploymentControl(
     throw new Error("Unknown private deployment operation.");
   }
   return callControl(socketPath, action);
+}
+
+export async function callProtectedTurnToolEvidence(socketPath: string, runId: string) {
+  const action = `${turnToolEvidencePrefix}${runId}`;
+  if (!getTurnToolEvidenceRunId(action)) {
+    throw new Error("Invalid retained tool evidence run UUID.");
+  }
+  const result = await callControl(socketPath, action);
+  if (result !== null && !isProtectedToolEvidence(result)) {
+    throw new Error("Invalid retained tool evidence response.");
+  }
+  return result;
 }
 
 export class DeploymentControlHttpError extends Error {

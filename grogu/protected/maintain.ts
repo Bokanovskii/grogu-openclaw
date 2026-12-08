@@ -10,10 +10,7 @@ import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
 import { withFileLock } from "../../src/infra/file-lock.js";
 import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
-import {
-  readRetainedProtectedToolEvidence,
-  uuidPattern,
-} from "../../src/state/protected-feedback.js";
+import { uuidPattern } from "../../src/state/protected-feedback.js";
 import { measureStorageLimits } from "./capacity.js";
 import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
 import {
@@ -655,11 +652,15 @@ async function main() {
       }
       if (exact) {
         const { evidenceRunId, printed } = exact;
-        const { withExistingOpenClawStateDatabaseReadOnly } =
-          await import("../../src/state/openclaw-state-db-readonly.js");
-        const evidence = withExistingOpenClawStateDatabaseReadOnly(({ db }) =>
-          readRetainedProtectedToolEvidence(db, evidenceRunId),
-        );
+        const { callProtectedTurnToolEvidence } = await import("./deployment-control.js");
+        const evidence = await callProtectedTurnToolEvidence(
+          path.join(configDir, "runtime-control.sock"),
+          evidenceRunId,
+        ).catch(() => {
+          throw new MaintenanceRefused(
+            "The running Alcove service could not read retained tool evidence.",
+          );
+        });
         if (evidence) {
           printed.toolEvidence = evidence;
         }

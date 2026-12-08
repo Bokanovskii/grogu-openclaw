@@ -18,22 +18,49 @@ export const ProtectedWorkerTerminationSchema = node({
     Type.Literal("guest_exchange_unconfirmed"),
   ]),
 });
+export const ProtectedWorkerAdmissionTerminationSchema = node({
+  stage: Type.Union([Type.Literal("launch"), Type.Literal("bind"), Type.Literal("early-exit")]),
+  exitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
+  signal: Type.Optional(Type.Integer({ minimum: 1, maximum: 127 })),
+  stderr: Type.Optional(Type.Union([Type.Literal("runtime-failed"), Type.Literal("unclassified")])),
+});
+const startupOperation = Type.Union([
+  Type.Literal("native.start"),
+  Type.Literal("native.exchange"),
+]);
 // Report-reader evidence, separate from the member-facing issue schema.
-const protectedWorkerStartFailureSchema = Type.Union([
+export const protectedWorkerStartFailureSchema = Type.Union([
   node({
     operation: Type.Literal("native.start"),
     refusalReason: Type.Literal("execution-failed"),
     ...ProtectedWorkerTerminationSchema.properties,
   }),
   node({
-    operation: Type.Literal("native.start"),
+    operation: Type.Literal("native.exchange"),
+    refusalReason: Type.Literal("execution-failed"),
+    errorClass: Type.Literal("worker_admission_failed"),
+    ...ProtectedWorkerAdmissionTerminationSchema.properties,
+  }),
+  node({
+    operation: startupOperation,
     refusalReason: ProtectedWorkerRefusalSchema,
     errorClass: Type.Literal("worker_refusal"),
   }),
   node({
-    operation: Type.Literal("native.start"),
+    operation: startupOperation,
     refusalReason: Type.Literal("connection-lost"),
     errorClass: Type.Literal("control_disconnected"),
+  }),
+  node({
+    operation: Type.Literal("native.exchange"),
+    refusalReason: Type.Literal("control-timeout"),
+    errorClass: Type.Literal("control_timeout"),
+    controlPhase: Type.Union([
+      Type.Literal("connect"),
+      Type.Literal("write"),
+      Type.Literal("reply"),
+      Type.Literal("admission"),
+    ]),
   }),
 ]);
 export type ProtectedWorkerStartFailure = Static<typeof protectedWorkerStartFailureSchema>;

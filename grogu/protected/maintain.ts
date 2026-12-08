@@ -5,6 +5,8 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
+import { protectedWorkerStartFailureSchema } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../../src/config/sessions/session-canonical-key-error.js";
 import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
 import { withFileLock } from "../../src/infra/file-lock.js";
@@ -587,6 +589,11 @@ async function main() {
         }
         if (typeof record.requestId === "string" && uuidPattern.test(record.requestId)) {
           printed.requestId = record.requestId;
+        }
+        for (const field of ["workerFailure", "warmWorkerFailure"] as const) {
+          if (Value.Check(protectedWorkerStartFailureSchema, record[field])) {
+            printed[field] = record[field];
+          }
         }
         for (const extra of protectedTurnExtras) {
           if (isElapsed(record[extra])) {

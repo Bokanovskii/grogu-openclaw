@@ -553,7 +553,15 @@ test("native idle cache uses only exact saved chat history and falls back before
   let failHostTool = false;
   const toolAdmissions: boolean[] = [];
   let nativeReady = true;
-  let startFailure: "terminated" | "disconnected" | undefined;
+  let startFailure:
+    | "terminated"
+    | "disconnected"
+    | "admission"
+    | "admission-disconnected"
+    | "admission-deadline"
+    | "post-ready-disconnected"
+    | undefined;
+  const admissionDeadline = new AbortController();
   let closeRefusals = 0;
   const setupMarks: string[] = [];
   const reply = (request: MemberWorkerRequest) => {
@@ -610,8 +618,31 @@ test("native idle cache uses only exact saved chat history and falls back before
         const { frame } = request;
         const job = jobs.get(request.jobId);
         assert.ok(job);
+        if (frame === null && startFailure === "admission") {
+          return {
+            error: "execution-failed",
+            admissionTermination: { stage: "early-exit", exitCode: 1, stderr: "runtime-failed" },
+          };
+        }
+        if (frame === null && startFailure === "admission-disconnected") {
+          throw new MemberWorkerConnectionLost("Synthetic private socket details");
+        }
+        if (frame === null && startFailure === "admission-deadline") {
+          setImmediate(() =>
+            admissionDeadline.abort(new DOMException("Fixture deadline", "TimeoutError")),
+          );
+          return { admitted: false, frame: null };
+        }
         switch (frame?.type) {
           case "open":
+            if (startFailure === "post-ready-disconnected") {
+              throw Object.assign(
+                new MemberWorkerConnectionLost("Synthetic private socket details"),
+                {
+                  operation: request.op,
+                },
+              );
+            }
             if (rejectGithubTools) {
               toolAdmissions.push(Boolean(frame.github));
               if (frame.github) {
@@ -1125,23 +1156,55 @@ test("native idle cache uses only exact saved chat history and falls back before
       exitCode: 70,
     },
     disconnected: { refusalReason: "connection-lost", errorClass: "control_disconnected" },
+    admission: {
+      refusalReason: "execution-failed",
+      errorClass: "worker_admission_failed",
+      stage: "early-exit",
+      exitCode: 1,
+      stderr: "runtime-failed",
+    },
+    "admission-disconnected": {
+      refusalReason: "connection-lost",
+      errorClass: "control_disconnected",
+    },
+    "admission-deadline": {
+      refusalReason: "control-timeout",
+      errorClass: "control_timeout",
+      controlPhase: "admission",
+    },
+    "post-ready-disconnected": undefined,
   };
   const promptsBeforeFailures = prompts.length;
-  for (const mode of ["terminated", "disconnected"] as const) {
+  const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeoutMock = t.mock.method(AbortSignal, "timeout", (delay: number) =>
+    startFailure === "admission-deadline" && delay === 30_000
+      ? admissionDeadline.signal
+      : originalTimeout(delay),
+  );
+  for (const mode of [
+    "terminated",
+    "disconnected",
+    "admission",
+    "admission-disconnected",
+    "admission-deadline",
+    "post-ready-disconnected",
+  ] as const) {
     startFailure = mode;
+    const duringAdmission = mode.startsWith("admission");
+    const requestId = randomUUID();
     const response = await call("admin", `/chats/${chat.id}/turns`, {
       method: "POST",
       body: {
         provider: "sparky",
         text: "Synthetic workspace startup failure.",
-        requestId: randomUUID(),
+        requestId,
       },
     });
     assert.equal(response.status, 200);
     const frames = await response.text();
     assert.doesNotMatch(
       frames,
-      /workerFailure|boot_clock_outside_interval|Synthetic private socket details/u,
+      /workerFailure|boot_clock_outside_interval|runtime-failed|Synthetic private socket details/u,
     );
     const failedEvents = frames
       .trim()
@@ -1149,12 +1212,27 @@ test("native idle cache uses only exact saved chat history and falls back before
       .map((line) => JSON.parse(line));
     const failedRunId = failedEvents.find(({ type }) => type === "start")?.runId;
     const failure = failedEvents.find(({ type }) => type === "error");
+    assert.equal(timingRecords.at(-1)?.requestId, requestId);
+    if (mode === "post-ready-disconnected") {
+      assert.equal(failure?.diagnostics?.issue?.reason, "worker_died");
+      assert.notEqual(
+        failure?.message,
+        "Grogu's workspace opened, but its chat worker did not become ready. Try again.",
+      );
+      assert.equal(timingRecords.at(-1)?.workerFailure, undefined);
+      continue;
+    }
     assert.equal(failure?.code, "script_worker_failed");
     assert.equal(
       failure?.message,
-      "Grogu could not start its workspace for your reply. Try again.",
+      duringAdmission
+        ? "Grogu's workspace opened, but its chat worker did not become ready. Try again."
+        : "Grogu could not start its workspace for your reply. Try again.",
     );
-    const workerFailure = { operation: "native.start", ...expected[mode] };
+    const workerFailure = {
+      operation: duringAdmission ? "native.exchange" : "native.start",
+      ...expected[mode],
+    };
     assert.equal(failure.diagnostics.issue.phase, "worker");
     assert.equal(timingRecords.at(-1)?.failurePhase, "worker");
     assert.equal(timingRecords.at(-1)?.failureReason, "worker_died");
@@ -1172,6 +1250,7 @@ test("native idle cache uses only exact saved chat history and falls back before
       workerFailure,
     );
   }
+  timeoutMock.mock.restore();
   assert.equal(closeRefusals, 3);
   assert.equal(prompts.length, promptsBeforeFailures);
   startFailure = undefined;

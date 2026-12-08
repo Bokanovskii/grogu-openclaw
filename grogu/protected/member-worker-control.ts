@@ -10,6 +10,7 @@ import { ProtectedError } from "./errors.js";
 import {
   MEMBER_WORKER_VERSION,
   MemberWorkerConnectionLost,
+  MemberWorkerControlTimeout,
   MemberWorkerFailure,
   memberWorkerAdmissionCode,
   nativeWorkerStartFailure,
@@ -300,7 +301,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
         const reply = await new Promise<unknown>((resolve, reject) => {
           const socket = createConnection({ path: endpoint });
           let timer = setTimeout(
-            () => fail(new Error("The script worker connection timed out.")),
+            () => fail(new MemberWorkerControlTimeout("connect")),
             phaseMilliseconds,
           );
           const header = Buffer.alloc(4);
@@ -356,7 +357,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
               }
               clearTimeout(timer);
               timer = setTimeout(
-                () => fail(new Error("The script worker request write timed out.")),
+                () => fail(new MemberWorkerControlTimeout("write")),
                 phaseMilliseconds,
               );
               admitted();
@@ -372,7 +373,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
                   }
                   clearTimeout(timer);
                   timer = setTimeout(
-                    () => fail(new Error("The script worker response timed out.")),
+                    () => fail(new MemberWorkerControlTimeout("reply")),
                     responseMilliseconds,
                   );
                 } catch (failure) {

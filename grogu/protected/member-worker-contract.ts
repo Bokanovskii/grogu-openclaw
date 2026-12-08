@@ -3,6 +3,7 @@ import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedProviderFailureReasonSchema } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import {
+  ProtectedWorkerAdmissionTerminationSchema,
   ProtectedWorkerRefusalSchema,
   ProtectedWorkerTerminationSchema,
   type ProtectedWorkerStartFailure,
@@ -783,10 +784,13 @@ export class MemberWorkerFailure extends ProtectedError {
     readonly reason: string,
     readonly operation?: MemberWorkerRequest["op"],
     readonly termination?: Static<typeof ProtectedWorkerTerminationSchema>,
+    readonly admissionTermination?: Static<typeof ProtectedWorkerAdmissionTerminationSchema>,
   ) {
     super(503, "script_worker_failed", `Script worker: ${reason}.`);
   }
 }
+
+export class MemberWorkerNativeAdmissionRefusal extends MemberWorkerFailure {}
 
 export class MemberWorkerAdmissionFailure extends Error {
   constructor(
@@ -801,6 +805,24 @@ export class MemberWorkerConnectionLost extends Error {
   operation?: MemberWorkerRequest["op"];
 }
 
+export class MemberWorkerNativeAdmissionDisconnected extends MemberWorkerConnectionLost {}
+
+export class MemberWorkerControlTimeout extends Error {
+  constructor(readonly controlPhase: "connect" | "write" | "reply" | "admission") {
+    super(
+      `The script worker ${
+        {
+          connect: "connection",
+          write: "request write",
+          reply: "response",
+          admission: "admission",
+        }[controlPhase]
+      } timed out.`,
+    );
+  }
+}
+export class MemberWorkerNativeAdmissionTimeout extends MemberWorkerControlTimeout {}
+
 export class MemberWorkerRetirementError extends AggregateError {
   constructor(
     readonly primary: unknown,
@@ -814,14 +836,44 @@ export class MemberWorkerRetirementError extends AggregateError {
 
 export function nativeWorkerStartFailure(cause: unknown): ProtectedWorkerStartFailure | undefined {
   const error = cause instanceof MemberWorkerRetirementError ? cause.primary : cause;
-  if (error instanceof MemberWorkerConnectionLost && error.operation === "native.start") {
+  if (error instanceof MemberWorkerNativeAdmissionTimeout) {
     return {
-      operation: error.operation,
+      operation: "native.exchange",
+      refusalReason: "control-timeout",
+      errorClass: "control_timeout",
+      controlPhase: error.controlPhase,
+    };
+  }
+  if (
+    error instanceof MemberWorkerNativeAdmissionDisconnected ||
+    (error instanceof MemberWorkerConnectionLost && error.operation === "native.start")
+  ) {
+    return {
+      operation:
+        error instanceof MemberWorkerNativeAdmissionDisconnected
+          ? "native.exchange"
+          : "native.start",
       refusalReason: "connection-lost",
       errorClass: "control_disconnected",
     };
   }
-  if (error instanceof MemberWorkerFailure && error.operation === "native.start") {
+  if (error instanceof MemberWorkerNativeAdmissionRefusal) {
+    if (error.admissionTermination) {
+      return {
+        operation: "native.exchange",
+        refusalReason: "execution-failed",
+        errorClass: "worker_admission_failed",
+        ...error.admissionTermination,
+      };
+    }
+    if (Value.Check(ProtectedWorkerRefusalSchema, error.reason)) {
+      return {
+        operation: "native.exchange",
+        refusalReason: error.reason,
+        errorClass: "worker_refusal",
+      };
+    }
+  } else if (error instanceof MemberWorkerFailure && error.operation === "native.start") {
     if (error.termination) {
       return {
         operation: error.operation,
@@ -923,6 +975,11 @@ export function parseMemberWorkerResponse<T extends TProperties>(
               result.error === "execution-failed" && {
                 termination: Type.Optional(ProtectedWorkerTerminationSchema),
               }),
+            ...(operation.op === "native.exchange" &&
+              operation.frame === null &&
+              result.error === "execution-failed" && {
+                admissionTermination: Type.Optional(ProtectedWorkerAdmissionTerminationSchema),
+              }),
           },
           { additionalProperties: false },
         ),
@@ -934,7 +991,13 @@ export function parseMemberWorkerResponse<T extends TProperties>(
     const termination = Value.Check(ProtectedWorkerTerminationSchema, result.termination)
       ? result.termination
       : undefined;
-    throw new MemberWorkerFailure(result.error, operation.op, termination);
+    const admissionTermination = Value.Check(
+      ProtectedWorkerAdmissionTerminationSchema,
+      result.admissionTermination,
+    )
+      ? result.admissionTermination
+      : undefined;
+    throw new MemberWorkerFailure(result.error, operation.op, termination, admissionTermination);
   }
   if (!Value.Check(Type.Object(fields, { additionalProperties: false }), result)) {
     throw new Error("The script worker returned an invalid operation result.");

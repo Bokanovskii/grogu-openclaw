@@ -595,6 +595,11 @@ test("a new focus hint prepares a lease after the worker recovers without a fore
   assert.deepEqual(await broker.takeReadyHot(scope, binding, model, github), {
     outcome: "no-lease",
     reason: "start-failed",
+    workerFailure: {
+      operation: "native.start",
+      refusalReason: "connection-lost",
+      errorClass: "control_disconnected",
+    },
   });
 
   workerAvailable = true;
@@ -698,9 +703,6 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
         }
         return { opened: true };
       case "native.start":
-        if (failStart) {
-          throw new MemberWorkerFailure("execution-failed", request.op);
-        }
         if (holdWarmStart) {
           warmStarting.resolve();
           await finishWarmStart.promise;
@@ -720,6 +722,12 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
         }
         return { closing: true, settled: true };
       case "native.exchange":
+        if (failStart && request.frame === null) {
+          return {
+            error: "execution-failed",
+            admissionTermination: { stage: "bind" },
+          };
+        }
         if (request.frame?.type === "open") {
           if (request.frame.prepareSdk && holdWarmPreparation) {
             warmPreparing.resolve();
@@ -852,6 +860,12 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
     outcome: "no-lease",
     reason: "start-failed",
+    workerFailure: {
+      operation: "native.exchange",
+      refusalReason: "execution-failed",
+      errorClass: "worker_admission_failed",
+      stage: "bind",
+    },
   });
   assert.equal(errors.length, 1);
   failStart = false;

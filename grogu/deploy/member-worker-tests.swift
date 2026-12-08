@@ -364,11 +364,27 @@ let nativeTurn: [String: Any] = [
   "type": "turn", "turnId": requestID, "model": "sparky/fixture", "prompt": "Hello",
   "tools": [],
 ]
-func nativeExchange(_ frame: [String: Any]) throws -> ControlRequest {
+func nativeExchange(_ frame: Any) throws -> ControlRequest {
   try ControlRequest(json([
     "version": workerVersion, "op": "native.exchange", "requestId": requestID,
     "workspaceId": workspaceID, "jobId": jobID, "frame": frame,
   ]))
+}
+let startupRefusal: [String: Any] = [
+  "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "error": "execution-failed",
+  "admissionTermination": ["stage": "early-exit", "exitCode": 1, "stderr": "runtime-failed"],
+]
+let nativeAdmissionPoll = try nativeExchange(NSNull())
+let admissionAccepted = try nativeAdmissionPoll.validateResponse(json(startupRefusal))
+precondition(!admissionAccepted)
+expectRefusal {
+  try nativeExchange(nativeTurn).validateResponse(json(startupRefusal))
+}
+expectRefusal {
+  var invalid = startupRefusal
+  invalid["admissionTermination"] = ["stage": "early-exit", "stderr": "raw output"]
+  try nativeAdmissionPoll.validateResponse(json(invalid))
 }
 _ = try nativeExchange(["type": "park", "turnId": jobID, "resident": true])
 for invalid in [false, 1] as [Any] {

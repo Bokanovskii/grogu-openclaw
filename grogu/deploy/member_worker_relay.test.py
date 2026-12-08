@@ -42,6 +42,44 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_native_startup_refusal_keeps_exit_evidence_without_child_output(self):
+        engine_module = sys.modules["member_worker_relay_engine"]
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as stderr:
+            group = Path(directory)
+            stderr.write(b"private child output\nNative Copilot session did not settle normally.\n")
+            stderr.seek(0)
+            process = SimpleNamespace(stderr=stderr, stdout=MagicMock(),
+                                      poll=lambda: 1, wait=MagicMock())
+            engine = SimpleNamespace(available=True, native_network="fixture", image="fixture")
+            relay = relay_module.Relay(engine)
+            workspace = SimpleNamespace(identity=WORKSPACE_ID, job=None, closing=False,
+                                        settled=False, group=group, last_used=time.monotonic(),
+                                        release_scratch=MagicMock())
+            relay.workspaces[WORKSPACE_ID] = workspace
+            job_fields = {"workspaceId": WORKSPACE_ID, "jobId": TRANSFER_ID}
+            workspace.job = job = engine_module.Job(
+                engine, workspace, request("native.start", **job_fields), networkless=True)
+            channel = SimpleNamespace(
+                path=group / "socket", admitted=True, settle=MagicMock(),
+                exchange=MagicMock(side_effect=protocol.Refused("execution-failed")),
+            )
+            job.native_channel = channel
+            poll = {**request("native.exchange", **job_fields, frame=None), "requestId": TRANSFER_ID}
+            with patch.object(job, "_container_args", return_value=[]), \
+                    patch.object(engine_module, "NativeJobChannel", return_value=channel), \
+                    patch.object(engine_module.subprocess, "Popen", return_value=process), \
+                    patch.object(engine_module, "command", return_value=b"0"), \
+                    patch.object(job.native_admission_settled, "wait",
+                                 side_effect=lambda timeout: job.run()):
+                refusal = relay.dispatch(poll)
+            self.assertEqual(refusal["requestId"], TRANSFER_ID)
+            self.assertEqual(refusal["error"], "execution-failed")
+            self.assertEqual(refusal["admissionTermination"], {
+                "stage": "early-exit", "exitCode": 1, "stderr": "runtime-failed",
+            })
+            self.assertNotIn("private child output", json.dumps(refusal))
+            channel.settle.assert_called_once()
+
     def test_native_journal_transfers_only_the_bound_job_after_settlement(self):
         with tempfile.TemporaryDirectory() as temp, \
                 patch.object(files_module, "UID", os.getuid()), \

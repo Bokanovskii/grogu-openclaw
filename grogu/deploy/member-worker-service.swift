@@ -742,6 +742,26 @@ struct ControlRequest {
           "invalid-request", "capacity", "not-found", "conflict", "not-ready",
           "execution-failed", "internal-error",
         ].contains(error), "Unknown guest error.")
+      if let termination = result["admissionTermination"] as? [String: Any] {
+        keys.insert("admissionTermination")
+        try require(
+          op == "native.exchange" && object["frame"] is NSNull && error == "execution-failed"
+            && Set(termination.keys).isSubset(of: ["stage", "exitCode", "signal", "stderr"])
+            && ["launch", "bind", "early-exit"].contains(termination["stage"] as? String ?? "")
+            && (termination["exitCode"] == nil || termination["signal"] == nil),
+          "Invalid native admission termination.")
+        if let status = termination["exitCode"] {
+          _ = try boundedInteger(status, maximum: 255)
+        }
+        if let signal = termination["signal"] {
+          _ = try boundedInteger(signal, maximum: 127, minimum: 1)
+        }
+        if let stderr = termination["stderr"] {
+          try require(
+            ["runtime-failed", "unclassified"].contains(stderr as? String ?? ""),
+            "Invalid native admission stderr classification.")
+        }
+      }
     } else {
       switch op {
       case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",

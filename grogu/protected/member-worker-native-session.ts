@@ -10,7 +10,11 @@ import {
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
   MemberWorkerConnectionLost,
+  MemberWorkerControlTimeout,
   MemberWorkerFailure,
+  MemberWorkerNativeAdmissionDisconnected,
+  MemberWorkerNativeAdmissionRefusal,
+  MemberWorkerNativeAdmissionTimeout,
   MemberWorkerRetirementError,
   NATIVE_WORKSPACE_PUBLICATION_TOOL,
   parseMemberWorkerResponse,
@@ -199,11 +203,8 @@ export async function openMemberWorkerNativeSession(options: {
   let resolveCredential = options.sparky?.resolveCredential;
   const jobId = journal?.jobId ?? randomUUID();
   const lifetime = new AbortController();
-  const startSignal = AbortSignal.any([
-    openingAuthority.signal,
-    lifetime.signal,
-    AbortSignal.timeout(30_000),
-  ]);
+  const startupDeadline = AbortSignal.timeout(30_000);
+  const startSignal = AbortSignal.any([openingAuthority.signal, lifetime.signal, startupDeadline]);
   let closing: Promise<void> | undefined;
   let completedClose: Promise<void> | undefined;
   let replyComplete = false;
@@ -416,15 +417,36 @@ export async function openMemberWorkerNativeSession(options: {
       });
       await transfer.restore(journal.restore.files, journal.restore.read);
     }
-    for (;;) {
-      const { admitted, frame } = await exchange(null, authority, startSignal, null);
-      if (frame) {
-        throw unexpected();
+    try {
+      for (;;) {
+        const { admitted, frame } = await exchange(null, authority, startSignal, null);
+        if (frame) {
+          throw unexpected();
+        }
+        if (admitted) {
+          break;
+        }
+        await pause(50, undefined, { signal: startSignal });
       }
-      if (admitted) {
-        break;
+    } catch (error) {
+      if (startupDeadline.aborted && startSignal.reason === startupDeadline.reason) {
+        throw new MemberWorkerNativeAdmissionTimeout("admission");
       }
-      await pause(50, undefined, { signal: startSignal });
+      if (error instanceof MemberWorkerControlTimeout) {
+        throw new MemberWorkerNativeAdmissionTimeout(error.controlPhase);
+      }
+      if (error instanceof MemberWorkerFailure) {
+        throw new MemberWorkerNativeAdmissionRefusal(
+          error.reason,
+          "native.exchange",
+          undefined,
+          error.admissionTermination,
+        );
+      }
+      if (error instanceof MemberWorkerConnectionLost) {
+        throw new MemberWorkerNativeAdmissionDisconnected(error.message, { cause: error });
+      }
+      throw error;
     }
     options.markSetup?.("nativeWorkerReady");
     options.markSetup?.("nativeSdkOpenExchangeStarted");

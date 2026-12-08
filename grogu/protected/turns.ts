@@ -14,7 +14,10 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import type { ProtectedProviderFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
-import type { ProtectedTurnIssue } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import type {
+  ProtectedTurnIssue,
+  ProtectedWorkerStartFailure,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
@@ -225,6 +228,7 @@ export type ProtectedTurn = {
   preloadSkill?: "automations";
   nativeOwner?: true;
   nativeHotBinding?: string;
+  recordWarmWorkerFailure?: (failure: ProtectedWorkerStartFailure) => void;
   prepareNativeGithubTools?: () => Promise<
     | {
         github: NativeSessionCredential;

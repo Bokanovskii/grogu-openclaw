@@ -4538,6 +4538,7 @@ export function createProtectedHttp(options: {
                           serverAccount?.authProfileId ?? null,
                           serverAccount?.grant?.id,
                         ),
+                        recordWarmWorkerFailure: timing.warmWorkerFailure,
                       }),
                     ...((context.interactiveOwner || context.automationOwner) &&
                       context.automationContextAccess !== "isolated" && {
@@ -5036,7 +5037,9 @@ export function createProtectedHttp(options: {
                 ? primary
                 : undefined;
             const workspaceStartMessage =
-              "Grogu could not start its workspace for your reply. Try again.";
+              workerStartFailure?.operation === "native.exchange"
+                ? "Grogu's workspace opened, but its chat worker did not become ready. Try again."
+                : "Grogu could not start its workspace for your reply. Try again.";
             const issue = signal.aborted
               ? new ProtectedError(409, "interrupted", "The turn was interrupted.")
               : workerStartFailure
@@ -5056,9 +5059,12 @@ export function createProtectedHttp(options: {
               ? {
                   phase: "worker" as const,
                   reason:
-                    workerStartFailure.errorClass === "worker_refusal"
-                      ? ("worker_error" as const)
-                      : ("worker_died" as const),
+                    workerStartFailure.refusalReason === "capacity" ||
+                    workerStartFailure.refusalReason === "not-ready"
+                      ? ("worker_unavailable" as const)
+                      : workerStartFailure.errorClass === "worker_refusal"
+                        ? ("worker_error" as const)
+                        : ("worker_died" as const),
                   summary: workspaceStartMessage,
                 }
               : !signal.aborted &&

@@ -414,6 +414,9 @@ class Job:
         self.native_channel = None
         self.native_launch = None
         self.native_failed = False
+        self.native_admission_termination = None
+        self.native_admission_reported = False
+        self.native_admission_settled = threading.Event() if self.native_session else None
         self.warm_sdk_timing = False
         self.sdk_state = None
         self.journal = None
@@ -595,6 +598,7 @@ class Job:
 
     def run(self):
         process = None
+        stderr_stream = None
         failed = False
         create_attempted = False
         event_path = None
@@ -603,6 +607,12 @@ class Job:
         pending_events = bytearray()
         phase = "prepare"
         failure_reason = None
+        admission_stage = "launch"
+        native_stderr = bytearray()
+
+        def capture_native_stderr(data):
+            native_stderr.extend(data)
+            del native_stderr[:-4096]
 
         def capture_events(data):
             pending_events.extend(data)
@@ -722,26 +732,34 @@ class Job:
                 launch_started = time.monotonic() if self.native_session else None
                 process = subprocess.Popen(docker("start", "--attach", self.name),
                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                           stderr=subprocess.STDOUT, start_new_session=True,
+                                           stderr=subprocess.PIPE if self.native_session else subprocess.STDOUT,
+                                           start_new_session=True,
                                            env=ENVIRONMENT)
                 if self.native_session:
+                    stderr_stream = process.stderr
                     while not self.cancel.is_set() and time.monotonic() < deadline:
                         pid = int(command(docker("inspect", "--format={{.State.Pid}}", self.name),
                                           deadline=deadline))
                         if pid > 1:
                             self.native_launch = (create_started, launch_started, time.monotonic())
+                            admission_stage = "bind"
                             self.native_channel.bind(pid, min(deadline, time.monotonic() + 5))
+                            admission_stage = "early-exit"
                             break
                         if process.poll() is not None:
+                            admission_stage = "early-exit"
                             raise Refused("execution-failed")
                         self.cancel.wait(0.05)
                     if not self.native_channel.admitted:
                         raise Refused("not-ready")
                 with selectors.DefaultSelector() as selector:
                     selector.register(process.stdout, selectors.EVENT_READ)
+                    if stderr_stream is not None:
+                        selector.register(stderr_stream, selectors.EVENT_READ)
                     if event_fd is not None:
                         selector.register(event_fd, selectors.EVENT_READ)
-                    while process.stdout.fileno() in selector.get_map():
+                    while process.stdout.fileno() in selector.get_map() or (
+                            stderr_stream is not None and stderr_stream.fileno() in selector.get_map()):
                         if self.cancel.is_set() or self.expired():
                             failed = not self.cancel.is_set()
                             break
@@ -754,6 +772,8 @@ class Job:
                                 selector.unregister(key.fileobj)
                                 continue
                             if self.native_session:
+                                if key.fileobj is stderr_stream and not self.native_admission_reported:
+                                    capture_native_stderr(data)
                                 continue
                             if self.owner_turn:
                                 self.inference.note_progress()
@@ -791,9 +811,40 @@ class Job:
                                   else error.code if isinstance(error, Refused) else type(error).__name__)
             failed = True
         finally:
-            if self.native_session and (failed or self.exit_code not in (0, None)):
+            if self.native_session:
+                termination = None
+                if not self.cancel.is_set() and not self.native_admission_reported:
+                    termination = {"stage": admission_stage}
+                    status = process.poll() if process is not None else None
+                    if status is not None and admission_stage == "bind":
+                        termination["stage"] = "early-exit"
+                    if status is not None and 0 <= status <= 255:
+                        termination["exitCode"] = status
+                    elif status is not None and -127 <= status < 0:
+                        termination["signal"] = -status
+                    if stderr_stream is not None:
+                        try:
+                            os.set_blocking(stderr_stream.fileno(), False)
+                            for _ in range(16):
+                                data = os.read(stderr_stream.fileno(), 4096)
+                                if not data:
+                                    break
+                                capture_native_stderr(data)
+                        except BlockingIOError:
+                            pass
+                        except OSError:
+                            logging.getLogger(__name__).warning("Native startup stderr was unavailable.")
+                    if native_stderr:
+                        # Child output may contain private data. Only a fixed diagnostic crosses custody.
+                        known = b"Native Copilot session did not settle normally."
+                        termination["stderr"] = ("runtime-failed" if known in native_stderr.splitlines()
+                                                 else "unclassified")
                 with self.lock:
-                    self.native_failed = True
+                    if not self.native_admission_reported:
+                        self.native_admission_termination = termination
+                    self.native_failed = (failed or self.exit_code not in (0, None)
+                                          or self.native_admission_termination is not None)
+                self.native_admission_settled.set()
             if self.copilot_proof and not self.cancel.is_set() and (failed or self.exit_code not in (0, None)):
                 logging.getLogger(__name__).warning(
                     "Synthetic Copilot job failed at %s (%s); captured output: %r",
@@ -825,6 +876,8 @@ class Job:
                         os.killpg(process.pid, signal.SIGKILL)
                     process.wait(timeout=4)
                     process.stdout.close()
+                    if stderr_stream is not None:
+                        stderr_stream.close()
                 # The staging helper remains in the parent leaf. Container child cgroups must not.
                 if any(path.is_dir() and path != self.workspace.staging_group
                        for path in self.workspace.group.iterdir()):

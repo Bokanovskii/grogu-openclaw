@@ -207,6 +207,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let toolCalls = 0;
   let toolMs = 0;
   let nativeSdk: NativeSdkTiming | undefined;
+  let warmWorkerFailure: ProtectedWorkerStartFailure | undefined;
   let sdkToolExposure: (NativeToolExposure[number] & { sha256?: string })[] | undefined;
   let sparkyRequestTools: { requests: (string[] | null)[]; truncated: boolean } | undefined;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
@@ -305,6 +306,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
     },
     note: (name: ProtectedTurnNote, value: number) => {
       notes[name] = Math.round(value);
+    },
+    warmWorkerFailure(failure: ProtectedWorkerStartFailure) {
+      warmWorkerFailure = failure;
     },
     nativeSdk(report: NativeSdkTiming) {
       nativeSdk = report;
@@ -414,6 +418,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ...(requestId && evidenceRunId && requestId !== evidenceRunId && { evidenceRunId }),
           ...(issue && { failurePhase: issue.phase, failureReason: issue.reason }),
           ...(workerFailure && { workerFailure }),
+          ...(warmWorkerFailure && { warmWorkerFailure }),
           ...notes,
           marks,
           admissionSteps: Object.fromEntries(

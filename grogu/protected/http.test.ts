@@ -8045,7 +8045,16 @@ async function exerciseCanonicalTurns(
                       type: "function",
                       function: {
                         name: "sessions_search",
-                        arguments: JSON.stringify({ query: "transcript marker" }),
+                        arguments: JSON.stringify({ query: "transcript mark" }),
+                      },
+                    },
+                    {
+                      index: 8,
+                      id: "call_sessions_history_main",
+                      type: "function",
+                      function: {
+                        name: "sessions_history",
+                        arguments: JSON.stringify({ sessionKey: "main", limit: 8 }),
                       },
                     },
                   ],
@@ -10709,6 +10718,20 @@ async function exerciseCanonicalTurns(
   });
   assert.equal(seeded.status, 200);
   assert.match(await seeded.text(), /"type":"done"/);
+  const mainHeaders = {
+    "x-grogu-profile": user.id,
+    "x-alcove-capabilities": "automation-conversations-v1",
+  };
+  const mainResponse = await reopened("/conversations/main", { headers: mainHeaders });
+  assert.equal(mainResponse.status, 200);
+  const { chatId: mainChatId } = await mainResponse.json();
+  const mainSeed = await reopened(`/chats/${mainChatId}/turns`, {
+    method: "POST",
+    headers: mainHeaders,
+    body: JSON.stringify({ provider: "sparky", text: "Designated conversation fixture text" }),
+  });
+  assert.equal(mainSeed.status, 200);
+  assert.match(await mainSeed.text(), /"type":"done"/);
   const sessionHistoryTargets = {
     permitted: `agent:protected:family:${user.id}:${permitted.id}`,
     foreign: `agent:protected:family:${foreignMe.user.id}:${foreignChat.id}`,
@@ -10786,6 +10809,7 @@ async function exerciseCanonicalTurns(
     );
   const sessionHistoryOutput = JSON.stringify(sessionToolMessages ?? []);
   assert.match(sessionHistoryOutput, /Transcript marker visible to this profile/);
+  assert.match(sessionHistoryOutput, /Designated conversation fixture text/);
   assert.doesNotMatch(sessionHistoryOutput, /Transcript marker private to the foreign profile/);
   assert.ok(
     sessionHistoryOutput.includes(permitted.id),

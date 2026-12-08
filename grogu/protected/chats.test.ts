@@ -1625,10 +1625,9 @@ test("automation conversations use private native Main anchors", async (t) => {
     "**From Course watch \\[winter\\]**\n\n✅ Done: The class spot is booked.\n\n- The event moved to Tuesday.",
   );
   assert.equal(messages[0]?.automationAlert?.runId, runId);
-  assert.deepEqual(await chats.readForTurn(member, main.chatId), {
-    messages,
-    modelHistory: [],
-  });
+  const initial = await chats.readForTurn(member, main.chatId);
+  assert.deepEqual(initial.messages, messages);
+  assert.deepEqual(initial.modelHistory, []);
   for (const invalidResult of invalidNotices.keys()) {
     await assert.rejects(
       conversations.deliver(member, {
@@ -1641,6 +1640,56 @@ test("automation conversations use private native Main anchors", async (t) => {
   assert.equal((await chats.read(member, main.chatId)).messages.length, 1);
   assert.equal((await chats.read(follower, followerMain.chatId)).messages.length, 0);
   await assert.rejects(chats.read(follower, main.chatId), /Chat not found/);
+  const post = (n: number) =>
+    chats.appendConversationMessage(member, main.chatId, {
+      operationId: randomUUID(),
+      text: `[[GROGU_NOTIFICATION]]\nFixture notification [${n}] reports a material event.\n[[/GROGU_NOTIFICATION]]`,
+      alert: {
+        automationId,
+        resultId: randomUUID(),
+        runId: randomUUID(),
+        audience: "owner",
+      },
+    });
+  for (let n = 1; n <= 12; n++) {
+    await post(n);
+  }
+  const selectedPosts = (await chats.readForTurn(member, main.chatId, "send")).automationPosts;
+  assert.ok(selectedPosts);
+  const noticeNumbers = (posts: readonly { text: string }[]) =>
+    posts.map(({ text }) => Number(/notification \[(\d+)\]/u.exec(text)?.[1]));
+  assert.deepEqual(noticeNumbers(selectedPosts.posts), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+  // A post after the snapshot stays new even when it precedes the saved user row.
+  await post(13);
+  const entry = await chats.readEntry(member, main.chatId);
+  const save = (text: string, through: string | null, context: string) =>
+    chats.saveUserMessage(member, main.chatId, {
+      text,
+      mainAutomationPosts: { through, context },
+      runId: randomUUID(),
+      timestamp: Date.now(),
+      parentLifecycleRevision: entry.lifecycleRevision ?? null,
+    });
+  const firstContext = selectedPosts.posts.map(({ text }) => text).join("\n\n");
+  await save("First user turn", selectedPosts.through, firstContext);
+
+  const reopened = chats.reopen();
+  const reply = (await reopened.readForTurn(member, main.chatId, "reply")).automationPosts;
+  assert.deepEqual(reply, { through: selectedPosts.through, posts: [] });
+  await save("Reply to an earlier post", selectedPosts.through, "");
+  const second = await reopened.readForTurn(member, main.chatId, "send");
+  assert.ok(second.automationPosts);
+  assert.deepEqual(noticeNumbers(second.automationPosts.posts), [13]);
+  assert.equal(second.modelHistory.at(-2)?.text, `First user turn\n\n${firstContext}`);
+  assert.equal(second.messages.at(-2)?.text, "First user turn");
+
+  const secondContext = second.automationPosts.posts[0]!.text;
+  await save("Second user turn", second.automationPosts.through, secondContext);
+  const third = await reopened.readForTurn(member, main.chatId, "send");
+  assert.deepEqual(third.automationPosts?.posts, []);
+  assert.equal(third.messages.filter((message) => message.automationAlert).length, 14);
+  assert.equal(third.modelHistory.at(-1)?.text, `Second user turn\n\n${secondContext}`);
 });
 
 async function seedTransientChild(t: TestContext, inSideChat = false) {

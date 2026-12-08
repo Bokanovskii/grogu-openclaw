@@ -2820,6 +2820,13 @@ run and audience. Push `payload.url` uses
 `/#main/<encoded-chatId>/<encoded-messageId>`, never private result text.
 Older clients receive the existing inbox/chat shape without added fields.
 
+On the regular transcript path, a Main Send adds at most the ten newest
+automation posts since the last admitted Send. The worker size limit can
+reduce that count. The next Send does not add them again, and a cold open
+reconstructs the context already saved with prior turns. A quoted reply does
+not consume pending posts. All posts remain visible. This does not change
+the SDK journal path.
+
 Main runs on the same native Copilot SDK path, native history, and shared tool
 list as every other owner chat. There is no owner-private Main route: turns,
 sides, shares, and export treat Main and other chats the same way. Chats that

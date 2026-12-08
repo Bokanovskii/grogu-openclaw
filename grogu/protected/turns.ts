@@ -324,7 +324,7 @@ export type ProtectedTurn = {
     issue?: ProtectedTurnIssue,
   ) => void;
   nativeErrorDiagnostic?: (message: string) => void;
-  nativeProviderFailure?: (failure: ProtectedProviderFailure, issue: ProtectedTurnIssue) => void;
+  nativeTurnFailure?: (issue: ProtectedTurnIssue, failure?: ProtectedProviderFailure) => void;
   toolFailure?: (toolName: string, httpStatus?: number) => void;
   hasCappedDelegatedModel?: () => boolean;
   checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;

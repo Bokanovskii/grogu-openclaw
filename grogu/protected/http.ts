@@ -4930,7 +4930,7 @@ export function createProtectedHttp(options: {
                     nativeErrorDiagnostic: (diagnostic) => {
                       errorDiagnostic = diagnostic;
                     },
-                    nativeProviderFailure: (diagnostic, issue) => {
+                    nativeTurnFailure: (issue, diagnostic) => {
                       providerFailure = diagnostic;
                       nativeIssue = issue;
                     },

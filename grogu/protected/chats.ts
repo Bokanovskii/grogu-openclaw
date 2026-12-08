@@ -2447,6 +2447,7 @@ export function createProtectedChats(options: {
             version?: string;
             verifyOnly?: true;
             compactionRoute?: NativeSparkyRoute;
+            inspectCompactionRequest?: (body: string) => Promise<never>;
             report?: (facts: {
               legacyCount?: number;
               importedCount?: number;
@@ -2548,6 +2549,13 @@ export function createProtectedChats(options: {
             const compact = boundary?.type === "compaction" || boundary?.type === "reset";
             const compactionRoute =
               compact && edit.type === "import" ? edit.compactionRoute : undefined;
+            if (edit.type === "import" && edit.inspectCompactionRequest && !compact) {
+              throw new ProtectedError(
+                409,
+                "journal_compaction_not_needed",
+                "This chat has no legacy compaction boundary.",
+              );
+            }
             if (compact && !compactionRoute) {
               throw new ProtectedError(
                 503,
@@ -2929,7 +2937,26 @@ export function createProtectedChats(options: {
                       "The admitted SDK worker cannot compact imported chat history.",
                     );
                   }
-                  await session.compactHistory();
+                  const inspectCompactionRequest = edit.inspectCompactionRequest;
+                  await session.compactHistory(
+                    inspectCompactionRequest &&
+                      (async (body) => {
+                        if (
+                          !isDeepStrictEqual(
+                            legacyWatermark,
+                            await readSessionTranscriptWatermarkAsync(legacyTarget),
+                          )
+                        ) {
+                          throw new ProtectedError(
+                            409,
+                            "main_history_changed",
+                            "Chat history changed during the compaction preflight.",
+                          );
+                        }
+                        await caller.revalidate();
+                        return inspectCompactionRequest(body);
+                      }),
+                  );
                 }
                 edit.report?.({ importMs: Math.round(performance.now() - importStarted) });
                 verify = async (records) => {

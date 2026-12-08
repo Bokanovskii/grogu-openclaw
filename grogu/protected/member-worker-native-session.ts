@@ -139,7 +139,7 @@ export type NativeSession = {
       | { role: "user"; text: string; images?: NativeImages }
       | (Exclude<NativeHistoryImportMessage, { role: "user" }> & { text: string }),
   ): Promise<void>;
-  compactHistory?(): Promise<void>;
+  compactHistory?(inspectRequest?: (body: string) => Promise<never>): Promise<void>;
   truncateHistory?(eventId: string): Promise<void>;
   send(input: TurnInput, fallback?: Fallback): Promise<TurnResult>;
 };
@@ -316,7 +316,7 @@ export async function openMemberWorkerNativeSession(options: {
       }
     }
   }
-  async function compactHistory() {
+  async function compactHistory(inspectRequest?: (body: string) => Promise<never>) {
     const current = openingAuthority;
     if (
       !journal ||
@@ -365,6 +365,10 @@ export async function openMemberWorkerNativeSession(options: {
         const body = new TextDecoder("utf-8", { fatal: true }).decode(
           Buffer.concat(request.chunks, request.bytes),
         );
+        if (inspectRequest) {
+          await inspectRequest(body);
+          throw unexpected();
+        }
         for await (const response of exchangeNativeSparkyResponse(
           sparky,
           body,

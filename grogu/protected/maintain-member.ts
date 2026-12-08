@@ -18,12 +18,7 @@ import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { createProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { configureProtectedRuntimeWorkers } from "./runtime-workers.js";
-import {
-  protectedMaxFileBytes,
-  readOwnerCopilotDelegationCredential,
-  subjectPattern,
-  type parseRuntimeSettings,
-} from "./settings.js";
+import { protectedMaxFileBytes, subjectPattern, type parseRuntimeSettings } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import {
   captureProtectedStateWorkerContext,
@@ -60,7 +55,6 @@ export async function withOfflineProtectedMember<T>(
     assertCurrent(): void;
     revalidate(): Promise<void>;
     recovery: ReturnType<typeof createProtectedAutomationStorageRecoveryOwner>;
-    ownerCopilotDelegation: Awaited<ReturnType<typeof readOwnerCopilotDelegationCredential>>;
     openStorage(agentCatalog: ReturnType<typeof createProtectedAgentCatalog>): Promise<{
       chats: ReturnType<typeof createProtectedChats>;
       storage: ReturnType<typeof createStorageAdmission>;
@@ -78,9 +72,6 @@ export async function withOfflineProtectedMember<T>(
   let encryption: ReturnType<typeof requireProtectedStorageEncryption> | undefined;
   const recovery = createProtectedAutomationStorageRecoveryOwner(owner.assertCurrent);
   try {
-    const ownerCopilotDelegation = await readOwnerCopilotDelegationCredential(
-      settings.ownerCopilotDelegationCredentialFile,
-    );
     owner.assertCurrent();
     await configureProtectedRuntimeWorkers(fileURLToPath(new URL("../..", import.meta.url)));
     owner.assertCurrent();
@@ -164,7 +155,6 @@ export async function withOfflineProtectedMember<T>(
       assertCurrent,
       revalidate,
       recovery,
-      ownerCopilotDelegation,
       async openStorage(agentCatalog) {
         admitProtectedPhysicalAgentStorage(assertCurrent);
         const chats = createProtectedChats({

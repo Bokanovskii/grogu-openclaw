@@ -4,7 +4,11 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-syn
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
 import { readProtectedAutomationUsageTotals } from "./protected-automation-usage.js";
-import { readProtectedReportChatStoredData } from "./protected-feedback-chat.js";
+import {
+  protectedFeedbackRunStorageColumns,
+  protectedFeedbackRunStorageEntry,
+  readProtectedReportChatStoredData,
+} from "./protected-feedback-chat.js";
 import {
   protectedUsageMaxPercentileSamples,
   readProtectedProviderRequestTotals,
@@ -64,18 +68,8 @@ export function readProtectedFeedbackStoredData(
       db,
       getNodeSqliteKysely<FeedbackDatabase>(db)
         .selectFrom("protected_feedback_runs")
-        .select([
-          "id",
-          "profile_id",
-          sql<number>`length(CAST(files_json AS BLOB)) + length(CAST(member_label AS BLOB)) + coalesce(length(CAST(error_diagnostic AS BLOB)), 0) + coalesce(length(CAST(diagnostics_json AS BLOB)), 0) + 36`.as(
-            "bytes",
-          ),
-        ]),
-    ).rows.map((row) => ({
-      id: `run:${row.id}`,
-      profileId: row.profile_id,
-      bytes: overheadBytes + row.bytes,
-    })),
+        .select(protectedFeedbackRunStorageColumns),
+    ).rows.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes)),
     ...executeSqliteQuerySync(
       db,
       getNodeSqliteKysely<FeedbackDatabase>(db)

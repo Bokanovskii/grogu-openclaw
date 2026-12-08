@@ -195,10 +195,15 @@ export function setProtectedFeedbackReportStatus(
   );
 }
 
-export function removeProtectedChatFeedback(stateDir: string, profileId: string, chatId: string) {
+export function removeProtectedChatFeedback(
+  stateDir: string,
+  profileId: string,
+  chatId: string,
+  overheadBytes: number,
+) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedFeedback.removeChat",
-    input: { profileId, chatId },
+    input: { profileId, chatId, overheadBytes },
   });
 }
 

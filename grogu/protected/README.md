@@ -1641,6 +1641,10 @@ prepares a new measurement. Accounting changes and pending commits
 never become an idle measurement. The listener still checks actual free disk
 space on each admission and charge.
 
+Chat deletion credits report and run evidence only after the database commits
+the cleanup. The background measurement reconciles rating rows, partial
+cleanup, and uncertain commits.
+
 The 8 MiB limit applies to charges per admission, not to writes outside the
 service. An out-of-band increase can make a prepared total too small by the
 number of bytes added. There is no fixed byte bound on such writes. Offline

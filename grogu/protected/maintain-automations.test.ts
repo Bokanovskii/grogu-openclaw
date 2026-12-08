@@ -1,19 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  loadTranscriptEvents,
-  replaceTranscriptEvents,
-} from "../../src/config/sessions/session-accessor.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
-import { setCanonicalUserPreferences } from "../../src/state/user-preferences.js";
 import { updateCanonicalUserProfileAccess } from "../../src/state/user-profile-access.js";
 import { readUserProfileSnapshot } from "../../src/state/user-profile-reads.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
@@ -34,13 +28,7 @@ import { createProtectedAutomationStorageRecoveryOwner } from "./automation-stor
 import { readProtectedAutomationStorageUsage } from "./automations-store.js";
 import { createStorageAdmission } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
-import { protectedTestClientSubject } from "./identity.js";
 import { maintainProtectedAutomations } from "./maintain-automations.js";
-import { withOfflineProtectedMember } from "./maintain-member.js";
-import type { ProtectedScriptBroker } from "./member-scripts.js";
-import { NativeSparkyCompactionFailure } from "./member-worker-native-sparky.js";
-import { chatModelDefaultPreference } from "./model-default-preferences.js";
-import * as models from "./models.js";
 import { withThinking } from "./models.js";
 import { parseRuntimeSettings, protectedMaxFileBytes, sparky, sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
@@ -50,7 +38,7 @@ import {
 } from "./storage-key.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
 
-async function createOfflineMaintenanceFixture(t: TestContext, testClientId?: string) {
+async function createOfflineMaintenanceFixture(t: TestContext) {
   const home = path.resolve(".artifacts", `automation-maintenance-${randomUUID()}`);
   const stateDir = path.join(home, "state");
   for (const directory of [home, stateDir, path.join(home, "config"), path.join(home, "secrets")]) {
@@ -87,7 +75,6 @@ async function createOfflineMaintenanceFixture(t: TestContext, testClientId?: st
     port: 19789,
     stateDir,
     allowedSubjects: [],
-    ...(testClientId && { testClientId }),
     sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile: delegationFile,
     storageLimits: {
@@ -101,19 +88,17 @@ async function createOfflineMaintenanceFixture(t: TestContext, testClientId?: st
   });
   const setupOwner = await acquireProtectedStateOwner(stateDir);
   assert.ok(setupOwner);
-  const addMember = async (email: string | null, bound = true, subject: string = randomUUID()) => {
-    const identity = { issuer: settings.accessIssuer, subject };
+  const addMember = async (email: string, bound = true) => {
+    const identity = { issuer: settings.accessIssuer, subject: randomUUID() };
     assert.equal(await addProtectedSubject(stateDir, identity), "added");
-    if (email !== null) {
-      assert.ok(
-        await bindProtectedAdmission(
-          stateDir,
-          { ...identity, email },
-          setupOwner.assertCurrent,
-          () => {},
-        ),
-      );
-    }
+    assert.ok(
+      await bindProtectedAdmission(
+        stateDir,
+        { ...identity, email },
+        setupOwner.assertCurrent,
+        () => {},
+      ),
+    );
     const profile = await ensureCanonicalUserProfileForVerifiedIdentity(identity, {
       env: environment,
     });
@@ -124,14 +109,10 @@ async function createOfflineMaintenanceFixture(t: TestContext, testClientId?: st
   };
   let member;
   let other;
-  let testMember;
   try {
     await provisionProtectedStorageKeyAndMigrate(setupOwner.assertCurrent);
     member = await addMember("member@example.test");
     other = await addMember("other@example.test");
-    if (testClientId) {
-      testMember = await addMember(null, true, protectedTestClientSubject(testClientId));
-    }
     await addMember("unbound@example.test", false);
     const removed = await addMember("removed@example.test");
     const admission = (await listProtectedAdmissions(stateDir)).find(
@@ -161,291 +142,8 @@ async function createOfflineMaintenanceFixture(t: TestContext, testClientId?: st
     await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(environment));
     await closeOpenClawAgentDatabasesAsync(stateDir);
   };
-  return { environment, stateDir, settings, member, other, testMember, resetWorkers };
+  return { environment, stateDir, settings, member, other, resetWorkers };
 }
-
-test("offline chat journal import fences the profile, version and compaction fallback", async (t) => {
-  const { environment, stateDir, settings, member, testMember, resetWorkers } =
-    await createOfflineMaintenanceFixture(t, `${"a".repeat(32)}.access`);
-  assert.ok(testMember);
-  const { profileId } = testMember;
-  const admission = (await listProtectedAdmissions(stateDir)).find(
-    (entry) => entry.profileId === profileId,
-  );
-  assert.equal(admission?.email, null);
-  await rm(settings.ownerCopilotDelegationCredentialFile);
-  const owner = await acquireProtectedStateOwner(stateDir);
-  assert.ok(owner);
-  const { chatId, version } = await (async () => {
-    try {
-      const chats = createProtectedChats({
-        stateDir,
-        usersRoot: await root(path.join(stateDir, "users")),
-        maxChatsPerUser: 100,
-        maxFileBytes: protectedMaxFileBytes,
-        agentCatalog: createProtectedAgentCatalog(),
-      });
-      const authority = { profileId, assertCurrent: owner.assertCurrent };
-      const chat = await chats.create(authority, "Journal import fixture");
-      const entry = await chats.readEntry(authority, chat.id);
-      return { chatId: chat.id, version: String(entry.updatedAt) };
-    } finally {
-      owner.release();
-    }
-  })();
-  const workerReached = new Error("Fixture worker refused admission");
-  const openNativeCopilot = t.mock.fn<ProtectedScriptBroker["openNativeCopilot"]>(async () => {
-    throw workerReached;
-  });
-  const checkDelegation: typeof fetch = async (url, options) => {
-    assert.equal(
-      url,
-      `https://api.github.com/repos/${settings.ownerCopilotDelegationPrivateRepository}`,
-    );
-    assert.equal(
-      new Headers(options?.headers).get("Authorization"),
-      "Bearer github_pat_syntheticDelegation",
-    );
-    return new Response(null, { status: 404 });
-  };
-  const delegationCheck = t.mock.method(globalThis, "fetch", checkDelegation);
-  t.mock.module(new URL("./models.ts", import.meta.url).href, {
-    exports: {
-      ...models,
-      createProtectedCopilotModelLookup: () => async () => {
-        assert.equal(delegationCheck.mock.callCount(), 1);
-        return [{ model: { id: "gpt-6-luna" } }];
-      },
-    },
-  });
-  t.mock.module(new URL("./member-scripts.ts", import.meta.url).href, {
-    exports: {
-      createProtectedScriptBroker: () => ({
-        start: async () => ({ available: true }),
-        shutdown: async () => {},
-        openNativeCopilot,
-      }),
-    },
-  });
-  const { maintainProtectedChatJournal } = await import("./maintain-chat-journal.js");
-  const runImport = async (expectedVersion: string, configuration = settings) => {
-    await resetWorkers();
-    return maintainProtectedChatJournal(configuration, {
-      profileId,
-      chatId,
-      version: expectedVersion,
-    });
-  };
-  await assert.rejects(
-    runImport(version, { ...settings, testClientId: `${"b".repeat(32)}.access` }),
-    { code: "member_unavailable" },
-  );
-  await assert.rejects(runImport("0"), { code: "version_mismatch" });
-  assert.equal(openNativeCopilot.mock.callCount(), 0);
-  await assert.rejects(runImport(version), (error) => error === workerReached);
-  assert.equal(openNativeCopilot.mock.callCount(), 1);
-  assert.equal(delegationCheck.mock.callCount(), 0);
-  await withOfflineProtectedMember(
-    settings,
-    { profileId },
-    "checking the failed import",
-    async ({ authority, openStorage }) => {
-      const { chats } = await openStorage(createProtectedAgentCatalog());
-      const entry = await chats.readEntry(authority, chatId);
-      assert.equal(String(entry.updatedAt), version);
-      assert.equal(entry.protectedSdkJournal, undefined);
-    },
-  );
-
-  await t.test(
-    "a settled Sparky outage retries once on Luna and commits only its journal",
-    async () => {
-      await writeFile(
-        settings.ownerCopilotDelegationCredentialFile,
-        "github_pat_syntheticDelegation",
-        {
-          mode: 0o600,
-        },
-      );
-      const configuration = { ...settings, ownerSubject: member.subject };
-      const messages = ["Synthetic older question.", "Synthetic kept question."];
-      const preferenceOwner = await acquireProtectedStateOwner(stateDir);
-      assert.ok(preferenceOwner);
-      try {
-        assert.ok(
-          (
-            await setCanonicalUserPreferences(
-              member.profileId,
-              { [chatModelDefaultPreference]: { provider: "sparky", id: sparky.id } },
-              { env: environment, assertCurrent: preferenceOwner.assertCurrent },
-            )
-          )?.ok,
-        );
-        await resetWorkers();
-      } finally {
-        preferenceOwner.release();
-      }
-      const seed = await withOfflineProtectedMember(
-        configuration,
-        { configuredOwner: true },
-        "seeding legacy history",
-        async ({ authority, openStorage }) => {
-          const { chats } = await openStorage(createProtectedAgentCatalog());
-          const chat = await chats.create(authority, "Compacted legacy fixture");
-          const scope = { ...chats.scope(authority, chat.id), sessionId: chat.id };
-          const lifecycle = (await chats.readEntry(authority, chat.id)).lifecycleRevision ?? null;
-          for (const text of messages) {
-            await chats.saveUserMessage(authority, chat.id, {
-              runId: randomUUID(),
-              requestId: randomUUID(),
-              text,
-              timestamp: Date.now(),
-              parentLifecycleRevision: lifecycle,
-            });
-          }
-          const events = await loadTranscriptEvents(scope);
-          const kept = events.at(-1);
-          assert.ok(isRecord(kept) && typeof kept.id === "string");
-          await replaceTranscriptEvents(scope, [
-            ...events,
-            {
-              type: "compaction",
-              id: randomUUID(),
-              parentId: kept.id,
-              firstKeptEntryId: kept.id,
-              timestamp: new Date().toISOString(),
-              tokensBefore: 100,
-              summary: "Synthetic previous summary.",
-            },
-          ]);
-          return {
-            profileId: member.profileId,
-            chatId: chat.id,
-            version: (await chats.read(authority, chat.id)).version,
-          };
-        },
-      );
-      const attempts: string[] = [];
-      openNativeCopilot.mock.mockImplementation(
-        async (authority, opening, route, _mark, _warm, _note, prepare) => {
-          assert.ok(prepare && opening.historyOnly && opening.historyCompaction);
-          const worker = {
-            bootGeneration: randomUUID(),
-            workspaceId: randomUUID(),
-            jobId: randomUUID(),
-          };
-          const journal = await prepare(worker, () => worker);
-          assert.equal(
-            journal.restore,
-            undefined,
-            "A failed attempt cannot leave a committed journal.",
-          );
-          const events: object[] = [];
-          const append = (type: string, data: object) =>
-            events.push({
-              id: randomUUID(),
-              type,
-              data,
-              timestamp: new Date().toISOString(),
-            });
-          return {
-            sessionId: opening.sessionId,
-            async importHistoryMessage(message) {
-              assert.equal(message.role, "user");
-              append("user.message", { content: message.text });
-            },
-            async compactHistory() {
-              assert.deepEqual(events.length, messages.length);
-              attempts.push(opening.model);
-              if (route) {
-                assert.equal(opening.github, null);
-                throw new NativeSparkyCompactionFailure(503);
-              }
-              await authority.revalidate();
-              assert.equal(opening.github?.kind, "delegated-copilot");
-              append("session.compaction_complete", { success: true, trigger: "manual" });
-            },
-            async sealJournal() {
-              assert.equal(opening.model, "gpt-6-luna");
-              const files = {
-                "events.jsonl": Buffer.from(
-                  events.map((event) => `${JSON.stringify(event)}\n`).join(""),
-                ),
-                "workspace.yaml": Buffer.from("fixture: true\n"),
-              };
-              const manifest = {
-                sdkSessionId: opening.sessionId,
-                leaseId: journal.leaseId,
-                files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
-                  name,
-                  bytes: files[name].length,
-                  sha256: createHash("sha256").update(files[name]).digest("hex"),
-                })),
-              };
-              return {
-                manifest,
-                source: {
-                  assertCurrent: authority.assertCurrent,
-                  async manifest() {
-                    return manifest;
-                  },
-                  async read(name, offset, limit) {
-                    const file = files[name];
-                    const data = file.subarray(offset, offset + limit);
-                    return {
-                      data,
-                      totalBytes: file.length,
-                      eof: offset + data.length === file.length,
-                    };
-                  },
-                  async restore() {
-                    assert.fail("The importer must not restore a partial compaction.");
-                  },
-                },
-              };
-            },
-            async close() {
-              attempts.push(`closed:${opening.model}`);
-            },
-            async claim() {
-              assert.fail("A migration editor is not an interactive spare.");
-            },
-            async send() {
-              assert.fail("The editor cannot send an interactive turn.");
-            },
-          };
-        },
-      );
-      await resetWorkers();
-      const result = await maintainProtectedChatJournal(configuration, seed);
-      assert.ok("generation" in result);
-      assert.equal(result.legacyCount, messages.length);
-      assert.equal(result.importedCount, messages.length);
-      assert.deepEqual(attempts, [
-        `sparky/${sparky.id}`,
-        `closed:sparky/${sparky.id}`,
-        "gpt-6-luna",
-        "closed:gpt-6-luna",
-      ]);
-      await withOfflineProtectedMember(
-        configuration,
-        { configuredOwner: true },
-        "checking committed history",
-        async ({ authority, openStorage }) => {
-          const { chats } = await openStorage(createProtectedAgentCatalog());
-          assert.equal(
-            (await chats.readEntry(authority, seed.chatId)).protectedSdkJournal?.generation,
-            result.generation,
-          );
-          assert.deepEqual(
-            (await chats.read(authority, seed.chatId)).messages.map(({ text }) => text),
-            messages,
-          );
-        },
-      );
-    },
-  );
-});
 
 void test("offline automation maintenance preserves member ownership, retries, revisions and quotas", async (t) => {
   const { environment, stateDir, settings, member, other, resetWorkers } =

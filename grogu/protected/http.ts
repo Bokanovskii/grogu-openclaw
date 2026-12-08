@@ -3444,8 +3444,8 @@ export function createProtectedHttp(options: {
         ) {
           throw new ProtectedError(
             409,
-            "chat_history_not_migrated",
-            "This chat has not been imported.",
+            "chat_conflict",
+            "The SDK journal is unavailable for this chat.",
           );
         }
         if (

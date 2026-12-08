@@ -43,7 +43,7 @@ export async function retireSdkJournalGeneration(
   }
 }
 
-/** Verify the sealed snapshot, or install it through the caller's charged member files. */
+/** Verify and install the sealed snapshot through the caller's charged member files. */
 export async function publishSdkJournalSnapshot(options: {
   lease: SdkJournalLease;
   manifest: unknown;
@@ -51,7 +51,7 @@ export async function publishSdkJournalSnapshot(options: {
   source: SnapshotSource;
   files: Pick<AuthorizedUserFiles, "assertCurrent" | "create" | "read" | "remove">;
   verify?: VerifyJournal;
-  commit: ((next: StoredSdkJournal, acknowledge: () => void) => Promise<void>) | null;
+  commit: (next: StoredSdkJournal, acknowledge: () => void) => Promise<void>;
   retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
 }): Promise<StoredSdkJournal> {
   const { lease, source, files } = options;
@@ -66,26 +66,6 @@ export async function publishSdkJournalSnapshot(options: {
     files: manifest.files,
     ...(options.importedIdentities && { importedIdentities: options.importedIdentities }),
   };
-  if (!options.commit) {
-    if (!options.verify) {
-      throw new Error("An SDK journal dry run requires history verification.");
-    }
-    for (const file of manifest.files) {
-      if (file.name !== "events.jsonl") {
-        await stageSdkJournalSnapshotFile(file, source, async () => {});
-      }
-    }
-    const identities = await options.verify(
-      readSdkJournalRecords(next, async (name, offset, limit) => {
-        source.assertCurrent();
-        const chunk = await source.read(name, offset, limit);
-        source.assertCurrent();
-        return chunk;
-      }),
-    );
-    source.assertCurrent();
-    return { ...next, ...(identities && { importedIdentities: identities }) };
-  }
   const directory = journalDirectory(lease.chatId, next.generation);
   let stagingStarted = false;
   let committing = false;

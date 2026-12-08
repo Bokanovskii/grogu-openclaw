@@ -177,9 +177,9 @@ The private `turn-timings` report distinguishes cold fallbacks due to a missing
 lease, failed preparation, a binding mismatch, or a confirmed guest refusal.
 For a missing lease, it records a matching recent admission or startup failure
 when one is available. Warm and cold work use the same measured workspace
-footprint for memory admission. A cold open retires that member's spare to
-avoid competing with its own work. Other members' spares stay available unless
-the worker needs to reclaim capacity. If a spare was reclaimed, Send confirms
+footprint for memory admission. A cold open keeps prepared spares unless the
+worker needs to reclaim capacity. A spare cannot send before a claim, and the
+guest rejects the claim if active work conflicts. If a spare was reclaimed, Send confirms
 the refusal and opens a cold workspace. Cleanup retries run outside Send.
 The spare starts without retained state. Where the worker
 supports resident sessions, a completed Send can keep the claimed session for

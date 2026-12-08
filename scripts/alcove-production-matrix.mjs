@@ -94,19 +94,24 @@ async function main() {
       model: { type: "string" },
       "catalog-only": { type: "boolean" },
       "owner-test": { type: "boolean" },
+      "owner-tools": { type: "boolean" },
       tools: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) {
     console.log(
-      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--owner-test] [--catalog-only | --model PROVIDER/ID] [--tools]",
+      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--owner-test [--owner-tools]] [--catalog-only | --model PROVIDER/ID] [--tools]",
     );
     return;
   }
   requireFact(
     !values["owner-test"] || !values.tools,
     "Run public tool fixtures without --owner-test.",
+  );
+  requireFact(
+    !values["owner-tools"] || (values["owner-test"] && !values["catalog-only"]),
+    "Run owner tool fixtures with --owner-test and without --catalog-only.",
   );
   const deadline = Date.parse(values.until ?? "");
   requireFact(
@@ -527,6 +532,23 @@ async function main() {
         "Resumed reply did not recover the exact challenge.",
       );
     });
+    if (values["owner-tools"]) {
+      await fixture("owner-tool", model, async (send, record) => {
+        const nonce = `TOOL-${randomUUID()}`;
+        const reply = await send(
+          `Use the bash tool exactly once to run printf '%s\\n' '${nonce}'. Do not use any other command or tool. Reply with its output.`,
+        );
+        requireFact(
+          reply.answer.includes(nonce) && reply.saved.includes(nonce),
+          "Tool result did not match the exact challenge.",
+        );
+        const settled = record.turns[0].activities.filter(({ status }) => status !== "running");
+        requireFact(
+          settled.length === 1 && settled[0].name === "bash" && settled[0].status === "done",
+          "Expected one completed bash tool call and no other tool results.",
+        );
+      });
+    }
   }
   if (values.tools) {
     const toolModel =

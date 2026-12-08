@@ -13,16 +13,18 @@ import { prepareProtectedSharedState } from "./state-worker-context.js";
 
 void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned PKCE callback", async (t) => {
   const resource = "https://seats.aero/mcp";
-  const issuer = "https://oauth.example.test";
+  const issuer = "https://seats.aero";
   const origin = "https://alcove.example.test";
   const route = "/personal-connections/seats-aero";
   const redirect = `${origin}/api/protected/v1${route}/callback`;
   const legacyRedirect = "http://127.0.0.1:8989/oauth/callback";
+  const loopbackRedirect = "http://127.0.0.1:8989/callback";
   const scope = "seats.reference.read seats.awards.read";
   const bearer = "fixture-access";
   const calls: string[] = [];
   const registrations: string[][] = [];
   let discoveryStatus = 200;
+  let issueRefreshToken = false;
   let beforeTokenResponse: () => void | Promise<void> = () => {};
   t.mock.module("../../src/infra/net/fetch-guard.js", {
     exports: {
@@ -69,19 +71,25 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
           }
           case `${issuer}/token`: {
             const body = new URLSearchParams(String(options.init?.body));
-            const oldClient = body.get("redirect_uri") === legacyRedirect;
-            assert.equal(body.get("redirect_uri"), oldClient ? legacyRedirect : redirect);
-            assert.equal(
-              body.get("client_id"),
-              oldClient ? "fixture-client-1" : "fixture-client-2",
+            const callback = body.get("redirect_uri");
+            const clientIndex = [legacyRedirect, redirect, loopbackRedirect].indexOf(
+              callback ?? "",
             );
+            assert.notEqual(clientIndex, -1);
+            assert.equal(body.get("client_id"), `fixture-client-${clientIndex + 1}`);
             assert.equal(body.get("grant_type"), "authorization_code");
             const challenge = createHash("sha256")
               .update(body.get("code_verifier") ?? "")
               .digest("base64url");
             assert.equal(body.get("code"), challenge);
             await beforeTokenResponse();
-            return reply({ access_token: bearer, token_type: "Bearer", expires_in: 3600 });
+            return reply({
+              access_token: bearer,
+              token_type: "Bearer",
+              expires_in: 3600,
+              ...(callback === loopbackRedirect &&
+                issueRefreshToken && { refresh_token: "fixture-refresh" }),
+            });
           }
           default:
             assert.fail("Unexpected OAuth request");
@@ -124,7 +132,8 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   await prepareProtectedSharedState(stateDir, owner.assertCurrent);
   const { createProtectedTravelTools } = await import("./travel-tools.js");
   const { createProtectedHttp } = await import("./http.js");
-  const { resolveTravelOAuthIdentity } = await import("./travel-oauth.js");
+  const { resolveTravelOAuthIdentity, runProtectedTravelLoopbackLogin } =
+    await import("./travel-oauth.js");
   const { startMcpOAuthAuthorization, completeOAuthCallback, recordMcpOAuthAuthorizationRequired } =
     await import("../../src/agents/mcp-oauth.js");
   const { resolveMcpTransportConfig } = await import("../../src/agents/mcp-transport-config.js");
@@ -280,11 +289,15 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   });
   assert.equal(calls.filter((url) => url === `${issuer}/token`).length, 2);
 
-  t.mock.method(globalThis, "fetch", async (url: string | URL, init?: RequestInit) => {
-    assert.equal(String(url), resource);
-    assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${bearer}`);
-    return new Response(null, { status: 401 });
-  });
+  const mockFetch = t.mock.method(
+    globalThis,
+    "fetch",
+    async (url: string | URL, init?: RequestInit) => {
+      assert.equal(String(url), resource);
+      assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${bearer}`);
+      return new Response(null, { status: 401 });
+    },
+  );
   const invocation = { signal: new AbortController().signal, assertCurrent: owner.assertCurrent };
   const travel = createProtectedTravelTools(stateDir)({
     ...invocation,
@@ -331,4 +344,54 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     { state: "reauthorize" },
   );
   assert.equal(calls.filter((url) => url === `${issuer}/token`).length, 3);
+  mockFetch.mock.restore();
+  beforeTokenResponse = () => {};
+  for (const refreshToken of [false, true]) {
+    issueRefreshToken = refreshToken;
+    const controller = new AbortController();
+    const published = Promise.withResolvers<string>();
+    const loopbackLogin = runProtectedTravelLoopbackLogin(controller.signal, published.resolve);
+    const settled = Promise.allSettled([loopbackLogin]);
+    try {
+      const link = new URL(
+        await Promise.race([
+          published.promise,
+          loopbackLogin.then(() => assert.fail("Sign-in finished before a callback was sent")),
+        ]),
+      );
+      assert.equal(link.searchParams.get("redirect_uri"), loopbackRedirect);
+      assert.equal(link.searchParams.get("code_challenge_method"), "S256");
+      const loopbackCode = link.searchParams.get("code_challenge");
+      const loopbackState = link.searchParams.get("state");
+      assert.ok(loopbackCode && loopbackState);
+      const callbackUrl = new URL(loopbackRedirect);
+      if (!refreshToken) {
+        callbackUrl.search = new URLSearchParams({ code: loopbackCode, state: "wrong" }).toString();
+        assert.equal((await fetch(callbackUrl)).status, 400);
+        assert.equal(calls.filter((url) => url === `${issuer}/token`).length, 3);
+      }
+      callbackUrl.search = new URLSearchParams({
+        code: loopbackCode,
+        state: loopbackState,
+      }).toString();
+      const response = await fetch(callbackUrl);
+      if (refreshToken) {
+        assert.equal(response.status, 200);
+        assert.match(await response.text(), /Seats.aero is connected to Alcove/u);
+        await loopbackLogin;
+      } else {
+        assert.equal(response.status, 400);
+        await assert.rejects(loopbackLogin, /Seats.aero did not return a refresh token/u);
+      }
+      assert.deepEqual(
+        await (
+          await fetchApp(route, { headers: { ...headers, "x-fixture-session": "another-session" } })
+        ).json(),
+        { state: refreshToken ? "connected" : "reauthorize" },
+      );
+    } finally {
+      controller.abort();
+      await settled;
+    }
+  }
 });

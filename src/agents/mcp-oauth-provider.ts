@@ -21,6 +21,7 @@ export type McpOAuthLoginLifecycle = {
   signal: AbortSignal;
   assertCurrent: () => void;
   onAuthorizationPublished: (state: string) => void;
+  validateTokens?: (hasRefreshToken: boolean) => void;
   beforeTokensSaved: () => void;
   onTokensSaved: () => void;
 };
@@ -242,6 +243,7 @@ export async function createMcpOAuthClientProvider(params: {
       return canReuseStoredTokens(store) ? store.tokens : undefined;
     },
     async saveTokens(tokens) {
+      params.login?.validateTokens?.(Boolean(tokens.refresh_token));
       await updateStore(
         { kind: "tokens", tokens, tokenExpiresAt: resolveTokenExpiresAt(tokens) },
         {

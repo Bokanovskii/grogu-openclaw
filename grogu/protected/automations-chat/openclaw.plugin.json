@@ -11,8 +11,7 @@
     "tools": [
       "automations_list",
       "automations_read",
-      "automations_propose_create",
-      "automations_propose_patch",
+      "automations_propose",
       "next_check",
       "notification_decision",
       "automation_complete",

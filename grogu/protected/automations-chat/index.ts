@@ -13,15 +13,14 @@ import {
   AUTOMATION_COMPLETE_TOOL_NAME,
   AUTOMATIONS_CHAT_TOOL_NAMES,
   AUTOMATIONS_CHAT_PLUGIN_ID,
+  AUTOMATIONS_PROPOSE_TOOL_NAME,
   AutomationsChatListParametersSchema,
-  AutomationsChatProposeCreateParametersSchema,
-  AutomationsChatProposePatchParametersSchema,
+  AutomationsChatProposeParametersSchema,
   AutomationsChatReadParametersSchema,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
   isAutomationsChatListParameters,
-  isAutomationsChatProposeCreateParameters,
-  isAutomationsChatProposePatchParameters,
+  isAutomationsChatProposeParameters,
   isAutomationsChatReadParameters,
   type AutomationsChatBindings,
 } from "./contract.ts";
@@ -43,17 +42,11 @@ const automationDefinitions = {
       "Read the member's saved automation, including its current version and enabled state.",
     parameters: AutomationsChatReadParametersSchema,
   },
-  proposeCreate: {
-    name: "automations_propose_create",
+  propose: {
+    name: AUTOMATIONS_PROPOSE_TOOL_NAME,
     description:
-      "When the member asks to set up an automation and the chat establishes the check and notification condition, call this now to show the review card. Choose a sensible recurring schedule if none was specified. This proposes the draft; the member reviews and saves it.",
-    parameters: AutomationsChatProposeCreateParametersSchema,
-  },
-  proposePatch: {
-    name: "automations_propose_patch",
-    description:
-      "Propose changes against the automation's saved version for the member to review and save.",
-    parameters: AutomationsChatProposePatchParametersSchema,
+      "Show an automation review card now when the check and notification condition are known. For a new automation or a revision of an unsaved new draft, supply only draft; choose a sensible schedule if none was specified. To change a saved automation, read it first, then supply only edit with its ID, version, and changes. The member reviews and saves the proposal.",
+    parameters: AutomationsChatProposeParametersSchema,
   },
 };
 
@@ -116,21 +109,23 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
       },
     },
     {
-      ...automationDefinitions.proposeCreate,
+      ...automationDefinitions.propose,
       label: "Propose automation",
       async execute(_toolCallId: string, params: unknown) {
-        return isAutomationsChatProposeCreateParameters(params)
-          ? invoke(() => bindings.proposeCreate(params))
-          : invalid();
-      },
-    },
-    {
-      ...automationDefinitions.proposePatch,
-      label: "Propose automation changes",
-      async execute(_toolCallId: string, params: unknown) {
-        return isAutomationsChatProposePatchParameters(params)
-          ? invoke(() => bindings.proposePatch(params))
-          : invalid();
+        if (isAutomationsChatProposeParameters(params)) {
+          const { draft, edit } = params;
+          if (draft && !edit) {
+            return invoke(() => bindings.proposeCreate({ draft }));
+          }
+          if (edit && !draft) {
+            return invoke(() => bindings.proposePatch(edit));
+          }
+        }
+        return textResult("Supply only draft for a new automation, or only edit for a saved one.", {
+          status: "invalid",
+          reason: "proposal_input",
+          writeApplied: false,
+        });
       },
     },
   ];

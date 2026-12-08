@@ -653,8 +653,35 @@ export async function runNativeProtectedTurn(options: {
       }
       if (["invalid", "failed", "unavailable", "not_found", "version_mismatch"].includes(status)) {
         noteFailure();
+        const proposal = event.name === "automations_propose";
+        const [failureReason, label] =
+          code === "tool_unavailable"
+            ? ["tool_unavailable", "The automation proposal tool was not available."]
+            : code === "proposal_input" || code === "invalid_arguments"
+              ? ["invalid_arguments", "The automation proposal was missing or had invalid details."]
+              : status === "not_found"
+                ? ["not_found", "The saved automation could not be found."]
+                : status === "version_mismatch"
+                  ? ["version_mismatch", "The saved automation changed. Ask again to revise it."]
+                  : code === "automation_active"
+                    ? ["automation_active", "Pause the saved automation before asking to edit it."]
+                    : status === "invalid"
+                      ? ["invalid_draft", "The automation proposal had invalid settings."]
+                      : ["tool_failed", "The automation proposal could not be prepared."];
+        if (proposal) {
+          console.info(
+            "[protected-automation-proposal-failure]",
+            JSON.stringify({
+              requestId: turn.input.requestId ?? turn.runId,
+              reason: failureReason,
+            }),
+          );
+        }
         const activity = visibleTool(event.name, event.callId, "failed");
         if (activity) {
+          if (proposal) {
+            activity.label = label;
+          }
           hostActivity.set(event.callId, activity);
         }
       }
@@ -680,7 +707,9 @@ export async function runNativeProtectedTurn(options: {
         return automationOutcome(
           "invalid",
           tool ? "invalid_arguments" : "tool_unavailable",
-          "Check the automation draft and the tool schema before trying again.",
+          event.name === "automations_propose"
+            ? "Supply only draft for a new automation, or only edit with the saved automation's ID and version."
+            : "Check the automation draft and the tool schema before trying again.",
         );
       }
       if (research) {
@@ -902,7 +931,7 @@ export async function runNativeProtectedTurn(options: {
   };
   const dispatch: Send["onTool"] = async (...args) => {
     const [event] = args;
-    if (event.name === "automations_propose_create" || event.name === "automations_propose_patch") {
+    if (event.name === "automations_propose") {
       automationProposalCalled = true;
     }
     const id = `${event.turnId}:${event.callId}`;

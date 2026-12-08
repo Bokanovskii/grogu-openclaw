@@ -569,12 +569,62 @@ test("successive native sends reuse unchanged settings and apply changed model s
       [{ modelId: model, reasoningEffort: "low", contextTier: "default" }],
       [{ modelId: nextModel, reasoningEffort: "medium", reasoningSummary: "concise" }],
       [{ modelId: nextModel, reasoningEffort: null, reasoningSummary: "none" }],
-      [{ modelId: "deferred-model", reasoningEffort: undefined }],
+      [{ modelId: "deferred-model", reasoningEffort: null }],
     ],
   );
   assert.deepEqual(
     setReasoningEffort.mock.calls.map(({ arguments: args }) => args),
     [[{ reasoningEffort: "low" }]],
+  );
+});
+
+test("a reopened Luna session clears inherited effort on the first Haiku 4.5 send", async (t) => {
+  const haiku = "claude-haiku-4.5";
+  let sessionEffort = "medium";
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const switchTo = t.mock.fn(async ({ modelId, reasoningEffort }) => {
+    if (reasoningEffort !== undefined) {
+      sessionEffort = reasoningEffort;
+    }
+    return { modelId };
+  });
+  const resumeSession = t.mock.method(
+    CopilotClient.prototype,
+    "resumeSession",
+    async (_sessionId, { model }) => ({
+      rpc: { model: { switchTo } },
+      setTools: async () => {},
+      on: () => () => {},
+      async sendAndWait({ prompt }) {
+        if (model === haiku && sessionEffort !== null) {
+          throw new Error("This model does not support the inherited reasoning effort.");
+        }
+        return { data: { content: prompt } };
+      },
+    }),
+  );
+  const { send, receive, worker } = await nativeSocketFixture(t, {
+    retainedState: { directory: "/unused-retained-state", resume: true },
+  });
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: haiku,
+    github: { kind: "member-oauth", token: "gho_syntheticoauth" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  for (const turnId of ["switch", "follow-up"]) {
+    send({ type: "turn", turnId, model: haiku, prompt: turnId, tools: [] });
+    assert.deepEqual(await receive(), { type: "complete", turnId, text: turnId });
+  }
+  send({ type: "close" });
+  await worker;
+  assert.equal(resumeSession.mock.callCount(), 1);
+  assert.deepEqual(
+    switchTo.mock.calls.map(({ arguments: args }) => args),
+    [[{ modelId: haiku, reasoningEffort: null }]],
   );
 });
 

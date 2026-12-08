@@ -308,7 +308,7 @@ struct BootExchange {
       guard Set(object.keys) == keys, try boolean(object["ready"]) == false,
         let diagnostic = failure as? [String: Any], Set(diagnostic.keys) == ["phase", "reason"],
         let phase = diagnostic["phase"] as? String,
-        ["bootstrap", "media", "image-import", "engine"].contains(phase),
+        ["bootstrap", "media", "member-files", "image-import", "engine"].contains(phase),
         let reason = diagnostic["reason"] as? String, ["refused", "no-space"].contains(reason)
       else { throw WorkerError.refused("Invalid guest startup diagnostic.") }
       let label = reason == "no-space" ? "disk_full" : reason

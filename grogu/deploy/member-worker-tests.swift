@@ -268,6 +268,18 @@ expectRefusal {
     production: true)
 }
 try validateIsolation(production, control: true)
+do {
+  let root = stage.appendingPathComponent("member-files", isDirectory: true)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let shared = try makeConfiguration(
+    stage: stage, disk: stage.appendingPathComponent("root.img"), console: console,
+    control: true, production: true, memberFilesRoot: root)
+  expectRefusal { try validateIsolation(shared, control: true) }
+  expectRefusal { try validateIsolation(shared, control: true, memberFilesRoot: stage) }
+  shared.directorySharingDevices.append(VZVirtioFileSystemDeviceConfiguration(tag: "extra"))
+  expectRefusal { try validateIsolation(shared, control: true, memberFilesRoot: root) }
+}
 let medium = production.storageDevices.removeLast()
 expectRefusal { try validateIsolation(production, control: true) }
 production.storageDevices.append(medium)

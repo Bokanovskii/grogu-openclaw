@@ -98,9 +98,12 @@ enum WorkerMemoryEnvelope {
   }
 }
 
+let memberFilesShareTag = "grogu-member-files"
+
 func validateIsolation(
   _ configuration: VZVirtualMachineConfiguration, control: Bool = false,
-  nativeNetwork: Bool = false, memory: WorkerMemoryEnvelope = .fixed
+  nativeNetwork: Bool = false, memory: WorkerMemoryEnvelope = .fixed,
+  memberFilesRoot: URL? = nil
 )
   throws
 {
@@ -111,7 +114,8 @@ func validateIsolation(
     : network.isEmpty
   try require(
     configuration.cpuCount == 2
-      && matchesNetwork && configuration.directorySharingDevices.isEmpty
+      && matchesNetwork
+      && configuration.directorySharingDevices.count == (memberFilesRoot == nil ? 0 : 1)
       && configuration.socketDevices.count == 1
       && configuration.socketDevices[0] is VZVirtioSocketDeviceConfiguration
       && configuration.storageDevices.count == (control ? 3 : 2)
@@ -124,6 +128,14 @@ func validateIsolation(
       && configuration.pointingDevices.isEmpty && configuration.usbControllers.isEmpty,
     "The prototype device configuration violates isolation."
   )
+  if let memberFilesRoot {
+    let device = configuration.directorySharingDevices.first as? VZVirtioFileSystemDeviceConfiguration
+    let share = device?.share as? VZSingleDirectoryShare
+    try require(
+      control && device?.tag == memberFilesShareTag && share?.directory.url == memberFilesRoot
+        && share?.directory.isReadOnly == false,
+      "The worker requires only the admitted writable member files share.")
+  }
   let root = configuration.storageDevices[0].attachment as? VZDiskImageStorageDeviceAttachment
   let seed = configuration.storageDevices[1].attachment as? VZDiskImageStorageDeviceAttachment
   try require(
@@ -138,12 +150,13 @@ func validateIsolation(
 
 func makeConfiguration(
   stage: URL, disk: URL, console: Pipe, control: Bool = false, production: Bool = false,
-  nativeNetwork: Bool = false, memory: WorkerMemoryEnvelope = .fixed
+  nativeNetwork: Bool = false, memory: WorkerMemoryEnvelope = .fixed, memberFilesRoot: URL? = nil
 ) throws
   -> VZVirtualMachineConfiguration
 {
   try require(!production || control, "Production boot requires read-only control media.")
   try require(!nativeNetwork || production, "Native job networking requires production boot.")
+  try require(memberFilesRoot == nil || production, "Member files sharing requires production boot.")
   if case .elastic = memory {
     try require(production && nativeNetwork, "Elastic memory requires native replacement media.")
     try require(ProcessInfo.processInfo.physicalMemory >= memory.maximum + WorkerMemoryEnvelope.hostReserve,
@@ -175,7 +188,15 @@ func makeConfiguration(
     network.attachment = VZNATNetworkDeviceAttachment()
     configuration.networkDevices = [network]
   }
-  configuration.directorySharingDevices = []
+  if let memberFilesRoot {
+    boot.commandLine += " grogu.member_files=\(memberFilesShareTag)"
+    let device = VZVirtioFileSystemDeviceConfiguration(tag: memberFilesShareTag)
+    device.share = VZSingleDirectoryShare(
+      directory: VZSharedDirectory(url: memberFilesRoot, readOnly: false))
+    configuration.directorySharingDevices = [device]
+  } else {
+    configuration.directorySharingDevices = []
+  }
   configuration.socketDevices = [VZVirtioSocketDeviceConfiguration()]
   configuration.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
   configuration.storageDevices = [
@@ -196,7 +217,9 @@ func makeConfiguration(
   serial.attachment = VZFileHandleSerialPortAttachment(
     fileHandleForReading: nil, fileHandleForWriting: console.fileHandleForWriting)
   configuration.serialPorts = [serial]
-  try validateIsolation(configuration, control: control, nativeNetwork: nativeNetwork, memory: memory)
+  try validateIsolation(
+    configuration, control: control, nativeNetwork: nativeNetwork, memory: memory,
+    memberFilesRoot: memberFilesRoot)
   return configuration
 }
 

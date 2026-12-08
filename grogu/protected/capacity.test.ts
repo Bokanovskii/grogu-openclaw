@@ -505,6 +505,7 @@ void test("cleaned-up uploads do not carry stale shared charges into a new burst
   const refreshCanFinish = Promise.withResolvers<void>();
   let background = Promise.resolve();
   let scans = 0;
+  let chatExists = true;
   const MiB = 1024 * 1024;
   const admit = createStorageAdmission({
     stateDir,
@@ -512,9 +513,10 @@ void test("cleaned-up uploads do not carry stale shared charges into a new burst
     maxFileBytes: null,
     limits: { userBytes: 16 * MiB, globalBytes: 16 * MiB, freeFloorBytes: 1 },
     chats: {
-      capacityEntries: async () => [
-        { profileId: "owner", id: "chat", sessionKey: "key", updatedAt: 0, transient: false },
-      ],
+      capacityEntries: async () =>
+        chatExists
+          ? [{ profileId: "owner", id: "chat", sessionKey: "key", updatedAt: 0, transient: false }]
+          : [],
       transcriptBytes: async () => 9 * MiB,
     },
     async storedDataUsage() {
@@ -543,6 +545,13 @@ void test("cleaned-up uploads do not carry stale shared charges into a new burst
       { code: "quota_exceeded" },
     );
     await charged.removeFile("chats/chat/attachments/one");
+    // The same ledger must immediately release the file charge, even if no scan has run.
+    const member = await admit("member", () => {}, "turn");
+    try {
+      member.reserveStoredData(6 * MiB).release();
+    } finally {
+      member.release();
+    }
   } finally {
     first.release();
   }
@@ -550,8 +559,24 @@ void test("cleaned-up uploads do not carry stale shared charges into a new burst
   try {
     const ongoing = await owner();
     try {
+      assert.equal(ongoing.scanReason, undefined);
       const other = await admit("member", () => {}, "turn");
-      other.release();
+      try {
+        await files.remove("chats/chat");
+        chatExists = false;
+        admit.deletedChat("owner", "chat");
+        const next = await admit("member", () => {}, "turn");
+        try {
+          const turnBytes = 16 * 1024;
+          other.charge(8 * MiB - turnBytes);
+          next.charge(8 * MiB - 4 * turnBytes);
+          assert.throws(() => next.charge(1), { code: "quota_exceeded" });
+        } finally {
+          next.release();
+        }
+      } finally {
+        other.release();
+      }
     } finally {
       ongoing.release();
     }

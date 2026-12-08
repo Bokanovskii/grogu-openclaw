@@ -585,8 +585,9 @@ export async function createNativeCopilotSession({
             capi: { enabled: allowCopilotInference },
             telemetryEnabled: false,
           },
-          ...((sparky || retainedState?.journal) && {
-            inference: {
+          inference: {
+            enableCitations: true,
+            ...((sparky || retainedState?.journal) && {
               providers: [
                 ...(retainedState?.journal ? [journalProvider] : []),
                 ...(sparky
@@ -608,8 +609,8 @@ export async function createNativeCopilotSession({
                   : []),
               ],
               ...(sparky && { models: [{ id: sparky.model, provider: "sparky" }] }),
-            },
-          }),
+            }),
+          },
           state: {
             enableCrossSessionStore: false,
             ...(retainedState && {

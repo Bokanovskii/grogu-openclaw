@@ -167,6 +167,7 @@ import {
   projectToolInput,
   projectToolOutcome,
   projectToolResult,
+  projectWebSources,
   projectScriptActivity,
   widgetIdPattern,
   withActivityFile,
@@ -1714,7 +1715,14 @@ export function createProtectedChats(options: {
                     }
                   : {}),
               }
-            : projections
+            : {
+                ...projections,
+                ...(nativeReply &&
+                status === "complete" &&
+                Array.isArray(message.protectedNativeSources)
+                  ? { sources: projectWebSources(message.protectedNativeSources) }
+                  : {}),
+              }
           : {}),
         ...(message.role === "assistant" && !childMessage && status !== "failed" && reasoning.length
           ? { reasoning: validActivityOrder ? nativeReasoning : reasoning.join("\n") }

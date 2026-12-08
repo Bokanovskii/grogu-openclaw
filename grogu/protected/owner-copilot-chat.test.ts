@@ -452,7 +452,11 @@ test("native idle cache uses only exact saved chat history and falls back before
   const prompts: string[] = [];
   let forkImageCount: number | undefined;
   const workspaces = new Map<string, string>();
-  const jobs = new Map<string, { resumed: boolean; memberKey: string; receipt?: string }>();
+  const jobs = new Map<
+    string,
+    { resumed: boolean; memberKey: string; receipt?: string; sourceTurn?: string }
+  >();
+  const fixtureSources = [{ url: "https://studio.example/classes", title: "studio.example" }];
   let parkedMemberKey: string | undefined;
   let parkedReceipt: string | undefined;
   let refusal: "missing" | "corrupt" | undefined;
@@ -559,10 +563,32 @@ test("native idle cache uses only exact saved chat history and falls back before
                 },
               };
             }
+            if (frame.prompt.includes("Cache fixture seed.")) {
+              job.sourceTurn = frame.turnId;
+              return {
+                admitted: true,
+                frame: {
+                  type: "sources",
+                  turnId: frame.turnId,
+                  sources: ["https://studio.example/classes?token=private#secret"],
+                },
+              };
+            }
             return {
               admitted: true,
               frame: { type: "complete", turnId: frame.turnId, text: "Cache fixture reply." },
             };
+          case undefined: {
+            const turnId = job.sourceTurn;
+            if (!turnId) {
+              return { admitted: true, frame: null };
+            }
+            delete job.sourceTurn;
+            return {
+              admitted: true,
+              frame: { type: "complete", turnId, text: "Cache fixture reply." },
+            };
+          }
           case "toolResult":
             assert.equal(frame.callId, "rejected-main-post");
             assert.match(frame.text, /could not confirm success.*Do not claim it succeeded/u);
@@ -583,7 +609,6 @@ test("native idle cache uses only exact saved chat history and falls back before
             return { admitted: true, frame: { type: "parked", turnId: frame.turnId } };
           case "imageChunk":
           case "close":
-          case undefined:
             return { admitted: true, frame: null };
           default:
             assert.fail(`Unexpected native cache frame: ${frame?.type}`);
@@ -730,8 +755,19 @@ test("native idle cache uses only exact saved chat history and falls back before
       assert.match(frames, /"type":"done"/u);
       assert.doesNotMatch(frames, /"type":"error"/u);
     }
+    return frames;
   };
-  await send("Cache fixture seed.");
+  const seed = await send("Cache fixture seed.");
+  assert.deepEqual(
+    seed
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .find(({ type }) => type === "sources")?.sources,
+    fixtureSources,
+  );
+  const { chat: savedSeed } = await ok(await call("admin", `/chats/${chat.id}`));
+  assert.deepEqual(savedSeed.messages.at(-1)?.sources, fixtureSources);
   await send("Cache fixture resume.");
   refusal = "missing";
   await send("Cache fixture missing.");

@@ -5740,6 +5740,10 @@ Shared tools are `web_search`, `web_fetch`, `show_widget`, `sessions_list`,
 signed-in member's own chats, the public web, and widgets in the current chat.
 Place and business recommendations link the name to a verified official or
 booking page when available.
+Native web tools attach up to 20 distinct sources to a completed reply when
+the SDK returns source links or confirms a fetch. Native links omit query
+strings and fragments, reject embedded credentials, and use the hostname as
+the source label.
 Session tools recheck the profile and exact chat incarnation, so another
 member's chats are unavailable. Use `current` to read or search the current
 chat and `main` for the member's Main chat. Main uses its committed SDK journal

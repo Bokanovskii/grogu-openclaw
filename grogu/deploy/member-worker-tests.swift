@@ -385,6 +385,12 @@ expectRefusal {
   _ = try nativeExchange(["type": "close", "prepareSdk": true])
 }
 _ = try nativeExchange(nativeTurn)
+try nativeExchange(nativeTurn).validateResponse(json([
+  "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
+  "frame": ["type": "sources", "turnId": requestID,
+    "sources": ["https://studio.example/classes"]],
+]))
 var seatsTurn = nativeTurn
 seatsTurn["seatsAero"] = true
 let seatsExchange = try nativeExchange(seatsTurn)

@@ -325,6 +325,14 @@ const nativeEvent = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object(
+    {
+      type: Type.Literal("sources"),
+      turnId: nativeId,
+      sources: Type.Array(Type.String({ maxLength: 1536 }), { minItems: 1, maxItems: 20 }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
     { type: Type.Literal("historyImported"), turnId: nativeId },
     { additionalProperties: false },
   ),

@@ -290,12 +290,53 @@ function browserTimeout(stage, args, timeouts) {
   return undefined;
 }
 
-function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
+function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sources) {
   const calls = new Map();
   const browserCalls = new Map();
   const hostedSearches = new Map();
   let navigation;
-  return ({ type, data, agentId }) => {
+  const addSource = (value) => {
+    if (sources.size >= 20) {
+      return;
+    }
+    const url = webActivityUrl(value?.url);
+    if (!url || url.username || url.password) {
+      return;
+    }
+    url.search = "";
+    url.hash = "";
+    if (url.href.length <= 1536) {
+      sources.add(url.href);
+    }
+  };
+  const addSources = (values) => {
+    if (Array.isArray(values)) {
+      for (const value of values.slice(0, 20)) {
+        addSource(value);
+      }
+    }
+  };
+  return ({ type, data, agentId, checkpoint }) => {
+    if (type === "assistant.message") {
+      if (checkpoint) {
+        return;
+      }
+      addSources(data.citations?.sources);
+      const { items, rawContentBlocks } = data.serverTools ?? {};
+      for (const item of Array.isArray(items) ? items.slice(0, 20) : []) {
+        if (item?.type === "web_search_call" && item.status === "completed") {
+          addSources(item.action?.sources);
+        }
+      }
+      for (const block of Array.isArray(rawContentBlocks) ? rawContentBlocks.slice(0, 20) : []) {
+        if (block?.type === "web_search_tool_result" && Array.isArray(block.content)) {
+          addSources(
+            block.content.slice(0, 20).filter((result) => result?.type === "web_search_result"),
+          );
+        }
+      }
+      return;
+    }
     if (type === "assistant.turn_start") {
       hostedSearches.delete(agentId);
     } else if (type === "assistant.server_tool_progress") {
@@ -346,7 +387,14 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
       }
       const nativeFetch =
         data.toolName === "web_fetch" && !data.mcpServerName && !data.mcpConfigServerName;
-      calls.set(callId, { name, nativeFetch });
+      const server = data.mcpConfigServerName ?? data.mcpServerName;
+      const webSearch = name === "web_search" && (!server || server === "github");
+      calls.set(callId, {
+        name,
+        nativeFetch,
+        webSearch,
+        ...(nativeFetch && { url: data.arguments?.url }),
+      });
       if (
         browser &&
         ["browser_navigate", "browser_navigate_back", "browser_tabs", "browser_close"].includes(
@@ -396,6 +444,17 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish) {
         navigation = undefined;
       }
       const httpStatus = call.nativeFetch ? data.toolTelemetry?.metrics?.httpStatusCode : undefined;
+      if (
+        success &&
+        (call.webSearch ||
+          (call.nativeFetch &&
+            (httpStatus === undefined || (httpStatus >= 200 && httpStatus < 300))))
+      ) {
+        addSources(data.result?.citableSources);
+        if (call.nativeFetch && !data.result?.citableSources?.length) {
+          addSource({ url: call.url });
+        }
+      }
       publish({
         type: "activity",
         turnId,
@@ -853,11 +912,13 @@ export async function runNativeCopilotSocket(
         }
         publishTiming(report ?? { status: "unavailable" });
       };
+      const sources = new Set();
       const publishActivity = observeTools(
         accepted.id,
         nativeBrowserServer,
         nativeBrowserTimeouts,
         (event) => writeFrame(socket, event),
+        sources,
       );
       active = Promise.resolve()
         .then(async () => {
@@ -955,6 +1016,13 @@ export async function runNativeCopilotSocket(
             lifetime.signal.throwIfAborted();
             turn = undefined;
             completedTurnId = accepted.id;
+            if (sources.size) {
+              writeFrame(socket, {
+                type: "sources",
+                turnId: accepted.id,
+                sources: [...sources.values()],
+              });
+            }
             writeFrame(socket, withExposure({ type: "complete", turnId: accepted.id, text }));
           },
           async (error) => {

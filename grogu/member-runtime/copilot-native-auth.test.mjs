@@ -1716,6 +1716,22 @@ test("native web and Playwright activity crosses the socket without host wrapper
           },
         },
       });
+      emit({
+        type: "tool.execution_start",
+        data: {
+          toolCallId: "fetch-verified",
+          toolName: "web_fetch",
+          arguments: { url: "https://example.test/verified?token=secret#private" },
+        },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: {
+          toolCallId: "fetch-verified",
+          success: true,
+          toolTelemetry: { metrics: { httpStatusCode: 200 } },
+        },
+      });
       for (const [index, [name, args]] of [
         ["browser_click", { element: "Log in", target: "e12" }],
         ["browser_navigate", { url: "https://u:p@example.test/private?token=secret#private" }],
@@ -1778,6 +1794,43 @@ test("native web and Playwright activity crosses the socket without host wrapper
           websocketFallbackAfterMs: 2810.8,
         },
       });
+      emit({
+        type: "assistant.message",
+        data: {
+          citations: {
+            sources: [
+              {
+                url: "https://example.test/research?tracking=private",
+                title: `${"a".repeat(255)}😀`,
+              },
+              { url: "https://example.test/research#duplicate" },
+              { url: "https://user:password@example.test/rejected" },
+              { url: "file:///private.test" },
+            ],
+          },
+          serverTools: {
+            items: [
+              {
+                type: "web_search_call",
+                status: "completed",
+                action: { sources: [{ url: "https://example.test/openai" }] },
+              },
+            ],
+            rawContentBlocks: [
+              {
+                type: "web_search_tool_result",
+                content: [
+                  {
+                    type: "web_search_result",
+                    url: "https://example.test/anthropic",
+                    title: "Studio pricing",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      });
       return { data: { content: "Public sources read." } };
     },
   }));
@@ -1834,6 +1887,13 @@ test("native web and Playwright activity crosses the socket without host wrapper
     target: "https://example.test",
   });
   assert.deepEqual(await receive(), { ...fetch, status: "failed", httpStatus: 403 });
+  const verified = { ...fetch, callId: "fetch-verified" };
+  assert.deepEqual(await receive(), {
+    ...verified,
+    status: "running",
+    target: "https://example.test",
+  });
+  assert.deepEqual(await receive(), { ...verified, status: "done", httpStatus: 200 });
   for (const [index, [name, target]] of [
     ["browser_click", "Log in"],
     ["browser_navigate", "example.test"],
@@ -1876,6 +1936,16 @@ test("native web and Playwright activity crosses the socket without host wrapper
   const gmail = { name: "gmail_search_threads", deferLoading: false };
   const custom = { name: "custom_fixture", deferLoading: false };
   const navigate = { name: "alcove_browser-browser_navigate", deferLoading: null };
+  assert.deepEqual(await receive(), {
+    type: "sources",
+    turnId,
+    sources: [
+      "https://example.test/verified",
+      "https://example.test/research",
+      "https://example.test/openai",
+      "https://example.test/anthropic",
+    ],
+  });
   assert.deepEqual(await receive(), {
     type: "complete",
     turnId,

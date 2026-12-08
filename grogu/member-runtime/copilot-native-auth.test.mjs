@@ -1176,7 +1176,7 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   assert.equal(stop.mock.callCount(), 1);
 });
 
-test("a prepared native open waits for its model without waiting for GitHub tools", async (t) => {
+test("a prepared native open waits for its model and MCP host without sending a turn", async (t) => {
   const opening = {
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -1184,17 +1184,25 @@ test("a prepared native open waits for its model without waiting for GitHub tool
     github: { kind: "member-oauth", token: "gho_syntheticfixture" },
     sparky: null,
   };
-  for (const mode of ["cold", "ready", "missing", "cancelled"]) {
+  for (const mode of ["cold", "ready", "missing", "mcp-failure", "cancelled"]) {
     await t.test(mode, async (subtest) => {
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
+      const mcpStarted = Promise.withResolvers();
+      const mcpReady = Promise.withResolvers();
       subtest.mock.method(CopilotClient.prototype, "start", async () => {});
       subtest.mock.method(CopilotClient.prototype, "stop", async () => {
         catalog.resolve({ list: [{ id: opening.model }] });
+        mcpReady.resolve({ servers: [] });
       });
-      const listConfigured = subtest.mock.fn(async () => {
-        throw new Error("GitHub catalog unavailable.");
+      const list = subtest.mock.fn(async () => {
+        mcpStarted.resolve();
+        if (mode === "mcp-failure") {
+          throw new Error("MCP host unavailable.");
+        }
+        return mcpReady.promise;
       });
+      const initializeAndValidate = subtest.mock.fn(async () => {});
       subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
         rpc: {
           model: {
@@ -1204,7 +1212,8 @@ test("a prepared native open waits for its model without waiting for GitHub tool
               return catalog.promise;
             },
           },
-          mcp: { listConfigured },
+          mcp: { list },
+          tools: { initializeAndValidate },
         },
         sendAndWait: () => assert.fail("SDK preparation must not send a model request."),
       }));
@@ -1212,6 +1221,7 @@ test("a prepared native open waits for its model without waiting for GitHub tool
       if (mode === "cold") {
         send(opening);
         assert.equal((await receive()).prepareSdk, undefined);
+        assert.equal(list.mock.callCount(), 0);
         send({ type: "close" });
         await worker;
         return;
@@ -1236,21 +1246,30 @@ test("a prepared native open waits for its model without waiting for GitHub tool
         "catalog",
       );
       if (mode === "cancelled") {
+        catalog.resolve({ list: [{ id: opening.model }] });
+        assert.equal(await Promise.race([mcpStarted.promise.then(() => "mcp"), observed]), "mcp");
         disconnect();
         assert.equal((await observed).frame, undefined);
-      } else if (mode === "missing") {
-        catalog.resolve({ list: [{ id: "different-model" }] });
-        assert.deepEqual((await observed).frame, { type: "prepareFailed", phase: "model-catalog" });
+        assert.equal(initializeAndValidate.mock.callCount(), 0);
+      } else if (mode === "missing" || mode === "mcp-failure") {
+        const model = mode === "missing" ? "different-model" : opening.model;
+        catalog.resolve({ list: [{ id: model }] });
+        assert.deepEqual((await observed).frame, {
+          type: "prepareFailed",
+          phase: mode === "missing" ? "model-catalog" : "github-catalog",
+        });
         send({ type: "close" });
         await worker;
       } else {
         catalog.resolve({ list: [{ id: opening.model }] });
+        assert.equal(await Promise.race([mcpStarted.promise.then(() => "mcp"), observed]), "mcp");
+        mcpReady.resolve({ servers: [] });
         const result = await observed;
         send({ type: "close" });
         await worker;
         assert.ifError(result.error);
         assert.equal(result.frame.prepareSdk, true);
-        assert.equal(listConfigured.mock.callCount(), 0);
+        assert.equal(initializeAndValidate.mock.callCount(), 1);
       }
     });
   }

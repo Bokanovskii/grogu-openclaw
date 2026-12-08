@@ -123,9 +123,9 @@ keep one speculative workspace and SDK session per recently active member,
 as memory and disk permit. Compatible Copilot models share a spare for the
 same account and grant; Sparky spares remain bound to the model.
 It does not create a chat, load its transcript, send a provider turn, or start
-Playwright. The spare checks the model catalog but does not wait for GitHub
-tools. Send still uses the admitted account for GitHub web search and lets the
-SDK resolve the tool catalog when it builds the request.
+Playwright. The spare checks the model catalog and prepares the SDK's MCP
+host and tool catalog for the admitted GitHub account. Send binds the tools
+authorized for the current turn.
 
 The private turn timing report keeps native SDK phases for worker turns whose
 first visible output takes at least 1.5 seconds. The worker reads a bounded,

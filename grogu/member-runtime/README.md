@@ -56,6 +56,9 @@ has an admitted GitHub Copilot account, it also requests Copilot's web search
 toolset. Search availability depends on that account and model. When native
 search is unavailable, the session can search public pages through its guest
 browser. This route does not use an external search key or a host web tool.
+Before a GitHub-backed spare reports ready, it initializes the SDK's MCP
+host and tool catalog without a model request. Send binds the current turn's
+host tools to that same session.
 The SDK can vary built-in tools by model. Compare dispatch inventories only
 for the same effective provider, model, and phase. Contrast automation-only
 tools separately. GitHub repository tools remain excluded for every model.

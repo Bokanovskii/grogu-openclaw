@@ -1449,8 +1449,8 @@ export function createProtectedHttp(options: {
   const shutdown = new AbortController();
   const sparkyHealth = createSparkyHealth();
   let fallbackSettings: Omit<ProtectedChatModelFallbackStatus, "sparkyHealth"> = {
-    enabled: false,
-    replacementModel: null,
+    enabled: true,
+    replacementModel: { provider: "github-copilot", id: "gpt-6-luna" },
   };
   let fallbackReplacementLabel: string | undefined;
   let fallbackDiagnostic:
@@ -16121,35 +16121,36 @@ export function createProtectedHttp(options: {
             throw new Error("The stored protected chat fallback setting is invalid.");
           }
           fallbackSettings = saved;
-          const replacement = saved.replacementModel;
-          if (replacement) {
-            const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(10_000)]);
-            void track(
-              (async () => {
-                const account = await prepareChatReplacementAccount({
-                  profileId: owner.profileId,
-                  assertCurrent: () => {
-                    signal.throwIfAborted();
-                    assertCopilotTestAdmission(owner);
-                  },
-                  revalidate: () => revalidateCopilotTestAdmission(owner),
-                });
-                const models = await fetchServerCopilotModels(signal, account);
-                await account.revalidateOwnSelection();
-                account.assertCurrent();
-                if (fallbackSettings === saved) {
-                  fallbackReplacementLabel = models.find(({ model }) => model.id === replacement.id)
-                    ?.model.label;
-                }
-              })().catch((error: unknown) => {
-                if (!shutdown.signal.aborted) {
-                  process.stderr.write(
-                    `Protected fallback label could not be loaded (${publicError(error).code}).\n`,
-                  );
-                }
-              }),
-            );
-          }
+        }
+        const settings = fallbackSettings;
+        const replacement = settings.replacementModel;
+        if (replacement && options.ownerCopilotDelegation) {
+          const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(10_000)]);
+          void track(
+            (async () => {
+              const account = await prepareChatReplacementAccount({
+                profileId: owner.profileId,
+                assertCurrent: () => {
+                  signal.throwIfAborted();
+                  assertCopilotTestAdmission(owner);
+                },
+                revalidate: () => revalidateCopilotTestAdmission(owner),
+              });
+              const models = await fetchServerCopilotModels(signal, account);
+              await account.revalidateOwnSelection();
+              account.assertCurrent();
+              if (fallbackSettings === settings) {
+                fallbackReplacementLabel = models.find(({ model }) => model.id === replacement.id)
+                  ?.model.label;
+              }
+            })().catch((error: unknown) => {
+              if (!shutdown.signal.aborted) {
+                process.stderr.write(
+                  `Protected fallback label could not be loaded (${publicError(error).code}).\n`,
+                );
+              }
+            }),
+          );
         }
       }
       const probe = options.probeSparky;

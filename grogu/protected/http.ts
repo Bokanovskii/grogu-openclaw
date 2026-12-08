@@ -10933,6 +10933,12 @@ export function createProtectedHttp(options: {
             await revalidate();
           }
         }
+        // Development sessions cannot use the owner's shared Sparky tool connection.
+        const chatModels =
+          identity.kind === "development" &&
+          (await modelAccounts.status({ ...authority, revalidate })).status !== "ready"
+            ? options.turns.models.filter(({ provider }) => provider !== "sparky")
+            : options.turns.models;
         const disclosure =
           "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. GitHub Copilot or a public search site receives the words used for web searches.";
         return profileJson({
@@ -10942,13 +10948,12 @@ export function createProtectedHttp(options: {
           disclosure: feedbackCapability
             ? `${disclosure} If you submit a feedback report, it links to the prompt and response, their sources and widgets, files created during that turn, and request metadata.${reportChatCapability ? " If you explicitly include the full chat, the admin can also read retained messages, tool inputs and outputs, compaction summaries, model metadata and file references up to submission time, never later additions. Secrets and private model reasoning are excluded; file references do not provide downloads." : ""} Report descriptions${reportChatCapability ? " and full-chat references" : ""} are encrypted at rest. Reports and detailed per-turn metadata do not expire. Report evidence expires after 90 days. Chat deletion or member removal makes evidence unavailable sooner and removes ratings. The admin can still read the report description.`
             : disclosure,
-          models: options.turns.models.map((model) => {
+          models: chatModels.map((model) => {
             const value = withThinking(model);
             if (hasClientCapability(request.headers, attachmentsCapability)) {
-              return {
-                ...value,
+              return Object.assign({}, value, {
                 attachments: value.attachments ?? protectedModelAttachments(value.provider),
-              };
+              });
             }
             const { attachments: _attachments, ...legacy } = value;
             return legacy;

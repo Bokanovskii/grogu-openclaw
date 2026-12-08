@@ -468,6 +468,14 @@ test("only the owner can persist the platform chat fallback; members can use it 
     marker.requestedModel,
   ]);
   const openedBeforeDevelopment = openedModels.length;
+  const developmentCatalog = await ok(await call("development", "/me"));
+  assert.ok(
+    !developmentCatalog.models.some(({ provider }: { provider: string }) => provider === "sparky"),
+  );
+  const memberCatalog = await ok(await call("recipient", "/me"));
+  assert.ok(
+    memberCatalog.models.some(({ provider }: { provider: string }) => provider === "sparky"),
+  );
   const developmentTurn = await call(
     "development",
     "/first-turns",

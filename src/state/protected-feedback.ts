@@ -190,10 +190,27 @@ export type ProtectedTurnTelemetryInput = {
 };
 
 export type ProtectedStoredDataEntry = { id: string; profileId: string; bytes: number };
-export type ProtectedStoredDataRetirement = {
-  removed: ProtectedStoredDataEntry;
-  retained?: ProtectedStoredDataEntry;
-};
+export type ProtectedStoredDataRetirement =
+  | { removed: ProtectedStoredDataEntry; retained?: ProtectedStoredDataEntry; reusable?: never }
+  | { removed: ProtectedStoredDataEntry; reusable: true; retained?: never };
+
+export function protectedRatingStorageEntry(input: {
+  profileId: string;
+  chatId: string;
+  responseId: string;
+  storageOverheadBytes: number;
+}): ProtectedStoredDataEntry {
+  return {
+    id: `feedback:${input.chatId}:${input.responseId}`,
+    profileId: input.profileId,
+    bytes:
+      input.storageOverheadBytes +
+      Buffer.byteLength(input.profileId) +
+      Buffer.byteLength(input.chatId) +
+      Buffer.byteLength(input.responseId) +
+      64,
+  };
+}
 
 export type ProtectedFeedbackValue = {
   responseId: string;

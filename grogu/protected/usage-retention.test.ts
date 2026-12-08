@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import type { ProtectedStoredDataRetirement } from "../../src/state/protected-feedback.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-scheduler-clock.js";
 import {
@@ -15,6 +16,7 @@ import {
   readProtectedFeedbackStorageUsage,
   readProtectedTelemetryPage,
   removeProtectedChatFeedback,
+  setProtectedFeedback,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
@@ -291,28 +293,49 @@ void test("report records outlive their evidence without restoring revoked chat 
   const overhead = 128;
   const inventory = () => readProtectedFeedbackStorageUsage(stateDir, overhead, () => {});
   const before = await inventory();
+  const rating = before.find((entry) => entry.id.startsWith(`feedback:${revoked.chatId}:`));
+  assert.ok(rating);
   const receipts = await removeProtectedChatFeedback(stateDir, profileId, revoked.chatId, overhead);
   const after = new Map((await inventory()).map((entry) => [entry.id, entry]));
   assert.deepEqual(
     receipts.toSorted((a, b) => a.removed.id.localeCompare(b.removed.id)),
     before
-      .flatMap((removed) => {
+      .flatMap<ProtectedStoredDataRetirement>((removed) => {
+        if (removed.id === rating.id) {
+          return [{ removed, reusable: true }];
+        }
         const retained = after.get(removed.id);
         return retained && removed.bytes !== retained.bytes ? [{ removed, retained }] : [];
       })
       .toSorted((a, b) => a.removed.id.localeCompare(b.removed.id)),
   );
   assert.deepEqual(receipts.map(({ removed }) => removed.id.split(":")[0]).toSorted(), [
+    "feedback",
     "report-chat",
     "run",
   ]);
-  const rating = before.find((entry) => entry.id.startsWith(`feedback:${revoked.chatId}:`));
-  assert.ok(rating);
   assert.equal(after.has(rating.id), false);
   assert.deepEqual(
     await removeProtectedChatFeedback(stateDir, profileId, revoked.chatId, overhead),
     [],
   );
+  const standaloneRating = {
+    profileId,
+    chatId: randomUUID(),
+    responseId: randomUUID(),
+    now,
+    storageOverheadBytes: overhead,
+  };
+  const rated = await setProtectedFeedback(stateDir, { ...standaloneRating, rating: "up" });
+  assert.ok(rated.entry);
+  const cleared = await setProtectedFeedback(stateDir, { ...standaloneRating, rating: null });
+  assert.deepEqual(cleared.removed, { removed: rated.entry, reusable: true });
+  assert.equal(
+    (await inventory()).some((entry) => entry.id === rated.entry?.id),
+    false,
+  );
+  const rerated = await setProtectedFeedback(stateDir, { ...standaloneRating, rating: "down" });
+  assert.deepEqual(rerated.entry, rated.entry);
   const beforeExpiry = await inventory();
   const expiry = await expireProtectedReportEvidence(stateDir, now, overhead);
   const afterExpiry = new Map((await inventory()).map((entry) => [entry.id, entry]));

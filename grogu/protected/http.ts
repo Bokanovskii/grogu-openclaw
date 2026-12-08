@@ -174,7 +174,11 @@ import {
   type ProtectedChatShareView,
 } from "../../src/state/protected-chat-share-view.js";
 import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-delegated-model-usage.js";
-import { protectedFeedbackRetentionMs, uuidPattern } from "../../src/state/protected-feedback.js";
+import {
+  protectedFeedbackRetentionMs,
+  protectedRatingStorageEntry,
+  uuidPattern,
+} from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
 import { parseProtectedUsageCursor } from "../../src/state/protected-usage-cursor.js";
@@ -14547,6 +14551,21 @@ export function createProtectedHttp(options: {
         });
       }
       const feedbackResponse = /^responses\/([^/]+)\/feedback$/u.exec(rest ?? "");
+      const assertFeedbackCurrent = () => {
+        assertCurrent();
+        if (retiringProfiles.has(profile.id)) {
+          unauthorized();
+        }
+      };
+      const ratingRetirement = (responseId: string) => ({
+        removed: protectedRatingStorageEntry({
+          profileId: profile.id,
+          chatId: id,
+          responseId,
+          storageOverheadBytes: storageEntryOverheadBytes,
+        }),
+        reusable: true as const,
+      });
       if (feedbackResponse && method === "PUT") {
         if (!feedbackCapability) {
           return notFound();
@@ -14559,70 +14578,97 @@ export function createProtectedHttp(options: {
         if (Object.keys(input).length !== 1 || !isFeedbackRating(input.rating)) {
           return invalid();
         }
+        const rating = input.rating;
         await holdChatDisclosure(profile.id, id);
-        const { chat } = await readChat(id);
-        if (!assistantResponse(chat.messages, responseId)) {
-          return notFound();
-        }
-        await revalidate();
-        let storage: StorageAdmission | undefined;
-        let reservation: ReturnType<StorageAdmission["reserveStoredData"]> | undefined;
-        let reservationSettled = false;
-        try {
-          const current = await listProtectedFeedback(options.stateDir, profile.id, id);
-          await revalidate();
-          if (input.rating !== null && !current.some((entry) => entry.responseId === responseId)) {
-            storage = await admitStorage?.(
-              profile.id,
-              assertCurrent,
-              "stored-data",
-              await storageLimit(assertCurrent),
-            );
-            reservation = storage?.reserveStoredData(storageEntryOverheadBytes + 1024);
+        return await chats.withFeedbackWrite(authority, id, request.signal, async () => {
+          const { chat } = await readChat(id);
+          if (!assistantResponse(chat.messages, responseId)) {
+            return notFound();
           }
-          const result = await setProtectedFeedback(options.stateDir, {
-            profileId: profile.id,
-            chatId: id,
-            responseId,
-            rating: input.rating,
-            now: Date.now(),
-            storageOverheadBytes: storageEntryOverheadBytes,
-          });
-          reservation?.settle({
-            created: result.created,
-            entries: result.entry ? [result.entry] : [],
-          });
-          reservationSettled = reservation !== undefined;
           await revalidate();
-          return json({ feedback: result.feedback });
-        } catch (error) {
-          if (reservation && !reservationSettled) {
-            try {
-              const stored = await readProtectedFeedbackStorageUsage(
-                options.stateDir,
-                storageEntryOverheadBytes,
-                assertCurrent,
+          let storage: StorageAdmission | undefined;
+          let reservation: ReturnType<StorageAdmission["reserveStoredData"]> | undefined;
+          let reservationSettled = false;
+          let mayHaveCleared = false;
+          try {
+            const current = await listProtectedFeedback(options.stateDir, profile.id, id);
+            await revalidate();
+            const prior = current.find((entry) => entry.responseId === responseId);
+            if (rating !== null && !prior) {
+              // A lost chat cleanup reply can leave a charge for a row that no longer exists.
+              admitStorage?.retiredStoredData([ratingRetirement(responseId)]);
+              storage = await admitStorage?.(
+                profile.id,
+                assertFeedbackCurrent,
+                "stored-data",
+                await storageLimit(assertCurrent),
               );
-              const entry = stored.find(
-                (candidate) =>
-                  candidate.profileId === profile.id &&
-                  candidate.id === `feedback:${id}:${responseId}`,
-              );
-              if (entry) {
-                reservation.settle({ created: true, entries: [entry] });
-              } else {
-                reservation.release();
-              }
-            } catch {
-              process.stderr.write(
-                "Protected feedback write outcome is unknown; its storage reservation remains held.\n",
-              );
+              reservation = storage?.reserveStoredData(storageEntryOverheadBytes + 1024);
             }
+            const mutation = {
+              profileId: profile.id,
+              chatId: id,
+              responseId,
+              rating,
+              now: Date.now(),
+              storageOverheadBytes: storageEntryOverheadBytes,
+              requireActiveMember: identity.kind === "human",
+            };
+            assertFeedbackCurrent();
+            mayHaveCleared = Boolean(admitStorage && rating === null && prior && !prior.reportId);
+            const result = await setProtectedFeedback(options.stateDir, mutation);
+            mayHaveCleared = false;
+            reservation?.settle({
+              created: result.created,
+              entries: result.entry ? [result.entry] : [],
+            });
+            reservationSettled = reservation !== undefined;
+            if (result.removed) {
+              admitStorage?.retiredStoredData([result.removed]);
+            }
+            await revalidate();
+            return json({ feedback: result.feedback });
+          } catch (error) {
+            if (mayHaveCleared && admitStorage) {
+              try {
+                const remaining = await listProtectedFeedback(options.stateDir, profile.id, id);
+                if (!remaining.some((entry) => entry.responseId === responseId)) {
+                  admitStorage.retiredStoredData([ratingRetirement(responseId)]);
+                }
+              } catch {
+                process.stderr.write(
+                  "Protected rating clear outcome is unknown; its storage charge remains held.\n",
+                );
+              }
+            }
+            if (reservation && !reservationSettled) {
+              try {
+                const stored = await readProtectedFeedbackStorageUsage(
+                  options.stateDir,
+                  storageEntryOverheadBytes,
+                  assertCurrent,
+                );
+                const entry = stored.find(
+                  (candidate) =>
+                    candidate.profileId === profile.id &&
+                    candidate.id === `feedback:${id}:${responseId}`,
+                );
+                if (entry) {
+                  reservation.settle({ created: true, entries: [entry] });
+                } else {
+                  reservation.release();
+                }
+              } catch {
+                process.stderr.write(
+                  "Protected feedback write outcome is unknown; its storage reservation remains held.\n",
+                );
+              }
+            }
+            throw error;
+          } finally {
+            storage?.release();
           }
-          throw error;
-        } finally {
-          storage?.release();
-        }
+        });
       }
       if (feedbackReport && method === "POST") {
         reportPhase = "submission";
@@ -14635,192 +14681,205 @@ export function createProtectedHttp(options: {
           return notFound();
         }
         const input = parseFeedbackReportInput(await body(request), reportChatCapability);
-        await revalidate();
-        const priorSubmission = await findProtectedFeedbackSubmission(
-          options.stateDir,
-          profile.id,
-          input.submissionId,
-        );
-        await revalidate();
-        if (priorSubmission) {
-          if (priorSubmission.chatId !== id || priorSubmission.responseId !== responseId) {
-            finishReport("submission_conflict", 409);
-            return json({ error: "submission_conflict" }, 409);
-          }
-          finishReport("replayed", 200);
-          return replayFeedbackReport(responseId, priorSubmission);
-        }
-        reportPhase = "reply_lookup";
-        const chat = await chats.read(authority, id);
-        const responseIndex = chat.messages.findIndex(
-          (message) =>
-            message.id === responseId &&
-            message.role === "assistant" &&
-            message.status === "complete",
-        );
-        const response = chat.messages[responseIndex];
-        const alert = chat.main ? response?.automationAlert : undefined;
-        const prompt = chat.messages
-          .slice(0, responseIndex)
-          .toReversed()
-          .find((message) => message.role === "user");
-        if (!response || (!prompt && !alert)) {
-          throw new ProtectedError(
-            404,
-            "report_reply_unavailable",
-            "Alcove could not find this reply and its context in the saved chat.",
-          );
-        }
-        await revalidate();
-        const priorReport = await findProtectedFeedbackForResponse(
-          options.stateDir,
-          profile.id,
-          id,
-          responseId,
-        );
-        await revalidate();
-        if (priorReport) {
-          finishReport("already_reported", 409);
-          return json({ error: "already_reported" }, 409);
-        }
-        reportPhase = "evidence";
-        let chatReference: Parameters<typeof submitProtectedFeedbackReport>[1]["chatReference"];
-        if (input.includeChat && !alert) {
-          const artifacts = await files((owned) =>
-            listChatArtifactFiles(owned, id, options.maxFileBytes),
+        return await chats.withFeedbackWrite(authority, id, request.signal, async () => {
+          await revalidate();
+          const priorSubmission = await findProtectedFeedbackSubmission(
+            options.stateDir,
+            profile.id,
+            input.submissionId,
           );
           await revalidate();
-          const source = await chats.readReportChatSource(authority, id, { submitting: true });
-          if (
-            source.source === "sdk-journal" &&
-            !source.chat.messages.some(
-              ({ id: messageId, role, status }) =>
-                messageId === responseId && role === "assistant" && status === "complete",
-            )
-          ) {
+          if (priorSubmission) {
+            if (priorSubmission.chatId !== id || priorSubmission.responseId !== responseId) {
+              finishReport("submission_conflict", 409);
+              return json({ error: "submission_conflict" }, 409);
+            }
+            finishReport("replayed", 200);
+            return replayFeedbackReport(responseId, priorSubmission);
+          }
+          reportPhase = "reply_lookup";
+          const chat = await chats.read(authority, id);
+          const responseIndex = chat.messages.findIndex(
+            (message) =>
+              message.id === responseId &&
+              message.role === "assistant" &&
+              message.status === "complete",
+          );
+          const response = chat.messages[responseIndex];
+          const alert = chat.main ? response?.automationAlert : undefined;
+          const prompt = chat.messages
+            .slice(0, responseIndex)
+            .toReversed()
+            .find((message) => message.role === "user");
+          if (!response || (!prompt && !alert)) {
             throw new ProtectedError(
-              409,
-              "report_chat_unavailable",
-              "The reported Main reply is no longer available.",
+              404,
+              "report_reply_unavailable",
+              "Alcove could not find this reply and its context in the saved chat.",
             );
           }
           await revalidate();
-          const capturedAt = Date.now();
-          chatReference = captureProtectedReportChatReference(
-            source.events,
-            artifacts,
-            capturedAt,
-            source.chat.title,
-            source.source,
-          );
-        }
-        let storage: StorageAdmission | undefined;
-        let reservation: ReturnType<StorageAdmission["reserveStoredData"]> | undefined;
-        let reservationSettled = false;
-        reportPhase = "write";
-        try {
-          storage = await admitStorage?.(
+          const priorReport = await findProtectedFeedbackForResponse(
+            options.stateDir,
             profile.id,
-            assertCurrent,
-            "stored-data",
-            await storageLimit(assertCurrent),
-          );
-          const referenceBytes = chatReference
-            ? Math.ceil((Buffer.byteLength(JSON.stringify(chatReference)) * 4) / 3) + 1024
-            : 0;
-          reservation = storage?.reserveStoredData(16 * 1024 + referenceBytes);
-          const result = await submitProtectedFeedbackReport(options.stateDir, {
-            profileId: profile.id,
-            memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),
-            chatId: id,
+            id,
             responseId,
-            submissionId: input.submissionId,
-            category: input.category,
-            description: input.description,
-            now: Date.now(),
-            storageOverheadBytes: storageEntryOverheadBytes,
-            ...(alert
-              ? { automation: { automationId: alert.automationId, runId: alert.runId } }
-              : {}),
-            ...(chatReference ? { chatReference } : {}),
-          });
-          if (result.kind === "already_reported") {
-            reservation?.settle({ created: false, entries: [] });
-            reservationSettled = reservation !== undefined;
+          );
+          await revalidate();
+          if (priorReport) {
             finishReport("already_reported", 409);
             return json({ error: "already_reported" }, 409);
           }
-          if (result.kind === "submission_conflict") {
-            reservation?.settle({ created: false, entries: [] });
-            reservationSettled = reservation !== undefined;
-            finishReport("submission_conflict", 409);
-            return json({ error: "submission_conflict" }, 409);
-          }
-          reservation?.settle({
-            created: result.kind === "created",
-            entries: result.entries,
-          });
-          reservationSettled = reservation !== undefined;
-          await revalidate();
-          if (result.kind === "created") {
-            void track(
-              loadProtectedPush()
-                .then(({ notifyProtectedIssueReport }) =>
-                  notifyProtectedIssueReport({
-                    stateDir: options.stateDir,
-                    issuer: options.accessIssuer,
-                    ownerSubject: options.ownerSubject,
-                  }),
-                )
-                .catch(() => {
-                  process.stderr.write("Alcove could not deliver a report notification.\n");
-                }),
+          reportPhase = "evidence";
+          let chatReference: Parameters<typeof submitProtectedFeedbackReport>[1]["chatReference"];
+          if (input.includeChat && !alert) {
+            const artifacts = await files((owned) =>
+              listChatArtifactFiles(owned, id, options.maxFileBytes),
             );
-          }
-          const status = result.kind === "created" ? 201 : 200;
-          finishReport(result.kind, status);
-          return json({ report: result.report, feedback: result.feedback }, status);
-        } catch (error) {
-          if (reservation && !reservationSettled) {
-            try {
-              const committed = await findProtectedFeedbackSubmission(
-                options.stateDir,
-                profile.id,
-                input.submissionId,
-              );
-              await revalidate();
-              const stored = await readProtectedFeedbackStorageUsage(
-                options.stateDir,
-                storageEntryOverheadBytes,
-                assertCurrent,
-              );
-              const entries =
-                committed?.chatId === id && committed.responseId === responseId
-                  ? stored.filter(
-                      (entry) =>
-                        entry.profileId === profile.id &&
-                        (entry.id === `report:${committed.id}` ||
-                          entry.id === `report-chat:${committed.id}` ||
-                          entry.id === `feedback:${id}:${responseId}`),
-                    )
-                  : [];
-              if (entries.length > 0) {
-                reservation.settle({ created: true, entries });
-                reservationSettled = true;
-              } else {
-                reservation.release();
-                reservationSettled = true;
-              }
-            } catch {
-              process.stderr.write(
-                "Protected report write outcome is unknown; its storage reservation remains held.\n",
+            await revalidate();
+            const source = await chats.readReportChatSource(authority, id, { submitting: true });
+            if (
+              source.source === "sdk-journal" &&
+              !source.chat.messages.some(
+                ({ id: messageId, role, status }) =>
+                  messageId === responseId && role === "assistant" && status === "complete",
+              )
+            ) {
+              throw new ProtectedError(
+                409,
+                "report_chat_unavailable",
+                "The reported Main reply is no longer available.",
               );
             }
+            await revalidate();
+            const capturedAt = Date.now();
+            chatReference = captureProtectedReportChatReference(
+              source.events,
+              artifacts,
+              capturedAt,
+              source.chat.title,
+              source.source,
+            );
           }
-          throw error;
-        } finally {
-          storage?.release();
-        }
+          let storage: StorageAdmission | undefined;
+          let reservation: ReturnType<StorageAdmission["reserveStoredData"]> | undefined;
+          let reservationSettled = false;
+          let hadRating = false;
+          reportPhase = "write";
+          try {
+            if (admitStorage) {
+              const ratings = await listProtectedFeedback(options.stateDir, profile.id, id);
+              assertFeedbackCurrent();
+              hadRating = ratings.some((entry) => entry.responseId === responseId);
+              if (!hadRating) {
+                admitStorage.retiredStoredData([ratingRetirement(responseId)]);
+              }
+            }
+            storage = await admitStorage?.(
+              profile.id,
+              assertFeedbackCurrent,
+              "stored-data",
+              await storageLimit(assertCurrent),
+            );
+            const referenceBytes = chatReference
+              ? Math.ceil((Buffer.byteLength(JSON.stringify(chatReference)) * 4) / 3) + 1024
+              : 0;
+            reservation = storage?.reserveStoredData(16 * 1024 + referenceBytes);
+            assertFeedbackCurrent();
+            const result = await submitProtectedFeedbackReport(options.stateDir, {
+              profileId: profile.id,
+              memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),
+              chatId: id,
+              responseId,
+              submissionId: input.submissionId,
+              category: input.category,
+              description: input.description,
+              now: Date.now(),
+              storageOverheadBytes: storageEntryOverheadBytes,
+              requireActiveMember: identity.kind === "human",
+              ...(alert
+                ? { automation: { automationId: alert.automationId, runId: alert.runId } }
+                : {}),
+              ...(chatReference ? { chatReference } : {}),
+            });
+            if (result.kind === "already_reported") {
+              reservation?.settle({ created: false, entries: [] });
+              reservationSettled = reservation !== undefined;
+              finishReport("already_reported", 409);
+              return json({ error: "already_reported" }, 409);
+            }
+            if (result.kind === "submission_conflict") {
+              reservation?.settle({ created: false, entries: [] });
+              reservationSettled = reservation !== undefined;
+              finishReport("submission_conflict", 409);
+              return json({ error: "submission_conflict" }, 409);
+            }
+            reservation?.settle({
+              created: result.kind === "created",
+              entries: result.entries,
+            });
+            reservationSettled = reservation !== undefined;
+            await revalidate();
+            if (result.kind === "created") {
+              void track(
+                loadProtectedPush()
+                  .then(({ notifyProtectedIssueReport }) =>
+                    notifyProtectedIssueReport({
+                      stateDir: options.stateDir,
+                      issuer: options.accessIssuer,
+                      ownerSubject: options.ownerSubject,
+                    }),
+                  )
+                  .catch(() => {
+                    process.stderr.write("Alcove could not deliver a report notification.\n");
+                  }),
+              );
+            }
+            const status = result.kind === "created" ? 201 : 200;
+            finishReport(result.kind, status);
+            return json({ report: result.report, feedback: result.feedback }, status);
+          } catch (error) {
+            if (reservation && !reservationSettled) {
+              try {
+                const committed = await findProtectedFeedbackSubmission(
+                  options.stateDir,
+                  profile.id,
+                  input.submissionId,
+                );
+                await revalidate();
+                const stored = await readProtectedFeedbackStorageUsage(
+                  options.stateDir,
+                  storageEntryOverheadBytes,
+                  assertCurrent,
+                );
+                const entries =
+                  committed?.chatId === id && committed.responseId === responseId
+                    ? stored.filter(
+                        (entry) =>
+                          entry.profileId === profile.id &&
+                          (entry.id === `report:${committed.id}` ||
+                            entry.id === `report-chat:${committed.id}` ||
+                            (!hadRating && entry.id === `feedback:${id}:${responseId}`)),
+                      )
+                    : [];
+                if (entries.length > 0) {
+                  reservation.settle({ created: true, entries });
+                  reservationSettled = true;
+                } else {
+                  reservation.release();
+                  reservationSettled = true;
+                }
+              } catch {
+                process.stderr.write(
+                  "Protected report write outcome is unknown; its storage reservation remains held.\n",
+                );
+              }
+            }
+            throw error;
+          } finally {
+            storage?.release();
+          }
+        });
       }
       if (rest === "share" || rest?.startsWith("share/")) {
         requireSharing();

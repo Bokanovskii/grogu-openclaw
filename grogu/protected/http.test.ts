@@ -10053,6 +10053,15 @@ async function exerciseCanonicalTurns(
   assert.deepEqual(await clearedRating.json(), {
     feedback: { responseId, rating: null, reportId: null },
   });
+  const rerated = await reopened(ratingRoute, {
+    method: "PUT",
+    headers: feedbackHeaders,
+    body: JSON.stringify({ rating: "down" }),
+  });
+  assert.equal(rerated.status, 200, await rerated.clone().text());
+  assert.deepEqual(await rerated.json(), {
+    feedback: { responseId, rating: "down", reportId: null },
+  });
   const unknownFeedback = await reopened(`/chats/${chat.id}/responses/${randomUUID()}/feedback`, {
     method: "PUT",
     headers: feedbackHeaders,

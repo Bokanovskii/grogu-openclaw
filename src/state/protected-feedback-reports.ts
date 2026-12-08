@@ -23,6 +23,7 @@ import { readProtectedResponseFeedbackStoredData } from "./protected-feedback-te
 import {
   clearedProtectedRunEvidence,
   ensureProtectedFeedbackSchema,
+  protectedRatingStorageEntry,
   protectedFeedbackRetentionMs,
   toRun,
   type FeedbackDatabase,
@@ -36,7 +37,7 @@ import {
   type ProtectedStoredDataEntry,
   type ProtectedStoredDataRetirement,
 } from "./protected-feedback.js";
-import { isNotProtectedOwnerPrivateChat } from "./protected-sharing.js";
+import { isActiveMember, isNotProtectedOwnerPrivateChat } from "./protected-sharing.js";
 
 type StoredReport = FeedbackDatabase["protected_feedback_reports"];
 type Db = ReturnType<typeof getNodeSqliteKysely<FeedbackDatabase>>;
@@ -74,11 +75,20 @@ export function setProtectedResponseRating(
     rating: ProtectedFeedbackRating | null;
     now: number;
     storageOverheadBytes: number;
+    requireActiveMember?: boolean;
   },
-): { feedback: ProtectedFeedbackValue; created: boolean; entry?: ProtectedStoredDataEntry } {
+): {
+  feedback: ProtectedFeedbackValue;
+  created: boolean;
+  entry?: ProtectedStoredDataEntry;
+  removed?: ProtectedStoredDataRetirement;
+} {
   ensureProtectedFeedbackSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
+      if (input.requireActiveMember && !isActiveMember(db, input.profileId)) {
+        throw new Error("Protected member is no longer active.");
+      }
       const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
       const prior = executeSqliteQuerySync(
         db,
@@ -101,6 +111,9 @@ export function setProtectedResponseRating(
         return {
           feedback: { responseId: input.responseId, rating: null, reportId: null },
           created: false,
+          ...(prior
+            ? { removed: { removed: protectedRatingStorageEntry(input), reusable: true as const } }
+            : {}),
         };
       }
       executeSqliteQuerySync(
@@ -128,20 +141,7 @@ export function setProtectedResponseRating(
           reportId: prior?.report_id ?? null,
         },
         created: !prior,
-        ...(!prior
-          ? {
-              entry: {
-                id: `feedback:${input.chatId}:${input.responseId}`,
-                profileId: input.profileId,
-                bytes:
-                  input.storageOverheadBytes +
-                  Buffer.byteLength(input.profileId, "utf8") +
-                  Buffer.byteLength(input.chatId, "utf8") +
-                  Buffer.byteLength(input.responseId, "utf8") +
-                  64,
-              },
-            }
-          : {}),
+        ...(!prior ? { entry: protectedRatingStorageEntry(input) } : {}),
       };
     },
     { path: database.path },
@@ -242,6 +242,7 @@ export function submitProtectedFeedbackReport(
     description: string;
     now: number;
     storageOverheadBytes: number;
+    requireActiveMember?: boolean;
     automation?: ProtectedReportRecord["automation"];
     chatReference?: ProtectedReportChatReference;
   },
@@ -257,6 +258,9 @@ export function submitProtectedFeedbackReport(
   ensureProtectedFeedbackSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
+      if (input.requireActiveMember && !isActiveMember(db, input.profileId)) {
+        throw new Error("Protected member is no longer active.");
+      }
       const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
       const bySubmission = executeSqliteQuerySync(
         db,
@@ -409,20 +413,7 @@ export function submitProtectedFeedbackReport(
                 },
               ]
             : []),
-          ...(!priorFeedback
-            ? [
-                {
-                  id: `feedback:${input.chatId}:${input.responseId}`,
-                  profileId: input.profileId,
-                  bytes:
-                    input.storageOverheadBytes +
-                    Buffer.byteLength(input.profileId, "utf8") +
-                    Buffer.byteLength(input.chatId, "utf8") +
-                    Buffer.byteLength(input.responseId, "utf8") +
-                    64,
-                },
-              ]
-            : []),
+          ...(!priorFeedback ? [protectedRatingStorageEntry(input)] : []),
         ],
       };
     },

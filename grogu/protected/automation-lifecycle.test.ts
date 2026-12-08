@@ -74,6 +74,7 @@ import { createProtectedChats } from "./chats.js";
 import {
   readProtectedFeedbackStorageUsage,
   listProtectedTelemetry,
+  setProtectedFeedback,
   submitProtectedFeedbackReport,
 } from "./feedback-store.js";
 import { personalAutomationMirrors } from "./personal-automation-mirrors.fixture.js";
@@ -3368,16 +3369,17 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
       );
       assert.ok(member);
       const input = { id: member.id, issuer, ownerSubject: f.operatorSubject };
-      const report = await submitProtectedFeedbackReport(f.stateDir, {
+      const reportInput = {
         profileId: f.ownerId,
         memberLabel: "Synthetic member",
         chatId: randomUUID(),
         responseId: randomUUID(),
         submissionId: randomUUID(),
-        category: "other",
+        category: "other" as const,
         description: "Synthetic retained report",
         now: 5_005,
         storageOverheadBytes: 4096,
+        requireActiveMember: true,
         chatReference: {
           title: "Synthetic retained chat",
           eventCount: 2,
@@ -3385,7 +3387,8 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
           capturedAt: 5_005,
           files: [],
         },
-      });
+      };
+      const report = await submitProtectedFeedbackReport(f.stateDir, reportInput);
       assert.equal(report.kind, "created");
       if (report.kind !== "created") {
         throw new Error("Synthetic removal report was not created.");
@@ -3538,6 +3541,21 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
       );
       assert.ok(removed);
       assert.equal(removed.status, "removed");
+      await assert.rejects(
+        setProtectedFeedback(f.stateDir, { ...reportInput, rating: "up" }),
+        /Protected member is no longer active/,
+      );
+      await assert.rejects(
+        submitProtectedFeedbackReport(f.stateDir, {
+          ...reportInput,
+          responseId: randomUUID(),
+          submissionId: randomUUID(),
+        }),
+        /Protected member is no longer active/,
+      );
+      assert.deepEqual(await readProtectedFeedbackStorageUsage(f.stateDir, 4096, assertOperator), [
+        ...owner.ledger.storedEntries.values(),
+      ]);
       recovery.close();
       await assert.rejects(remove(), /target changed/);
       const repaired = await remove({ ...retirement, admissionRevision: removed.revision });

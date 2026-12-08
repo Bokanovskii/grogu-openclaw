@@ -249,9 +249,15 @@ export type ProtectedTurn = {
   prepareNativeFallback?: (signal: AbortSignal) => Promise<TurnInput["fallback"]>;
   /** Owner connector reads for native chats; never set for isolated automations. */
   nativeConnectors?: MainConnectorBindings;
-  prepareMainJournal?: (
-    fence: Pick<Parameters<PrepareMainSdkTurn>[0], "worker" | "readWorkerFence">,
-  ) => ReturnType<PrepareMainSdkTurn>;
+  prepareMainJournal?: {
+    generation: string;
+    prepare(
+      fence: Pick<
+        Parameters<PrepareMainSdkTurn>[0],
+        "worker" | "readWorkerFence" | "restoredLease"
+      >,
+    ): ReturnType<PrepareMainSdkTurn>;
+  };
   mainCreationIntents?: () => readonly import("../../packages/gateway-protocol/src/protected-conversations.js").ProtectedAutomationStartRequest[];
   ownerTestSessionHash?: string;
   ownerCopilot?: {
@@ -1490,15 +1496,32 @@ export function createCanonicalProtectedTurns(options: {
             github: Parameters<typeof warmBroker.requestHot>[3],
             traceSdk: true | undefined,
             provider: "github-copilot" | "sparky",
+            journal?: Parameters<typeof warmBroker.requestHot>[6],
           ) {
             if (provider === "github-copilot" && github) {
-              warmBroker.requestHot(invocation, binding, model, github, traceSdk);
-            } else if (provider === "sparky" && sparkyBaseUrl) {
-              warmBroker.requestHot(invocation, binding, `sparky/${model}`, github, traceSdk, {
+              warmBroker.requestHot(
+                invocation,
+                binding,
                 model,
-                baseUrl: sparkyBaseUrl,
-                resolveCredential: options.resolveSparkyKey,
-              });
+                github,
+                traceSdk,
+                undefined,
+                journal,
+              );
+            } else if (provider === "sparky" && sparkyBaseUrl) {
+              warmBroker.requestHot(
+                invocation,
+                binding,
+                `sparky/${model}`,
+                github,
+                traceSdk,
+                {
+                  model,
+                  baseUrl: sparkyBaseUrl,
+                  resolveCredential: options.resolveSparkyKey,
+                },
+                journal,
+              );
             }
           },
         }

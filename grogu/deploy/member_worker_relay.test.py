@@ -486,6 +486,59 @@ class FramingTest(unittest.TestCase):
             **start, "op": "native.exchange", "jobId": TRANSFER_ID, "frame": None,
         })["error"], "not-ready")
 
+    def test_warm_main_restores_exact_journal_before_single_claim(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(files_module, "UID", os.getuid()), \
+                patch.object(files_module, "GID", os.getgid()), \
+                patch.object(threading.Thread, "start"):
+            mount = Path(temp)
+            (mount / "stage").mkdir()
+            engine = SimpleNamespace(available=True, native_network="fixture")
+            relay = relay_module.Relay(engine, memory_admission=SimpleNamespace(admit=lambda *a, **kw: True))
+            workspace = SimpleNamespace(
+                identity=WORKSPACE_ID, member_key=REQUEST_ID, mount=mount, job=None,
+                closing=False, settled=False, file_busy=False, used_jobs=set(),
+                last_used=time.monotonic(),
+            )
+            with patch.object(relay_module, "Workspace", return_value=workspace):
+                self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=WORKSPACE_ID,
+                                                       memberKey=REQUEST_ID, priority="warm"))["opened"])
+            scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
+            journal = {"sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": True}
+            self.assertEqual(relay.dispatch(request("native.start", **scope,
+                                                   journal={**journal, "restore": False}))["error"],
+                             "not-ready")
+            self.assertTrue(relay.dispatch(request("native.start", **scope, journal=journal))["accepted"])
+            self.assertFalse(relay.dispatch(request("native.claim", **scope))["claimed"])
+            for name in ("events.jsonl", "workspace.yaml"):
+                chunk = {"data": "YWJj", "totalBytes": 3, "eof": True}
+                restore = request("native.journal.restore", **scope, leaseId=TRANSFER_ID,
+                                  offset=0, name=name, chunk=chunk)
+                self.assertEqual(relay.dispatch({**restore, "leaseId": WORKSPACE_ID})["error"],
+                                 "not-ready")
+                self.assertEqual(relay.dispatch(restore)["nextOffset"], 3)
+            job = workspace.job
+            self.assertTrue(job.journal_ready.is_set())
+            job.journal.begin()
+            job.state = "running"
+            channel = MagicMock(side_effect=[{"type": "ready", "prepareSdk": True,
+                                              "retainedState": True}, None])
+            job.native_channel = SimpleNamespace(admitted=True, exchange=channel)
+            opening = {"type": "open", "sessionId": WORKSPACE_ID, "model": "gpt-6-luna",
+                       "github": None, "sparky": None, "prepareSdk": True}
+            turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "gpt-6-luna", "prompt": "fixture",
+                    "tools": [], "clientTurnId": TRANSFER_ID}
+            self.assertEqual(relay.dispatch(request("native.exchange", **scope,
+                                                    frame={**opening, "sessionId": REQUEST_ID}))["error"],
+                             "not-ready")
+            self.assertEqual(relay.dispatch(request("native.exchange", **scope,
+                                                    frame=opening))["frame"]["type"], "ready")
+            self.assertEqual(relay.dispatch(request("native.exchange", **scope, frame=turn))["error"],
+                             "not-ready")
+            self.assertTrue(relay.dispatch(request("native.claim", **scope))["claimed"])
+            self.assertFalse(relay.dispatch(request("native.claim", **scope))["claimed"])
+            self.assertIsNone(relay.dispatch(request("native.exchange", **scope, frame=turn))["frame"])
+
     def test_native_channel_distinguishes_worker_exit_from_truncated_frame(self):
         ipc = sys.modules["member_worker_relay_ipc"]
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:

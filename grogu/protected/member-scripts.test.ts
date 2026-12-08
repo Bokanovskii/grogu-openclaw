@@ -21,7 +21,10 @@ import scriptPlugin from "./script-tools/index.js";
 import { projectToolResult } from "./tool-events.js";
 
 function fixture(
-  reply?: (request: MemberWorkerRequest) => Promise<object | undefined>,
+  reply?: (
+    request: MemberWorkerRequest,
+    warmLease?: Parameters<MemberWorkerControl["exchange"]>[4],
+  ) => Promise<object | undefined>,
   makeBroker = createProtectedScriptBroker,
   supportsNetworklessExecution?: MemberWorkerControl["supportsNetworklessExecution"],
   ownerCopilot?: {
@@ -45,7 +48,7 @@ function fixture(
     supportsOwnerResearch: ownerCopilot?.researchReady ? async () => true : undefined,
     supportsOwnerMemberContext: ownerCopilot?.memberContextReady ? async () => true : undefined,
     supportsOwnerDocuments: ownerCopilot?.documentsReady ? async () => true : undefined,
-    async exchange(request, assertCurrent, _signal, onDispatch) {
+    async exchange(request, assertCurrent, _signal, onDispatch, warmLease) {
       assertCurrent();
       if (beforeDispatch) {
         await beforeDispatch(request);
@@ -54,7 +57,7 @@ function fixture(
       onDispatch?.();
       calls.push(request);
       let result: object;
-      const override = await reply?.(request);
+      const override = await reply?.(request, warmLease);
       if (override !== undefined) {
         result = override;
       } else {
@@ -171,28 +174,47 @@ test("native journal custody refuses an unsupported or replaced worker before op
   }
 });
 
-test("native Main Send only reports completion after the admitted journal publishes", async (t) => {
+test("native Main Send claims the restored journal and completes only after publication", async (t) => {
   const bootGeneration = randomUUID();
   const sdkSessionId = randomUUID();
   const leaseId = randomUUID();
+  const generation = randomUUID();
   const scope = invocation().scope;
+  const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
   const operations: string[] = [];
+  const data = Buffer.from("abc");
+  const digest = createHash("sha256").update(data).digest("hex");
   const fixtureFiles = [
-    { name: "events.jsonl", bytes: 3, sha256: "a".repeat(64) },
-    { name: "workspace.yaml", bytes: 3, sha256: "b".repeat(64) },
+    { name: "events.jsonl" as const, bytes: 3, sha256: digest },
+    { name: "workspace.yaml" as const, bytes: 3, sha256: digest },
   ];
-  const { broker } = fixture(async (request) => {
+  const { broker } = fixture(async (request, warmLease) => {
     switch (request.op) {
       case "readiness.native":
+        return { ready: true, bootGeneration, warmAdmission: true };
       case "readiness.nativeJournal":
+        assert.equal(warmLease?.background, true);
         return { ready: true, bootGeneration };
       case "native.start":
         assert.equal(request.expectedBootGeneration, bootGeneration);
-        assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: false });
+        assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: true });
         return { accepted: true };
+      case "native.journal.restore":
+        assert.equal(request.leaseId, leaseId);
+        operations.push(request.name);
+        return { nextOffset: 3, complete: true };
+      case "native.claim":
+        operations.push("claimed");
+        return { claimed: true };
       case "native.exchange":
         if (request.frame?.type === "open") {
-          return { admitted: true, frame: { type: "ready", retainedState: true } };
+          assert.equal(request.frame.sessionId, sdkSessionId);
+          assert.equal(request.frame.prepareSdk, true);
+          operations.push("prepared");
+          return {
+            admitted: true,
+            frame: { type: "ready", retainedState: true, prepareSdk: true },
+          };
         }
         if (request.frame?.type === "turn") {
           operations.push("model completed");
@@ -307,25 +329,38 @@ test("native Main Send only reports completion after the admitted journal publis
       }
     },
   );
-  const session = await broker.openNativeCopilot(
-    scope,
-    {
-      type: "open",
-      sessionId: randomUUID(),
-      model: "fixture",
-      github: { kind: "delegated-copilot", token: "github_pat_synthetic_only" },
-      sparky: null,
+  broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, {
+    generation,
+    withRestore(open) {
+      return open(async (worker) => ({
+        sdkSessionId,
+        leaseId,
+        lease: {
+          ...worker,
+          leaseId,
+          profileId: scope.memberId,
+          chatId: scope.sessionId,
+          lifecycleRevision: randomUUID(),
+          expected: { generation, sdkSessionId },
+        },
+        restore: {
+          files: fixtureFiles,
+          async read() {
+            return { data, totalBytes: data.length, eof: true };
+          },
+        },
+      }));
     },
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    async (worker, readWorker) => {
-      assert.deepEqual(readWorker(), worker);
-      return { leaseId, sdkSessionId };
-    },
-  );
+  });
+  await setImmediate();
+  const hot = await broker.takeReadyHot(scope, "binding", "fixture", github, undefined, generation);
+  assert.equal(hot.outcome, "ready");
+  const { session } = hot;
   try {
+    assert.ok(session.restoredJournal);
+    assert.equal(session.restoredJournal.restoredLease.expected?.generation, generation);
+    assert.deepEqual(session.restoredJournal.readWorkerFence(), session.restoredJournal.worker);
+    assert.equal(await session.claim(scope), true);
     const answer = await session.send({
       turn: {
         model: "fixture",
@@ -344,6 +379,10 @@ test("native Main Send only reports completion after the admitted journal publis
     });
     assert.deepEqual(answer, { type: "complete", text: "Synthetic reply." });
     assert.deepEqual(operations, [
+      "events.jsonl",
+      "workspace.yaml",
+      "prepared",
+      "claimed",
       "model completed",
       "closed SDK",
       "worker settled",

@@ -4579,32 +4579,35 @@ export function createProtectedHttp(options: {
                     ownerTestSessionHash: context.ownerTestSessionHash,
                     ...(mainJournalGeneration && {
                       mainCreationIntents: () => [...mainCreationIntents.values()],
-                      prepareMainJournal: async (fence) => {
-                        if (!admitStorage) {
-                          throw new ProtectedError(
-                            503,
-                            "unavailable",
-                            "Main journal storage is unavailable.",
-                          );
-                        }
-                        journalStorage ??= await admitStorage(
-                          profile.id,
-                          assertRun,
-                          "artifact",
-                          await storageLimit(assertRun),
-                        );
-                        return chats.prepareMainSdkTurn({
-                          ...fence,
-                          authority: { ...runAuthority, revalidate: checkRun },
-                          chatId: id,
-                          expectedGeneration: mainJournalGeneration,
-                          files: journalStorage.files(owned),
-                          retainForRecovery() {
-                            process.stderr.write(
-                              "Main journal turn settlement requires reconciliation.\n",
+                      prepareMainJournal: {
+                        generation: mainJournalGeneration,
+                        async prepare(fence) {
+                          if (!admitStorage) {
+                            throw new ProtectedError(
+                              503,
+                              "unavailable",
+                              "Main journal storage is unavailable.",
                             );
-                          },
-                        });
+                          }
+                          journalStorage ??= await admitStorage(
+                            profile.id,
+                            assertRun,
+                            "artifact",
+                            await storageLimit(assertRun),
+                          );
+                          return chats.prepareMainSdkTurn({
+                            ...fence,
+                            authority: { ...runAuthority, revalidate: checkRun },
+                            chatId: id,
+                            expectedGeneration: mainJournalGeneration,
+                            files: journalStorage.files(owned),
+                            retainForRecovery() {
+                              process.stderr.write(
+                                "Main journal turn settlement requires reconciliation.\n",
+                              );
+                            },
+                          });
+                        },
                       },
                     }),
                     nativeOwner: context.interactiveOwner ?? context.automationOwner,
@@ -13204,6 +13207,11 @@ export function createProtectedHttp(options: {
           "chatId" in input
             ? input.chatId
             : firstTurnChatId(authorizedUserFilesDirectory(profile.id), input.draftRequestId);
+        const main = entry && isExactProtectedMainChat(entry, profile.id);
+        const journalGeneration = main ? entry.protectedSdkJournal?.generation : undefined;
+        if (main && (!journalGeneration || traceNativeSdk)) {
+          return noContent();
+        }
         const warmAuthority = {
           profileId: profile.id,
           assertCurrent: assertGrant,
@@ -13287,6 +13295,26 @@ export function createProtectedHttp(options: {
             github,
             traceNativeSdk,
             input.provider,
+            journalGeneration
+              ? {
+                  generation: journalGeneration,
+                  withRestore: (open, signal) =>
+                    files(
+                      (owned) =>
+                        open((worker) =>
+                          chats.prepareMainSdkWarm({
+                            authority: { ...authority, assertCurrent: assertWarmCurrent },
+                            chatId: id,
+                            expectedGeneration: journalGeneration,
+                            worker,
+                            files: owned,
+                          }),
+                        ),
+                      assertWarmCurrent,
+                      signal,
+                    ),
+                }
+              : undefined,
           );
         }
         return noContent();

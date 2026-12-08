@@ -148,7 +148,10 @@ class Relay:
                 raise Refused("not-found")
             warm = self.warm.get(identity)
             if warm is not None and op not in ("workspace.close", "workspace.cancel", "workspace.status"):
-                if (op != "native.start" or request.get("sdkCache") not in (None, "seed")
+                starting = (op == "native.start" and request.get("sdkCache") in (None, "seed")
+                            and request.get("journal", {}).get("restore", True))
+                restoring = op == "native.journal.restore" and not warm.opening_sdk
+                if (not (starting or restoring)
                         or time.monotonic() >= workspace.last_used + IDLE_SECONDS):
                     raise Refused("not-ready")
             parent = self.paired.get(identity)
@@ -349,7 +352,7 @@ class Relay:
                     kind = outbound["type"]
                     if (kind == "park" or kind == "open" and
                             (outbound["sessionId"] != job.journal.session_id
-                             or outbound.get("prepareSdk") is True)):
+                             or (outbound.get("prepareSdk") is True) != (warm is not None))):
                         raise Refused("not-ready")
                     if kind == "close":
                         job.journal_close_requested = True

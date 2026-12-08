@@ -861,12 +861,15 @@ export async function runNativeProtectedTurn(options: {
         ...(sparky && { contextSize: selected.contextSize }),
         ...(journalRequestId
           ? {
-              prompt: turn.input.text,
+              prompt: turn.replyContextText
+                ? `${turn.input.text}\n\n${turn.replyContextText}`
+                : turn.input.text,
+              ...(turn.replyContextText && { displayPrompt: turn.input.text }),
               clientTurnId: journalRequestId,
               promptContext: systemPrompt,
             }
           : {
-              prompt: `${systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}`,
+              prompt: `${systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}${turn.replyContextText ? `\n\n${turn.replyContextText}` : ""}`,
             }),
         tools: definitions,
       };

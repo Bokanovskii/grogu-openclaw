@@ -459,6 +459,12 @@ struct ControlRequest {
               && (promptContext as? String).map { !$0.isEmpty && $0.utf8.count <= 64 * 1024 } == true,
               "Invalid native SDK prompt context.")
           }
+          if let displayPrompt = frame["displayPrompt"] {
+            keys.insert("displayPrompt")
+            try require(canonicalUUID(frame["clientTurnId"])
+              && (displayPrompt as? String).map { $0.utf8.count <= 64 * 1024 } == true,
+              "Invalid native SDK display prompt.")
+          }
           if let client = frame["clientTurnId"] {
             try require(canonicalUUID(client), "Invalid logical SDK turn ID.")
           }

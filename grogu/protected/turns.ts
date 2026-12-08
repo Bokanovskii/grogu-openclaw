@@ -813,7 +813,6 @@ async function runOwnerCopilotChat(
         route?.provider !== "github-copilot"
       : turn.automationContextAccess !== undefined) ||
     (turn.researchPass && !scheduled) ||
-    turn.replyContextText ||
     turn.sessionEntry?.protectedSideForkedAt;
   const unsupportedAttachment =
     (imageCount > 0 &&
@@ -1012,7 +1011,9 @@ async function runOwnerCopilotChat(
         ])}`
       : userText;
   const documentPrefix = documents ? `${attachmentGuidance(documents)}\n\n` : "";
-  const prompt = documentPrefix + conversation;
+  const prompt = [documentPrefix + conversation, turn.replyContextText]
+    .filter(Boolean)
+    .join("\n\n");
   // Count serialized bytes conservatively and leave room for the guest envelope and output.
   if (
     extendedContext &&
@@ -1888,7 +1889,6 @@ export function createCanonicalProtectedTurns(options: {
         const systemPrompt = [
           turnAgentPrompt(turn, turn.agent),
           ...(mainConnectors ? [MAIN_CONNECTOR_RESULT_GUIDANCE] : []),
-          ...(turn.replyContextText ? [turn.replyContextText] : []),
           ...(automationTools && turn.automationChat ? [automationsChatInstructions] : []),
           ...(automationTools && turn.automationDraft ? [automationsAuthoringInstructions] : []),
           ...(memberMemory ? [memberMemoryGuidance] : []),
@@ -1901,6 +1901,12 @@ export function createCanonicalProtectedTurns(options: {
             scriptSession?.bindings,
           ),
         ].join("\n\n");
+        const quotedContext = turn.replyContextText
+          ? {
+              text: turn.replyContextText,
+              fragments: [{ kind: "conversation-data" as const, text: turn.replyContextText }],
+            }
+          : undefined;
         const toolRuntimeBindings = {
           ...(mainConnectors ? { [MAIN_CONNECTOR_PLUGIN_ID]: mainConnectors } : {}),
           ...(attachmentBindings ? { [ATTACHMENT_PLUGIN_ID]: attachmentBindings } : {}),
@@ -2278,6 +2284,7 @@ export function createCanonicalProtectedTurns(options: {
                     agentDir: options.agentDir,
                     prompt: turn.input.text,
                     transcriptPrompt: turn.input.text,
+                    ...(quotedContext && { currentInboundContext: quotedContext }),
                     images: protectedAttachmentImages(turn.input.attachments ?? []),
                     ...(!researchSession && userRecorder
                       ? { userTurnTranscriptRecorder: userRecorder }
@@ -2648,6 +2655,7 @@ export function createCanonicalProtectedTurns(options: {
       id: string;
       steeringId: string;
       text: string;
+      replyContextText?: string;
       signal: AbortSignal;
       assertCurrent: () => void;
       onSettled: () => void;
@@ -2658,6 +2666,12 @@ export function createCanonicalProtectedTurns(options: {
         input.text,
         {
           queueIdentity: input.steeringId,
+          ...(input.replyContextText && {
+            currentInboundContext: {
+              text: input.replyContextText,
+              fragments: [{ kind: "conversation-data", text: input.replyContextText }],
+            },
+          }),
           abortSignal: input.signal,
           assertCurrent: input.assertCurrent,
           allowPendingUserInputAnswer: false,

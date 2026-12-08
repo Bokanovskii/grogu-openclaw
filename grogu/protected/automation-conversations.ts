@@ -1,16 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
-import type { ProtectedMessage } from "@openclaw/gateway-protocol/protected";
 import type {
   ProtectedAutomationAlert,
-  ProtectedAutomationReplyContext,
-  ProtectedAutomationReplyRequest,
-  ProtectedAutomationReplyResponse,
   ProtectedAutomationStartRequest,
   ProtectedAutomationCreationReceipt,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import type { CompletionReceipt, ResearchPublication } from "../plugins/research-topics/schema.js";
-import { withoutAutomationNoticeMarkers } from "./automation-notification-text.js";
 import type { StorageAdmission } from "./capacity.js";
 import type {
   createProtectedChatDisclosures,
@@ -35,10 +30,7 @@ type Result = { alert: Omit<ProtectedAutomationAlert, "runId">; text: string };
 
 export function createProtectedAutomationConversations(input: {
   chats: Chats;
-  chatDisclosures: Pick<
-    ReturnType<typeof createProtectedChatDisclosures>,
-    "admitTranscriptWrite" | "withTranscriptWrite"
-  >;
+  chatDisclosures: Pick<ReturnType<typeof createProtectedChatDisclosures>, "withTranscriptWrite">;
   readResult(
     authority: ConversationAdmission,
     automationId: string,
@@ -64,12 +56,6 @@ export function createProtectedAutomationConversations(input: {
   requiresMainJournal?(): boolean;
   ensureMainJournal?(authority: ConversationAdmission, chatId: string): Promise<void>;
   assertIdle(profileId: string, chatId: string, turnRunId?: string): void;
-  linkReplyTopic?(
-    authority: ConversationAdmission,
-    automationId: string,
-    request: ProtectedAutomationReplyRequest & { topicId: string },
-    chatId: string,
-  ): Promise<void>;
   creation?: {
     assertRequest?(
       authority: ConversationAdmission,
@@ -133,11 +119,6 @@ export function createProtectedAutomationConversations(input: {
     authority: ConversationAdmission,
     operation: (admitted: ConversationAdmission) => Promise<T>,
   ) => serial(authority, operation, mainId(authority));
-  const admitMain = (authority: ConversationAdmission) =>
-    input.chatDisclosures.admitTranscriptWrite({
-      ownerProfileId: authority.profileId,
-      chatId: mainId(authority),
-    });
   const withMainSource = async <T>(
     authority: ConversationAdmission,
     sourceId: string | undefined,
@@ -153,8 +134,6 @@ export function createProtectedAutomationConversations(input: {
       authority.chatWrite,
     );
   };
-  const usesMain = (request: Pick<ProtectedAutomationReplyRequest, "topicId" | "mainMessageId">) =>
-    request.topicId !== undefined || request.mainMessageId !== undefined;
   const main = async (authority: ConversationAdmission) => {
     const chatId = mainId(authority);
     const existing = (await input.chats.list(authority)).find((chat) => chat.id === chatId);
@@ -256,58 +235,6 @@ export function createProtectedAutomationConversations(input: {
     await authority.revalidate();
     authority.assertCurrent();
     return source;
-  };
-  const latest = async (authority: ConversationAdmission, automationId: string, topicId?: string) =>
-    (await input.chats.list(authority))
-      .filter(
-        (chat) =>
-          chat.automationReply?.automationId === automationId &&
-          chat.automationReply.topicId === topicId &&
-          !chat.automationRun &&
-          !chat.authoring,
-      )
-      .toSorted((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))[0];
-  const replySource = async (
-    authority: ConversationAdmission,
-    automationId: string,
-    resultId: string,
-    topicId?: string,
-  ): Promise<{ result: Result; messages?: ProtectedMessage[] }> => {
-    const result = await input.readResult(authority, automationId, resultId);
-    if (topicId === undefined) {
-      return { result };
-    }
-    const chat = await input.chats.read(authority, mainId(authority));
-    const messages = chat.messages.filter(
-      (message) =>
-        message.automationAlert?.automationId === automationId &&
-        message.automationAlert.resultId === resultId &&
-        message.automationAlert.topicId === topicId,
-    );
-    if (!messages.length) {
-      throw new ProtectedError(404, "not_found", "The retained topic result is unavailable.");
-    }
-    return { result: { ...result, alert: { ...result.alert, topicId } }, messages };
-  };
-  const selectReplyResult = (
-    source: Awaited<ReturnType<typeof replySource>>,
-    mainMessageId?: string,
-  ): Result => {
-    if (!source.messages) {
-      return { ...source.result, text: withoutAutomationNoticeMarkers(source.result.text) };
-    }
-    const selected = mainMessageId
-      ? source.messages.filter((message) => message.id === mainMessageId)
-      : source.messages;
-    const message = selected.length === 1 ? selected[0] : undefined;
-    if (!message) {
-      throw new ProtectedError(
-        422,
-        "invalid_message",
-        "Select the exact retained Research update in Main.",
-      );
-    }
-    return { ...source.result, text: message.text };
   };
   return {
     withMainSource,
@@ -487,18 +414,6 @@ export function createProtectedAutomationConversations(input: {
         );
       });
     },
-    availability(
-      caller: ConversationAdmission,
-      automationId: string,
-      resultId: string,
-      topicId?: string,
-    ) {
-      const read = topicId === undefined ? current : currentFromMain;
-      return read(caller, async (authority) => {
-        await replySource(authority, automationId, resultId, topicId);
-        return { latestChatId: (await latest(authority, automationId, topicId))?.id ?? null };
-      });
-    },
     deliver(
       authority: ConversationAdmission,
       result: { alert: ProtectedAutomationAlert; text: string },
@@ -572,173 +487,6 @@ export function createProtectedAutomationConversations(input: {
           messageId: receipt.messageId,
           completedAtMs: receipt.completedAtMs,
         };
-      });
-    },
-    reply(
-      caller: ConversationAdmission,
-      automationId: string,
-      request: ProtectedAutomationReplyRequest,
-    ): Promise<ProtectedAutomationReplyResponse> {
-      const sourceId =
-        request.destination === "main" || usesMain(request) ? mainId(caller) : undefined;
-      const bind = async (authority: ConversationAdmission) => {
-        selectReplyResult(
-          await replySource(authority, automationId, request.resultId, request.topicId),
-          request.mainMessageId,
-        );
-        const owned = await input.chats.list(authority);
-        for (const chat of owned) {
-          for (const binding of await input.chats.conversationBindings(authority, chat.id)) {
-            if (binding.requestId !== request.requestId) {
-              continue;
-            }
-            if (
-              binding.context.automationId !== automationId ||
-              !isDeepStrictEqual(binding.request, request)
-            ) {
-              throw new ProtectedError(
-                409,
-                "request_conflict",
-                "This reply request identifies another result.",
-              );
-            }
-            return { chatId: chat.id, context: binding.context, created: false };
-          }
-        }
-        let chatId: string;
-        let created = false;
-        if (request.destination === "main") {
-          chatId = (await main(authority)).chatId;
-          const chat = await input.chats.read(authority, chatId);
-          const selected = chat.messages.find((message) => message.id === request.mainMessageId);
-          if (
-            !selected?.automationAlert ||
-            selected.automationAlert.automationId !== automationId ||
-            selected.automationAlert.resultId !== request.resultId ||
-            selected.automationAlert.topicId !== request.topicId
-          ) {
-            throw new ProtectedError(
-              422,
-              "invalid_message",
-              "Select the exact automation alert in Main.",
-            );
-          }
-        } else {
-          const linked =
-            request.destination === "latest"
-              ? await latest(authority, automationId, request.topicId)
-              : undefined;
-          if (request.destination === "latest" && !linked) {
-            throw new ProtectedError(404, "not_found", "No linked chat is currently accessible.");
-          }
-          chatId =
-            linked?.id ??
-            protectedConversationId(authority.profileId, `reply:${request.requestId}`);
-          const context: ProtectedAutomationReplyContext = {
-            bindingId: protectedConversationId(authority.profileId, `binding:${request.requestId}`),
-            automationId,
-            resultId: request.resultId,
-            ...(request.topicId ? { topicId: request.topicId } : {}),
-          };
-          if (!linked) {
-            const interrupted = owned.find((chat) => chat.id === chatId);
-            if (
-              interrupted &&
-              (interrupted.automationReply?.automationId !== automationId ||
-                interrupted.automationReply.resultId !== request.resultId ||
-                interrupted.automationReply.topicId !== request.topicId ||
-                !isDeepStrictEqual(
-                  (await input.chats.readEntry(authority, chatId)).pluginExtensions?.[
-                    "alcove-conversations"
-                  ]?.request,
-                  request,
-                ))
-            ) {
-              throw new ProtectedError(
-                409,
-                "request_conflict",
-                "This reply request identifies another chat.",
-              );
-            }
-            if (!interrupted) {
-              await input.withStorage(
-                authority,
-                "create",
-                () =>
-                  input.chats.create(
-                    authority,
-                    "Automation discussion",
-                    "grogu",
-                    undefined,
-                    undefined,
-                    {
-                      chatId,
-                      kind: "reply",
-                      requestId: request.requestId,
-                      request,
-                      context,
-                    },
-                  ),
-                chatId,
-              );
-              created = true;
-            }
-          }
-        }
-        const context: ProtectedAutomationReplyContext = {
-          bindingId: protectedConversationId(authority.profileId, `binding:${request.requestId}`),
-          automationId,
-          resultId: request.resultId,
-          ...(request.topicId ? { topicId: request.topicId } : {}),
-        };
-        const binding = { requestId: request.requestId, request, context };
-        await input.withStorage(authority, "turn", async (storage) => {
-          storage?.charge(Buffer.byteLength(JSON.stringify(binding)));
-          await input.chats.recordConversationBinding(authority, chatId, binding);
-        });
-        return { chatId, context, created };
-      };
-      return withMainSource(caller, sourceId, async (admitted) => {
-        const reply = await serial(admitted, bind);
-        // Research delivery takes the conversation queue from inside its writer.
-        // Keep the source hold, but leave that queue before taking the Research writer.
-        if (request.topicId) {
-          await input.linkReplyTopic?.(
-            admitted,
-            automationId,
-            { ...request, topicId: request.topicId },
-            reply.chatId,
-          );
-        }
-        return reply;
-      });
-    },
-    async resolveReply(
-      authority: ConversationAdmission,
-      chatId: string,
-      bindingId: string,
-      retainMainSource: (admission: ProtectedChatWriteAdmission) => void,
-    ) {
-      return current(authority, async () => {
-        const binding = (await input.chats.conversationBindings(authority, chatId)).find(
-          (item) => item.context.bindingId === bindingId,
-        );
-        if (!binding) {
-          throw new ProtectedError(404, "not_found", "Reply context not found.");
-        }
-        if (usesMain(binding.request)) {
-          retainMainSource(admitMain(authority));
-        }
-        const result = selectReplyResult(
-          await replySource(
-            authority,
-            binding.context.automationId,
-            binding.context.resultId,
-            binding.context.topicId,
-          ),
-          binding.request.mainMessageId,
-        );
-        return { context: binding.context, text: result.text };
       });
     },
   };

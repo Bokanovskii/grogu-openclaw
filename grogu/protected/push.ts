@@ -258,6 +258,7 @@ async function notifyProtectedOwner(params: {
   profileId?: string;
   assertCurrent?: () => void;
   payload: { title?: string; body?: string; tag: string; url?: string };
+  onStorageDelivery?: (accepted: number) => void;
   automation?: {
     profileId: string;
     automationId: string;
@@ -269,6 +270,7 @@ async function notifyProtectedOwner(params: {
   };
 }) {
   let outcome = "failed";
+  let phase = "owner-configuration";
   let delivery:
     | {
         attempted: number;
@@ -283,10 +285,12 @@ async function notifyProtectedOwner(params: {
       outcome = "owner-not-configured";
       return;
     }
+    phase = "subscriptions";
     if (!(await hasBoundWebPushSubscriptions(params.stateDir))) {
       outcome = "no-bound-subscriptions";
       return;
     }
+    phase = "owner-admission";
     const owner = (await listProtectedAdmissions(params.stateDir)).find(
       (person) =>
         person.issuer === params.issuer &&
@@ -307,7 +311,9 @@ async function notifyProtectedOwner(params: {
       outcome = "not-service-owner";
       return;
     }
+    phase = "transport-setup";
     const send = await prepareWebPushNotificationSender(params.stateDir);
+    phase = "device-selection";
     const results = await withBoundWebPushSubscriptions(
       params.stateDir,
       async (subscriptions, assertCurrent) => {
@@ -359,6 +365,7 @@ async function notifyProtectedOwner(params: {
             assertCurrent();
             params.assertCurrent?.();
             automation?.assertCurrent();
+            phase = "provider-send";
             return send({
               subscriptions: targets,
               payload: automation
@@ -374,7 +381,9 @@ async function notifyProtectedOwner(params: {
                     return { ...params.payload, receiptToken: token };
                   }
                 : params.payload,
-              deliveryOptions: ownerDeliveryOptions,
+              deliveryOptions: params.onStorageDelivery
+                ? { ...ownerDeliveryOptions, timeout: 5_000 }
+                : ownerDeliveryOptions,
               ...(automation && {
                 onResult(result, acceptedAtMs) {
                   const token = receiptTokens.get(result.subscriptionId);
@@ -433,8 +442,17 @@ async function notifyProtectedOwner(params: {
           ),
         ].toSorted((a, b) => a - b),
       };
-      outcome = failed > 0 ? "rejected" : accepted > 0 ? "accepted" : "expired";
-      if (failed > 0) {
+      const partialStorageDelivery = Boolean(
+        params.onStorageDelivery && accepted > 0 && failed > 0,
+      );
+      outcome = partialStorageDelivery
+        ? "partially-accepted"
+        : failed > 0
+          ? "rejected"
+          : accepted > 0
+            ? "accepted"
+            : "expired";
+      if (failed > 0 && !partialStorageDelivery) {
         throw new ProtectedPushDeliveryError(accepted);
       }
     }
@@ -448,6 +466,19 @@ async function notifyProtectedOwner(params: {
           ...delivery,
         })}\n`,
       );
+    }
+    if (params.onStorageDelivery) {
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "storage-alert-push",
+          tag: params.payload.tag,
+          phase,
+          outcome,
+          statusCodes: [],
+          ...delivery,
+        })}\n`,
+      );
+      params.onStorageDelivery(delivery?.accepted ?? 0);
     }
   }
 }
@@ -479,16 +510,29 @@ export function notifyProtectedIssueReport(params: {
   });
 }
 
+async function notifyProtectedStorage(
+  owner: { stateDir: string; issuer: string; ownerSubject?: string; assertCurrent?: () => void },
+  tag: string,
+) {
+  let accepted = 0;
+  await notifyProtectedOwner({
+    ...owner,
+    payload: { tag },
+    onStorageDelivery: (count) => {
+      accepted = count;
+    },
+  });
+  return accepted > 0;
+}
+
 export function notifyProtectedHostStorage(params: {
   stateDir: string;
   issuer: string;
-  ownerSubject: string;
+  ownerSubject?: string;
+  assertCurrent?: () => void;
   thresholdGiB: 20 | 30;
 }) {
-  return notifyProtectedOwner({
-    ...params,
-    payload: { tag: `host-storage-low:${params.thresholdGiB}` },
-  });
+  return notifyProtectedStorage(params, `host-storage-low:${params.thresholdGiB}`);
 }
 
 export function notifyProtectedDiagnosticStorage(params: {
@@ -510,13 +554,11 @@ export function notifyProtectedDiagnosticStorage(params: {
 export function notifyProtectedWorkerStorage(params: {
   stateDir: string;
   issuer: string;
-  ownerSubject: string;
+  ownerSubject?: string;
+  assertCurrent?: () => void;
   pressure: "warning" | "critical";
 }) {
-  return notifyProtectedOwner({
-    ...params,
-    payload: { tag: `worker-storage-low:${params.pressure}` },
-  });
+  return notifyProtectedStorage(params, `worker-storage-low:${params.pressure}`);
 }
 
 export function notifyProtectedCopilotTokenExpiry(params: {

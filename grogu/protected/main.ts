@@ -14,6 +14,7 @@ import { loadProtectedCompiledStartupPlugins } from "./compiled-startup-plugins.
 import {
   createProtectedDeploymentControl,
   createProtectedRuntimeDisclosureTransport,
+  getStorageAlertAction,
   ownerCopilotQualificationAction,
 } from "./deployment-control.js";
 import { readSettingsJson } from "./deployment-settings.js";
@@ -606,6 +607,7 @@ async function startProtectedRuntimeWithEntries({
     path.join(path.dirname(configPath), "runtime-control.sock"),
     async (action, signal) => {
       stateOwner.assertCurrent();
+      const storageAlert = getStorageAlertAction(action);
       let result: unknown;
       if (action === "member-worker-acceptance") {
         result = await scriptAcceptance.run(signal);
@@ -614,6 +616,24 @@ async function startProtectedRuntimeWithEntries({
       } else if (action === "drain") {
         scriptAcceptance.beginClose();
         result = await app.drainUserRequests();
+      } else if (storageAlert) {
+        const { notifyProtectedHostStorage, notifyProtectedWorkerStorage } =
+          await import("./push.js");
+        const owner = {
+          stateDir,
+          issuer: accessIssuer,
+          ownerSubject: settings.ownerSubject,
+          assertCurrent: () => {
+            stateOwner.assertCurrent();
+            signal.throwIfAborted();
+          },
+        };
+        owner.assertCurrent();
+        const accepted =
+          "thresholdGiB" in storageAlert
+            ? await notifyProtectedHostStorage({ ...owner, ...storageAlert })
+            : await notifyProtectedWorkerStorage({ ...owner, ...storageAlert });
+        result = { accepted };
       } else {
         throw new Error("Unknown runtime deployment operation.");
       }

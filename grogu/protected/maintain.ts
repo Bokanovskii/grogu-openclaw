@@ -213,29 +213,28 @@ async function main() {
   const workerStorageAlert =
     action === "worker-storage-alert" && (arg === "warning" || arg === "critical");
   if ((hostStorageAlert || workerStorageAlert) && rest.length === 0) {
-    await withSettingsLock(async () => {
-      const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
-      if (settings.stateDir !== stateDir || !settings.ownerSubject) {
-        throw new MaintenanceRefused("The protected owner is not configured for storage alerts.");
+    const { callProtectedDeploymentControl, DeploymentControlHttpError } =
+      await import("./deployment-control.js");
+    try {
+      const result = await callProtectedDeploymentControl(
+        path.join(configDir, "runtime-control.sock"),
+        `${action}-${arg}`,
+      );
+      if (!isRecord(result) || result.accepted !== true) {
+        process.exitCode = 1;
       }
-      const { notifyProtectedHostStorage, notifyProtectedWorkerStorage } =
-        await import("./push.js");
-      const encryption = requireProtectedStorageEncryption();
-      try {
-        const owner = {
-          stateDir,
-          issuer: settings.accessIssuer,
-          ownerSubject: settings.ownerSubject,
-        };
-        if (workerStorageAlert) {
-          await notifyProtectedWorkerStorage({ ...owner, pressure: arg });
-        } else {
-          await notifyProtectedHostStorage({ ...owner, thresholdGiB: arg === "20" ? 20 : 30 });
-        }
-      } finally {
-        encryption.dispose();
-      }
-    });
+    } catch (error) {
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "storage-alert-push",
+          phase: "runtime-control",
+          outcome: "failed",
+          httpStatus:
+            error instanceof DeploymentControlHttpError ? (error.statusCode ?? null) : null,
+        })}\n`,
+      );
+      process.exitCode = 1;
+    }
     return;
   }
   if (action === "luna-test-grant" && (arg === "grant" || arg === "revoke") && rest.length === 0) {

@@ -85,8 +85,12 @@ type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
   images?: NativeImages;
   authority: Authority;
-  onSeatsAeroCall?(call: import("./seats-aero-mcp.js").SeatsAeroCall): void;
+  onSeatsAeroCall?(call: import("./seats-aero-mcp.js").SeatsAeroCall, callId: string): void;
   onSeatsAeroDiscovery?(result: import("./seats-aero-mcp.js").SeatsAeroDiscovery): void;
+  onSeatsAeroFlightProof?(
+    callId: string,
+    result: import("./seats-aero-mcp.js").SeatsAeroFlightProof,
+  ): void;
   onPluginLoad?(event: Extract<NativeSessionEvent, { type: "pluginLoad" }>): void | Promise<void>;
   onFrame?(type: NativeSessionEvent["type"], tool?: string): void;
   onToolEvidenceTruncated?(): void;
@@ -935,9 +939,12 @@ export async function openMemberWorkerNativeSession(options: {
                     (call) => {
                       // Discovery does not spend a tool call or suppress model fallback.
                       replaySafe = false;
-                      input.onSeatsAeroCall?.(call);
+                      input.onSeatsAeroCall?.(call, request.requestId);
                     },
                     input.onSeatsAeroDiscovery,
+                    input.onSeatsAeroFlightProof
+                      ? (result) => input.onSeatsAeroFlightProof?.(request.requestId, result)
+                      : undefined,
                   );
               seatsOutput = { requestId: request.requestId, frames };
             }

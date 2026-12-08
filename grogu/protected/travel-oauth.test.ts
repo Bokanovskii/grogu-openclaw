@@ -170,8 +170,10 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
       };
     },
     turns: {
-      models: [],
-      async run() {},
+      models: [{ provider: "anthropic", id: "synthetic", label: "Synthetic" }],
+      async run(turn) {
+        turn.captureSeatsAeroFlightProof?.("fixture-call", { body: "e30=" });
+      },
       async steer() {
         assert.fail("OAuth does not steer turns.");
       },
@@ -193,6 +195,52 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     "content-type": "application/json",
     "x-grogu-profile": await profile("owner"),
   };
+  const verifyProofStream = async (ownerTest: boolean, exactVersion: boolean) => {
+    const requestId = randomUUID();
+    const created = await fetchApp("/chats", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: `Seats proof ${requestId}` }),
+    });
+    assert.equal(created.status, 200);
+    const { chat } = await created.json();
+    const chatRoute = `/chats/${chat.id}`;
+    const streamed = await fetchApp(`${chatRoute}/turns`, {
+      method: "POST",
+      headers: {
+        ...headers,
+        ...(ownerTest && { "x-fixture-test-lane": "owner" }),
+        "x-alcove-flight-proof": `${chat.id}/${exactVersion ? chat.version : "stale"}/${requestId}`,
+      },
+      body: JSON.stringify({ requestId, text: "Synthetic award search.", provider: "anthropic" }),
+    });
+    assert.equal(streamed.status, 200);
+    const events = (await streamed.text())
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    assert.deepEqual(
+      events.filter(({ type }) => type === "flightProof"),
+      ownerTest && exactVersion
+        ? [{ type: "flightProof", requestId, callId: "fixture-call", body: "e30=" }]
+        : [],
+    );
+    const readBack = await fetchApp(chatRoute, { headers });
+    const current = (await readBack.json()).chat;
+    assert.equal(
+      (
+        await fetchApp(chatRoute, {
+          method: "DELETE",
+          headers: { ...headers, "if-match": current.version },
+        })
+      ).status,
+      204,
+    );
+  };
+  await verifyProofStream(false, true);
+  await verifyProofStream(true, false);
+  await verifyProofStream(true, true);
   assert.equal((await fetchApp(route)).status, 403);
   assert.equal(
     (
@@ -308,6 +356,11 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     }),
   );
   const reflectedCredential = Buffer.from(bearer);
+  const awardBody = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    result: { structuredContent: { flights: [{ miles_price: 60_000, remaining_seats: 4 }] } },
+  });
   let upstreamBody: ReadableStreamDefaultController<Uint8Array> | undefined;
   let unsafe = false;
   const fetchLoopback = globalThis.fetch;
@@ -317,7 +370,7 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     async (url: string | URL, init?: RequestInit) => {
       assert.equal(String(url), resource);
       assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${bearer}`);
-      const { method } = JSON.parse(String(init?.body));
+      const { method, params } = JSON.parse(String(init?.body));
       if (method === "initialize") {
         return new Response(null, { status: 429 });
       }
@@ -336,6 +389,11 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
           },
         });
       }
+      if (params?.name === "get_flights") {
+        return new Response(unsafe ? `${awardBody}${bearer}` : awardBody, {
+          headers: { "content-type": "application/json" },
+        });
+      }
       if (callAttempts++ === 0) {
         throw new TypeError("fixture transport failure");
       }
@@ -347,6 +405,37 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     assertCurrent: owner.assertCurrent,
     revalidate: async () => owner.assertCurrent(),
   };
+  const proofBodies: string[] = [];
+  const captureAwardCall = async () => {
+    let status: number | undefined;
+    for await (const frame of relaySeatsAeroMcp(
+      {
+        method: "POST",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "get_flights", arguments: {} },
+        }),
+      },
+      authority,
+      signal,
+      () => {},
+      undefined,
+      ({ body }) => proofBodies.push(Buffer.from(body, "base64").toString("utf8")),
+    )) {
+      if (frame.phase === "status") {
+        status = frame.status;
+      }
+    }
+    return status;
+  };
+  assert.equal(await captureAwardCall(), 200);
+  assert.deepEqual(proofBodies, [awardBody]);
+  unsafe = true;
+  assert.equal(await captureAwardCall(), 502);
+  assert.deepEqual(proofBodies, [awardBody]);
+  unsafe = false;
   const discovery: Pick<
     SeatsAeroDiscovery,
     "phase" | "httpStatus" | "relayStatus" | "reason" | "responseBytes"

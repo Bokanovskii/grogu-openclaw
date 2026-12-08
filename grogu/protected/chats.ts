@@ -446,7 +446,7 @@ function conversationOf(entry: SessionEntry) {
   return entry.pluginExtensions?.[conversationPluginId];
 }
 
-function isOrdinaryProtectedChat(entry: SessionEntry) {
+export function isOrdinaryProtectedChat(entry: SessionEntry) {
   return (
     !entry.protectedSideParentId &&
     !entry.protectedAutomationRunId &&

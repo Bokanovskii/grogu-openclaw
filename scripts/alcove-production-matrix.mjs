@@ -527,6 +527,23 @@ async function main() {
         "Resumed reply did not recover the exact challenge.",
       );
     });
+    if (values["owner-test"]) {
+      await fixture("owner-tool", model, async (send, record) => {
+        const nonce = `TOOL-${randomUUID()}`;
+        const reply = await send(
+          `Use the bash tool exactly once to run printf '%s\\n' '${nonce}'. Do not use any other command or tool. Reply with its output.`,
+        );
+        requireFact(
+          reply.answer.includes(nonce) && reply.saved.includes(nonce),
+          "Tool result did not match the exact challenge.",
+        );
+        const settled = record.turns[0].activities.filter(({ status }) => status !== "running");
+        requireFact(
+          settled.length === 1 && settled[0].name === "bash" && settled[0].status === "done",
+          "Expected one completed bash tool call and no other tool results.",
+        );
+      });
+    }
   }
   if (values.tools) {
     const toolModel =

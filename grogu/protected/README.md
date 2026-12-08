@@ -6149,6 +6149,8 @@ The grant gives the test member access to the owner's Copilot catalog.
 The runner makes sure that the grant uses the ordinary test member's storage.
 Owner tools and connections still act on the owner's data.
 It checks each admitted model in the live catalog in a new and resumed chat.
+For each model, it also checks one tool call in a separate disposable chat.
+The tool prints a test code and does not read or change the owner's data.
 It records streamed replies, saved replies, latency, and fixture deletion.
 Use `--model PROVIDER/ID --tools` without `--owner-test` for the public tool cases.
 Keep the private witness outside the repository.

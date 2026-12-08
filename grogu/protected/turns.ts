@@ -342,7 +342,11 @@ export type ProtectedTurn = {
     failure?: ProtectedProviderFailure,
     sdkFailure?: RetainedSdkFailure,
   ) => void;
-  toolFailure?: (toolName: string, httpStatus?: number, detail?: string) => void;
+  toolFailure?: (
+    toolName: string,
+    httpStatus?: number,
+    browserFailure?: import("../../packages/gateway-protocol/src/protected-turn-diagnostics.js").ProtectedBrowserFailureEvidence,
+  ) => void;
   hasCappedDelegatedModel?: () => boolean;
   checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;
   reasoningLength: (length: number) => void;

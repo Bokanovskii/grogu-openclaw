@@ -394,6 +394,14 @@ const browserStages = new Map([
   ["browser_navigate_back", "navigate"],
   ["browser_wait_for", "wait"],
   ["browser_click", "click"],
+  ["browser_snapshot", "snapshot"],
+  ["browser_evaluate", "evaluate"],
+]);
+const browserStartupPhases = new Map([
+  ["Alcove could not initialize the session MCP host.", "initialize"],
+  ["Alcove could not check Playwright readiness.", "readiness"],
+  ["Alcove could not start Playwright.", "start"],
+  ["Alcove could not discover Playwright tools.", "discover"],
 ]);
 
 function webActivityOrigin(value) {
@@ -401,11 +409,13 @@ function webActivityOrigin(value) {
   return url && /^https?:\/\/[a-z0-9.:[\]-]{1,240}$/u.test(url.origin) ? url.origin : undefined;
 }
 
-function browserFailureCode(data) {
-  const text = [data.error?.message, data.result?.content, data.result?.detailedContent]
+function browserFailureText(data) {
+  return [data.error?.message, data.result?.content, data.result?.detailedContent]
     .filter((value) => typeof value === "string")
-    .map((value) => value.slice(0, 8192))
-    .join("\n");
+    .map((value) => value.slice(0, 8192));
+}
+
+function browserFailureCode(text) {
   if (text.includes("Navigation is already in progress on the selected tab.")) {
     return "navigation-in-progress";
   }
@@ -592,7 +602,7 @@ function observeTools(
       ) {
         navigation = undefined;
       }
-      const stage = browserStages.get(name);
+      const stage = browserStages.get(name) ?? (browser ? "action" : undefined);
       if (stage && (browser || name === "open_alcove_browser")) {
         browserCalls.set(callId, {
           stage,
@@ -631,11 +641,30 @@ function observeTools(
       if (success && browserCall?.stage === "navigate") {
         navigation = { origin: browserCall.origin };
       }
-      const error = !success && browserCall ? browserFailureCode(data) : undefined;
+      const failureText = !success && browserCall ? browserFailureText(data) : [];
+      const error =
+        !success && browserCall ? browserFailureCode(failureText.join("\n")) : undefined;
+      const rpcPhase =
+        browserCall?.stage === "open"
+          ? browserStartupPhases.get(failureText[0]?.trim().replace(/^Error:\s*/u, ""))
+          : undefined;
+      const errorClass = rpcPhase
+        ? "Error"
+        : failureText.length
+          ? (failureText
+              .map(
+                (text) =>
+                  /^(?:### Error\r?\n\s*)?(?:Error:\s*(?=(?:TimeoutError|AbortError|TypeError):))?(TimeoutError|AbortError|TypeError|Error):/u.exec(
+                    text.trim(),
+                  )?.[1],
+              )
+              .find(Boolean) ?? "other")
+          : undefined;
       if (error === "no-page" || error === "closed") {
         navigation = undefined;
       }
-      const httpStatus = call.nativeFetch ? data.toolTelemetry?.metrics?.httpStatusCode : undefined;
+      const httpStatus =
+        call.nativeFetch || browserCall ? data.toolTelemetry?.metrics?.httpStatusCode : undefined;
       if (call.nativeFetch && (httpStatus === 404 || httpStatus === 200)) {
         const page = sourceUrl(call.url);
         if (page && httpStatus === 404) {
@@ -670,6 +699,8 @@ function observeTools(
           browserFailure: {
             ...browserCall,
             error,
+            ...(rpcPhase && { rpcPhase }),
+            ...(errorClass && { errorClass }),
             pageState:
               error === "no-page"
                 ? "no-page"

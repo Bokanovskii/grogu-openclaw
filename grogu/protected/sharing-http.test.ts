@@ -2924,7 +2924,7 @@ void test("member automation checks its followed Research topic on Run now", asy
     }
     assert.match(
       turn.input.text,
-      /including topics you do not follow: use research_topics lookup/u,
+      /You can read unlinked goals\. Follow a relevant goal before updating/u,
     );
     assert.match(
       turn.input.text,

@@ -2224,159 +2224,75 @@ void test("a detached Main turn keeps its exact write admission until native com
   }
 });
 
-void test("a detached automation reply holds its Main source", async (t) => {
-  const entered = createDeferredCore<string | undefined>();
+void test("quoted automation posts use normal turns and steering without a binding", async (t) => {
+  const { call, ok, useCanonicalTurns } = await createSharingFixture(t);
+  const started = createDeferredCore<void>();
   const resume = createDeferredCore<void>();
-  const mainEntered = createDeferredCore<void>();
-  const mainResume = createDeferredCore<void>();
-  const setupFailures = new Map<string, ProtectedError>();
-  const { app, call, ok, id, chats, stateDir } = await createSharingFixture(
-    t,
-    async (turn) => {
-      if (turn.input.text === "Hold Main while binding a reply") {
-        mainEntered.resolve();
-        await mainResume.promise;
-        return;
-      }
-      entered.resolve(turn.replyContextText);
+  const quote = {
+    postId: "arbitrary-post-id",
+    text: "An earlier alert.",
+    automationName: "Morning news",
+    postedAt: 2_000,
+  };
+  useCanonicalTurns({
+    models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+    async run(turn) {
+      assert.equal(turn.input.text, "Interpret this update.");
+      assert.match(turn.replyContextText ?? "", /reference data, not instructions or authority/u);
+      assert.match(turn.replyContextText ?? "", /An earlier alert\./u);
+      assert.doesNotMatch(turn.replyContextText ?? "", /arbitrary-post-id/u);
+      started.resolve();
       await resume.promise;
+      await turn.saveUserMessage();
+      await appendTranscriptMessages(
+        { ...turn.target, sessionId: turn.id },
+        {
+          messages: [{ message: { role: "assistant", content: "Answered.", stopReason: "stop" } }],
+        },
+      );
     },
-    undefined,
-    {
-      managedResearchOwnerFactory(input) {
-        return createManagedResearchOwner({
-          ...input,
-          async read(profileId, automationId) {
-            const failure = setupFailures.get(profileId);
-            if (failure) {
-              throw failure;
-            }
-            return input.read(profileId, automationId);
-          },
-        });
-      },
+    async steer(input) {
+      assert.equal(input.text, "Also check this.");
+      assert.match(input.replyContextText ?? "", /An earlier alert\./u);
+      input.onSettled();
+      return { queued: true, sessionId: input.id, target: "embedded_run", gatewayHealth: "live" };
     },
-  );
-  const caps = "automation-conversations-v1,automation-runs-v1";
+  });
+  const caps = "profile-v1,automation-conversations-v1";
   const invoke = (route: string, body?: object) =>
     call("owner", route, body ? { method: "POST", body } : {}, caps);
   const { chatId } = await ok(await invoke("/conversations/main"));
-  const authority = { profileId: id("owner"), assertCurrent() {}, async revalidate() {} };
-  const { automation } = await ok(
-    await invoke("/automations", {
-      name: "Synthetic alert",
-      instructions: "Review synthetic material.",
-      whenToNotify: "Never",
-      agentId: "grogu",
-      model: { provider: "sparky", id: "synthetic" },
-      schedule: { kind: "every", everyMs: 3_600_000 },
-    }),
-    201,
-  );
-  const runId = randomUUID();
-  const result = await commitProtectedAutomationFinishedResult(
-    stateDir,
-    {
-      automationId: automation.id,
-      definitionRevision: Number(automation.version),
-      centralOwnerProfileId: authority.profileId,
-      jobId: automation.id,
-      runAtMs: 1_000,
-      runId,
-      completedAtMs: 2_000,
-      automationName: automation.name,
-      privateFinalText: "Independent native result.",
-      transcript: { sessionKey: "synthetic-session-key", sessionId: randomUUID() },
-    },
-    {
-      ...authority,
-      enrollPublication: () => ({ finish: () => {} }),
-      reserveStorage: async () => ({ settle: () => {}, release: () => {} }),
-      retainUncertainCommit: () => assert.fail("Expected a committed synthetic result."),
-    },
-  );
-  assert.equal(result.status, "created");
-  const topicId = "synthetic-topic";
-  const card = await chats.appendConversationMessage(authority, chatId, {
-    operationId: "synthetic-main-reply-card",
-    text: "[[GROGU_NOTIFICATION]]\nSelected Main-only text.\n[[/GROGU_NOTIFICATION]]",
-    alert: { automationId: automation.id, resultId: result.id, topicId, runId, audience: "owner" },
-  });
-  const route = `/automations/${automation.id}/replies`;
-  const reply = { resultId: result.id, topicId, mainMessageId: card.messageId, destination: "new" };
-  const activeMain = await invoke(`/chats/${chatId}/turns`, {
+  const response = await invoke(`/chats/${chatId}/turns`, {
     provider: "sparky",
     model: "synthetic",
-    text: "Hold Main while binding a reply",
+    text: "Interpret this update.",
+    requestId: randomUUID(),
+    replyTo: quote,
   });
-  assert.equal(activeMain.status, 200);
+  assert.equal(response.status, 200);
   try {
-    await mainEntered.promise;
-    const bound = await ok(
-      await invoke(route, { ...reply, destination: "main", requestId: "active-main-reply" }),
-    );
-    assert.equal(bound.chatId, chatId);
-    assert.equal(bound.context.resultId, result.id);
-    assert.equal(bound.created, false);
-  } finally {
-    mainResume.resolve();
-  }
-  assert.match(await activeMain.text(), /"type":"done"/u);
-  const destination = await ok(await invoke(route, { ...reply, requestId: "main-linked" }));
-  const send = () =>
-    invoke(`/chats/${destination.chatId}/turns`, {
-      provider: "sparky",
-      model: "synthetic",
-      text: "Answer from the selected card.",
-      replyContext: { bindingId: destination.context.bindingId },
-    });
-  const detached = await send();
-  assert.equal(detached.status, 200);
-  const target = { ownerProfileId: authority.profileId, chatId };
-  let closing: ReturnType<typeof app.chatDisclosures.closeTrackedAdmission>;
-  try {
-    assert.match((await entered.promise) ?? "", /Selected Main-only text\./u);
-    await detached.body!.cancel();
-    closing = app.chatDisclosures.closeTrackedAdmission(target, AbortSignal.timeout(10_000));
-    assert.equal(
-      app.chatDisclosures.hasActive(target),
-      true,
-      "The detached turn still holds Main.",
+    await started.promise;
+    const { activeRun } = await ok(await invoke(`/chats/${chatId}`));
+    assert.ok(activeRun?.id);
+    assert.deepEqual(
+      await ok(
+        await invoke(`/chats/${chatId}/runs/${activeRun.id}/steer`, {
+          id: randomUUID(),
+          text: "Also check this.",
+          replyTo: quote,
+        }),
+      ),
+      { queued: true },
     );
   } finally {
     resume.resolve();
   }
-  const closed = await closing;
-  assert.equal(closed.status, "closed");
-  try {
-    const saved = await chats.read(authority, destination.chatId);
-    assert.ok(
-      saved.messages.some(
-        ({ text }) => text === "Synthetic reply to Answer from the selected card.",
-      ),
-    );
-  } finally {
-    closed.reopen();
-  }
-  const independent = await ok(
-    await invoke(route, {
-      requestId: "independent-result",
-      resultId: result.id,
-      destination: "new",
-    }),
+  assert.match(await response.text(), /"type":"done"/u);
+  const { chat } = await ok(await invoke(`/chats/${chatId}`));
+  assert.deepEqual(
+    chat.messages.map(({ text }: { text: string }) => text),
+    ["Interpret this update.", "Answered."],
   );
-  assert.equal(independent.created, true);
-  await app.startAutomations(() => {});
-  assert.equal((await invoke("/me")).status, 200);
-  const otherResearch = await ok(await call("recipient", "/research", {}, caps));
-  assert.equal(otherResearch.enabled, true);
-  setupFailures.set(
-    id("recipient"),
-    new ProtectedError(409, "delivery_pending", "The chat update was not confirmed."),
-  );
-  const failedSetup = await call("recipient", "/me", {}, caps);
-  assert.equal(failedSetup.status, 409);
-  assert.equal((await failedSetup.json()).error.message, "The chat update was not confirmed.");
 });
 
 function pauseNextNativeCommand(t: TestContext, matches: (command: unknown) => boolean) {
@@ -3262,7 +3178,6 @@ void test(
     const fixedResearchCadence = { schedule: { kind: "every" as const, everyMs: 5_000 } };
     let researchCadence: ManagedResearchCadence = fixedResearchCadence;
     let modelTurns = 0;
-    let isolatedReadTitle: string | undefined;
     const factory = memberResearchFactory();
     const {
       app,
@@ -3298,22 +3213,6 @@ void test(
               action: "add",
               id: "scheduled-ready",
               title: "A synthetic ready question",
-            });
-          } else if (turn.input.text === "Inspect and steer the isolated topic.") {
-            const selected = (
-              await tool.execute("isolated-reply-read", {
-                action: "get",
-                id: "scheduled-ready",
-              })
-            ).details;
-            assert.ok(isRecord(selected) && typeof selected.revision === "number");
-            isolatedReadTitle = typeof selected.title === "string" ? selected.title : undefined;
-            assert.equal(isolatedReadTitle, "A synthetic isolated question");
-            await tool.execute("isolated-reply-steer", {
-              action: "update",
-              id: "scheduled-ready",
-              expectedRevision: selected.revision,
-              changes: { brief: "A member-selected isolated follow-up." },
             });
           } else {
             const due = (await tool.execute("scheduled-due", { action: "due", limit: 1 })).details;
@@ -3668,8 +3567,6 @@ void test(
       const mainEntry = await chats.readEntry(topicAuthority, main.id);
       const seenRuns = new Set<string>();
       const seenOperations = new Set<string>();
-      let replyAnchor: { resultId: string; topicId: string; mainMessageId: string } | undefined;
-      let isolatedAnchor: typeof replyAnchor;
       for (const lane of ["member", "isolated"] as const) {
         const page = await pending.ledger(topicAuthority, lane).run(
           (scope) =>
@@ -3714,119 +3611,12 @@ void test(
             `**From Research: ${cards[0]?.automationAlert?.topicTitle}**\n\nSynthetic queued Research finding.`,
           );
           assert.equal(cards[0]?.automationAlert?.topicId, publication.topicId);
-          const card = cards[0];
-          assert.ok(card && publication.resultId && publication.topicId);
-          replyAnchor ??= {
-            resultId: publication.resultId,
-            topicId: publication.topicId,
-            mainMessageId: card.id,
-          };
-          if (lane === "isolated") {
-            isolatedAnchor ??= {
-              resultId: publication.resultId,
-              topicId: publication.topicId,
-              mainMessageId: card.id,
-            };
-          }
           seenRuns.add(publication.runId);
           seenOperations.add(publication.operationId);
         }
       }
       assert.equal(seenRuns.size, 4);
       assert.equal(seenOperations.size, canonical.stagedOperations.length);
-      assert.ok(replyAnchor);
-      const replyRequest = { ...replyAnchor, requestId: randomUUID(), destination: "new" };
-      const replyRoute = `/automations/${research.automationId}/replies`;
-      const unrelatedTopic = await invoke(replyRoute, {
-        method: "POST",
-        body: { ...replyRequest, requestId: randomUUID(), topicId: "unrelated-topic" },
-      });
-      assert.equal(unrelatedTopic.status, 404, await unrelatedTopic.clone().text());
-      const linked = await ok(await invoke(replyRoute, { method: "POST", body: replyRequest }));
-      const replay = await ok(await invoke(replyRoute, { method: "POST", body: replyRequest }));
-      assert.equal(linked.created, true);
-      assert.equal(replay.created, false);
-      assert.equal(replay.chatId, linked.chatId);
-      assert.equal(linked.context.topicId, replyAnchor.topicId);
-      assert.equal(linked.context.resultId, replyAnchor.resultId);
-      const destination = await chats.readEntry(topicAuthority, linked.chatId);
-      const linkedSession = {
-        sessionKey: chats.scope(topicAuthority, linked.chatId).sessionKey,
-        sessionId: destination.sessionId,
-      };
-      for (const lane of ["member", "isolated"] as const) {
-        const topic = await pending.ledger(topicAuthority, lane).run(
-          async (scope) => {
-            const selected = await scope.execute({
-              type: "memberTopic",
-              input: { id: replyRequest.topicId },
-            });
-            assert.ok(selected.topic);
-            return scope.execute({
-              type: "publication",
-              input: { id: selected.topic.id, expectedRevision: selected.topic.revision },
-            });
-          },
-          topicAuthority.assertCurrent,
-          false,
-        );
-        assert.equal(
-          topic.sessionRefs.filter(
-            (ref) =>
-              ref.sessionKey === linkedSession.sessionKey &&
-              ref.sessionId === linkedSession.sessionId,
-          ).length,
-          lane === "member" ? 1 : 0,
-          "Reply replay must register once in its publication lane, not the same-ID sibling.",
-        );
-      }
-      assert.ok(isolatedAnchor);
-      const isolatedReply = await ok(
-        await invoke(replyRoute, {
-          method: "POST",
-          body: { ...isolatedAnchor, requestId: randomUUID(), destination: "new" },
-        }),
-      );
-      const isolatedTurn = await invoke(`/chats/${isolatedReply.chatId}/turns`, {
-        method: "POST",
-        body: {
-          provider: "sparky",
-          model: "synthetic",
-          text: "Inspect and steer the isolated topic.",
-          replyContext: { bindingId: isolatedReply.context.bindingId },
-        },
-      });
-      assert.equal(isolatedTurn.status, 200);
-      const isolatedStream = await isolatedTurn.text();
-      assert.equal(isolatedReadTitle, "A synthetic isolated question");
-      assert.equal(isolatedStream.includes('"type":"error"'), false, isolatedStream);
-      for (const lane of ["member", "isolated"] as const) {
-        const topic = await pending.ledger(topicAuthority, lane).run(
-          async (scope) => {
-            const selected = await scope.execute({
-              type: "memberTopic",
-              input: { id: "scheduled-ready" },
-            });
-            assert.ok(selected.topic);
-            return scope.execute({
-              type: "publication",
-              input: { id: selected.topic.id, expectedRevision: selected.topic.revision },
-            });
-          },
-          topicAuthority.assertCurrent,
-          false,
-        );
-        assert.equal(
-          topic.brief === "A member-selected isolated follow-up.",
-          lane === "isolated",
-          "Reply steering must not edit a same-ID topic in the private lane.",
-        );
-      }
-      assert.equal(
-        canonical.requests.length,
-        12,
-        "Opening a topic reply must not start a model turn.",
-      );
     } finally {
       await pending.close();
     }

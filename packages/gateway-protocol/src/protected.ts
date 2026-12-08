@@ -24,6 +24,7 @@ import {
   ProtectedThinkLevelSchema,
   ProtectedProviderSchema,
   ProtectedCredentialSchema,
+  ProtectedReplyPostSchema,
 } from "./protected-fields.js";
 import { ProtectedFileEventSchema, ProtectedFileReferenceSchema } from "./protected-files.js";
 import {
@@ -63,6 +64,8 @@ export {
   isProtectedServiceStatus,
   ProtectedSteerSchema,
   isProtectedSteer,
+  ProtectedReplyPostSchema,
+  type ProtectedReplyPost,
   ProtectedAgentSelectionSchema,
   type ProtectedAgentSelection,
   isProtectedAgentSelection,
@@ -154,7 +157,7 @@ export const ProtectedTurnRequestSchema = node({
   credential: Type.Optional(ProtectedCredentialSchema),
   thinking: Type.Optional(ProtectedThinkLevelSchema),
   contextSize: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
-  replyContext: Type.Optional(node({ bindingId: id })),
+  replyTo: Type.Optional(ProtectedReplyPostSchema),
 });
 export const ProtectedSourceSchema = node({ title: Type.String(), url: Type.String() });
 export const ProtectedWidgetSchema = node({

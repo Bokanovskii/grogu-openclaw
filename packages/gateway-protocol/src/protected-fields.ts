@@ -39,9 +39,18 @@ export const ProtectedServiceStatusSchema = node({
 export type ProtectedServiceStatus = Static<typeof ProtectedServiceStatusSchema>;
 export const isProtectedServiceStatus = (value: unknown): value is ProtectedServiceStatus =>
   Value.Check(ProtectedServiceStatusSchema, value);
+export const ProtectedReplyPostSchema = node({
+  postId: id,
+  text: Type.String({ minLength: 1, maxLength: 4000, pattern: "\\S" }),
+  automationName: Type.Optional(Type.String({ maxLength: 160 })),
+  postedAt: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+});
+export type ProtectedReplyPost = Static<typeof ProtectedReplyPostSchema>;
+
 export const ProtectedSteerSchema = node({
   id,
   text: Type.String({ minLength: 1, maxLength: 16000 }),
+  replyTo: Type.Optional(ProtectedReplyPostSchema),
 });
 export const isProtectedSteer = (value: unknown): value is Static<typeof ProtectedSteerSchema> =>
   Value.Check(ProtectedSteerSchema, value);

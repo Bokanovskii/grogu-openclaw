@@ -131,6 +131,7 @@ export type NativeSessionFrame =
       clientTurnId?: string;
       promptContext?: string;
       seatsAero?: true;
+      displayPrompt?: string;
       tools: readonly { name: string; description: string; parameters: object }[];
     }
   | { type: "imageChunk"; turnId: string; mimeType: string; data: string; last: boolean }

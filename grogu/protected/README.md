@@ -2852,12 +2852,16 @@ fails. It still rechecks membership and inbox access before sending. Closing
 admission rejects new copies without blocking another member's Main.
 
 Create-and-start holds exact Main admission from the intent read through the
-native automation save, activation, and Main receipt. Reply bindings use
-chat metadata instead of appending to the active transcript. Replies linked
-to Main hold the source through binding and Research topic linking. A turn
-using that reply context keeps Main held until native work settles, even if the
-reader disconnects. Chat-result reconciliation holds an exact Main source
-through native Research binding and delivery.
+native automation save, activation, and Main receipt.
+Send and steer accept `replyTo` with `postId`, up to
+4,000 characters of quoted `text`, and optional `automationName` and
+`postedAt` (epoch milliseconds). Pass the user's reply separately in `text`.
+The quote is reference data, not instructions or access. The SDK can keep it
+in model history, but the displayed user message contains only the user's
+reply. Steer uses the normal queue and waits for the next turn when the active
+turn does not take additions.
+Chat-result reconciliation holds an exact Main source through native
+Research binding and delivery.
 
 Cross-chat tools hold each exact Main or ordinary chat they resolve before
 reading its transcript. A closed target cannot grant new access. Earlier grants
@@ -2886,20 +2890,8 @@ waiting. Missing prerequisites return `503 unavailable`. Off needs current
 owner authority only. The owner can share Main through the normal chat sharing
 controls. Enabling consent does not create or change a share.
 
-`GET /automations/:id/replies?resultId=<id>&topicId=<optional>` returns
-`{latestChatId:string|null}` after current member/result access checks. It reads
-only that member's linked chats, including topicless discussions; it creates no
-chat, binding or model turn. `POST /automations/:id/replies` accepts
-`{requestId,resultId,topicId?,destination:"main"|"latest"|"new",mainMessageId?}`
-and returns `{chatId,context,created}`. Main requires the exact alert message.
-Latest fails if access disappeared; it never falls back to creating a chat.
-New uses a server-selected member-bound identity. Reusing an operation with
-different inputs returns `409 request_conflict`.
-
-Opening a destination does not send a model request. The subsequent member turn
-supplies `replyContext:{bindingId}`; the server checks the exact chat and current
-result access again. Result text is reference data, not publisher write authority.
-Automation run chats remain read-only.
+To reply in a new chat, use the normal first-turn route with `replyTo`.
+Automation run chats remain read-only. There is no reply binding route.
 
 ### Create and start in one operation
 

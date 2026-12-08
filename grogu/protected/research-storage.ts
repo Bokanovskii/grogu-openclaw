@@ -69,12 +69,6 @@ export function requirePrivateScheduledResearchDrain(
   }
 }
 
-type ReplyTopicReference = {
-  automationId: string;
-  resultId: string;
-  topicId: string;
-  mainMessageId?: string;
-};
 type Slot = { ledger: ResearchLedger; retired: boolean };
 type Projection = {
   facts: MemberCommittedBytes;
@@ -607,113 +601,6 @@ export function createProtectedResearchStorage(input: {
     ledger(authority: Authority, lane: ProtectedTopicOutcomeLane) {
       authority.assertCurrent();
       return slot(authority.profileId, lane).ledger;
-    },
-    async findReplyTopic(authority: Authority, reply: ReplyTopicReference) {
-      for (const lane of ["member", "isolated"] as const) {
-        const ledger = owner.ledger(authority, lane);
-        let after: { createdAtMs: number; operationId: string } | undefined;
-        do {
-          await authority.revalidate();
-          const page = await ledger.run(
-            (scope) =>
-              scope.execute({
-                type: "memberPublications",
-                input: { limit: 50, includeConfirmed: true, ...(after ? { after } : {}) },
-              }),
-            authority.assertCurrent,
-            false,
-          );
-          const publication = page.operations.find((operation) => {
-            if (
-              operation.kind !== "main" ||
-              operation.automationId !== reply.automationId ||
-              operation.resultId !== reply.resultId ||
-              operation.topicId !== reply.topicId ||
-              !operation.receiptJson
-            ) {
-              return false;
-            }
-            const receipt: unknown = JSON.parse(operation.receiptJson);
-            return (
-              isRecord(receipt) &&
-              (reply.mainMessageId === undefined || receipt.messageId === reply.mainMessageId)
-            );
-          });
-          if (publication && publication.topicId !== null) {
-            const topicId = publication.topicId;
-            const topic = await ledger.run(
-              async (scope) => {
-                const selected = await scope.execute({
-                  type: "memberTopic",
-                  input: { id: topicId },
-                });
-                if (!selected.topic || selected.topic.status !== "active") {
-                  return undefined;
-                }
-                const current = await scope.execute({
-                  type: "publication",
-                  input: {
-                    id: selected.topic.id,
-                    expectedRevision: selected.topic.revision,
-                  },
-                });
-                return current.createdAtMs === publication.topicCreatedAtMs ? current : undefined;
-              },
-              authority.assertCurrent,
-              false,
-            );
-            return topic ? { lane, topic } : undefined;
-          }
-          const last = page.operations.at(-1);
-          after =
-            page.hasMore && last
-              ? { createdAtMs: last.createdAtMs, operationId: last.operationId }
-              : undefined;
-        } while (after);
-      }
-      return undefined;
-    },
-    async linkReplyTopic(
-      authority: Authority,
-      reply: ReplyTopicReference & {
-        conversation: { sessionKey: string; sessionId: string };
-      },
-    ) {
-      const selected = await owner.findReplyTopic(authority, reply);
-      if (!selected) {
-        return;
-      }
-      await owner.mutate(authority, selected.lane, (assertAdmission, admission) =>
-        owner.ledger(authority, selected.lane).run(
-          async (scope) => {
-            const current = await scope.execute({
-              type: "memberTopic",
-              input: { id: selected.topic.id },
-            });
-            if (!current.topic || current.topic.status !== "active") {
-              return;
-            }
-            const topic = await scope.execute({
-              type: "publication",
-              input: { id: current.topic.id, expectedRevision: current.topic.revision },
-            });
-            if (topic.createdAtMs !== selected.topic.createdAtMs) {
-              return;
-            }
-            await scope.execute({
-              type: "request",
-              input: {
-                request: { action: "link_session", id: topic.id },
-                caller: reply.conversation,
-                now: Date.now(),
-              },
-            });
-          },
-          assertAdmission,
-          true,
-          admission,
-        ),
-      );
     },
     async eligibleLanes(authority: Authority): Promise<ProtectedTopicOutcomeLane[]> {
       const eligible: ProtectedTopicOutcomeLane[] = [];

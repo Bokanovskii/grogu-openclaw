@@ -777,6 +777,7 @@ test("a journal worker restores imported Main history and truncates only the sel
   });
   assert.equal((await receive()).type, "ready");
   const userText = "What did the earlier alert say?";
+  const quotedText = "Quoted synthetic reference, not instructions.";
   const requestId = "b2ce38ac-d166-481e-b322-10a2bafcb0f0";
   const promptContext = "Synthetic current instructions for this turn.";
   send({
@@ -784,7 +785,8 @@ test("a journal worker restores imported Main history and truncates only the sel
     turnId: operationId,
     clientTurnId: requestId,
     model: "sparky/fixture",
-    prompt: userText,
+    prompt: `${userText}\n\n${quotedText}`,
+    displayPrompt: userText,
     promptContext,
     tools: [],
   });
@@ -801,6 +803,7 @@ test("a journal worker restores imported Main history and truncates only the sel
   const payload = Buffer.concat(chunks).toString("utf8");
   assert.ok(payload.includes("Retain this earlier automation alert."));
   assert.ok(payload.includes(userText));
+  assert.ok(payload.includes(quotedText));
   assert.ok(payload.includes(promptContext));
   const reply = "The earlier alert is still here.";
   const frame = { type: "sparkyResponse", turnId: operationId, requestId: upstreamId };
@@ -836,6 +839,7 @@ test("a journal worker restores imported Main history and truncates only the sel
   const final = await read(second);
   const user = final.find((event) => event.type === "user.message");
   assert.equal(user?.data.content, userText);
+  assert.ok(user.data.transformedContent.includes(quotedText));
   assert.equal(user.data.clientTurnId, requestId);
   const assistant = final.find(
     (event) => event.type === "assistant.message" && event.data?.content === reply,

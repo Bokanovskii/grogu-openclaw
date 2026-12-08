@@ -402,6 +402,12 @@ expectRefusal {
     "type": "seatsResponse", "turnId": requestID, "requestId": "bad-id", "status": 200,
   ])
 }
+var quotedTurn = nativeTurn
+quotedTurn["clientTurnId"] = requestID
+quotedTurn["displayPrompt"] = "Interpret this update."
+_ = try nativeExchange(quotedTurn)
+quotedTurn.removeValue(forKey: "clientTurnId")
+expectRefusal { _ = try nativeExchange(quotedTurn) }
 for tier in ["default", "long_context"] {
   var copilotTurn = nativeTurn
   copilotTurn["model"] = "claude-haiku-5.5"

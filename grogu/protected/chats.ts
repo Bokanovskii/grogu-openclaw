@@ -472,10 +472,6 @@ function sideOf(entry: SessionEntry) {
 
 const sideReturnModel = "protected-side-return";
 const conversationPluginId = "alcove-conversations";
-type ConversationBinding = Omit<
-  Extract<NonNullable<SdkJournalImportedMessage["operation"]>, { kind: "binding" }>,
-  "kind"
->;
 
 function conversationOf(entry: SessionEntry) {
   return entry.pluginExtensions?.[conversationPluginId];
@@ -2855,65 +2851,6 @@ export function createProtectedChats(options: {
       return (entry.protectedSdkJournal.importedIdentities ?? []).flatMap(([, item]) =>
         item.runId === runId ? (item.creationIntents ?? []) : [],
       );
-    },
-    async conversationBindings(authority: ProtectedChatAuthority, id: string) {
-      const entry = await readEntry(authority, id);
-      const metadata = conversationOf(entry)?.bindings;
-      const bindings = Array.isArray(metadata)
-        ? metadata.flatMap((item): ConversationBinding[] =>
-            isRecord(item) &&
-            typeof item.requestId === "string" &&
-            isProtectedAutomationReplyRequest(item.request) &&
-            Value.Check(ProtectedAutomationReplyContextSchema, item.context)
-              ? [{ requestId: item.requestId, request: item.request, context: item.context }]
-              : [],
-          )
-        : [];
-      const operations = await readConversationOperations(authority, id, entry);
-      return bindings.concat(
-        operations.flatMap((operation) =>
-          operation?.kind === "binding"
-            ? [
-                {
-                  requestId: operation.requestId,
-                  request: operation.request,
-                  context: operation.context,
-                },
-              ]
-            : [],
-        ),
-      );
-    },
-    async recordConversationBinding(
-      authority: ProtectedChatAuthority,
-      id: string,
-      binding: ConversationBinding,
-    ) {
-      const conflict = new ProtectedError(409, "chat_changed", "The reply destination changed.");
-      for (let attempt = 0; ; attempt++) {
-        const entry = await readEntry(authority, id);
-        const metadata = conversationOf(entry);
-        const bindings = Array.isArray(metadata?.bindings) ? metadata.bindings : [];
-        try {
-          await updateMetadata(
-            authority,
-            id,
-            String(entry.updatedAt),
-            {
-              pluginExtensions: {
-                ...entry.pluginExtensions,
-                [conversationPluginId]: { ...metadata, bindings: [...bindings, binding] },
-              },
-            },
-            conflict,
-          );
-          return;
-        } catch (error) {
-          if (error !== conflict || attempt >= 2) {
-            throw error;
-          }
-        }
-      }
     },
     async appendConversationMessage(
       authority: ProtectedChatAuthority,

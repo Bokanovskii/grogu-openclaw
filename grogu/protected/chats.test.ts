@@ -284,7 +284,6 @@ test("Main journal import must resolve stored notification targets before publis
     alert.messageId,
   );
   assert.equal((await reopened.read(authority, chatId)).messages[0]?.id, alert.messageId);
-  assert.deepEqual(await reopened.conversationBindings(authority, chatId), [binding]);
   assert.equal((await reopened.read(authority, chatId)).messages.length, 2);
   assert.deepEqual(await files.list(`chats/${chatId}/sdk-journal`), [next.generation]);
   const previousWorkerOpens = workerOpens;
@@ -334,7 +333,6 @@ test("Main journal import must resolve stored notification targets before publis
     operationId: `protected-reply-binding:${nextBindingId}`,
     message: { text: "", operation: { kind: "binding", ...nextBinding } },
   });
-  assert.deepEqual(await reopened.conversationBindings(authority, chatId), [binding, nextBinding]);
   assert.equal((await reopened.read(authority, chatId)).messages.length, 3);
   const side = await reopened.createSide(authority, chatId, { requestId: randomUUID() });
   const sideHistory = await reopened.readForTurn(authority, side.chat.id);
@@ -523,7 +521,6 @@ test("Main journal import must resolve stored notification targets before publis
     (await reopened.read(authority, chatId)).messages.map(({ id }) => id),
     [alert.messageId, legacyUser?.id, receipt?.messageId],
   );
-  assert.deepEqual(await reopened.conversationBindings(authority, chatId), [binding, nextBinding]);
   assert.equal(await reopened.readPinnedSharedChat(authority, chatId, sharePin), undefined);
   assert.equal(
     await reopened.readRetainedReportChatSource(authority, chatId, reportPin),
@@ -1446,11 +1443,10 @@ void test("an unnamed automation draft is named from its first request until it 
   assert.equal((await chats.read(authority, command.id)).title, "New automation");
 });
 
-test("automation conversations use private native Main anchors and replay-bound linked chats", async (t) => {
+test("automation conversations use private native Main anchors", async (t) => {
   const chats = await createChats(t);
   const member = { profileId: randomUUID(), assertCurrent() {}, async revalidate() {} };
   const follower = { ...member, profileId: randomUUID() };
-  const outsider = { ...member, profileId: randomUUID() };
   const automationId = randomUUID();
   const resultId = randomUUID();
   const runId = randomUUID();
@@ -1562,65 +1558,6 @@ test("automation conversations use private native Main anchors and replay-bound 
   assert.equal((await chats.read(member, main.chatId)).messages.length, 1);
   assert.equal((await chats.read(follower, followerMain.chatId)).messages.length, 0);
   await assert.rejects(chats.read(follower, main.chatId), /Chat not found/);
-  await assert.rejects(
-    conversations.availability(outsider, automationId, resultId),
-    /Result not found/,
-  );
-  assert.deepEqual(await conversations.availability(member, automationId, resultId), {
-    latestChatId: null,
-  });
-  await assert.rejects(
-    conversations.reply(member, automationId, {
-      requestId: "no-latest",
-      resultId,
-      destination: "latest",
-    }),
-    /No linked chat/,
-  );
-
-  const request = { requestId: "discussion", resultId, destination: "new" as const };
-  const created = await conversations.reply(member, automationId, request);
-  const replay = await conversations.reply(member, automationId, request);
-  assert.equal(created.created, true);
-  assert.equal(replay.created, false);
-  assert.equal(replay.chatId, created.chatId);
-  assert.deepEqual(replay.context, created.context);
-  assert.equal((await chats.read(member, created.chatId)).messages.length, 0);
-  assert.deepEqual(await conversations.availability(member, automationId, resultId), {
-    latestChatId: created.chatId,
-  });
-  await assert.rejects(
-    conversations.reply(member, automationId, {
-      ...request,
-      destination: "main",
-      mainMessageId: delivered.messageId,
-    }),
-    /another result/,
-  );
-  const selected = await conversations.reply(member, automationId, {
-    requestId: "main-reference",
-    resultId,
-    destination: "main",
-    mainMessageId: delivered.messageId,
-  });
-  assert.equal(selected.chatId, main.chatId);
-  const resolveReply = async (chatId: string) => {
-    let release: (() => void) | undefined;
-    try {
-      return await conversations.resolveReply(
-        member,
-        chatId,
-        selected.context.bindingId,
-        (admission) => {
-          release = admission.release;
-        },
-      );
-    } finally {
-      release?.();
-    }
-  };
-  assert.match((await resolveReply(main.chatId)).text, /The event moved to Tuesday/u);
-  await assert.rejects(resolveReply(created.chatId), /Reply context not found/);
 });
 
 async function seedTransientChild(t: TestContext, inSideChat = false) {

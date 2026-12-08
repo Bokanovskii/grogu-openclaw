@@ -258,6 +258,7 @@ async function sendTurn(
   session,
   {
     prompt,
+    displayPrompt,
     clientTurnId,
     attachments,
     timeoutMs,
@@ -412,6 +413,7 @@ async function sendTurn(
     .sendAndWait(
       {
         prompt,
+        ...(displayPrompt !== undefined && { displayPrompt }),
         ...(clientTurnId !== undefined && { clientTurnId }),
         ...(attachments && { attachments }),
       },

@@ -714,12 +714,20 @@ def prepare_runtime_base(context, recipe_files):
     require(recipe_files == {
         ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256",
         "browser-process.mjs", "browser-process.test.mjs", "browser-window-manager.py", "copilot-control-proof.mjs",
+        "copilot-journal.test.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-seats.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
         "copilot-owner-turn.mjs", "copilot-owner-turn.test.mjs",
         "copilot-sdk-timing.mjs", "copilot-turn.mjs", "copilot-turn-proof.mjs",
         "package-lock.json", "package.json", "prepare-artifacts.py", "requirements.in",
-        "requirements.txt", "smoke.mjs", "smoke.py", "ubuntu.sources"
+        "requirements.txt", "smoke.mjs", "smoke.py", "travel", "ubuntu.sources"
     }, "The reviewed recipe has unknown or missing files.")
+    require({
+        p.relative_to(context / "travel").as_posix()
+        for p in (context / "travel").rglob("*") if p.is_file()
+    } == {
+        "connectors.json", ".plugin/plugin.json",
+        "skills/travel-dashboard/SKILL.md", "skills/travel-dashboard/template.html",
+    }, "The reviewed Travel plugin has unknown or missing files.")
     inputs = context / "artifacts"
     extract(MEDIA / "inputs.tar", inputs)
     require({p.name for p in inputs.iterdir()} == {"apt-repo", "base-oci", "binaries", "npm-cache", "wheels"},

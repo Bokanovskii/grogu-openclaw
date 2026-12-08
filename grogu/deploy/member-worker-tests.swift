@@ -397,6 +397,14 @@ let seatsExchange = try nativeExchange(seatsTurn)
 try seatsExchange.validateResponse(json([
   "version": workerVersion, "op": "native.exchange", "requestId": requestID,
   "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
+  "frame": [
+    "type": "pluginLoad", "turnId": requestID, "plugin": "travel", "phase": "settled",
+    "status": "loaded", "loadMs": 10, "connectMs": 4, "listMs": 3, "toolCount": 1,
+  ],
+]))
+try seatsExchange.validateResponse(json([
+  "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
   "frame": ["type": "seatsRequest", "turnId": requestID, "requestId": jobID, "method": "POST"],
 ]))
 _ = try nativeExchange([

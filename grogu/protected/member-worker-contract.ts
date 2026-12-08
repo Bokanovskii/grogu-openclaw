@@ -411,6 +411,33 @@ const nativeEvent = Type.Union([
   ),
   Type.Object(
     {
+      type: Type.Literal("pluginLoad"),
+      turnId: nativeId,
+      plugin: nativeId,
+      phase: Type.Literal("requested"),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("pluginLoad"),
+      turnId: nativeId,
+      plugin: nativeId,
+      phase: Type.Literal("settled"),
+      status: Type.Union([
+        Type.Literal("loaded"),
+        Type.Literal("connector_failed"),
+        Type.Literal("failed"),
+      ]),
+      loadMs: Type.Integer({ minimum: 0 }),
+      connectMs: Type.Union([Type.Null(), Type.Integer({ minimum: 0 })]),
+      listMs: Type.Union([Type.Null(), Type.Integer({ minimum: 0 })]),
+      toolCount: Type.Integer({ minimum: 0 }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
       type: Type.Literal("complete"),
       turnId: nativeId,
       text: nativeText,

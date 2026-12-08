@@ -59,6 +59,13 @@ export type ProtectedAgentExtension = {
 
 type ProtectedAgentSkillDefinition = ProtectedAgentSkill & { guidance: string; directory: URL };
 
+type ProtectedAgentSurface = Readonly<{
+  tools: readonly ProtectedNativeTool[];
+  skillsSnapshot: SkillSnapshot;
+  systemPrompt: string;
+  isolatedSystemPrompt: string;
+}>;
+
 export type ProtectedAgentDefinition = Readonly<{
   id: string;
   name: string;
@@ -68,12 +75,9 @@ export type ProtectedAgentDefinition = Readonly<{
   examplePrompts: readonly string[];
   skills: readonly Readonly<ProtectedAgentSkillDefinition>[];
   presentation: Readonly<ProtectedAgentPresentation>;
-  tools: readonly ProtectedNativeTool[];
-  skillsSnapshot: SkillSnapshot;
-  /** Shared header followed by this agent's intent and skill descriptions. */
-  systemPrompt: string;
-  isolatedSystemPrompt: string;
-}>;
+  native: ProtectedAgentSurface;
+}> &
+  ProtectedAgentSurface;
 
 const groguAgent: ProtectedAgentExtension = {
   id: "grogu",
@@ -139,6 +143,17 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
   const selectable = loaded.filter((agent) => agent.selectable);
   const header = sharedHeader();
   const isolatedHeader = sharedHeader(false);
+  const surface = (
+    agent: (typeof loaded)[number],
+    skills: readonly Readonly<ProtectedAgentSkillDefinition>[],
+  ): ProtectedAgentSurface => ({
+    tools: skills.length
+      ? protectedAgentTools
+      : Object.freeze(protectedAgentTools.filter((name) => name !== "skills_read")),
+    skillsSnapshot: createSkillSnapshot(skills),
+    systemPrompt: agentPrompt(header, { ...agent, skills }),
+    isolatedSystemPrompt: agentPrompt(isolatedHeader, { ...agent, skills }),
+  });
   const entries = new Map<string, ProtectedAgentDefinition>(
     loaded.map((agent) => [
       agent.id,
@@ -151,10 +166,14 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
         examplePrompts: agent.examplePrompts,
         skills: agent.skills,
         presentation: agent.presentation,
-        tools: protectedAgentTools,
-        skillsSnapshot: createSkillSnapshot(agent.skills),
-        systemPrompt: agentPrompt(header, agent),
-        isolatedSystemPrompt: agentPrompt(isolatedHeader, agent),
+        ...surface(agent, agent.skills),
+        // Native Copilot delivers Travel via its plugin loader, not the host skill reader.
+        native: Object.freeze(
+          surface(
+            agent,
+            agent.skills.filter(({ id }) => id !== travelSkill.id),
+          ),
+        ),
       }),
     ]),
   );
@@ -322,9 +341,9 @@ function loadSkill(id: string, directory: URL): Readonly<ProtectedAgentSkillDefi
   const name = frontmatter.name?.trim() ?? "";
   const description = frontmatter.description?.trim() ?? "";
   let guidance = stripFrontmatterBlock(source);
-  if (guidance.includes("{{template}}")) {
+  if (id === travelSkill.id) {
     const template = readFileSync(new URL("template.html", directory), "utf8").trim();
-    guidance = guidance.replace("{{template}}", () => `\`\`\`html\n${template}\n\`\`\``);
+    guidance += `\n\n\`\`\`html\n${template}\n\`\`\``;
   }
   if (
     issues.length ||

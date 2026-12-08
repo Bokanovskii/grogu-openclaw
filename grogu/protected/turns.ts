@@ -360,7 +360,7 @@ type ProtectedMemberMemoryLease = Awaited<
   ReturnType<ReturnType<typeof createProtectedMemberMemory>["open"]>
 >;
 
-function turnAgentTools(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
+function turnAgentTools(turn: ProtectedTurn, agent: Pick<ProtectedAgentDefinition, "tools">) {
   const tools = turn.sessionAccess.memoryDisabled
     ? agent.tools.filter((name) => name !== "sessions_send")
     : agent.tools;
@@ -378,7 +378,10 @@ function turnAgentTools(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
     : tools;
 }
 
-function turnAgentPrompt(turn: ProtectedTurn, agent: ProtectedAgentDefinition) {
+function turnAgentPrompt(
+  turn: ProtectedTurn,
+  agent: Pick<ProtectedAgentDefinition, "systemPrompt" | "isolatedSystemPrompt">,
+) {
   const parts = [
     turn.automationContextAccess === "isolated" ? agent.isolatedSystemPrompt : agent.systemPrompt,
   ];
@@ -1665,8 +1668,9 @@ export function createCanonicalProtectedTurns(options: {
               )
             : undefined;
         const attachmentTools = attachmentBindings ? [ATTACHMENT_TOOL_NAME] : [];
+        const agentSurface = native ? turn.agent.native : turn.agent;
         const executionTools = [
-          ...turnAgentTools(turn, turn.agent),
+          ...turnAgentTools(turn, agentSurface),
           ...(automationTools?.names ?? []),
           ...(researchTopics ? researchToolNames : []),
           ...(memberMemory ? memberMemoryToolNames : []),
@@ -1694,7 +1698,7 @@ export function createCanonicalProtectedTurns(options: {
             .filter(Boolean)
             .join(" ");
         const systemPrompt = [
-          turnAgentPrompt(turn, turn.agent),
+          turnAgentPrompt(turn, agentSurface),
           ...(mainConnectors ? [MAIN_CONNECTOR_RESULT_GUIDANCE] : []),
           ...(automationTools && turn.automationChat ? [automationsChatInstructions] : []),
           ...(automationTools && turn.automationDraft ? [automationsAuthoringInstructions] : []),
@@ -1793,7 +1797,7 @@ export function createCanonicalProtectedTurns(options: {
                       includeToolSearchControls: false,
                       installedSkills: names.includes("skills_read")
                         ? prepareInstalledSkillCatalog({
-                            snapshot: turn.agent.skillsSnapshot,
+                            snapshot: agentSurface.skillsSnapshot,
                             workspaceDir: options.workspaceDir,
                             assertCurrent: turn.assertCurrent,
                           })
@@ -1808,7 +1812,7 @@ export function createCanonicalProtectedTurns(options: {
                     const tools = applyEmbeddedAttemptToolsAllow(
                       await createOpenClawCodingToolsInternalAsync(
                         codingToolOptions,
-                        turn.agent.skillsSnapshot?.resolvedSkills,
+                        agentSurface.skillsSnapshot.resolvedSkills,
                       ),
                       names,
                       { toolMeta: getPluginToolMeta },

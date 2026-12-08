@@ -320,8 +320,17 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
       },
       authority,
       signal,
-      ({ tool, httpStatus, relayStatus }) =>
-        reported.push({ tool, httpStatus, ...(relayStatus !== undefined && { relayStatus }) }),
+      ({ tool, httpStatus, relayStatus, credentialMs, responseHeadersMs, latencyMs }) => {
+        assert.ok(credentialMs !== null && credentialMs >= 0 && credentialMs <= latencyMs);
+        if (httpStatus === null) {
+          assert.equal(responseHeadersMs, null);
+        } else {
+          assert.ok(
+            responseHeadersMs !== null && responseHeadersMs >= 0 && responseHeadersMs <= latencyMs,
+          );
+        }
+        reported.push({ tool, httpStatus, ...(relayStatus !== undefined && { relayStatus }) });
+      },
     );
   assert.equal((await callSeats()).status, 502);
   assert.deepEqual(await (await fetchApp(route, { headers })).json(), { state: "connected" });

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "seats-aero": {
+      "type": "http",
+      "deferTools": "never",
+      "disableToolCache": true,
+      "timeout": 15000
+    }
+  }
+}

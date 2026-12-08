@@ -1370,7 +1370,6 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     { name: "script_output", arguments: {} },
   ];
   const scriptCompletions = new Map<string, string>();
-  const skillCompletions = new Map<string, string>();
   const scriptWriteRefused = new Map<string, string>();
   const fallbackPrompt = "Synthetic native fallback question.";
   const sdkTimeoutPrompt = "Synthetic worker SDK idle timeout.";
@@ -1592,6 +1591,11 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
               const lane = isolatedTurn ? "isolated" : memberTurn ? "guest" : "owner";
               if (!parityLanes.has(lane)) {
+                assert.equal(
+                  frame.seatsAero,
+                  true,
+                  `Shared Travel connection is missing for ${lane}`,
+                );
                 assert.ok(preparedDefinitions, `The ${lane} declaration must be complete`);
                 assert.deepEqual(
                   preparedDefinitions.map(({ name }) => name),
@@ -1614,28 +1618,28 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                 assert.equal(delegatedGithubToolJobs.has(request.jobId), expectDelegatedGithub);
                 assert.equal(githubToolJobs.has(request.jobId), false);
               }
-              for (const name of [
-                "file",
-                "script_execute",
-                "temporary_file_write",
-                "skills_read",
-              ]) {
+              for (const name of ["file", "script_execute", "temporary_file_write"]) {
                 assert.ok(
                   frame.tools.some((tool) => tool.name === name),
                   `${name} is missing`,
                 );
               }
-              if (frame.prompt.includes("Read the Travel dashboard skill in this side chat.")) {
-                assert.match(frame.prompt, /Travel dashboard: Plan a trip/u);
+              assert.doesNotMatch(frame.prompt, /Travel dashboard: Plan a trip/u);
+              assert.ok(!frame.tools.some(({ name }) => name === "skills_read"));
+              if (frame.prompt.includes("Add a research topic in this side chat.")) {
                 return {
                   ...base,
                   admitted: true,
                   frame: {
                     type: "tool",
                     turnId: frame.turnId,
-                    callId: "native-travel-skill",
-                    name: "skills_read",
-                    arguments: { name: "Travel dashboard" },
+                    callId: "native-research-topic",
+                    name: "research_topics",
+                    arguments: {
+                      action: "add",
+                      id: "native-research",
+                      title: "Synthetic native research",
+                    },
                   },
                 };
               }
@@ -1774,46 +1778,16 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                     },
               };
             }
-            if (frame?.type === "toolResult" && frame.callId === "native-travel-skill") {
-              assert.match(frame.text, /Work like a careful travel planner/u);
-              skillCompletions.set(request.jobId, frame.turnId);
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "activity",
-                  turnId: frame.turnId,
-                  callId: frame.callId,
-                  name: "skills_read",
-                  status: "done",
-                },
-              };
-            }
-            const completedSkill = skillCompletions.get(request.jobId);
-            if (completedSkill && frame === null) {
-              skillCompletions.delete(request.jobId);
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "tool",
-                  turnId: completedSkill,
-                  callId: "native-research-topic",
-                  name: "research_topics",
-                  arguments: {
-                    action: "add",
-                    id: "native-research",
-                    title: "Synthetic native research",
-                  },
-                },
-              };
-            }
             if (frame?.type === "toolResult" && frame.callId === "native-research-topic") {
               assert.match(frame.text, /"id":"native-research"/u);
               return {
                 ...base,
                 admitted: true,
-                frame: { type: "complete", turnId: frame.turnId, text: "Read the travel skill." },
+                frame: {
+                  type: "complete",
+                  turnId: frame.turnId,
+                  text: "Added the research topic.",
+                },
               };
             }
             if (frame?.type === "toolResult" && frame.callId === "scheduled-private-request") {
@@ -2764,7 +2738,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   assert.ifError(failure);
   assert.equal(sawIsolatedTurn, true);
   assert.deepEqual(parityLanes, new Set(["owner", "guest", "isolated"]));
-  const { chat: skillSide } = await ok(
+  const { chat: researchSide } = await ok(
     await call(
       "admin",
       `/chats/${chat.id}/side`,
@@ -2773,31 +2747,23 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     ),
     201,
   );
-  const skillTurn = await call(
+  const sideTurn = await call(
     "admin",
-    `/chats/${skillSide.id}/turns`,
+    `/chats/${researchSide.id}/turns`,
     {
       method: "POST",
       body: {
         provider: model.provider,
         model: model.id,
-        text: "Read the Travel dashboard skill in this side chat.",
+        text: "Add a research topic in this side chat.",
       },
     },
-    "side-chats-v1,activity-details-v1",
+    "side-chats-v1",
   );
-  assert.equal(skillTurn.status, 200);
-  const skillStream = await skillTurn.text();
+  assert.equal(sideTurn.status, 200);
+  const sideStream = await sideTurn.text();
   assert.ifError(failure);
-  assert.match(skillStream, /"type":"done"/u);
-  const { chat: reloadedSkillSide } = await ok(
-    await call("admin", `/chats/${skillSide.id}`, {}, "side-chats-v1,activity-details-v1"),
-  );
-  const savedSkill = reloadedSkillSide.messages
-    .at(-1)
-    ?.activity?.find(({ id }: { id: string }) => id === "native-travel-skill");
-  assert.equal(savedSkill?.status, "done");
-  assert.equal(savedSkill?.detail?.skill, "Travel dashboard");
+  assert.match(sideStream, /"type":"done"/u);
   const {
     automationId,
     version: researchVersion,

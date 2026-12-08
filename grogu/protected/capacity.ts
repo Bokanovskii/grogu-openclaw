@@ -11,7 +11,8 @@ import {
 } from "../../src/infra/authorized-user-files.js";
 import { FsSafeError } from "../../src/infra/fs-safe.js";
 import type { ProtectedAutomationStorageUsage } from "../../src/state/protected-automations.js";
-import { chatFilesDirectory } from "./chat-files.js";
+import { chatFilesDirectory, chatSdkJournalDirectory } from "./chat-files.js";
+import { validProtectedChatId } from "./chat-session-store.js";
 import type { ProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import {
@@ -37,7 +38,7 @@ import {
 const MiB = 1024 * 1024;
 const chatBytes = 32 * 1024;
 const admissionByteLimit = 8 * MiB;
-const idleMeasurementLifetimeMs = 5 * 60_000;
+const idleMeasurementRefreshAgeMs = 5 * 60_000;
 const idleMeasurementRefreshMarginMs = 60_000;
 const idleReceiptBatchSize = 256;
 export const storageEntryOverheadBytes = 4096;
@@ -55,18 +56,7 @@ export type StorageFiles = AuthorizedUserFiles & {
   updateText(name: string, update: (current: string | undefined) => string): Promise<void>;
 };
 
-type UnpreparedStorageReason =
-  | "unprepared"
-  | "nonreusable"
-  | "untracked-mutation"
-  | "artifact-recovery"
-  | "accounting-change";
-type StorageScanReason =
-  | UnpreparedStorageReason
-  | "expired"
-  | "headroom"
-  | "exact-required"
-  | "ledger-released";
+type StorageScanReason = "unprepared" | "nonreusable" | "artifact-recovery" | "accounting-change";
 
 export type StorageAdmission = {
   // Time spent behind other admissions, then measuring storage (zero when the ledger was reused).
@@ -75,8 +65,10 @@ export type StorageAdmission = {
   scanReason?: StorageScanReason;
   release(): void;
   charge(bytes: number): void;
+  chargeChatTranscript(id: string, bytes: number): void;
   chargeChatCreation(): void;
   chargeEmptyChatTranscript(bytes: number): void;
+  chargeForkTranscript(bytes: number): void;
   recordCreatedChat(id: string, sessionKey: string): void;
   rollbackFirstTurn(): void;
   chargeAutomationCreate(storedBytes: number): void;
@@ -130,18 +122,18 @@ type StorageMeasurementOptions = {
   chats: Pick<ProtectedChats, "capacityEntries" | "transcriptBytes">;
   maxFileBytes: number | null;
   automationUsage?: (
-    profileId: string,
+    profileId: string | null,
     assertCurrent: () => void,
   ) => Promise<ProtectedAutomationStorageUsage>;
   storedDataUsage?: (
-    profileId: string,
+    profileId: string | null,
     assertCurrent: () => void,
   ) => Promise<readonly StoredDataEntry[]>;
 };
 
 export async function measureProtectedStorage(
   options: StorageMeasurementOptions,
-  profileId: string,
+  profileId: string | null,
   assertCurrent: () => void,
   includeOtherProfiles: boolean,
   onPersonalChat?: (chat: ProtectedChatStorage["chats"][number]) => void,
@@ -209,9 +201,9 @@ export async function measureProtectedStorage(
     encryption: options.encryption,
     directory: memberMemoryDirectory,
     entryOverhead: storageEntryOverheadBytes,
-    ...(includeOtherProfiles ? {} : { profileId }),
+    ...(!includeOtherProfiles && profileId !== null ? { profileId } : {}),
   });
-  const ownDirectory = authorizedUserFilesDirectory(profileId);
+  const ownDirectory = profileId === null ? undefined : authorizedUserFilesDirectory(profileId);
   for (const [directory, bytes] of memberMemory) {
     if (includeOtherProfiles || directory === ownDirectory) {
       globalBytes += bytes;
@@ -282,7 +274,6 @@ export function createStorageAdmission(
   type Reservation = { profileId: string };
   type Ledger = StoredDataLedger & {
     measuredAt: number;
-    generation: number | undefined;
     reusable: boolean;
     active: Set<Reservation>;
     baseline: Map<string, { profileId: string; id: string; bytes: number }>;
@@ -292,6 +283,7 @@ export function createStorageAdmission(
     memoryBytes: Map<string, number>;
     memoryAccounted: Set<string>;
     postMeasurementChatFiles: Map<string, number>;
+    postMeasurementTranscripts: Map<string, number>;
   };
   const entryKey = (entry: { profileId: string; id: string; sessionKey: string }) =>
     JSON.stringify([entry.profileId, entry.id, entry.sessionKey]);
@@ -306,13 +298,11 @@ export function createStorageAdmission(
   const chatKey = (profileId: string, id: string) => JSON.stringify([profileId, id]);
   const automationKey = (profileId: string, id: string) => JSON.stringify([profileId, id]);
   let ledger: Ledger | undefined;
-  let idle: { account: Ledger; measured: boolean } | undefined;
-  let unpreparedReason: UnpreparedStorageReason = "unprepared";
-  let mutations = 0;
-  let generation = 0;
+  let idle: Ledger | undefined;
+  let unpreparedReason: StorageScanReason = "unprepared";
   let admissionEpoch = 0;
+  let listenerInitialized = false;
   let scanInProgress: Promise<void> | undefined;
-  let pendingFileWrites = 0;
   type StoredDataScanChange =
     | { kind: "retire"; change: StoredDataRetirement }
     | { kind: "transfer"; change: StoredDataTransfer };
@@ -325,9 +315,11 @@ export function createStorageAdmission(
   const forgetChat = (account: Ledger, profileId: string, id: string) => {
     const chatIdentity = chatKey(profileId, id);
     const newFiles = account.postMeasurementChatFiles.get(chatIdentity) ?? 0;
+    const newTranscript = account.postMeasurementTranscripts.get(chatIdentity) ?? 0;
     account.postMeasurementChatFiles.delete(chatIdentity);
-    account.globalBytes -= newFiles;
-    account.users.set(profileId, (account.users.get(profileId) ?? 0) - newFiles);
+    account.postMeasurementTranscripts.delete(chatIdentity);
+    account.globalBytes -= newFiles + newTranscript;
+    account.users.set(profileId, (account.users.get(profileId) ?? 0) - newFiles - newTranscript);
     for (const [key, entry] of account.baseline) {
       if (entry.profileId === profileId && entry.id === id) {
         account.globalBytes -= entry.bytes;
@@ -355,7 +347,7 @@ export function createStorageAdmission(
     account.users.set(entry.profileId, (account.users.get(entry.profileId) ?? 0) - bytes);
   };
   const measureLedger = async (
-    profileId: string,
+    profileId: string | null,
     assertCurrent: () => void,
     publish: (account: Ledger) => void,
     mode: "request" | "idle" = "request",
@@ -365,8 +357,6 @@ export function createStorageAdmission(
       deletedAutomations: new Map<string, ProtectedAutomationStorageUsage["entries"][number]>(),
       storedDataChanges: new Array<StoredDataScanChange>(),
     };
-    // An open mutation can commit after its files have already been read.
-    const scanGeneration = mutations === 0 ? generation : undefined;
     scans.add(scan);
     const foreground = mode === "request" ? Promise.withResolvers<void>() : undefined;
     if (foreground) {
@@ -405,7 +395,6 @@ export function createStorageAdmission(
         globalBytes,
         users,
         measuredAt: performance.now(),
-        generation: scanGeneration,
         reusable: true,
         active: new Set<Reservation>(),
         baseline,
@@ -415,6 +404,7 @@ export function createStorageAdmission(
         memoryBytes,
         memoryAccounted: new Set<string>(),
         postMeasurementChatFiles: new Map<string, number>(),
+        postMeasurementTranscripts: new Map<string, number>(),
         storedEntries,
         retiredStoredEntries: new Map<string, StoredDataEntry | null>(),
       };
@@ -449,6 +439,7 @@ export function createStorageAdmission(
     operation:
       | "create"
       | "create-empty"
+      | "create-fork"
       | "first-turn"
       | "turn"
       | "automation"
@@ -460,7 +451,10 @@ export function createStorageAdmission(
     userLimitBytes: number | null = options.limits.userBytes,
   ): Promise<StorageAdmission> => {
     const requestedAt = performance.now();
-    admissionEpoch++;
+    const queuedWithLedger = !listenerInitialized || ledger !== undefined || idle !== undefined;
+    if (queuedWithLedger) {
+      admissionEpoch++;
+    }
     const previous = pending;
     let unlock!: () => void;
     pending = new Promise<void>((resolve) => {
@@ -474,20 +468,18 @@ export function createStorageAdmission(
     let pendingWrites = 0;
     let currentLedger: Ledger | undefined;
     let currentReservation: Reservation | undefined;
+    let releaseTurnHeadroom: (() => void) | undefined;
     const finishReservation = () => {
       if (!active && pendingWrites === 0 && currentLedger && currentReservation) {
+        releaseTurnHeadroom?.();
+        releaseTurnHeadroom = undefined;
         currentLedger.active.delete(currentReservation);
         if (currentLedger.active.size === 0 && ledger === currentLedger) {
           ledger = undefined;
           // Metered charges bound growth without needing to wait for an exact refresh.
-          if (
-            options.idleMeasurement &&
-            currentLedger.reusable &&
-            currentLedger.generation === generation &&
-            mutations === 0
-          ) {
-            idle = { account: currentLedger, measured: false };
-          } else if (currentLedger.generation === generation && !currentLedger.reusable) {
+          if (options.idleMeasurement && currentLedger.reusable) {
+            idle = currentLedger;
+          } else if (!currentLedger.reusable) {
             unpreparedReason = "nonreusable";
           }
           scheduleIdleMeasurement(profileId);
@@ -523,102 +515,52 @@ export function createStorageAdmission(
       } else {
         assertDisk();
       }
-      const measure = async (reason: StorageScanReason) => {
-        scanReason = reason;
-        unpreparedReason = "unprepared";
-        const start = performance.now();
-        await measureLedger(profileId, assertCurrent, (account) => {
-          ledger = account;
-        });
-        scanMs += performance.now() - start;
-      };
-      // Require space for the whole reservation before using the prepared upper bound.
-      const prepared = idle?.account;
       const createsChat = operation === "create" || operation === "create-empty";
-      const reusableAdmission =
-        operation === "turn" ||
-        operation === "first-turn" ||
-        operation === "create-empty" ||
-        operation === "stored-data" ||
-        deletesMemory;
-      const canUsePrepared = idle?.measured || reusableAdmission;
-      idle = undefined;
-      const initial =
-        (createsChat || operation === "first-turn" ? chatBytes : 0) +
-        (operation === "turn" || operation === "first-turn" ? 16 * 1024 : 0);
+      const sendsTurn = operation === "turn" || operation === "first-turn";
+      const turnHeadroom = sendsTurn ? 16 * 1024 : 0;
+      const initial = (createsChat || operation === "first-turn" ? chatBytes : 0) + turnHeadroom;
       if (!ledger) {
-        if (!prepared) {
-          await measure(mutations ? "untracked-mutation" : unpreparedReason);
-        } else if (
-          !canUsePrepared ||
-          !(reusableAdmission || createsChat || operation === "automation")
-        ) {
-          await measure("exact-required");
-        } else if (performance.now() - prepared.measuredAt >= idleMeasurementLifetimeMs) {
-          await measure("expired");
-        } else {
+        if (idle) {
           options.idleMeasurement?.assertCurrent();
-          accountMemory(prepared, profileId);
-          if (
-            deletesMemory ||
-            userLimitBytes === null ||
-            (prepared.globalBytes + admissionByteLimit <= options.limits.globalBytes &&
-              (prepared.users.get(profileId) ?? 0) + admissionByteLimit <= userLimitBytes)
-          ) {
-            ledger = prepared;
-            unpreparedReason = "unprepared";
-          } else {
-            await measure("headroom");
+          ledger = idle;
+          idle = undefined;
+        } else {
+          if (listenerInitialized) {
+            scheduleIdleMeasurement(profileId);
+            throw new ProtectedError(
+              503,
+              "storage_unavailable",
+              "Storage accounting is refreshing. Try again shortly.",
+            );
           }
+          scanReason = unpreparedReason;
+          const start = performance.now();
+          await measureLedger(profileId, assertCurrent, (account) => {
+            ledger = account;
+          });
+          scanMs = performance.now() - start;
         }
-      }
-      if (ledger && !scanReason) {
-        accountMemory(ledger, profileId);
-        if (
-          !deletesMemory &&
-          pendingFileWrites === 0 &&
-          (ledger.globalBytes + initial > options.limits.globalBytes ||
-            (userLimitBytes !== null &&
-              (ledger.users.get(profileId) ?? 0) + initial > userLimitBytes))
-        ) {
-          const existing = ledger;
-          const entries = await options.chats.capacityEntries();
-          assertCurrent();
-          if (ledger !== existing) {
-            await measure("ledger-released");
-          } else {
-            const present = new Set(entries.map(entryKey));
-            // Reclaim only original measured chat bytes. New charges stay reserved.
-            for (const [key, entry] of existing.baseline) {
-              if (!present.has(key)) {
-                existing.globalBytes -= entry.bytes;
-                existing.users.set(
-                  entry.profileId,
-                  (existing.users.get(entry.profileId) ?? 0) - entry.bytes,
-                );
-                existing.baseline.delete(key);
-              }
-            }
-          }
-        }
+        unpreparedReason = "unprepared";
       }
       const account = ledger;
       if (!account) {
         throw new Error("Alcove storage measurement did not complete");
       }
-      if (!reusableAdmission) {
-        account.reusable = false;
+      if (!queuedWithLedger) {
+        admissionEpoch++;
       }
       accountMemory(account, profileId);
       const reservation: Reservation = { profileId };
       let stagedFirstTurnFileBytes = operation === "first-turn" ? 0 : undefined;
-      let emptyChatTranscriptBytes = 0;
+      let createdTranscriptBytes = 0;
       const createdChatFiles = new Map<string, { chatId: string; bytes: number }>();
       currentLedger = account;
       currentReservation = reservation;
       account.active.add(reservation);
       const admissionLimit =
-        operation === "artifact" ? Number.MAX_SAFE_INTEGER : admissionByteLimit;
+        operation === "artifact" || operation === "create-fork"
+          ? Number.MAX_SAFE_INTEGER
+          : admissionByteLimit;
       let remaining = admissionLimit;
       let failure: ProtectedError | undefined;
       const charge = (bytes: number) => {
@@ -660,6 +602,10 @@ export function createStorageAdmission(
         account.users.set(profileId, (account.users.get(profileId) ?? 0) - bytes);
         remaining = Math.min(admissionLimit, remaining + bytes);
       };
+      if (turnHeadroom) {
+        // Transcript and file writes settle their own bytes. This charge only admits the turn.
+        releaseTurnHeadroom = () => refund(turnHeadroom);
+      }
       const storedDataOptions = {
         account,
         profileId,
@@ -679,6 +625,17 @@ export function createStorageAdmission(
         scanReason,
         release,
         charge,
+        chargeChatTranscript(id, bytes) {
+          charge(bytes);
+          if (stagedFirstTurnFileBytes !== undefined) {
+            // Until creation commits, rollback owns all charges for the missing chat.
+            createdTranscriptBytes += bytes;
+          } else {
+            const key = chatKey(profileId, id);
+            const entries = account.postMeasurementTranscripts;
+            entries.set(key, (entries.get(key) ?? 0) + bytes);
+          }
+        },
         retainPendingWrite() {
           pendingWrites++;
           let settled = false;
@@ -712,16 +669,28 @@ export function createStorageAdmission(
             throw new Error("Only empty chat creation can reserve its transcript header");
           }
           charge(bytes);
-          emptyChatTranscriptBytes += bytes;
+          createdTranscriptBytes += bytes;
+        },
+        chargeForkTranscript(bytes) {
+          if (operation !== "create-fork") {
+            throw new Error("Only a side-chat fork can reserve its inherited transcript");
+          }
+          assertDisk(bytes);
+          charge(chatBytes + bytes);
+          createdTranscriptBytes += bytes;
         },
         recordCreatedChat(id: string, sessionKey: string) {
-          if (!createsChat && stagedFirstTurnFileBytes === undefined) {
+          if (
+            !createsChat &&
+            operation !== "create-fork" &&
+            stagedFirstTurnFileBytes === undefined
+          ) {
             throw new Error("Only chat creation can record a new chat");
           }
           account.baseline.set(entryKey({ profileId, id, sessionKey }), {
             profileId,
             id,
-            bytes: chatBytes + emptyChatTranscriptBytes + (stagedFirstTurnFileBytes ?? 0),
+            bytes: chatBytes + createdTranscriptBytes + (stagedFirstTurnFileBytes ?? 0),
           });
           stagedFirstTurnFileBytes = undefined;
         },
@@ -730,6 +699,7 @@ export function createStorageAdmission(
             throw new Error("Only an unsettled first-turn admission can roll back.");
           }
           refund(admissionLimit - remaining);
+          releaseTurnHeadroom = undefined;
           stagedFirstTurnFileBytes = undefined;
         },
         chargeAutomationCreate(storedBytes) {
@@ -886,6 +856,48 @@ export function createStorageAdmission(
             }
             return total;
           };
+          const creditCreatedFile = (name: string, bytes: number) => {
+            const created = createdChatFiles.get(name);
+            if (!created || created.bytes !== bytes) {
+              return;
+            }
+            const key = chatKey(profileId, created.chatId);
+            const fresh = account.postMeasurementChatFiles.get(key) ?? 0;
+            if ((stagedFirstTurnFileBytes ?? fresh) < bytes) {
+              return;
+            }
+            createdChatFiles.delete(name);
+            if (stagedFirstTurnFileBytes !== undefined) {
+              stagedFirstTurnFileBytes -= bytes;
+            } else {
+              account.postMeasurementChatFiles.set(key, fresh - bytes);
+            }
+            refund(bytes);
+          };
+          const accountChatFileDelta = (chatId: string, delta: number) => {
+            if (stagedFirstTurnFileBytes !== undefined) {
+              // A rejected upload has no chat to credit on a later deletion.
+              const accounted = Math.max(delta, -stagedFirstTurnFileBytes);
+              stagedFirstTurnFileBytes += accounted;
+              return accounted;
+            }
+            const key = chatKey(profileId, chatId);
+            const fresh = account.postMeasurementChatFiles.get(key) ?? 0;
+            let accounted = delta;
+            if (fresh + delta < 0) {
+              const baseline = [...account.baseline.values()].find(
+                (entry) => entry.profileId === profileId && entry.id === chatId,
+              );
+              if (!baseline || baseline.bytes < -(fresh + delta)) {
+                accounted = -fresh;
+              } else {
+                // Chat deletion will credit the remaining baseline.
+                baseline.bytes += fresh + delta;
+              }
+            }
+            account.postMeasurementChatFiles.set(key, Math.max(0, fresh + accounted));
+            return accounted;
+          };
           const chargedWrite = async (name: string, bytes: number, write: () => Promise<void>) => {
             let before: number;
             try {
@@ -899,38 +911,13 @@ export function createStorageAdmission(
               const delta = after - before;
               const [kind, chatId] = name.split("/");
               let accountedDelta = Math.max(0, delta);
-              const measuredShrink =
-                delta < 0 && mutations === 0 && account.generation === generation;
+              const measuredShrink = delta < 0 && account.reusable;
               if (kind === memberMemoryDirectory && measuredShrink) {
                 accountedDelta = delta;
               } else if (kind === "chats" && chatId && (delta > 0 || measuredShrink)) {
-                // A rejected upload has no chat to credit on a later deletion.
-                if (stagedFirstTurnFileBytes !== undefined) {
-                  accountedDelta = Math.max(delta, -stagedFirstTurnFileBytes);
-                  stagedFirstTurnFileBytes += accountedDelta;
-                } else {
-                  const key = chatKey(profileId, chatId);
-                  const fresh = account.postMeasurementChatFiles.get(key) ?? 0;
-                  if (fresh + delta < 0) {
-                    // Deletion also credits the baseline. Debit measured bytes here first.
-                    const baseline = [...account.baseline.values()].find(
-                      (entry) => entry.profileId === profileId && entry.id === chatId,
-                    );
-                    if (baseline && baseline.bytes >= -(fresh + delta)) {
-                      baseline.bytes += fresh + delta;
-                      accountedDelta = delta;
-                    } else {
-                      accountedDelta = -fresh;
-                    }
-                  } else {
-                    accountedDelta = delta;
-                  }
-                  account.postMeasurementChatFiles.set(key, Math.max(0, fresh + accountedDelta));
-                }
+                accountedDelta = accountChatFileDelta(chatId, delta);
               }
-              if (accountedDelta > delta) {
-                account.reusable = false;
-              }
+              // Unproved shrink stays charged until measurement confirms it.
               refund(bytes - Math.min(bytes, accountedDelta));
             };
             try {
@@ -951,7 +938,6 @@ export function createStorageAdmission(
           };
           const withMutation = async (write: () => Promise<void>) => {
             pendingWrites++;
-            pendingFileWrites++;
             try {
               await withFileLock(async () => {
                 await scanInProgress;
@@ -959,7 +945,6 @@ export function createStorageAdmission(
               });
             } finally {
               pendingWrites--;
-              pendingFileWrites--;
               finishReservation();
             }
           };
@@ -1010,39 +995,30 @@ export function createStorageAdmission(
               return withMutation(() => files.move(from, to));
             },
             remove(name) {
-              account.reusable = false;
-              return withMutation(() => files.remove(name));
+              return withMutation(async () => {
+                const [, chatId, , generation] = name.split("/");
+                // Journal replacement owns this generation through removal. Measure
+                // just that tree while holding the member's metered file writer.
+                const bytes =
+                  account.reusable &&
+                  chatId &&
+                  validProtectedChatId(chatId) &&
+                  generation &&
+                  validProtectedChatId(generation) &&
+                  name === `${chatSdkJournalDirectory(chatId)}/${generation}`
+                    ? await measureAuthorizedUserFileTree(files, name, storageEntryOverheadBytes)
+                    : 0;
+                await files.remove(name);
+                if (bytes && chatId && account.reusable) {
+                  refund(-accountChatFileDelta(chatId, -bytes));
+                }
+              });
             },
             removeFile(name) {
               return withMutation(async () => {
-                // Failed-turn cleanup can credit only files charged by this admission.
-                const created = createdChatFiles.get(name);
-                const key = created && chatKey(profileId, created.chatId);
-                const fresh = (key && account.postMeasurementChatFiles.get(key)) || 0;
-                const chargedBytes = stagedFirstTurnFileBytes ?? fresh;
-                if (
-                  !created ||
-                  !key ||
-                  created.bytes > chargedBytes ||
-                  (await size(name)) !== created.bytes
-                ) {
-                  account.reusable = false;
-                  await files.removeFile(name);
-                  return;
-                }
-                try {
-                  await files.removeFile(name);
-                } catch (error) {
-                  account.reusable = false;
-                  throw error;
-                }
-                createdChatFiles.delete(name);
-                if (stagedFirstTurnFileBytes !== undefined) {
-                  stagedFirstTurnFileBytes -= created.bytes;
-                } else {
-                  account.postMeasurementChatFiles.set(key, fresh - created.bytes);
-                }
-                refund(created.bytes);
+                const bytes = createdChatFiles.has(name) ? await size(name) : 0;
+                await files.removeFile(name);
+                creditCreatedFile(name, bytes);
               });
             },
             async removeFileIfBytesMatch(name, expected, revalidate) {
@@ -1056,32 +1032,17 @@ export function createStorageAdmission(
                   return;
                 }
                 const bytes = await size(name);
-                try {
-                  await files.removeFile(name);
-                } catch (error) {
-                  account.reusable = false;
-                  throw error;
-                }
-                if (
-                  deletesMemory &&
-                  name.startsWith(`${memberMemoryDirectory}/`) &&
-                  account.reusable &&
-                  mutations === 0 &&
-                  account.generation === generation
-                ) {
+                await files.removeFile(name);
+                if (name.startsWith(`${memberMemoryDirectory}/`) && account.reusable) {
                   refund(bytes);
-                } else {
-                  account.reusable = false;
-                  if (!deletesMemory) {
-                    refund(bytes);
-                  }
+                } else if (!deletesMemory) {
+                  creditCreatedFile(name, bytes);
                 }
                 removed = true;
               });
               return removed;
             },
             removeEmptyDirectory(name) {
-              account.reusable = false;
               return withMutation(() => files.removeEmptyDirectory(name));
             },
             async updateText(name, update) {
@@ -1123,7 +1084,7 @@ export function createStorageAdmission(
       unlock();
     }
   };
-  let preparing = false;
+  let preparing: Promise<void> | undefined;
   let requestedMeasurement: string | undefined;
   function scheduleIdleMeasurement(requestedFor?: string) {
     const owner = options.idleMeasurement;
@@ -1132,16 +1093,14 @@ export function createStorageAdmission(
     }
     requestedMeasurement = requestedFor ?? requestedMeasurement;
     const profileId = requestedMeasurement;
-    if (profileId === undefined || preparing || ledger || mutations !== 0) {
+    if (profileId === undefined || preparing || ledger) {
       return;
     }
     requestedMeasurement = undefined;
-    const epoch = generation;
     const admittedEpoch = admissionEpoch;
-    preparing = true;
     const work = pending
       .then(async () => {
-        if (epoch !== generation || admittedEpoch !== admissionEpoch || ledger || mutations !== 0) {
+        if (admittedEpoch !== admissionEpoch || ledger) {
           return;
         }
         owner.assertCurrent();
@@ -1150,8 +1109,8 @@ export function createStorageAdmission(
           owner.assertCurrent,
           (account) => {
             owner.assertCurrent();
-            if (epoch === generation && admittedEpoch === admissionEpoch) {
-              idle = { account, measured: true };
+            if (admittedEpoch === admissionEpoch) {
+              idle = account;
             }
           },
           "idle",
@@ -1163,13 +1122,42 @@ export function createStorageAdmission(
         );
       })
       .finally(() => {
-        preparing = false;
-        // A mutation can both start and finish while this scan is reading the old generation.
+        preparing = undefined;
         scheduleIdleMeasurement();
       });
+    preparing = work;
     owner.track(work);
   }
   return Object.assign(admit, {
+    async initializeMeasurement() {
+      const owner = options.idleMeasurement;
+      if (!owner) {
+        throw new Error("Storage measurement requires the current listener owner");
+      }
+      // Startup recovery can use storage admission before the listener opens.
+      for (let refresh = preparing; refresh; refresh = preparing) {
+        await refresh;
+      }
+      await pending;
+      if (ledger) {
+        throw new Error("Startup storage recovery has not settled");
+      }
+      const admittedEpoch = admissionEpoch;
+      owner.assertCurrent();
+      await measureLedger(
+        null,
+        owner.assertCurrent,
+        (account) => {
+          owner.assertCurrent();
+          if (admittedEpoch !== admissionEpoch || ledger) {
+            throw new Error("Storage changed during the initial measurement");
+          }
+          idle = account;
+        },
+        "idle",
+      );
+      listenerInitialized = true;
+    },
     /**
      * A member who opens Alcove is likely to send a turn soon. Refresh a missing or expiring idle
      * measurement now so that turn does not wait for a full storage scan.
@@ -1181,8 +1169,8 @@ export function createStorageAdmission(
       }
       if (
         !idle ||
-        performance.now() - idle.account.measuredAt >
-          idleMeasurementLifetimeMs - idleMeasurementRefreshMarginMs
+        performance.now() - idle.measuredAt >
+          idleMeasurementRefreshAgeMs - idleMeasurementRefreshMarginMs
       ) {
         scheduleIdleMeasurement(profileId);
       }
@@ -1193,14 +1181,18 @@ export function createStorageAdmission(
       current?: StoredDataEntry,
       source?: { chatId: string; bytes: number },
     ) {
-      idle = undefined;
-      unpreparedReason = "artifact-recovery";
-      generation++;
-      if (!ledger) {
+      // A concurrent refresh might have read the chat tree before the move
+      // and the artifact row after it (or vice versa).
+      admissionEpoch++;
+      const prepared = idle;
+      const account = ledger ?? prepared;
+      if (!account) {
         return;
       }
+      idle = undefined;
+      unpreparedReason = "artifact-recovery";
       const key = storedDataEntryKey({ profileId, id: `artifact:${id}`, bytes: 0 });
-      const previous = ledger.storedEntries.get(key);
+      const previous = account.storedEntries.get(key);
       // A recovered move releases its measured source, so the destination may exceed the row.
       if (
         !previous ||
@@ -1212,39 +1204,30 @@ export function createStorageAdmission(
       }
       let released = previous.bytes - (current?.bytes ?? 0);
       if (source) {
-        const chat = [...ledger.baseline.values()].find(
+        const chat = [...account.baseline.values()].find(
           (entry) => entry.profileId === profileId && entry.id === source.chatId,
         );
         const chatIdentity = chatKey(profileId, source.chatId);
-        const fresh = ledger.postMeasurementChatFiles.get(chatIdentity) ?? 0;
+        const fresh = account.postMeasurementChatFiles.get(chatIdentity) ?? 0;
         if ((chat?.bytes ?? 0) + fresh < source.bytes) {
           throw new Error("Artifact recovery lost its measured source.");
         }
         const fromFresh = Math.min(fresh, source.bytes);
-        ledger.postMeasurementChatFiles.set(chatIdentity, fresh - fromFresh);
+        account.postMeasurementChatFiles.set(chatIdentity, fresh - fromFresh);
         if (chat) {
           chat.bytes -= source.bytes - fromFresh;
         }
         released += source.bytes;
       }
       if (current) {
-        ledger.storedEntries.set(key, current);
+        account.storedEntries.set(key, current);
       } else {
-        ledger.storedEntries.delete(key);
-        ledger.retiredStoredEntries.set(key, null);
+        account.storedEntries.delete(key);
+        account.retiredStoredEntries.set(key, null);
       }
-      ledger.globalBytes -= released;
-      ledger.users.set(profileId, (ledger.users.get(profileId) ?? 0) - released);
-    },
-    beginUntrackedMutation() {
-      generation++;
-      mutations++;
-      idle = undefined;
-      unpreparedReason = "untracked-mutation";
-      return (admittedProfileId?: string) => {
-        mutations--;
-        scheduleIdleMeasurement(admittedProfileId);
-      };
+      account.globalBytes -= released;
+      account.users.set(profileId, (account.users.get(profileId) ?? 0) - released);
+      idle = prepared;
     },
     async reserveStoredData(
       profileId: string,
@@ -1325,7 +1308,7 @@ export function createStorageAdmission(
       // A committed retirement cannot grow storage. Reconcile the same receipt with
       // the prepared ledger, and do not republish it if reconciliation fails.
       const prepared = idle;
-      const account = ledger ?? prepared?.account;
+      const account = ledger ?? prepared;
       idle = undefined;
       for (const change of changes) {
         storedDataRetirementKey(change);
@@ -1355,13 +1338,13 @@ export function createStorageAdmission(
       for (const scan of scans) {
         scan.deletedChats.add(chatKey(profileId, id));
       }
-      const account = ledger ?? idle?.account;
+      const account = ledger ?? idle;
       if (account) {
         forgetChat(account, profileId, id);
       }
     },
     deletedAutomations(records: readonly ProtectedAutomationStorageUsage["entries"][number][]) {
-      const account = ledger ?? idle?.account;
+      const account = ledger ?? idle;
       for (const entry of records) {
         const key = automationKey(entry.profileId, entry.id);
         for (const scan of scans) {

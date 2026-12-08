@@ -26,7 +26,7 @@ export const protectedAutomationOperations = {
   ) => createProtectedAutomation(open(), input),
   "protectedAutomations.list": (input: { profileId: string }, { open }) =>
     listProtectedAutomations(open(), input.profileId),
-  "protectedAutomations.storageUsage": (input: { profileId: string }, { open }) =>
+  "protectedAutomations.storageUsage": (input: { profileId: string | null }, { open }) =>
     readProtectedAutomationStorageUsage(open(), input.profileId),
   "protectedAutomations.read": (input: { profileId: string; automationId: string }, { open }) =>
     readProtectedAutomation(open(), input),

@@ -15,8 +15,8 @@ export const protectedArtifactOperations = {
     input: Parameters<typeof protectedArtifactMigration>[1],
     { open },
   ) => protectedArtifactMigration(open(), input),
-  "protectedArtifacts.profiles": (_input: undefined, { open }) =>
-    listProtectedArtifactProfiles(open()),
+  "protectedArtifacts.profiles": (input: { pendingOnly: true } | undefined, { open }) =>
+    listProtectedArtifactProfiles(open(), input?.pendingOnly),
   "protectedArtifacts.list": (profileId: string, { open }) =>
     listProtectedArtifactRows(open(), profileId),
   "protectedArtifacts.listExisting": (profileId: string, { open }) =>

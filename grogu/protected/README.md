@@ -1647,22 +1647,24 @@ again just before the write. Errors: `428 version_required`,
 deleted when the person is removed. A limit below current use deletes nothing;
 it stops further growth with `413 quota_exceeded`.
 
-After outstanding writes finish, the listener measures committed storage in
-the background. Within five minutes, a chat creation, turn, automation save,
-or bounded storage write can use that measurement. An authenticated read, such as opening a chat,
-refreshes a missing measurement or one in its last minute in the background, so a
-member's next turn rarely waits for a full scan.
-Active requests continue to charge the same shared ledger.
-Saving an empty chat charges its fixed cost and transcript header before commit.
-The next turn can reuse that total while the background measurement refreshes.
+The listener measures committed storage after startup recovery and before accepting requests.
+After outstanding writes finish, the listener refreshes that measurement in the background.
+Opening a chat can also start a background refresh if the measurement is missing or more than four
+minutes old. Age alone does not invalidate accounting that still covers all writes.
+Active requests charge the same shared ledger.
+Once startup completes, admissions never wait for a full storage scan.
+If recovery leaves no trustworthy ledger, the listener refuses admission while it refreshes in the background.
+An empty chat charges its fixed cost and transcript header before commit.
+A side chat charges its fixed cost and copied transcript before commit.
+The next turn can reuse those totals while the background measurement refreshes.
+Each committed chat deletion releases its recorded charge before native worker cleanup.
 When a metered file replacement shrinks measured storage, the ledger releases
 the freed bytes without waiting for another scan. Later chat deletion credits
 only the remaining charge.
-Member requests need at least 8 MiB of measured space in both budgets to use
-the prepared total. Otherwise the listener measures again. Other mutation
-routes invalidate the prepared total. After those requests finish, the listener
-prepares a new measurement. Accounting changes and pending commits
-never become an idle measurement. The listener still checks actual free disk
+Main charges both SDK journal generations while staging a replacement. It
+credits the old generation after removal, or the staged generation after a
+failed publication and confirmed cleanup. An uncertain commit or failed
+cleanup leaves its bytes charged. The listener still checks actual free disk
 space on each admission and charge.
 
 Chat deletion and scheduled expiry credit report and run evidence only after
@@ -3795,23 +3797,20 @@ waiting for shared execution. The gap from `executionAdmitted` to
 `activeTurns` counts the turns running when this one was admitted (including
 itself), and `finishedAtSec` is the Unix time it finished. `storageQueueMs` is the
 time the turn waited behind other storage admissions, which share one queue, and
-`storageScanMs` is the time it spent measuring stored data (zero when it reused
-another admission's measurement); both fall between the `aliasesPrepared` and
-`storageAdmitted` steps. They are present only when storage limits are configured.
-A `storageScan*` mark records why admission needed a full scan, such as an
-expired measurement, an untracked write, or insufficient quota for the
-reservation. The mark contains no member or storage entry identifiers.
+`storageScanMs` is the time it spent measuring stored data. It is zero on the
+initialized listener. Both values fall between the `aliasesPrepared` and
+`storageAdmitted` steps and require configured storage limits.
+A `storageScan*` mark identifies a full scan in an admission outside the
+initialized listener. The mark contains no member or storage entry identifiers.
 An idle storage refresh does not occupy the admission queue. A new chat turn,
 follow-up, or bounded storage write can use the previous measurement plus
 settled charges while the refresh runs. Confirmed chat and automation
-deletions, confirmed removal of an unchanged memory note, and cleanup of
-attachments created by the same turn update that measurement instead of
-discarding it. Reuse requires a
-current measurement and enough quota for the full reservation. A turn still checks live free space and
-measures storage directly
-if it cannot reuse the previous measurement, such as after a file removal that
-does not settle its exact charge. A committed stored-data retirement updates the
-prepared totals without forcing a new scan. Clearing a rating frees its charge
+deletions and removal of an unchanged memory note update that measurement.
+So does cleanup of attachments created by the same turn. A turn still checks
+live free space and reserves additional quota as it writes. Unconfirmed
+cleanup stays charged until the background refresh measures it. A committed
+stored-data retirement updates the totals without forcing a new scan.
+Clearing a rating frees its charge
 without preventing the same reply from being rated again. Rating and report
 writes settle before chat removal can retire the same rows. An idle scan that overlaps an
 admission cannot publish its old totals.

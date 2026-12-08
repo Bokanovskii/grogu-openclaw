@@ -594,6 +594,8 @@ async function startProtectedRuntimeWithEntries({
     });
   await Promise.race([recoveryReady.promise, schedulerStartup]);
   startupTrace.mark("protected.scheduler-recovery");
+  await app.initializeStorageMeasurement();
+  startupTrace.mark("protected.storage-measurement");
   const retention = await startProtectedUsageRetention(stateDir, app.expireFeedbackEvidence);
   const tokenAlerts = startProtectedCopilotTokenAlerts(stateDir, accessIssuer);
   scheduler.record("usageRetentionMs");

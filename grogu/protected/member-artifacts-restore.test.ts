@@ -444,7 +444,17 @@ void test("rollback restore returns migrated chat files and widgets to the older
   // A second restore and roll-forward cycle is idempotent: same rows and no quota drift.
   assert.deepEqual(await restore(false), { ...settledPlan, migrationMarkerCleared: true });
   await olderStartupRead();
-  await rollForward();
+  const startup = listener();
+  const interruptedProfiles = () =>
+    runProtectedArtifacts(
+      stateDir,
+      "protectedArtifacts.profiles",
+      { pendingOnly: true },
+      scope.assertCurrent,
+    );
+  assert.deepEqual(await interruptedProfiles(), [profileId]);
+  await startup.owner.recover(scope);
+  assert.deepEqual(await interruptedProfiles(), []);
   assert.deepEqual(
     new Map((await rows()).map((row) => [row.id, row.current])),
     new Map(rolled.map((row) => [row.id, row.current])),

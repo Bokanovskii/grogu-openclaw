@@ -5,6 +5,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { root } from "../../src/infra/fs-safe.js";
 import { createStorageAdmission } from "./capacity.js";
+import { ProtectedError } from "./errors.js";
 import type { StoredDataEntry } from "./storage-entry-quota.js";
 
 void test("clearing a reusable rating frees its charge and rating again charges the same slot", async (t) => {
@@ -77,6 +78,7 @@ async function createFixture(
   limit: number,
   storedDataUsage: () => Promise<readonly StoredDataEntry[]> = async () => [],
   userLimit = limit,
+  idleMeasurement?: { assertCurrent(): void; track(work: Promise<void>): void },
 ) {
   const stateDir = path.resolve(".artifacts", `protected-stored-quota-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
@@ -95,6 +97,7 @@ async function createFixture(
       },
     },
     storedDataUsage,
+    idleMeasurement,
   });
 }
 
@@ -125,10 +128,29 @@ void test("artifact admission uses overall quota, funds metadata-only rename, an
 void test("artifact recovery refunds staged bytes and restores the exact replacement baseline", async (t) => {
   const pending = { id: "artifact:recovery", profileId: "owner", bytes: 100 };
   const current = { ...pending, bytes: 60 };
-  const admit = await createFixture(t, 100, async () => [pending]);
-  const holder = await admit("owner", () => {}, "artifact");
-  assert.throws(() => holder.reserveStoredData(1), { code: "quota_exceeded" });
+  let stored = pending;
+  let scans = 0;
+  let background: Promise<void> | undefined;
+  const admit = await createFixture(
+    t,
+    100,
+    async () => {
+      scans++;
+      return [stored];
+    },
+    100,
+    {
+      assertCurrent() {},
+      track(work) {
+        background = work;
+      },
+    },
+  );
+  await admit.initializeMeasurement();
+  stored = current;
   admit.recoveredArtifact("owner", "recovery", current);
+  const holder = await admit("owner", () => {}, "artifact");
+  assert.equal(scans, 1);
   const replacement = holder.reserveStoredDataReplacement({
     previous: current,
     current: { ...current, bytes: 70 },
@@ -139,6 +161,66 @@ void test("artifact recovery refunds staged bytes and restores the exact replace
   const refunded = holder.reserveStoredData(100);
   refunded.release();
   holder.release();
+  await background;
+});
+
+void test("listener admission fails closed without joining recovery of a lost quota ledger", async (t) => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let background: Promise<void> | undefined;
+  let scans = 0;
+  const admit = await createFixture(
+    t,
+    65_536,
+    async () => {
+      if (++scans > 1) {
+        started.resolve();
+        await finish.promise;
+      }
+      return [];
+    },
+    65_536,
+    {
+      assertCurrent() {},
+      track(work) {
+        background = work;
+      },
+    },
+  );
+  await admit.initializeMeasurement();
+  // A recovery receipt with no measured source cannot safely adjust the ledger.
+  assert.throws(() => admit.recoveredArtifact("owner", "unknown"));
+  const turn = () => admit("owner", () => {}, "turn");
+  const refused = () =>
+    Promise.race([
+      turn().then(
+        (storage) => {
+          storage.release();
+          return "admitted";
+        },
+        (error: unknown) => error,
+      ),
+      new Promise<"blocked">((resolve) => {
+        setImmediate(resolve, "blocked");
+      }),
+    ]);
+  try {
+    const first = await refused();
+    assert.ok(first instanceof ProtectedError);
+    assert.equal(first.code, "storage_unavailable");
+    await started.promise;
+    const second = await refused();
+    assert.ok(second instanceof ProtectedError);
+    assert.equal(second.code, "storage_unavailable");
+    assert.equal(scans, 2);
+  } finally {
+    finish.resolve();
+    await background;
+  }
+  const recovered = await turn();
+  assert.equal(recovered.scanMs, 0);
+  recovered.release();
+  await background;
 });
 
 void test("result storage charges its owner once and retains replay metadata after cleanup", async (t) => {

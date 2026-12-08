@@ -4759,6 +4759,7 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   const origin = "https://family.example";
   const expiresAt = Date.now() + 120_000;
   const usersRoot = await root(stateDir);
+  const storageLimits = { globalBytes: 400_000, userBytes: 200_000, freeFloorBytes: 1 };
   const app = createProtectedHttp({
     origin,
     accessIssuer: "https://identity.example",
@@ -4776,7 +4777,7 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
     }),
     maxChatsPerUser: 3,
     maxFileBytes: 60_000,
-    storageLimits: { globalBytes: 400_000, userBytes: 200_000, freeFloorBytes: 1 },
+    storageLimits,
     turns: {
       models: [{ provider: "anthropic", id: "synthetic", label: "Synthetic only" }],
       async run(turn) {
@@ -4876,6 +4877,21 @@ void test("side chats fork their parent, stay hidden without negotiation, and ar
   assert.equal((await startSide("alice", aliceId, parent.id, {})).status, 400);
   assert.equal((await startSide("alice", bobId, parent.id, { requestId })).status, 403);
   assert.equal((await startSide("bob", bobId, parent.id, { requestId })).status, 404);
+
+  const usage = await (await call("alice", "/storage/chats")).json();
+  storageLimits.userBytes = usage.usedBytes + 33_000;
+  try {
+    const overQuota = await startSide("alice", aliceId, parent.id, { requestId });
+    assert.equal(overQuota.status, 413);
+    assert.equal((await overQuota.json()).error.code, "quota_exceeded");
+    assert.equal(
+      (await listed("alice")).some(({ side }) => side !== undefined),
+      false,
+      "a refused fork leaves no side chat",
+    );
+  } finally {
+    storageLimits.userBytes = 200_000;
+  }
 
   const created = await startSide("alice", aliceId, parent.id, { requestId, title: "Detour" });
   assert.equal(created.status, 201);

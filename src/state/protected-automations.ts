@@ -171,7 +171,7 @@ function toStorageRecord(db: DatabaseSync, row: AutomationRow): ProtectedAutomat
 
 export function readProtectedAutomationStorageUsage(
   database: OpenClawStateDatabase,
-  profileId: string,
+  profileId: string | null,
 ): ProtectedAutomationStorageUsage {
   ensureSchema(database);
   const entries = executeSqliteQuerySync(

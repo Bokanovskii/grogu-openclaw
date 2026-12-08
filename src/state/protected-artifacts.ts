@@ -177,8 +177,22 @@ export function readProtectedArtifactUsage(database: OpenClawStateDatabase) {
   ).rows.map((row) => ({ id: "artifact-migration", profileId: row.profile_id, bytes: 4096 }));
   return [...artifacts, ...migrations];
 }
-export function listProtectedArtifactProfiles(database: OpenClawStateDatabase) {
+export function listProtectedArtifactProfiles(
+  database: OpenClawStateDatabase,
+  pendingOnly = false,
+) {
   ensure({ database, path: database.path });
+  if (pendingOnly) {
+    return executeSqliteQuerySync(
+      database.db,
+      queries(database.db)
+        .selectFrom("protected_artifacts")
+        .select("profile_id")
+        .where("pending_json", "is not", null)
+        .distinct()
+        .orderBy("profile_id"),
+    ).rows.map(({ profile_id }) => profile_id);
+  }
   ensureMigration({ database, path: database.path });
   const profiles = new Set<string>();
   for (const table of ["protected_artifacts", "protected_artifact_migrations"] as const) {

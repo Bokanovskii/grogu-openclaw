@@ -100,8 +100,9 @@ export function readProtectedOwnerReportTelemetry(
   }));
   return {
     runs: runRows.map((row) => {
+      const ownsRun = row.profile_id === input.ownerProfileId;
       const diagnostics = parseProtectedTurnDiagnostics(row.diagnostics_json);
-      const toolCalls = parseProtectedToolEvidence(row.tool_calls_json);
+      const toolCalls = ownsRun ? parseProtectedToolEvidence(row.tool_calls_json) : undefined;
       const workerFailure = row.chat_id
         ? parseProtectedWorkerStartFailure(row.error_diagnostic)
         : undefined;
@@ -111,10 +112,7 @@ export function readProtectedOwnerReportTelemetry(
         ...(diagnostics && { diagnostics }),
         ...(toolCalls && { toolCalls }),
         ...(workerFailure && { workerFailure }),
-        ...(!workerFailure &&
-        row.profile_id === input.ownerProfileId &&
-        row.chat_id &&
-        row.error_diagnostic
+        ...(!workerFailure && ownsRun && row.chat_id && row.error_diagnostic
           ? { errorDiagnostic: row.error_diagnostic }
           : {}),
       };

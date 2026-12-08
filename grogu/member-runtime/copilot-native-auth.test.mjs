@@ -1892,12 +1892,12 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       if (toolResult?.includes("Put progress markers")) {
         assert.match(toolResult, /Put progress markers.*automation_state/u);
         assert.doesNotMatch(toolResult, /Seats\.aero|```html/u);
-        next = tools.find(({ name }) => name === "automations_propose_create");
+        next = tools.find(({ name }) => name === "automations_propose");
         if (next) {
           args = { name: "Ballard Clay openings" };
         }
       } else if (!result) {
-        assert.ok(!tools.some(({ name }) => name === "automations_propose_create"));
+        assert.ok(!tools.some(({ name }) => name === "automations_propose"));
         next = loader;
         args = { name: "automations" };
       }
@@ -2098,7 +2098,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     const proposals = [];
     const tools = [
       {
-        name: "automations_propose_create",
+        name: "automations_propose",
         description: "Propose a new automation for member approval.",
         parameters: {
           type: "object",
@@ -2135,7 +2135,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     );
     assert.equal(calls.length, requestCount);
     await session.send({ prompt: "Say goodbye again.", signal, tools });
-    assert.ok(!catalogs.at(-1).some(({ name }) => name === "automations_propose_create"));
+    assert.ok(!catalogs.at(-1).some(({ name }) => name === "automations_propose"));
   } finally {
     await session.close();
   }

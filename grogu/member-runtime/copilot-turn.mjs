@@ -88,7 +88,7 @@ const nativePlugins = {
     ...automationsManifest,
     directory: automationsDirectory,
     skillDirectory: new URL("skills/automations/", automationsDirectory),
-    hostTools: new Set(["automations_propose_create", "automations_propose_patch"]),
+    hostTools: new Set(["automations_propose"]),
   },
 };
 const pluginNames = Object.keys(nativePlugins);

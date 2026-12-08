@@ -13,11 +13,11 @@ const node = <T extends import("typebox").TProperties>(properties: T) =>
   Type.Object(properties, { additionalProperties: false });
 
 export const AUTOMATIONS_CHAT_PLUGIN_ID = "alcove-automations-chat";
+export const AUTOMATIONS_PROPOSE_TOOL_NAME = "automations_propose";
 export const AUTOMATIONS_CHAT_TOOL_NAMES = [
   "automations_list",
   "automations_read",
-  "automations_propose_create",
-  "automations_propose_patch",
+  AUTOMATIONS_PROPOSE_TOOL_NAME,
 ] as const;
 export const NEXT_CHECK_TOOL_NAME = "next_check";
 export const NOTIFICATION_DECISION_TOOL_NAME = "notification_decision";
@@ -71,31 +71,26 @@ export const AutomationsChatReadParametersSchema = node({
 });
 // Quiet hours are set in the automation editor, which negotiates them; chat drafts omit them.
 const AutomationsChatDraftSchema = Type.Omit(ProtectedAutomationDraftSchema, ["quietHours"]);
-export const AutomationsChatProposeCreateParametersSchema = node({
-  draft: AutomationsChatDraftSchema,
-});
 export const AutomationsChatProposalPatchSchema = Type.Omit(
   ProtectedAutomationPatchRequestSchema,
   ["enabled", "quietHours", "contextAccess"],
   { additionalProperties: false },
 );
-export const AutomationsChatProposePatchParametersSchema = node({
+const AutomationsChatProposalEditSchema = node({
   automationId: ProtectedAutomationIdSchema,
   expectedVersion: Type.String({ minLength: 1, maxLength: 16, pattern: "^[1-9]\\d*$" }),
   patch: AutomationsChatProposalPatchSchema,
 });
+export const AutomationsChatProposeParametersSchema = node({
+  draft: Type.Optional(AutomationsChatDraftSchema),
+  edit: Type.Optional(AutomationsChatProposalEditSchema),
+});
 
 export type AutomationsChatListParameters = Static<typeof AutomationsChatListParametersSchema>;
 export type AutomationsChatReadParameters = Static<typeof AutomationsChatReadParametersSchema>;
-export type AutomationsChatProposeCreateParameters = Static<
-  typeof AutomationsChatProposeCreateParametersSchema
->;
 export type AutomationsChatProposalPatch = Omit<
   Static<typeof ProtectedAutomationPatchRequestSchema>,
   "enabled" | "quietHours" | "contextAccess"
->;
-export type AutomationsChatProposePatchParameters = Static<
-  typeof AutomationsChatProposePatchParametersSchema
 >;
 
 type ValidationErrors = Extract<ProtectedAutomationDraftValidation, { valid: false }>["errors"];
@@ -115,13 +110,13 @@ export type AutomationsChatBindings = {
     | { status: "found"; writeApplied: false; automation: ProtectedAutomationRecord }
     | { status: "not_found"; writeApplied: false }
   >;
-  proposeCreate: (
-    input: AutomationsChatProposeCreateParameters,
-  ) => Promise<
+  proposeCreate: (input: {
+    draft: Static<typeof AutomationsChatDraftSchema>;
+  }) => Promise<
     | { status: "proposed"; writeApplied: false; draft: ProtectedAutomationDraft }
     | { status: "invalid"; writeApplied: false; errors: ValidationErrors }
   >;
-  proposePatch: (input: AutomationsChatProposePatchParameters) => Promise<
+  proposePatch: (input: Static<typeof AutomationsChatProposalEditSchema>) => Promise<
     | {
         status: "proposed";
         writeApplied: false;
@@ -148,16 +143,10 @@ export function isAutomationsChatReadParameters(
   return Value.Check(AutomationsChatReadParametersSchema, value);
 }
 
-export function isAutomationsChatProposeCreateParameters(
+export function isAutomationsChatProposeParameters(
   value: unknown,
-): value is AutomationsChatProposeCreateParameters {
-  return Value.Check(AutomationsChatProposeCreateParametersSchema, value);
-}
-
-export function isAutomationsChatProposePatchParameters(
-  value: unknown,
-): value is AutomationsChatProposePatchParameters {
-  return Value.Check(AutomationsChatProposePatchParametersSchema, value);
+): value is Static<typeof AutomationsChatProposeParametersSchema> {
+  return Value.Check(AutomationsChatProposeParametersSchema, value);
 }
 
 export function isAutomationsChatProposalPatch(

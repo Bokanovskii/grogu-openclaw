@@ -6,7 +6,7 @@ description: Design, create, or update Alcove automations with clear checks, sch
 # Automations
 
 If the member asks to set up a new automation and the chat establishes what to
-check and when to notify them, call `automations_propose_create` in this turn.
+check and when to notify them, call `automations_propose` with `draft` in this turn.
 Do not stop after describing a plan or ask the member to confirm before showing
 the card. The card is the confirmation step. Ask only if an essential detail
 cannot be found in the chat and guessing it would make the check wrong.
@@ -47,9 +47,9 @@ proposal in this chat. Do not invent a location, credential, or time zone.
 
 ## Show what happened
 
-Call `automations_propose_create` for a new automation or
-`automations_propose_patch` for a saved automation before describing the change.
-If the matching tool is not visible, look it up by its exact name with tool
+Call `automations_propose` before describing the change. Supply only `draft` for
+a new automation, or only `edit` with the ID, version, and changes for a saved
+automation. If the tool is not visible, look it up by its exact name with tool
 search. The review card shows the proposal and lets the member decide whether
 to save it. Keep the reply short. A proposal is not a save, and researching a
 proposal is not a test run. Do not say an automation was saved, activated, or

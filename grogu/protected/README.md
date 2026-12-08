@@ -3163,7 +3163,8 @@ The host binds automation origin without inventing an originating conversation.
 Both the tool schema and runtime enforce the same action ceiling.
 
 To propose changing topic links from a chat, read the automation, then pass its
-version and the full `researchTopicIds` list to `automations_propose_patch`.
+ID, version, and the full `researchTopicIds` list in the `edit` argument to
+`automations_propose`.
 The member saves the change from the proposal card. An empty list
 removes all links. When creating a member-context automation, look for an
 existing topic before adding one, and put relevant topic IDs in the draft.

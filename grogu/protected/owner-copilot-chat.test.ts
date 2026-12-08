@@ -1386,12 +1386,15 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const delegationPat = "github_pat_syntheticDedicated";
   const timingRecords: Record<string, unknown>[] = [];
   const authoringRecords: Record<string, unknown>[] = [];
+  const proposalFailures: Record<string, unknown>[] = [];
   const originalInfo = console.info;
   t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
     if (tag === "[protected-turn-timing]" && typeof payload === "string") {
       timingRecords.push(JSON.parse(payload));
     } else if (tag === "[protected-automation-authoring]" && typeof payload === "string") {
       authoringRecords.push(JSON.parse(payload));
+    } else if (tag === "[protected-automation-proposal-failure]" && typeof payload === "string") {
+      proposalFailures.push(JSON.parse(payload));
     } else {
       originalInfo(tag, payload);
     }
@@ -1600,6 +1603,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     string,
     { id: string; reasoning: boolean; partial?: "send" | "fail" }
   >();
+  let setupRetryTurnId: string | undefined;
   let copilotTurns = 0;
   let copilotOpens = 0;
   const setupDraft = {
@@ -1611,6 +1615,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     schedule: { kind: "cron", expr: "0 8,20 * * *", tz: "America/Los_Angeles" },
   };
   const reviseSetup = "Keep everything else, but change the schedule to 9 AM.";
+  const editSavedSetup = "Rename the saved automation to Morning release check.";
+  let savedSetup: { id: string; version: string } | undefined;
   let setupProposalJob: string | undefined;
   let onCopilotTurn: (() => Promise<void>) | undefined;
   let scheduledWorkspace: string | undefined;
@@ -1818,6 +1824,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             }
             if (frame?.type === "turn") {
               const setup = [
+                editSavedSetup,
                 reviseSetup,
                 "Compare ordinary tools.",
                 "Compare authoring tools.",
@@ -1845,9 +1852,9 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                       type: "tool",
                       turnId: frame.turnId,
                       callId: "setup-proposal-invalid",
-                      name: "automations_propose_create",
+                      name: "automations_propose",
                       arguments: {
-                        draft: { ...setupDraft, researchTopicIds: ["project-releases"] },
+                        edit: { patch: { name: setupDraft.name } },
                       },
                     },
                   };
@@ -1865,11 +1872,31 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                       type: "tool",
                       turnId: frame.turnId,
                       callId: "setup-proposal",
-                      name: "automations_propose_create",
+                      name: "automations_propose",
                       arguments: {
                         draft: {
                           ...proposal.draft,
                           schedule: { ...proposal.draft.schedule, expr: "0 9 * * *" },
+                        },
+                      },
+                    },
+                  };
+                }
+                if (setup === editSavedSetup) {
+                  assert.ok(savedSetup);
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "setup-proposal",
+                      name: "automations_propose",
+                      arguments: {
+                        edit: {
+                          automationId: savedSetup.id,
+                          expectedVersion: savedSetup.version,
+                          patch: { name: "Morning release check" },
                         },
                       },
                     },
@@ -2077,15 +2104,31 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               };
             }
             if (frame?.type === "toolResult" && frame.callId === "setup-proposal-invalid") {
-              assert.match(frame.text, /"code":"requires_member_context"/u);
+              assert.match(frame.text, /"code":"invalid_arguments"/u);
+              setupRetryTurnId = frame.turnId;
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "activity",
+                  turnId: frame.turnId,
+                  callId: frame.callId,
+                  name: "automations_propose",
+                  status: "done",
+                },
+              };
+            }
+            if (frame === null && setupProposalJob === request.jobId && setupRetryTurnId) {
+              const turnId = setupRetryTurnId;
+              setupRetryTurnId = undefined;
               return {
                 ...base,
                 admitted: true,
                 frame: {
                   type: "tool",
-                  turnId: frame.turnId,
+                  turnId,
                   callId: "setup-proposal",
-                  name: "automations_propose_create",
+                  name: "automations_propose",
                   arguments: { draft: setupDraft },
                 },
               };
@@ -2796,6 +2839,18 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       setup ? [{ requestId, finalKind: "tool_call" }] : [],
     );
     if (setup) {
+      assert.deepEqual(
+        proposalFailures.filter((record) => record.requestId === requestId),
+        [{ requestId, reason: "invalid_arguments" }],
+      );
+      assert.ok(
+        events.some(
+          ({ type, status, label }) =>
+            type === "activity" &&
+            status === "failed" &&
+            label === "The automation proposal was missing or had invalid details.",
+        ),
+      );
       const cards = events.filter(({ type }) => type === "automation-proposal");
       assert.equal(cards.length, 1);
       const [{ receipt }] = cards;
@@ -2842,11 +2897,39 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       const saved = await ok(await call("recipient", `/automations/${automation.id}`));
       assert.equal(saved.automation.enabled, false);
       assert.deepEqual(saved.automation.schedule, revised.schedule);
+      savedSetup = saved.automation;
+      const editResponse = await call(
+        "recipient",
+        `/chats/${chatId}/turns`,
+        {
+          method: "POST",
+          body: {
+            provider: model.provider,
+            model: model.id,
+            text: editSavedSetup,
+            requestId: randomUUID(),
+          },
+        },
+        setupCaps,
+      );
+      const editCards = (await editResponse.text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter(({ type }) => type === "automation-proposal");
+      assert.equal(editCards.length, 1);
+      assert.equal(editCards[0].receipt.kind, "update");
+      assert.equal(editCards[0].receipt.automationId, automation.id);
+      assert.deepEqual(editCards[0].receipt.patch, { name: "Morning release check" });
+      assert.deepEqual(await ok(await call("recipient", `/automations/${automation.id}`)), saved);
     }
   }
   const ordinaryFrame = setupFrames.get("Compare ordinary tools.");
   assert.ok(ordinaryFrame);
-  assert.ok(ordinaryFrame.tools.includes("automations_propose_create"));
+  assert.deepEqual(
+    ordinaryFrame.tools.filter((name) => name.startsWith("automations_propose")),
+    ["automations_propose"],
+  );
   assert.ok(!ordinaryFrame.tools.includes("automations_start"));
   assert.ok(!ordinaryFrame.tools.includes("automation_draft_save"));
   assert.deepEqual(setupFrames.get("Compare authoring tools."), ordinaryFrame);

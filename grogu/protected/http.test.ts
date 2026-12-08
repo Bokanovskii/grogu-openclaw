@@ -7349,6 +7349,7 @@ async function exerciseCanonicalTurns(
     [usersDir, workspaceDir, agentDir].map((dir) => mkdir(dir, { recursive: true, mode: 0o700 })),
   );
   await prepareProtectedSharedState(stateDir, () => {});
+  type ToolSchema = { properties?: Record<string, ToolSchema> };
   const seen: Array<{
     auth: string | undefined;
     body: {
@@ -7358,9 +7359,7 @@ async function exerciseCanonicalTurns(
       tools?: Array<{
         function: {
           name: string;
-          parameters?: {
-            properties?: Record<string, { properties?: Record<string, unknown> }>;
-          };
+          parameters?: ToolSchema;
         };
       }>;
     };
@@ -7889,23 +7888,25 @@ async function exerciseCanonicalTurns(
                     },
                     {
                       index: 2,
-                      id: "call_automations_propose_create",
+                      id: "call_automation_new_draft",
                       type: "function",
                       function: {
-                        name: "automations_propose_create",
+                        name: "automations_propose",
                         arguments: JSON.stringify({ draft: proposedAutomationDraft }),
                       },
                     },
                     {
                       index: 3,
-                      id: "call_automations_propose_patch",
+                      id: "call_automation_saved_edit",
                       type: "function",
                       function: {
-                        name: "automations_propose_patch",
+                        name: "automations_propose",
                         arguments: JSON.stringify({
-                          automationId: ownedAutomationId,
-                          expectedVersion: ownedAutomationVersion,
-                          patch: { name: "Alice proposed automation update" },
+                          edit: {
+                            automationId: ownedAutomationId,
+                            expectedVersion: ownedAutomationVersion,
+                            patch: { name: "Alice proposed automation update" },
+                          },
                         }),
                       },
                     },
@@ -9509,7 +9510,7 @@ async function exerciseCanonicalTurns(
       )?.tools ?? [],
     );
     assert.match(copilotTools, /"automations_list"/);
-    assert.match(copilotTools, /"automations_propose_patch"/);
+    assert.match(copilotTools, /"automations_propose"/);
     assert.doesNotMatch(copilotTools, /"automations_(update|run)"/u);
     fixtureCompleted = true;
     return;
@@ -10603,18 +10604,11 @@ async function exerciseCanonicalTurns(
       .map((tool) => tool.function.name)
       .filter((name) => name.startsWith("automations_"))
       .toSorted(),
-    [
-      "automations_list",
-      "automations_propose_create",
-      "automations_propose_patch",
-      "automations_read",
-    ],
+    ["automations_list", "automations_propose", "automations_read"],
   );
-  const patchTool = automationTools.find(
-    (tool) => tool.function.name === "automations_propose_patch",
-  );
+  const patchTool = automationTools.find((tool) => tool.function.name === "automations_propose");
   assert.ok(patchTool);
-  const patchSchema = patchTool.function.parameters?.properties?.patch;
+  const patchSchema = patchTool.function.parameters?.properties?.edit?.properties?.patch;
   assert.ok(patchSchema?.properties);
   assert.equal(patchSchema.properties.enabled, undefined);
   assert.doesNotMatch(JSON.stringify(automationTools), /profileId/u);

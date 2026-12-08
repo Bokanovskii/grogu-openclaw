@@ -526,7 +526,7 @@ export async function startConversationsFixture(options: {
             },
           },
           {
-            name: "automations_propose_create",
+            name: "automations_propose",
             arguments: {
               draft: {
                 name: "Fixture chat draft",

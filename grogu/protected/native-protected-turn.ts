@@ -65,6 +65,7 @@ import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
 import {
   mergeActivityDetail,
+  nativeBrowserFailureReason,
   projectConnectorFailure,
   projectNativeToolActivity,
   projectToolInput,
@@ -1102,9 +1103,13 @@ export async function runNativeProtectedTurn(options: {
           (event.status === "failed" ||
             enriched?.status === "failed" ||
             (httpStatus ?? 0) >= 400) &&
-          (tools.has(toolName) || toolName === "web_fetch")
+          (tools.has(toolName) || toolName === "web_fetch" || event.browserFailure)
         ) {
-          turn.toolFailure?.(toolName, httpStatus);
+          turn.toolFailure?.(
+            toolName,
+            httpStatus,
+            event.browserFailure && nativeBrowserFailureReason(event.browserFailure.error),
+          );
         }
       }
       const previousActivity = retainedActivity.get(event.callId);

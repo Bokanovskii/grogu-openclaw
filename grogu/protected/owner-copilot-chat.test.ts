@@ -622,6 +622,20 @@ test("native idle cache uses only exact saved chat history and falls back before
               Buffer.byteLength(JSON.stringify(request)) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES,
             );
             prompts.push(frame.prompt);
+            if (frame.prompt.includes("Open the synthetic browser.")) {
+              job.sourceTurn = frame.turnId;
+              return {
+                admitted: true,
+                frame: {
+                  type: "activity",
+                  turnId: frame.turnId,
+                  callId: "failed-browser-open",
+                  name: "open_alcove_browser",
+                  status: "failed",
+                  browserFailure: { stage: "open", error: "unknown", pageState: "unknown" },
+                },
+              };
+            }
             if (frame.prompt.includes("Read the missing synthetic page.")) {
               job.sourceTurn = frame.turnId;
               return {
@@ -1331,6 +1345,21 @@ test("native idle cache uses only exact saved chat history and falls back before
   assert.deepEqual(
     savedDiagnostics.find((entry: { runId: string }) => entry.runId === failedFetchRunId)?.issue,
     issue,
+  );
+  const failedBrowser = (await send("Open the synthetic browser."))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const browserIssue = failedBrowser.at(-1)?.diagnostics?.issue;
+  assert.equal(browserIssue?.toolName, "open_alcove_browser");
+  assert.match(browserIssue?.summary ?? "", /Error not reported/u);
+  const browserRunId = failedBrowser.find(({ type }) => type === "start")?.runId;
+  const { diagnostics: savedBrowserDiagnostics } = await ok(
+    await call("admin", `/chats/${chat.id}/turn-diagnostics`),
+  );
+  assert.deepEqual(
+    savedBrowserDiagnostics.find((entry: { runId: string }) => entry.runId === browserRunId)?.issue,
+    browserIssue,
   );
 });
 

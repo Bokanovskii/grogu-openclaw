@@ -342,7 +342,7 @@ export type ProtectedTurn = {
     failure?: ProtectedProviderFailure,
     sdkFailure?: RetainedSdkFailure,
   ) => void;
-  toolFailure?: (toolName: string, httpStatus?: number) => void;
+  toolFailure?: (toolName: string, httpStatus?: number, detail?: string) => void;
   hasCappedDelegatedModel?: () => boolean;
   checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;
   reasoningLength: (length: number) => void;

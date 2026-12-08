@@ -255,6 +255,10 @@ const browserFailureLabels = {
   unknown: "Error not reported",
 } satisfies Record<NativeBrowserFailure["error"], string>;
 
+export function nativeBrowserFailureReason(error: NativeBrowserFailure["error"]): string {
+  return browserFailureLabels[error];
+}
+
 function browserFailureText(failure: NativeBrowserFailure) {
   const page = failure.origin
     ? `${failure.pageState === "requested" ? "To" : "Last nav"}: ${failure.origin}`
@@ -266,7 +270,7 @@ function browserFailureText(failure: NativeBrowserFailure) {
         unknown: "Page unknown",
       }[failure.pageState];
   return [
-    browserFailureLabels[failure.error],
+    nativeBrowserFailureReason(failure.error),
     failure.timeoutMs === undefined ? undefined : `${failure.timeoutMs / 1000}s limit`,
     page,
   ]

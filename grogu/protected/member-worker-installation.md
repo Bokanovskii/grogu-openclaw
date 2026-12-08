@@ -577,10 +577,14 @@ python3 -B member-worker-retained-proof.py /private/stage /reviewed/baseline BAS
 ```
 
 The proof checks both manifests before boot. Only the next seed can differ.
+Before the launcher sets its clock reference, it waits for the guest's
+initial time synchronization. The proof fails if the guest does not become
+ready before the deadline. The installed worker does not use this wait.
 The baseline must not emit measurement samples. The measured run adds numeric
 cgroup counters without changing the worker protocol or resource limits.
 Require exit code `143` on both boot receipts before returning the retained disk.
-If shutdown is uncertain, keep the disk fenced. A confirmed stop needs no restore.
+If shutdown is uncertain, keep the disk fenced. A confirmed stop after a
+failed proof still fails qualification. A confirmed stop needs no restore.
 
 The measured boot starts after the baseline on the same writable disk. It can
 inherit caches and other guest writes. Treat the receipt as two sequential

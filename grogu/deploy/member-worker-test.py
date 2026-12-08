@@ -2,6 +2,7 @@
 
 import ast
 import base64
+from contextlib import redirect_stderr
 import importlib.util
 import hashlib
 import io
@@ -242,6 +243,44 @@ class BootstrapTests(unittest.TestCase):
                 retained_proof.read_native_measurements(console)
             with self.assertRaisesRegex(RuntimeError, "baseline emitted instrumented"):
                 retained_proof.read_native_measurements(console, instrumented=False)
+
+    def test_retained_proof_requires_both_settled_shutdown_and_success(self):
+        started = b"Disposable native control listener started.\n"
+        stopped = b"Disposable VM stopped.\n"
+        failure = RuntimeError("synthetic boot-bound exchange failure")
+        for exit_code, marker, probe_failure, expected in (
+            (143, stopped, None, None),
+            (70, stopped, failure, "synthetic boot-bound exchange failure"),
+            (70, stopped, None, "native proof failed"),
+            (70, b"", failure, "Native shutdown was not confirmed"),
+            (143, b"", None, "Native shutdown was not confirmed"),
+        ):
+            with (self.subTest(exit_code=exit_code, marker=marker, probe_failure=probe_failure),
+                  tempfile.TemporaryDirectory(dir="/tmp") as directory,
+                  patch.object(retained_proof, "ENDPOINT", str(Path(directory) / "control.sock")),
+                  patch.object(retained_proof.subprocess, "Popen") as launch,
+                  patch.object(retained_proof.select, "select", return_value=([True], [], [])),
+                  patch.object(retained_proof, "probe", side_effect=probe_failure, return_value=3),
+                  redirect_stderr(io.StringIO()) as stderr):
+                child = launch.return_value
+                child.stdout = io.BytesIO(started + marker)
+                child.poll.return_value = None if exit_code == 143 else exit_code
+                child.wait.return_value = exit_code
+                measurements = {}
+                if expected is None:
+                    self.assertEqual(retained_proof.run_boot(directory, Path("/proof"), "next",
+                                                             measurements=measurements), 3)
+                    self.assertEqual(measurements, {"shutdownExitCode": 143})
+                    child.terminate.assert_called_once()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, expected) as raised:
+                        retained_proof.run_boot(directory, Path("/proof"), "next",
+                                                measurements=measurements)
+                    self.assertEqual(measurements, {})
+                    if marker and probe_failure:
+                        self.assertIs(raised.exception, failure)
+                        self.assertIn("stopped after a failure", stderr.getvalue())
+                self.assertFalse(Path(retained_proof.ENDPOINT).exists())
 
     @unittest.skipUnless(sys.platform == "darwin" and os.getuid() != 0, "native operator host only")
     def test_native_measurement_refuses_mismatched_boot_inputs(self):

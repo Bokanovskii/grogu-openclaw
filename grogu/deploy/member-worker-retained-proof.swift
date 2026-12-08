@@ -6,6 +6,7 @@ private final class ProofConsole: @unchecked Sendable {
   private let file: FileHandle
   private let lock = NSLock()
   private var remaining = 128 * 1024
+  private var clock = ProofClockConsole()
 
   init(path: String) throws {
     let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -16,6 +17,7 @@ private final class ProofConsole: @unchecked Sendable {
   func append(_ bytes: Data) {
     lock.lock()
     defer { lock.unlock() }
+    clock.consume(bytes)
     guard remaining > 0 else { return }
     let bounded = bytes.prefix(remaining)
     do {
@@ -25,6 +27,12 @@ private final class ProofConsole: @unchecked Sendable {
       remaining = 0
       FileHandle.standardError.write(Data("Disposable console capture failed.\n".utf8))
     }
+  }
+
+  func clockReady() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return clock.synchronized
   }
 }
 
@@ -108,6 +116,10 @@ enum RetainedWorkerProof {
         peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
       let capture = try ProofConsole(path: stage.appendingPathComponent("\(phase)-console.log").path)
       service.proofConsole = { capture.append($0) }
+      if pinnedDisk { service.proofClockReady = { capture.clockReady() } }
+      service.proofStopped = {
+        FileHandle.standardOutput.write(Data("Disposable VM stopped.\n".utf8))
+      }
       signal(SIGTERM, SIG_IGN)
       let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
       stop.setEventHandler {

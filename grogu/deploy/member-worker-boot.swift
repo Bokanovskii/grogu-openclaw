@@ -403,9 +403,45 @@ struct WorkerStartup {
   mutating func close() { phase = .closed; generation += 1 }
 }
 
+#if MEMBER_WORKER_TEST
+struct ProofClockConsole {
+  private static let notice =
+    #"(?:^|\s)systemd-timesyncd\[[0-9]+\]: Initial (?:clock synchronization to |synchronization to time server )"#
+  private var pending = [UInt8]()
+  private var overflow = false
+  private(set) var synchronized = false
+
+  mutating func consume(_ bytes: Data) {
+    guard !synchronized else { return }
+    for byte in bytes {
+      if byte == 10 {
+        if !overflow, String(decoding: pending, as: UTF8.self)
+          .range(of: Self.notice, options: .regularExpression) != nil
+        {
+          synchronized = true
+          return
+        }
+        pending.removeAll(keepingCapacity: true)
+        overflow = false
+      } else if pending.count < 1024 {
+        pending.append(byte)
+      } else {
+        overflow = true
+      }
+    }
+  }
+}
+#endif
+
 extension WorkerService {
   func probeBoot() {
     guard !finishing && starting else { return }
+    #if MEMBER_WORKER_TEST
+    if let proofClockReady, !proofClockReady() {
+      if DispatchTime.now().uptimeNanoseconds < startup.deadline { retryBoot() }
+      return
+    }
+    #endif
     do {
       let token = try startup.begin(now: DispatchTime.now().uptimeNanoseconds)
       let exchange = try startup.exchange()

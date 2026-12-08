@@ -898,6 +898,22 @@ close(coldPair[0])
 close(coldPair[1])
 print("Cold control refused without contacting or stopping the VM.")
 
+var proofClock = ProofClockConsole()
+proofClock.consume(Data("systemd-timesyncd[42]: Contacted time server\n".utf8))
+proofClock.consume(Data(repeating: 120, count: 1025))
+proofClock.consume(Data("systemd-timesyncd[42]: Initial synchronization to time server NTP.\n".utf8))
+precondition(!proofClock.synchronized)
+proofClock.consume(Data("[   10.721] systemd-timesyncd[42]: Initial clock synchron".utf8))
+proofClock.consume(Data("ization to NTP.".utf8))
+precondition(!proofClock.synchronized)
+proofClock.consume(Data("\r\n".utf8))
+precondition(proofClock.synchronized)
+
+coldWorker.proofClockReady = { false }
+coldWorker.probeBoot()
+precondition(coldWorker.startup.generation == 0 && !coldWorker.finishing)
+coldWorker.proofClockReady = nil
+
 if CommandLine.arguments.count == 3 {
   coldWorker.vmStartPending = false
   if CommandLine.arguments[2] == "expired-startup" {

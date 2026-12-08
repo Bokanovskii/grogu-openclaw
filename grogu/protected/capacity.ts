@@ -509,7 +509,9 @@ export function createStorageAdmission(
       };
       // Require space for the whole reservation before using the prepared upper bound.
       const prepared = idle?.account;
-      const canUsePrepared = idle?.measured || operation === "turn" || operation === "first-turn";
+      const reusableAdmission =
+        operation === "turn" || operation === "first-turn" || operation === "stored-data";
+      const canUsePrepared = idle?.measured || reusableAdmission;
       idle = undefined;
       const initial =
         (operation === "create" || operation === "first-turn" ? chatBytes : 0) +
@@ -518,7 +520,7 @@ export function createStorageAdmission(
         !ledger &&
         prepared &&
         canUsePrepared &&
-        (initial > 0 || operation === "automation") &&
+        (reusableAdmission || operation === "create" || operation === "automation") &&
         performance.now() - prepared.measuredAt < idleMeasurementLifetimeMs
       ) {
         options.idleMeasurement?.assertCurrent();
@@ -566,7 +568,7 @@ export function createStorageAdmission(
       if (!account) {
         throw new Error("Alcove storage measurement did not complete");
       }
-      if (operation !== "turn" && operation !== "first-turn") {
+      if (!reusableAdmission) {
         account.reusable = false;
       }
       accountMemory(account, profileId);

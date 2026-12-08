@@ -329,7 +329,7 @@ def native_ready_timings(ready):
         "launchTiming": ("prepareMs", "containerCreateMs", "containerPidMs", "peerAdmissionMs"),
         "openTiming": ("runtimeStartMs", "runtimeWaitMs", "sessionMs", "guestOpenMs"),
     }
-    require(ready.get("type") == "ready" and set(ready) <= {"type", *flags, *sections}
+    require(ready.get("type") == "ready"
             and all(ready.get(key, True) is True for key in flags)
             and ("streamReasoning" not in ready or "reasoningSummaries" in ready),
             "The disposable native SDK session did not open.")

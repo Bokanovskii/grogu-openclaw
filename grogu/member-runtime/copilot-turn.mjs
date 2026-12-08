@@ -37,11 +37,16 @@ const nativeBrowserTools = [
 const nativeGithubServer = "github";
 const nativeGithubTool = "web_search";
 const nativeFetchBlocked = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u;
+const nativeFetchNotFound = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 404\b/u;
 const nativeFetchJavaScriptOnly =
   /^(?:You need to|Please) enable JavaScript to (?:run this app|view this (?:page|site))\.?$/iu;
 const nativeFetchBlockedGuidance = {
   additionalContext:
     "The site blocked access (HTTP 403). Tell the user plainly, then look for the same information from an independent public source. Do not reopen the blocked URL in Playwright.",
+};
+const nativeFetchNotFoundGuidance = {
+  additionalContext:
+    "This URL returned HTTP 404. Do not cite or recommend that URL. Find a working page for the same item or say that you could not verify a link.",
 };
 const nativeAssistantToolFilter = [
   "builtin:*",
@@ -676,6 +681,9 @@ export async function createNativeCopilotSession({
               if (nativeFetchBlocked.test(text)) {
                 return nativeFetchBlockedGuidance;
               }
+              if (nativeFetchNotFound.test(text)) {
+                return nativeFetchNotFoundGuidance;
+              }
               const trimmed = text.trim();
               if (!trimmed || nativeFetchJavaScriptOnly.test(trimmed)) {
                 return {
@@ -693,8 +701,13 @@ export async function createNativeCopilotSession({
               }
             },
             onPostToolUseFailure({ toolName, error }) {
-              if (toolName === "web_fetch" && nativeFetchBlocked.test(error)) {
-                return nativeFetchBlockedGuidance;
+              if (toolName === "web_fetch") {
+                if (nativeFetchBlocked.test(error)) {
+                  return nativeFetchBlockedGuidance;
+                }
+                if (nativeFetchNotFound.test(error)) {
+                  return nativeFetchNotFoundGuidance;
+                }
               }
             },
           },
@@ -983,18 +996,35 @@ export async function createNativeCopilotSession({
           if (sparky && model !== `sparky/${sparky.model}`) {
             throw new Error("This session cannot select a GitHub Copilot model.");
           }
-          await Promise.race([
-            setup.promise,
-            session.setModel(model, {
-              reasoningEffort,
-              ...(reasoningSummary && { reasoningSummary }),
-              ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
-              ...(sparky &&
-                contextSize !== undefined && {
-                  modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
-                }),
-            }),
-          ]);
+          if (
+            !sparky &&
+            selectedModel?.id === model &&
+            reasoningEffort !== undefined &&
+            reasoningSummary === selectedModel.reasoningSummary &&
+            contextSize === selectedModel.contextSize &&
+            (effectiveTier ?? "default") === (selectedModel.contextTier ?? "default")
+          ) {
+            const applied = await Promise.race([
+              setup.promise,
+              session.rpc.model.setReasoningEffort({ reasoningEffort }),
+            ]);
+            if (applied.reasoningEffort !== reasoningEffort) {
+              throw new Error("The SDK could not apply the requested reasoning effort.");
+            }
+          } else {
+            await Promise.race([
+              setup.promise,
+              session.setModel(model, {
+                reasoningEffort,
+                ...(reasoningSummary && { reasoningSummary }),
+                ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
+                ...(sparky &&
+                  contextSize !== undefined && {
+                    modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
+                  }),
+              }),
+            ]);
+          }
           selectedModel = {
             id: model,
             reasoningEffort,

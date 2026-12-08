@@ -7622,6 +7622,20 @@ export function createProtectedHttp(options: {
     let automationCatalog = catalogFor(request);
     const timing = createProtectedTurnTiming(performance.now());
     const path = new URL(request.url).pathname;
+    let reportPhase:
+      | "chat_lookup"
+      | "submission"
+      | "reply_lookup"
+      | "evidence"
+      | "write"
+      | undefined;
+    const finishReport = (reason: string, status: number) => {
+      if (reportPhase) {
+        process.stderr.write(
+          `${JSON.stringify({ event: "protected_report_submission", phase: reportPhase, reason, status })}\n`,
+        );
+      }
+    };
     const gmailSearchDiagnostic =
       request.method === "POST" && path === `${base}/personal-connections/gmail-search`
         ? receiveGmailSearch()
@@ -13800,6 +13814,9 @@ export function createProtectedHttp(options: {
       }
       const [, id, rest] = match;
       const feedbackReport = /^responses\/([^/]+)\/reports$/u.exec(rest ?? "");
+      if (feedbackReport && method === "POST") {
+        reportPhase = "chat_lookup";
+      }
       let chatEntry: Awaited<ReturnType<typeof chats.readEntry>>;
       try {
         chatEntry = await chats.readEntry(authority, id);
@@ -13829,9 +13846,6 @@ export function createProtectedHttp(options: {
         }
         await revalidate();
         await holdChatDisclosure(profile.id, id);
-        if (await chats.isOwnerPrivate(authority, id)) {
-          throw error;
-        }
         const prior = await findProtectedFeedbackSubmission(
           options.stateDir,
           profile.id,
@@ -13839,6 +13853,7 @@ export function createProtectedHttp(options: {
         );
         await revalidate();
         if (prior?.chatId === id && prior.responseId === responseId) {
+          finishReport("replayed", 200);
           return replayFeedbackReport(responseId, prior);
         }
         throw error;
@@ -14101,13 +14116,11 @@ export function createProtectedHttp(options: {
         }
       }
       if (feedbackReport && method === "POST") {
+        reportPhase = "submission";
         if (!feedbackCapability) {
           return notFound();
         }
         await holdChatDisclosure(profile.id, id);
-        if (await chats.isOwnerPrivate(authority, id)) {
-          return notFound();
-        }
         const responseId = feedbackReport[1]!;
         if (responseId.length > 200) {
           return notFound();
@@ -14122,10 +14135,13 @@ export function createProtectedHttp(options: {
         await revalidate();
         if (priorSubmission) {
           if (priorSubmission.chatId !== id || priorSubmission.responseId !== responseId) {
+            finishReport("submission_conflict", 409);
             return json({ error: "submission_conflict" }, 409);
           }
+          finishReport("replayed", 200);
           return replayFeedbackReport(responseId, priorSubmission);
         }
+        reportPhase = "reply_lookup";
         const chat = await chats.read(authority, id);
         const responseIndex = chat.messages.findIndex(
           (message) =>
@@ -14140,7 +14156,11 @@ export function createProtectedHttp(options: {
           .toReversed()
           .find((message) => message.role === "user");
         if (!response || (!prompt && !alert)) {
-          return notFound();
+          throw new ProtectedError(
+            404,
+            "report_reply_unavailable",
+            "Alcove could not find this reply and its context in the saved chat.",
+          );
         }
         await revalidate();
         const priorReport = await findProtectedFeedbackForResponse(
@@ -14151,15 +14171,17 @@ export function createProtectedHttp(options: {
         );
         await revalidate();
         if (priorReport) {
+          finishReport("already_reported", 409);
           return json({ error: "already_reported" }, 409);
         }
+        reportPhase = "evidence";
         let chatReference: Parameters<typeof submitProtectedFeedbackReport>[1]["chatReference"];
         if (input.includeChat && !alert) {
           const artifacts = await files((owned) =>
             listChatArtifactFiles(owned, id, options.maxFileBytes),
           );
           await revalidate();
-          const source = await chats.readReportChatSource(authority, id);
+          const source = await chats.readReportChatSource(authority, id, { submitting: true });
           if (
             source.source === "sdk-journal" &&
             !source.chat.messages.some(
@@ -14186,6 +14208,7 @@ export function createProtectedHttp(options: {
         let storage: StorageAdmission | undefined;
         let reservation: ReturnType<StorageAdmission["reserveStoredData"]> | undefined;
         let reservationSettled = false;
+        reportPhase = "write";
         try {
           storage = await admitStorage?.(
             profile.id,
@@ -14212,19 +14235,16 @@ export function createProtectedHttp(options: {
               : {}),
             ...(chatReference ? { chatReference } : {}),
           });
-          if (result.kind === "owner_private_chat") {
-            reservation?.settle({ created: false, entries: [] });
-            reservationSettled = reservation !== undefined;
-            return notFound();
-          }
           if (result.kind === "already_reported") {
             reservation?.settle({ created: false, entries: [] });
             reservationSettled = reservation !== undefined;
+            finishReport("already_reported", 409);
             return json({ error: "already_reported" }, 409);
           }
           if (result.kind === "submission_conflict") {
             reservation?.settle({ created: false, entries: [] });
             reservationSettled = reservation !== undefined;
+            finishReport("submission_conflict", 409);
             return json({ error: "submission_conflict" }, 409);
           }
           reservation?.settle({
@@ -14248,7 +14268,9 @@ export function createProtectedHttp(options: {
                 }),
             );
           }
-          return json({ report: result.report, feedback: result.feedback }, 201);
+          const status = result.kind === "created" ? 201 : 200;
+          finishReport(result.kind, status);
+          return json({ report: result.report, feedback: result.feedback }, status);
         } catch (error) {
           if (reservation && !reservationSettled) {
             try {
@@ -15020,6 +15042,7 @@ export function createProtectedHttp(options: {
       // Do not start a host-wide scan for an invalid route. A partial write still invalidated idle.
       mutationProfile = undefined;
       const issue = publicError(error);
+      finishReport(issue.code, issue.status);
       if (path === `${base}/chats` && request.method === "GET" && issue.status === 503) {
         console.info(
           "[protected-chat-list-unavailable]",

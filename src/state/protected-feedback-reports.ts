@@ -37,17 +37,10 @@ import {
   type ProtectedStoredDataEntry,
   type ProtectedStoredDataRetirement,
 } from "./protected-feedback.js";
-import {
-  isNotProtectedOwnerPrivateChat,
-  isProtectedChatOwnerPrivate,
-} from "./protected-sharing.js";
+import { isNotProtectedOwnerPrivateChat } from "./protected-sharing.js";
 
 type StoredReport = FeedbackDatabase["protected_feedback_reports"];
 type Db = ReturnType<typeof getNodeSqliteKysely<FeedbackDatabase>>;
-const isPrivate = (
-  db: DatabaseSync,
-  { profileId, chatId }: { profileId: string; chatId: string },
-) => isProtectedChatOwnerPrivate(db, { ownerProfileId: profileId, chatId });
 
 export function protectedFeedbackRows(
   database: OpenClawStateDatabase,
@@ -66,11 +59,10 @@ export function protectedFeedbackRows(
       .where("chat_id", "=", input.chatId)
       .orderBy("updated_at", "asc"),
   ).rows;
-  const ownerPrivate = isPrivate(database.db, input);
   return rows.map((row) => ({
     responseId: row.response_id,
     rating: row.rating,
-    reportId: ownerPrivate ? null : row.report_id,
+    reportId: row.report_id,
   }));
 }
 
@@ -134,7 +126,7 @@ export function setProtectedResponseRating(
         feedback: {
           responseId: input.responseId,
           rating: input.rating,
-          reportId: isPrivate(db, input) ? null : (prior?.report_id ?? null),
+          reportId: prior?.report_id ?? null,
         },
         created: !prior,
         ...(!prior
@@ -262,14 +254,10 @@ export function submitProtectedFeedbackReport(
       entries: ProtectedStoredDataEntry[];
     }
   | { kind: "already_reported" }
-  | { kind: "owner_private_chat" }
   | { kind: "submission_conflict" } {
   ensureProtectedFeedbackSchema(database);
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      if (isPrivate(db, input)) {
-        return { kind: "owner_private_chat" as const };
-      }
       const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
       const bySubmission = executeSqliteQuerySync(
         db,

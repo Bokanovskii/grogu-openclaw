@@ -1925,9 +1925,6 @@ export function createProtectedChats(options: {
     }
   };
   const readReportTranscript = async (authority: ProtectedChatAuthority, id: string) => {
-    if (await isOwnerPrivate(authority, id)) {
-      return missing();
-    }
     const source = await readTranscriptSource(authority, id);
     // Report evidence for a side chat excludes the inherited parent events.
     return { ...source, inherited: source.entry.protectedSideForkedAt?.eventCount ?? 0 };
@@ -3128,12 +3125,16 @@ export function createProtectedChats(options: {
       authority.assertCurrent();
       return { responseId: response.id };
     },
-    async readReportChatSource(authority: ProtectedChatAuthority, id: string) {
+    async readReportChatSource(
+      authority: ProtectedChatAuthority,
+      id: string,
+      reportAccess?: { submitting: true },
+    ) {
       const current = await readEntry(authority, id);
+      if (!reportAccess?.submitting && (await isOwnerPrivate(authority, id))) {
+        return missing();
+      }
       if (isExactProtectedMainChat(current, authority.profileId) && current.protectedSdkJournal) {
-        if (await isOwnerPrivate(authority, id)) {
-          return missing();
-        }
         const { chat, usage } = await readWithUsage(authority, id, current);
         return {
           chat,
@@ -3176,6 +3177,9 @@ export function createProtectedChats(options: {
             events,
           }
         );
+      }
+      if (await isOwnerPrivate(authority, id)) {
+        return missing();
       }
       const { entry, events, inherited } = await readReportTranscript(authority, id);
       const verified = readVerifiedTranscriptPrefix(events, reference, inherited);

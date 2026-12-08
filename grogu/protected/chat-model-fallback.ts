@@ -3,6 +3,10 @@ import type { ProtectedChatModelFallbackStatus } from "@openclaw/gateway-protoco
 import { Value } from "typebox/value";
 
 export const chatModelFallbackPreference = "grogu.protected.chat-model-fallback";
+export const defaultChatModelFallback = {
+  enabled: true,
+  replacementModel: { provider: "github-copilot", id: "gpt-6-luna" },
+} satisfies Omit<ProtectedChatModelFallbackStatus, "sparkyHealth">;
 
 export function isChatModelFallbackSettings(
   value: unknown,
@@ -17,6 +21,10 @@ export function isSparkyOutage(failure: { reason: string; status: number | null 
   return failure.status === null
     ? failure.reason === "server_error" || failure.reason === "overloaded"
     : failure.status >= 500;
+}
+
+export function canFallbackSparkyChat(failure: Parameters<typeof isSparkyOutage>[0]) {
+  return failure.status === 429 || isSparkyOutage(failure);
 }
 
 export function createSparkyHealth() {

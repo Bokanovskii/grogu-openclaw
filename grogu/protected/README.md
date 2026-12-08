@@ -1698,20 +1698,24 @@ JSON
 ```
 
 For a legacy chat with a compaction boundary, the native SDK imports the full
-history and runs a compaction request through the configured Sparky route. The
-SDK keeps the original history for display and controls what it replays after
-compaction. This does not run any historical tools. Other imports do not call a
-model. Do not restart the listener on mixed routing: reconcile any uncertain
-commit and complete the versioned import and runtime cutover first.
+history and compacts it with the member's saved chat model, or the configured
+Sparky default if none is saved. An eligible Sparky outage or rate limit uses
+the same configured shared fallback as an interactive chat. A failed attempt
+must retire its worker without publishing before a fallback can retry. The SDK
+keeps the original history for display and does not run historical tools. Other
+imports do not call a model. Do not restart the listener on mixed routing:
+reconcile any uncertain commit and complete the versioned import and runtime
+cutover first.
 
-Before importing either compacted candidate, run the same command with
+For a compacted chat whose primary is Sparky, run the same command first with
 `"preflight":true` in the JSON input. It imports into disposable worker scratch
 and measures the exact SDK request at the local relay, then retires the worker
 without resolving a provider credential, sending the request, or committing a
 journal. It prints only byte and token-budget facts. `fits:true` requires the
 serialized body to fit the relay limit and a conservative text token ceiling
 plus output headroom to fit Sparky's configured context window. This is not an
-exact tokenizer count; a refusal or `fits:false` does not qualify the import.
+exact tokenizer count or a Copilot context measurement; a refusal or
+`fits:false` does not qualify the Sparky import.
 
 ### Maintain one member's automations
 

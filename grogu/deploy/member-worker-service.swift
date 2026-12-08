@@ -466,13 +466,17 @@ struct ControlRequest {
         if type == "open", let history = frame["historyOnly"] {
           keys.insert("historyOnly")
           let compaction = frame["historyCompaction"]
+          let github = frame["github"]
+          let sparky = frame["sparky"]
           if let compaction {
             keys.insert("historyCompaction")
-            try require(try boolean(compaction) && frame["sparky"] is [String: Any],
+            try require(try boolean(compaction)
+              && ((github is [String: Any] && sparky is NSNull)
+                || (github is NSNull && sparky is [String: Any])),
               "Invalid SDK journal compaction route.")
           }
           try require(try boolean(history) && frame["prepareSdk"] == nil
-            && frame["github"] is NSNull && (compaction != nil || frame["sparky"] is NSNull),
+            && (compaction != nil || (github is NSNull && sparky is NSNull)),
             "Invalid SDK journal editor open.")
         }
         if type == "park", let resident = frame["resident"] {

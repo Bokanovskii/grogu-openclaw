@@ -128,7 +128,10 @@ import {
 } from "./chat-session-store.js";
 import { ProtectedError, publicError, unavailable } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
-import type { NativeHistoryToolRequest } from "./member-worker-contract.js";
+import type {
+  NativeHistoryToolRequest,
+  NativeSessionCredential,
+} from "./member-worker-contract.js";
 import type { NativeSparkyRoute } from "./member-worker-native-sparky.js";
 import {
   createSdkJournalProjectionCache,
@@ -188,6 +191,15 @@ export type ProtectedChatAuthority = {
 };
 
 type SdkJournalWorkerFence = Pick<SdkJournalLease, "bootGeneration" | "workspaceId" | "jobId">;
+export type NativeJournalCompactionRoute =
+  | { provider: "sparky"; route: NativeSparkyRoute }
+  | {
+      provider: "github-copilot";
+      model: string;
+      github: NativeSessionCredential;
+      assertCurrent(): void;
+      revalidate(): Promise<void>;
+    };
 
 type PrivateScheduledOccurrence = NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
 type PrivateScheduledTarget = { chatId: string; sessionKey: string; lifecycleRevision: string };
@@ -2643,7 +2655,7 @@ export function createProtectedChats(options: {
             linkedMessageTargets?: readonly string[];
             version?: string;
             verifyOnly?: true;
-            compactionRoute?: NativeSparkyRoute;
+            prepareCompaction?: () => Promise<NativeJournalCompactionRoute>;
             inspectCompactionRequest?: (body: string) => Promise<never>;
             report?: (facts: {
               legacyCount?: number;
@@ -2745,7 +2757,7 @@ export function createProtectedChats(options: {
                 ?.entry;
             const compact = boundary?.type === "compaction" || boundary?.type === "reset";
             const compactionRoute =
-              compact && edit.type === "import" ? edit.compactionRoute : undefined;
+              compact && edit.type === "import" ? await edit.prepareCompaction?.() : undefined;
             if (edit.type === "import" && edit.inspectCompactionRequest && !compact) {
               throw new ProtectedError(
                 409,
@@ -2825,24 +2837,42 @@ export function createProtectedChats(options: {
               return previousJournal;
             }
             let custody: Awaited<ReturnType<typeof prepareSdkJournal>> | undefined;
+            const copilot = compactionRoute?.provider === "github-copilot" ? compactionRoute : null;
+            const sparky = compactionRoute?.provider === "sparky" ? compactionRoute.route : null;
+            const editorAuthority = {
+              ...caller,
+              memberId: caller.profileId,
+              sessionId: chatId,
+              ...(copilot && {
+                assertCurrent() {
+                  caller.assertCurrent();
+                  copilot.assertCurrent();
+                },
+                async revalidate() {
+                  await caller.revalidate();
+                  await copilot.revalidate();
+                },
+              }),
+            };
             const session = await scripts.openNativeCopilot(
-              { ...caller, memberId: caller.profileId, sessionId: chatId },
+              editorAuthority,
               {
                 type: "open",
                 historyOnly: true,
-                model: compactionRoute ? `sparky/${compactionRoute.model}` : "grogu-journal",
+                model: sparky ? `sparky/${sparky.model}` : (copilot?.model ?? "grogu-journal"),
                 sessionId: randomUUID(),
-                github: null,
-                sparky: compactionRoute ? { model: compactionRoute.model } : null,
+                github: copilot?.github ?? null,
+                sparky: sparky ? { model: sparky.model } : null,
                 ...(compactionRoute && { historyCompaction: true }),
               },
-              compactionRoute,
+              sparky ?? undefined,
               undefined,
               undefined,
               undefined,
               async (worker, readWorkerFence) => {
                 custody = await prepareSdkJournal({
                   ...input,
+                  authority: editorAuthority,
                   worker,
                   readWorkerFence,
                   ...(edit.type === "import" && { requireUnimported: true }),
@@ -3196,7 +3226,7 @@ export function createProtectedChats(options: {
                         "Chat history changed during import. No history was replaced.",
                       );
                     }
-                    await caller.revalidate();
+                    await editorAuthority.revalidate();
                     edit.report?.({
                       prefixCheck: "passed",
                       prefixCheckMs: Math.round(performance.now() - started),

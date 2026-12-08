@@ -30,6 +30,7 @@ import {
 import {
   appendNativeSparkyRequest,
   exchangeNativeSparkyResponse,
+  NativeSparkyCompactionFailure,
   NativeSparkyIdleTimeout,
   prepareNativeSparkyRelay,
   type NativeSparkyRoute,
@@ -324,7 +325,7 @@ export async function openMemberWorkerNativeSession(options: {
       !journal ||
       !opening.historyOnly ||
       !opening.historyCompaction ||
-      !sparky ||
+      (!sparky && (!opening.github || inspectRequest)) ||
       !current ||
       active ||
       sealing ||
@@ -337,7 +338,7 @@ export async function openMemberWorkerNativeSession(options: {
     const turnId = randomUUID();
     const signal = AbortSignal.any([current.signal, lifetime.signal, AbortSignal.timeout(120_000)]);
     const request = { id: "", chunks: [] as Buffer[], bytes: 0 };
-    let providerCompleted = false;
+    let providerCompleted = !sparky;
     try {
       let result = (await exchange({ type: "historyCompact", turnId }, current, signal, turnId))
         .frame;
@@ -351,6 +352,7 @@ export async function openMemberWorkerNativeSession(options: {
           return;
         }
         if (
+          !sparky ||
           result.type !== "sparkyRequest" ||
           providerCompleted ||
           (request.id && request.id !== result.requestId)
@@ -379,6 +381,9 @@ export async function openMemberWorkerNativeSession(options: {
           turnId,
           request.id,
         )) {
+          if (response.phase === "status" && response.status >= 400) {
+            throw new NativeSparkyCompactionFailure(response.status);
+          }
           const reply = await exchange(response, current, signal, turnId);
           if (!reply.admitted || (reply.frame && response.phase !== "end")) {
             throw unexpected();

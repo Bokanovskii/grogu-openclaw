@@ -947,6 +947,47 @@ test("native SDK resume preserves history when switching between BYOK and Copilo
   ]);
 });
 
+test("a confined Copilot history editor completes compaction without a Sparky relay", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "native-capi-compaction-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const compact = t.mock.fn(async () => ({
+    success: true,
+    messagesRemoved: 1,
+    summaryContent: "Synthetic saved summary.",
+  }));
+  const github = { kind: "delegated-copilot", token: "github_pat_syntheticCompaction" };
+  t.mock.method(CopilotClient.prototype, "createSession", async (config) => {
+    assert.equal(config.model, "gpt-6-luna");
+    assert.equal(config.github.token, github.token);
+    assert.equal(config.github.capi.enabled, true);
+    assert.equal(config.github.mcp, undefined);
+    assert.deepEqual(config.tools.availableTools, []);
+    return { rpc: { history: { compact } }, async disconnect() {} };
+  });
+  const { send, receive, worker } = await nativeSocketFixture(t, {
+    retainedState: { directory: root, resume: false, journal: true },
+  });
+  void worker.catch(() => {});
+  send({
+    type: "open",
+    sessionId: randomUUID(),
+    historyOnly: true,
+    historyCompaction: true,
+    model: "gpt-6-luna",
+    github,
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  const turnId = randomUUID();
+  send({ type: "historyCompact", turnId });
+  assert.deepEqual(await receive(), { type: "historyCompacted", turnId });
+  assert.equal(compact.mock.callCount(), 1);
+  send({ type: "close" });
+  await worker;
+});
+
 test("a journal worker restores imported Main history and truncates only the selected native tail", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "native-main-journal-"));
   t.after(() => rm(root, { recursive: true, force: true }));

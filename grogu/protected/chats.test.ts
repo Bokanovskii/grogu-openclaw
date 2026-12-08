@@ -485,12 +485,17 @@ test("Main journal import must resolve stored notification targets before publis
       notificationTargets: [],
       linkedMessageTargets: compactedBefore.messages.map(({ id }) => id),
       version: compactedBefore.version,
-      compactionRoute: {
-        baseUrl: "https://compaction.invalid/v1",
-        model: "synthetic",
-        async resolveCredential() {
-          assert.fail("The synthetic worker must not access the model route.");
-        },
+      async prepareCompaction() {
+        return {
+          provider: "sparky",
+          route: {
+            baseUrl: "https://compaction.invalid/v1",
+            model: "synthetic",
+            async resolveCredential() {
+              assert.fail("The synthetic worker must not access the model route.");
+            },
+          },
+        };
       },
     },
     compacted.id,

@@ -462,8 +462,7 @@ test("native idle cache uses only exact saved chat history and falls back before
     { resumed: boolean; memberKey: string; receipt?: string; sourceTurn?: string }
   >();
   const fixtureSources = [{ url: "https://studio.example/classes", title: "studio.example" }];
-  const filename = "studio.html";
-  const html = "<!doctype html><html><head><title>Studio</title></head><body>Studio</body></html>";
+  const filename = "studio.png";
   let parkedMemberKey: string | undefined;
   let parkedReceipt: string | undefined;
   let refusal: "missing" | "corrupt" | undefined;
@@ -543,8 +542,8 @@ test("native idle cache uses only exact saved chat history and falls back before
                 refusal === "corrupt" && job.resumed
                   ? { type: "resumeMiss" }
                   : cacheCapable
-                    ? { type: "ready", retainedState: true }
-                    : { type: "ready" },
+                    ? { type: "ready", retainedState: true, workspacePublication: true }
+                    : { type: "ready", workspacePublication: true },
             };
           case "turn":
             assert.ok(
@@ -571,14 +570,15 @@ test("native idle cache uses only exact saved chat history and falls back before
               };
             }
             if (frame.prompt.includes("Cache fixture seed.")) {
+              assert.ok(frame.tools.some(({ name }) => name === "publish_workspace_file"));
               return {
                 admitted: true,
                 frame: {
                   type: "tool",
                   turnId: frame.turnId,
                   callId: "save-studio",
-                  name: "file",
-                  arguments: { action: "create", filename, encoding: "utf8", content: html },
+                  name: "publish_workspace_file",
+                  arguments: { path: "output/studio.png", filename },
                 },
               };
             }
@@ -597,8 +597,23 @@ test("native idle cache uses only exact saved chat history and falls back before
               frame: { type: "complete", turnId, text: "Cache fixture reply." },
             };
           }
+          case "workspaceFileRead":
+            assert.equal(frame.callId, "save-studio");
+            assert.equal(frame.offset, 0);
+            return {
+              admitted: true,
+              frame: {
+                type: "workspaceFileChunk",
+                turnId: frame.turnId,
+                callId: frame.callId,
+                offset: 0,
+                totalBytes: Buffer.from(INLINE_PNG_BASE64, "base64").length,
+                data: INLINE_PNG_BASE64,
+              },
+            };
           case "toolResult":
             if (frame.callId === "save-studio") {
+              assert.ok(!frame.text.includes(INLINE_PNG_BASE64.slice(0, 20)));
               job.sourceTurn = frame.turnId;
               return {
                 admitted: true,
@@ -803,6 +818,17 @@ test("native idle cache uses only exact saved chat history and falls back before
   );
   assert.deepEqual(savedSeed.messages.at(-1)?.sources, fixtureSources);
   assert.deepEqual(savedSeed.messages.at(-1)?.files, [savedFile]);
+  const download = await call(
+    "admin",
+    `/artifacts/${savedFile.id}/download`,
+    { headers: { "if-match": savedFile.version } },
+    PROTECTED_FILES_CAPABILITY,
+  );
+  assert.equal(download.status, 200);
+  assert.deepEqual(
+    Buffer.from(await download.arrayBuffer()),
+    Buffer.from(INLINE_PNG_BASE64, "base64"),
+  );
   await send("Cache fixture resume.");
   refusal = "missing";
   await send("Cache fixture missing.");

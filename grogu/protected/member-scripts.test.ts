@@ -10,8 +10,10 @@ import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import { createNotificationDecisionTool } from "./automations-chat/notification-decision.js";
 import { createProtectedScriptBroker, type ScriptInvocation } from "./member-scripts.js";
 import {
+  MEMBER_WORKER_CHUNK_BYTES,
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
+  NATIVE_WORKSPACE_PUBLICATION_TOOL,
   OWNER_WORKER_EXTENDED_PROMPT,
   type MemberWorkerControl,
   type MemberWorkerRequest,
@@ -1739,6 +1741,111 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   requestedModel = "not-authorized";
   await assert.rejects(session.send(input), /Invalid native Sparky request/u);
   assert.equal(provider.mock.callCount(), 2);
+});
+
+test("native workspace publication binds exact binary chunks to the active tool call", async (t) => {
+  const { scope } = invocation();
+  const data = Buffer.alloc(MEMBER_WORKER_CHUNK_BYTES + 3, 0x89);
+  data.set([0, 255, 127], data.length - 3);
+  let pending: object | undefined;
+  const chunks: number[] = [];
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "native.exchange") {
+      const { frame } = request;
+      if (frame?.type === "open") {
+        return { admitted: true, frame: { type: "ready", workspacePublication: true } };
+      }
+      if (frame?.type === "turn") {
+        assert.ok(frame.tools.some((tool) => tool.name === NATIVE_WORKSPACE_PUBLICATION_TOOL));
+        return {
+          admitted: true,
+          frame: {
+            type: "tool",
+            turnId: frame.turnId,
+            callId: "publish-1",
+            name: NATIVE_WORKSPACE_PUBLICATION_TOOL,
+            arguments: { path: "result.bin" },
+          },
+        };
+      }
+      if (frame?.type === "workspaceFileRead") {
+        assert.equal(frame.callId, "publish-1");
+        chunks.push(frame.offset);
+        const reply = {
+          type: "workspaceFileChunk",
+          turnId: frame.turnId,
+          callId: frame.callId,
+          offset: frame.offset,
+          totalBytes: data.length,
+          data: data
+            .subarray(frame.offset, frame.offset + MEMBER_WORKER_CHUNK_BYTES)
+            .toString("base64"),
+        };
+        if (frame.offset === 0) {
+          pending = reply;
+          return {
+            admitted: true,
+            frame: { type: "delta", turnId: frame.turnId, text: "Preparing deliverable." },
+          };
+        }
+        return { admitted: true, frame: reply };
+      }
+      if (frame?.type === "toolResult") {
+        assert.equal(frame.text, "Published.");
+        return {
+          admitted: true,
+          frame: { type: "complete", turnId: frame.turnId, text: "Attached." },
+        };
+      }
+      const next = pending;
+      pending = undefined;
+      return { admitted: true, frame: next ?? null };
+    }
+    if (request.op === "readiness.native") {
+      return { ready: true };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  const session = await broker.openNativeCopilot(scope, {
+    type: "open",
+    sessionId: "workspace-publication",
+    model: "fixture",
+    github: null,
+    sparky: null,
+  });
+  const received: string[] = [];
+  assert.deepEqual(
+    await session.send({
+      turn: {
+        model: "fixture",
+        prompt: "Publish the fixture.",
+        tools: [
+          { name: NATIVE_WORKSPACE_PUBLICATION_TOOL, description: "Publish", parameters: {} },
+        ],
+      },
+      authority: scope,
+      onEvent(event) {
+        assert.equal(event.type, "delta");
+        received.push(event.text);
+      },
+      async onTool(event, _signal, _custody, read) {
+        assert.deepEqual(event.arguments, { path: "result.bin" });
+        assert.ok(read);
+        const first = await read(0);
+        const last = await read(first.bytes.length);
+        assert.deepEqual(Buffer.concat([first.bytes, last.bytes]), data);
+        return { type: "reply", text: "Published." };
+      },
+    }),
+    { type: "complete", text: "Attached." },
+  );
+  assert.deepEqual(received, ["Preparing deliverable."]);
+  assert.deepEqual(chunks, [0, MEMBER_WORKER_CHUNK_BYTES]);
+  assert.ok(!calls.some(({ op }) => op === "workspace.read"));
 });
 
 test("native Seats discovery preserves model fallback and requires turn admission", async (t) => {

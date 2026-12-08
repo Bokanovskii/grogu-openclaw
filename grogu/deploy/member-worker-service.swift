@@ -429,6 +429,7 @@ struct ControlRequest {
             "sparkyResponse": ["turnId", "requestId", "phase"],
             "seatsResponse": ["turnId", "requestId", "status"],
             "toolResult": ["turnId", "callId", "text"],
+            "workspaceFileRead": ["turnId", "callId", "offset"],
             "historyImport": ["turnId", "text", "message"],
             "historyTruncate": ["turnId", "eventId"],
             "park": ["turnId"],
@@ -529,6 +530,11 @@ struct ControlRequest {
         try require(Set(frame.keys) == keys, "Unexpected native session frame fields.")
         if type == "park" {
           try require(canonicalUUID(frame["turnId"]), "Invalid native idle retention binding.")
+        }
+        if type == "workspaceFileRead" {
+          try require(canonicalUUID(frame["turnId"]) && nativeCallID(frame["callId"]),
+            "Invalid native workspace file binding.")
+          _ = try boundedInteger(frame["offset"], maximum: 8 * 1024 * 1024 - 1)
         }
         if type == "historyTruncate" {
           try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["eventId"]),
@@ -817,8 +823,23 @@ struct ControlRequest {
             ["ready", "delta", "reasoning", "sources", "usage", "activity", "tool", "complete",
               "requestFailed", "sparkyRequest", "seatsRequest", "pluginLoad", "sdkTiming", "parked", "parkSkipped",
               "resumeMiss", "githubToolsUnavailable", "prepareFailed", "historyImported",
-              "historyTruncated", "journalOpenFailed"].contains(type)
+              "historyTruncated", "journalOpenFailed", "workspaceFileChunk"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
+          if type == "workspaceFileChunk" {
+            let binding: Set<String> = ["type", "turnId", "callId", "offset"]
+            try require(canonicalUUID(frame["turnId"]) && nativeCallID(frame["callId"]),
+              "Invalid native workspace file receipt binding.")
+            _ = try boundedInteger(frame["offset"], maximum: 8 * 1024 * 1024 - 1)
+            if let refusal = frame["refusal"] {
+              try require(Set(frame.keys) == binding.union(["refusal"]) && boolean(refusal),
+                "Invalid native workspace file refusal.")
+            } else {
+              try require(Set(frame.keys) == binding.union(["data", "totalBytes"]),
+                "Invalid native workspace file receipt.")
+              _ = try boundedInteger(frame["totalBytes"], maximum: 8 * 1024 * 1024)
+              _ = try chunk(frame["data"])
+            }
+          }
           if type == "parked" || type == "parkSkipped" {
             try require(Set(frame.keys) == ["type", "turnId"] && canonicalUUID(frame["turnId"]),
               "Invalid native idle retention receipt.")
@@ -996,6 +1017,14 @@ private func journalChunkEnd(
   try require(expected <= limit && count == expected && boolean(object["eof"]) == (end == total),
     "Invalid SDK journal chunk extent.")
   return end
+}
+
+func nativeCallID(_ value: Any?) -> Bool {
+  guard let id = value as? String, (1...128).contains(id.utf8.count) else { return false }
+  return id.utf8.allSatisfy {
+    (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0)
+      || $0 == 45 || $0 == 95
+  }
 }
 
 func chunk(_ value: Any?) throws -> Data {

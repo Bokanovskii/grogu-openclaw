@@ -1451,6 +1451,12 @@ Only requested durable deliverables, including HTML dashboards, become files.
 Internal work stays internal.
 Recurring reports create separate final files instead of replacing earlier reports.
 
+With a compatible native SDK worker, `publish_workspace_file` saves a requested
+file directly from that turn's workspace and attaches it by default. Pass a
+relative path and a safe filename. Publication accepts an unchanged regular
+file up to 8 MiB, not links. The bytes do not pass through the model; the same
+file owner stores the result. Other file operations still use `file`.
+
 Creation accepts a safe filename, `utf8` or canonical `base64`, and content.
 `attachToChat` defaults to true. Updates replace all bytes. Mutations of an
 existing artifact require its opaque ID and `expectedVersion`. A stale version

@@ -24,6 +24,8 @@ import type { HostNetworkExchange } from "./member-network/contract.js";
 export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
 export const MEMBER_WORKER_ORCHESTRATION_PROOF_MS = 60_000;
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
+export const MEMBER_WORKER_PUBLICATION_BYTES = 8 * 1024 * 1024;
+export const NATIVE_WORKSPACE_PUBLICATION_TOOL = "publish_workspace_file";
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
 export const MEMBER_WORKER_TOOL_RESULT_BYTES = 24 * 1024;
 export const OWNER_WORKER_INFERENCE_REQUEST_BYTES = 96 * 1024;
@@ -150,6 +152,7 @@ export type NativeSessionFrame =
       | { phase: "end" }
     ))
   | { type: "toolResult"; turnId: string; callId: string; text: string }
+  | { type: "workspaceFileRead"; turnId: string; callId: string; offset: number }
   | {
       type: "seatsResponse";
       turnId: string;
@@ -171,6 +174,12 @@ export type NativeSessionFrame =
   | { type: "close" };
 
 const nativeId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" });
+const nativeWorkspaceFileChunk = {
+  type: Type.Literal("workspaceFileChunk"),
+  turnId: nativeId,
+  callId: nativeId,
+  offset: Type.Integer({ minimum: 0, maximum: MEMBER_WORKER_PUBLICATION_BYTES - 1 }),
+};
 const nativeSdkTimingMs = Type.Integer({ minimum: 0, maximum: maxSdkTimingMs });
 const nativeSdkBoundaries = {
   sdkSendMs: Type.Optional(nativeSdkTimingMs),
@@ -284,6 +293,7 @@ const nativeEvent = Type.Union([
       reasoningSummaries: Type.Optional(Type.Literal(true)),
       streamReasoning: Type.Optional(Type.Literal(true)),
       contextTiers: Type.Optional(Type.Literal(true)),
+      workspacePublication: Type.Optional(Type.Literal(true)),
       launchTiming: Type.Optional(
         Type.Object(
           {
@@ -384,6 +394,18 @@ const nativeEvent = Type.Union([
       callId: nativeId,
       name: nativeId,
       arguments: Type.Unknown(),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { ...nativeWorkspaceFileChunk, refusal: Type.Literal(true) },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      ...nativeWorkspaceFileChunk,
+      data: readFields.data,
+      totalBytes: Type.Integer({ minimum: 0, maximum: MEMBER_WORKER_PUBLICATION_BYTES }),
     },
     { additionalProperties: false },
   ),

@@ -8,7 +8,9 @@ import {
   type ProtectedMessage,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { ProtectedFilenameSchema } from "../../packages/gateway-protocol/src/protected-files.js";
 import {
   chargeTranscriptWrite,
   hasTranscriptWriteBudget,
@@ -35,6 +37,7 @@ import {
   renderMainAutomationPostContext,
 } from "./automation-notification-text.js";
 import { ProtectedError, publicError } from "./errors.js";
+import { nativePublicationBuffers } from "./member-script-buffers.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import {
   MemberWorkerConnectionLost,
@@ -43,6 +46,7 @@ import {
   MEMBER_WORKER_VERSION,
   memberWorkerAdmissionCode,
   nativeSessionCredential,
+  NATIVE_WORKSPACE_PUBLICATION_TOOL,
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
   type NativeBrowserFailure,
 } from "./member-worker-contract.js";
@@ -69,6 +73,19 @@ import { providerTurnIssue, turnErrorIssue } from "./turn-diagnostics.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
+const workspacePublication = {
+  name: NATIVE_WORKSPACE_PUBLICATION_TOOL,
+  description:
+    "Publish a requested final deliverable created in this turn's SDK workspace. Pass its relative path and a filename with an extension. The original bytes are saved and attached to this chat by default; do not read or encode them into the conversation. Use file to manage a saved deliverable.",
+  parameters: Type.Object(
+    {
+      path: Type.String({ minLength: 1, maxLength: 1024 }),
+      filename: ProtectedFilenameSchema,
+      attachToChat: Type.Optional(Type.Boolean()),
+    },
+    { additionalProperties: false },
+  ),
+};
 type NativeSendEvent = Parameters<NonNullable<Send["onFrame"]>>[0];
 // The guest accepts ASCII model and effort IDs of up to 128 bytes.
 const longestNativeId = "x".repeat(128);
@@ -412,6 +429,9 @@ export async function runNativeProtectedTurn(options: {
   };
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
   const definitions = projectNativeToolDefinitions(tools.values());
+  if (tools.has("file")) {
+    definitions.push(workspacePublication);
+  }
   let usage = makeZeroUsageSnapshot();
   type ToolTrace = { arguments: object; result?: string };
   const retainedActivity = new Map<
@@ -539,7 +559,7 @@ export async function runNativeProtectedTurn(options: {
     );
     return issue;
   };
-  const dispatch: Send["onTool"] = async (event, signal) => {
+  const dispatch: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
     if (event.name === "script_execute") {
       // A launch can replace the broker job even when it returns a refusal.
       currentScriptRows.clear();
@@ -615,8 +635,10 @@ export async function runNativeProtectedTurn(options: {
       }
       return text;
     };
-    const tool = tools.get(event.name);
-    if (!tool || !Value.Check(tool.parameters, event.arguments)) {
+    const toolName = readWorkspaceFile ? "file" : event.name;
+    const tool = tools.get(toolName);
+    const parameters = readWorkspaceFile ? workspacePublication.parameters : tool?.parameters;
+    if (!tool || !parameters || !Value.Check(parameters, event.arguments)) {
       if (automation) {
         return automationOutcome(
           "invalid",
@@ -642,15 +664,68 @@ export async function runNativeProtectedTurn(options: {
     turn.assertCurrent();
     let result: Awaited<ReturnType<typeof tool.execute>>;
     try {
-      result = await tool.execute(event.callId, event.arguments, signal);
+      if (readWorkspaceFile && Value.Check(workspacePublication.parameters, event.arguments)) {
+        const { filename, attachToChat } = event.arguments;
+        const first = await readWorkspaceFile(0);
+        const reservation = await nativePublicationBuffers.reservePublication(first.totalBytes, {
+          memberKey: turn.profileId,
+          signal,
+          assertCurrent: () => turn.assertCurrent(),
+          revalidate: () => turn.revalidate(),
+        });
+        try {
+          const bytes = Buffer.alloc(first.totalBytes);
+          first.bytes.copy(bytes);
+          for (let offset = first.bytes.length; offset < bytes.length;) {
+            const next = await readWorkspaceFile(offset);
+            if (next.totalBytes !== bytes.length) {
+              throw new MemberWorkerFailure("invalid-request");
+            }
+            next.bytes.copy(bytes, offset);
+            offset += next.bytes.length;
+          }
+          await turn.revalidate();
+          signal.throwIfAborted();
+          turn.assertCurrent();
+          result = await tool.execute(
+            event.callId,
+            {
+              action: "create",
+              filename,
+              encoding: "base64",
+              content: bytes.toString("base64"),
+              ...(attachToChat !== undefined && { attachToChat }),
+            },
+            signal,
+          );
+        } finally {
+          reservation.release();
+        }
+      } else {
+        result = await tool.execute(event.callId, event.arguments, signal);
+      }
     } catch (error) {
-      if (error instanceof MemberWorkerConnectionLost) {
+      if (
+        error instanceof MemberWorkerConnectionLost ||
+        (readWorkspaceFile && error instanceof MemberWorkerFailure)
+      ) {
         throw error;
       }
       await turn.revalidate();
       signal.throwIfAborted();
       turn.assertCurrent();
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
+      if (
+        readWorkspaceFile &&
+        error instanceof ProtectedError &&
+        error.code === "workspace_file_unreadable"
+      ) {
+        const activity = visibleTool("file", event.callId, "failed");
+        if (activity) {
+          hostActivity.set(event.callId, activity);
+        }
+        return { type: "reply", text: error.message };
+      }
       if (automation) {
         const issue = publicError(error);
         return automationOutcome(
@@ -720,7 +795,7 @@ export async function runNativeProtectedTurn(options: {
         text: "The tool result is too large to return. Request a smaller result.",
       };
     }
-    const projection = projectToolResult(event.name, result.details);
+    const projection = projectToolResult(toolName, result.details);
     await publishSources(projection.sources);
     for (const widget of projection.widgets) {
       await turn.widget(widget);
@@ -730,14 +805,13 @@ export async function runNativeProtectedTurn(options: {
       retainedFiles.set(file.id, file);
       await turn.file?.(file);
     }
-    const activity =
-      hostActivity.get(event.callId) ?? visibleTool(event.name, event.callId, "done");
+    const activity = hostActivity.get(event.callId) ?? visibleTool(toolName, event.callId, "done");
     if (activity) {
       activity.detail = mergeActivityDetail(
         projectToolInput(event.name, event.arguments),
-        projectToolOutcome(event.name, result.details),
+        projectToolOutcome(toolName, result.details),
       );
-      withActivityFile(activity, projectFileOutcome(event.name, result.details));
+      withActivityFile(activity, projectFileOutcome(toolName, result.details));
       const script = projectScriptActivity(event.name, result.details);
       if (script) {
         activity.script = script;
@@ -803,8 +877,9 @@ export async function runNativeProtectedTurn(options: {
       turn.reasoningLength(event.text.length);
       await turn.reasoning(event.text);
     } else {
+      const toolName = event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL ? "file" : event.name;
       const enriched = event.status !== "running" ? hostActivity.get(event.callId) : undefined;
-      if ((event.status === "failed" || enriched?.status === "failed") && tools.has(event.name)) {
+      if ((event.status === "failed" || enriched?.status === "failed") && tools.has(toolName)) {
         turn.toolFailure?.(event.name, enriched?.detail?.httpStatus);
       }
       const previousActivity = retainedActivity.get(event.callId);
@@ -814,7 +889,7 @@ export async function runNativeProtectedTurn(options: {
       const activity =
         enriched ??
         visibleTool(
-          event.name,
+          toolName,
           event.callId,
           event.status,
           target,

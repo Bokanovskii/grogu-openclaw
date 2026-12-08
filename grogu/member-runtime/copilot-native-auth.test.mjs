@@ -9,6 +9,7 @@ import {
   readFile,
   readdir,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -594,6 +595,92 @@ async function nativeSocketFixture(
   };
   return { send, receive, worker, disconnect: () => host.end() };
 }
+
+test(
+  "the native workspace publishes unchanged binary files and refuses links outside cwd",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "native-publication-"));
+    const previousDirectory = process.cwd();
+    t.after(async () => {
+      process.chdir(previousDirectory);
+      await rm(root, { recursive: true, force: true });
+    });
+    const directory = join(root, "work");
+    await mkdir(directory);
+    await mkdir(join(directory, "output"));
+    const expected = Buffer.alloc(48 * 1024 + 3, 0x89);
+    expected.set([255, 0, 10], expected.length - 3);
+    await writeFile(join(directory, "output", "result.bin"), expected);
+    await writeFile(join(root, "private.bin"), "not in the native workspace");
+    await symlink("../private.bin", join(directory, "link.bin"));
+    await symlink("..", join(directory, "outside"));
+    process.chdir(directory);
+
+    t.mock.method(CopilotClient.prototype, "start", async () => {});
+    t.mock.method(CopilotClient.prototype, "stop", async () => {});
+    let publish;
+    let call = 0;
+    t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+      setTools: async (definitions) => {
+        publish = definitions.find(({ name }) => name === "publish_workspace_file").handler;
+      },
+      on: () => () => {},
+      sendAndWait: async ({ prompt }) => {
+        const result = await publish(
+          { path: prompt },
+          { toolCallId: `publish-${++call}`, signal: new AbortController().signal },
+        );
+        return { data: { content: result.textResultForLlm } };
+      },
+    }));
+    const { send, receive, worker } = await nativeSocketFixture(t);
+    const model = "claude-haiku-5.5";
+    send({
+      type: "open",
+      sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+      model,
+      github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+      sparky: null,
+    });
+    assert.equal((await receive()).workspacePublication, true);
+    for (const path of ["output/result.bin", "link.bin", "outside/private.bin", "../private.bin"]) {
+      const turnId = `turn-${call + 1}`;
+      send({
+        type: "turn",
+        turnId,
+        model,
+        prompt: path,
+        tools: [{ name: "publish_workspace_file", description: "Publish", parameters: {} }],
+      });
+      const tool = await receive();
+      assert.equal(tool.type, "tool");
+      const { callId } = tool;
+      const read = async (offset) => {
+        send({ type: "workspaceFileRead", turnId, callId, offset });
+        const chunk = await receive();
+        assert.equal(chunk.type, "workspaceFileChunk");
+        assert.equal(chunk.offset, offset);
+        return chunk;
+      };
+      const first = await read(0);
+      if (path === "output/result.bin") {
+        const second = await read(48 * 1024);
+        assert.deepEqual(
+          Buffer.concat([Buffer.from(first.data, "base64"), Buffer.from(second.data, "base64")]),
+          expected,
+        );
+      } else {
+        assert.equal(first.refusal, true);
+        assert.equal(first.data, undefined);
+      }
+      send({ type: "toolResult", turnId, callId, text: "Settled." });
+      assert.equal((await receive()).type, "complete");
+    }
+    send({ type: "close" });
+    await worker;
+  },
+);
 
 test("Main journal open exposes only a bounded SDK reason, not the exception text", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});

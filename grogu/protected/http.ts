@@ -1189,10 +1189,9 @@ export function createProtectedHttp(options: {
       ? issue.details
       : undefined;
   const fetchServerCopilotModels = async (
-    request: Request,
+    signal: AbortSignal,
     account: Awaited<ReturnType<typeof modelAccounts.prepare>>,
     presentation?: Parameters<typeof fetchProtectedCopilotModels>[2],
-    signal = request.signal,
   ) => {
     const pinned = presentation?.freshPublicAccountEndpoint !== undefined;
     try {
@@ -1300,7 +1299,7 @@ export function createProtectedHttp(options: {
       let models = catalogs.get(account.authProfileId);
       if (!models) {
         models = (
-          await fetchServerCopilotModels(request, account, {
+          await fetchServerCopilotModels(request.signal, account, {
             includeVendor: hasClientCapability(request.headers, "model-vendor-v1"),
             includeContextSizes:
               selection?.includeContextSizes ||
@@ -1453,6 +1452,7 @@ export function createProtectedHttp(options: {
     enabled: false,
     replacementModel: null,
   };
+  let fallbackReplacementLabel: string | undefined;
   let fallbackDiagnostic:
     | { chatId: string; profileId: string; grantId: string; expiresAt: number }
     | undefined;
@@ -1460,6 +1460,10 @@ export function createProtectedHttp(options: {
   let sparkyProbeTimer: ReturnType<typeof setTimeout> | undefined;
   const fallbackStatus = (): ProtectedChatModelFallbackStatus => ({
     ...fallbackSettings,
+    replacementModel:
+      fallbackSettings.replacementModel && fallbackReplacementLabel
+        ? { ...fallbackSettings.replacementModel, label: fallbackReplacementLabel }
+        : fallbackSettings.replacementModel,
     sparkyHealth: sparkyHealth.status(),
   });
   let travelOAuth: ReturnType<typeof createProtectedTravelOAuth> | undefined;
@@ -3230,7 +3234,7 @@ export function createProtectedHttp(options: {
       }
       const models = await timing.admissionStep("copilotCatalog", () =>
         serverAccount
-          ? fetchServerCopilotModels(request, serverAccount, {
+          ? fetchServerCopilotModels(request.signal, serverAccount, {
               includeContextSizes:
                 context.automationId !== undefined || data.contextSize !== undefined,
               note: timing.note,
@@ -3313,7 +3317,9 @@ export function createProtectedHttp(options: {
       }
       const fallbackCopilot = fallbackAccount
         ? (
-            await fetchServerCopilotModels(request, fallbackAccount, { includeContextSizes: true })
+            await fetchServerCopilotModels(request.signal, fallbackAccount, {
+              includeContextSizes: true,
+            })
           ).find(({ model: candidateModel }) => candidateModel.id === selection.id)
         : undefined;
       const fallbackModel =
@@ -4460,9 +4466,9 @@ export function createProtectedHttp(options: {
                   account.limits,
                 );
               }
-              const candidate = (
-                await fetchServerCopilotModels(request, account, undefined, fallbackSignal)
-              ).find(({ model: candidateModel }) => candidateModel.id === replacement.id);
+              const candidate = (await fetchServerCopilotModels(fallbackSignal, account)).find(
+                ({ model: candidateModel }) => candidateModel.id === replacement.id,
+              );
               if (!candidate) {
                 throw new ProtectedError(
                   422,
@@ -4473,6 +4479,9 @@ export function createProtectedHttp(options: {
               await account.revalidateOwnSelection();
               account.assertCurrent();
               const fallback = withThinking(candidate.model);
+              if (!fallbackFault) {
+                fallbackReplacementLabel = fallback.label;
+              }
               fallbackServerAccount = account;
               const prepared = {
                 provider: fallback.provider,
@@ -9918,7 +9927,7 @@ export function createProtectedHttp(options: {
             assertCurrent,
             revalidate,
           });
-          const models = await fetchServerCopilotModels(request, account);
+          const models = await fetchServerCopilotModels(request.signal, account);
           await account.revalidateOwnSelection();
           return profileJson({
             models: models.map(({ model: { provider, id, label } }) => ({ provider, id, label })),
@@ -9937,6 +9946,10 @@ export function createProtectedHttp(options: {
             return invalid();
           }
           await revalidate();
+          let label =
+            settings.replacementModel?.id === fallbackSettings.replacementModel?.id
+              ? fallbackReplacementLabel
+              : undefined;
           if (
             settings.replacementModel &&
             (settings.enabled ||
@@ -9947,8 +9960,9 @@ export function createProtectedHttp(options: {
               assertCurrent,
               revalidate,
             });
-            const models = await fetchServerCopilotModels(request, account);
-            if (!models.some(({ model }) => model.id === settings.replacementModel?.id)) {
+            const models = await fetchServerCopilotModels(request.signal, account);
+            const selected = models.find(({ model }) => model.id === settings.replacementModel?.id);
+            if (!selected) {
               throw new ProtectedError(
                 422,
                 "model_unavailable",
@@ -9956,6 +9970,7 @@ export function createProtectedHttp(options: {
               );
             }
             await account.revalidateOwnSelection();
+            label = selected.model.label;
           }
           await revalidate();
           const saved = await setCanonicalUserPreferences(
@@ -9971,6 +9986,7 @@ export function createProtectedHttp(options: {
             );
           }
           fallbackSettings = settings;
+          fallbackReplacementLabel = label;
           fallbackDiagnostic = undefined;
           assertCurrent();
         } else {
@@ -13218,7 +13234,7 @@ export function createProtectedHttp(options: {
           await revalidate();
           await revalidateRecipient();
           const account = await modelAccounts.prepareDelegationOwner(accountAuthority);
-          const models = await fetchServerCopilotModels(request, account);
+          const models = await fetchServerCopilotModels(request.signal, account);
           assertRecipient();
           if (!models.some(({ model }) => model.id === input.modelId)) {
             throw new ProtectedError(
@@ -16105,6 +16121,35 @@ export function createProtectedHttp(options: {
             throw new Error("The stored protected chat fallback setting is invalid.");
           }
           fallbackSettings = saved;
+          const replacement = saved.replacementModel;
+          if (replacement) {
+            const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(10_000)]);
+            void track(
+              (async () => {
+                const account = await prepareChatReplacementAccount({
+                  profileId: owner.profileId,
+                  assertCurrent: () => {
+                    signal.throwIfAborted();
+                    assertCopilotTestAdmission(owner);
+                  },
+                  revalidate: () => revalidateCopilotTestAdmission(owner),
+                });
+                const models = await fetchServerCopilotModels(signal, account);
+                await account.revalidateOwnSelection();
+                account.assertCurrent();
+                if (fallbackSettings === saved) {
+                  fallbackReplacementLabel = models.find(({ model }) => model.id === replacement.id)
+                    ?.model.label;
+                }
+              })().catch((error: unknown) => {
+                if (!shutdown.signal.aborted) {
+                  process.stderr.write(
+                    `Protected fallback label could not be loaded (${publicError(error).code}).\n`,
+                  );
+                }
+              }),
+            );
+          }
         }
       }
       const probe = options.probeSparky;

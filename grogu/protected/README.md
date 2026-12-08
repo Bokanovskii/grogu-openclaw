@@ -32,6 +32,7 @@ health.
 
 `GET /api/protected/v1/model-fallback` gives signed-in members the owner setting
 (`enabled`, `replacementModel`) and `sparkyHealth` (`unknown`, `up`, or `down`).
+The replacement includes its display `label` when available from the catalog.
 The human owner can change the setting with `PUT` on the same resource. The
 replacement is a `{provider: "github-copilot", id}` from the restricted shared
 Copilot inference account, not the owner's personal account. The setting is
@@ -48,6 +49,7 @@ requires two successful observations. Automation, Research, and service-token
 model selection do not change. The final `done` event and the saved assistant message include
 `modelFallback` with `requestedModel`, `effectiveModel`, and
 `reason: "sparky_unavailable"` when the replacement answered.
+`effectiveModel.label` preserves the catalog name from that reply.
 
 For deployment verification, the signed-in owner or owner-test lane can use
 `PUT /api/protected/v1/model-fallback/diagnostic` with `{chatId, grantId}`. Use an

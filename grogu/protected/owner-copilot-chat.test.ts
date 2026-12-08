@@ -139,13 +139,18 @@ test("only the owner can persist the platform chat fallback; members can use it 
   );
   assert.deepEqual(await ok(await call("admin", "/model-fallback", update)), {
     ...settings,
+    replacementModel: { ...settings.replacementModel, label: "Luna" },
     sparkyHealth: "unknown",
+  });
+  assert.deepEqual((await ok(await call("recipient", "/model-fallback"))).replacementModel, {
+    ...settings.replacementModel,
+    label: "Luna",
   });
   await fixture.restart({});
-  assert.deepEqual(await ok(await call("recipient", "/model-fallback")), {
-    ...settings,
-    sparkyHealth: "unknown",
-  });
+  const restartedStatus = await ok(await call("recipient", "/model-fallback"));
+  assert.equal(restartedStatus.enabled, true);
+  assert.equal(restartedStatus.replacementModel.id, luna);
+  assert.equal(restartedStatus.sparkyHealth, "unknown");
   const openedModels: string[] = [];
   let sparkyFailing = false;
   const scripts = createProtectedScriptBroker({
@@ -238,7 +243,7 @@ test("only the owner can persist the platform chat fallback; members can use it 
   const marker = {
     reason: "sparky_unavailable",
     requestedModel: { provider: "sparky", id: "synthetic" },
-    effectiveModel: settings.replacementModel,
+    effectiveModel: { ...settings.replacementModel, label: "Luna" },
   };
   for (const expected of [[sparkySdkModel], [sparkySdkModel, luna], [luna]]) {
     const start = openedModels.length;

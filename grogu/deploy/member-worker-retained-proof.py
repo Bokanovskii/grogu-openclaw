@@ -9,7 +9,6 @@ import json
 from math import ceil
 import os
 from pathlib import Path
-import pwd
 import re
 import select
 import signal
@@ -700,7 +699,7 @@ def stream_sha256(stream):
 
 
 @contextmanager
-def released_host_inputs(checkout, revision, backend, backend_pin, compaction=False):
+def released_host_inputs(checkout, revision, backend, backend_pin):
     require(backend.is_absolute() and backend.resolve() == backend
             and re.fullmatch(r"[a-f0-9]{64}", backend_pin),
             "Pass the reviewed backend archive and its SHA256.")
@@ -713,14 +712,10 @@ def released_host_inputs(checkout, revision, backend, backend_pin, compaction=Fa
     require("packages/gateway-protocol/dist/protected.mjs" in generated,
             "Build the protected gateway protocol before the host proof.")
     runtime = json.loads((checkout / "dist/protected-runtime-source/manifest.json").read_bytes())
-    native_send_modules = (
+    require(all(f"grogu/protected/{name}.ts" in runtime["files"] for name in (
         "http", "native-turn-runner", "automations-chat", "member-scripts", "native-protected-turn",
         "member-worker-contract", "member-worker-native-session",
-    )
-    compaction_modules = ("maintain-chat-journal", "maintain-member", "sdk-journal-storage")
-    require(all(f"grogu/protected/{name}.ts" in runtime["files"] for name in (
-        *native_send_modules, *(compaction_modules if compaction else ()),
-    )), "The compiled runtime does not cover the requested native proof.")
+    )), "The compiled runtime does not cover the native Send path.")
     source_pins = {name: entry[3] for name, entry in runtime["files"].items()}
     source_pins.update(runtime["inputs"])
     manifest_name = "grogu-release.json"
@@ -769,7 +764,7 @@ def released_host_inputs(checkout, revision, backend, backend_pin, compaction=Fa
         marker.unlink()
 
 
-def host_send_fixture(node, checkout, revision, backend, backend_pin, compaction_settings=None):
+def host_send_fixture(node, checkout, revision, backend, backend_pin):
     require(node.is_absolute() and node.is_file() and os.access(node, os.X_OK)
             and checkout.is_absolute() and checkout.resolve() == checkout
             and re.fullmatch(r"[a-f0-9]{40}", revision),
@@ -783,38 +778,25 @@ def host_send_fixture(node, checkout, revision, backend, backend_pin, compaction
         ["/usr/bin/git", "status", "--porcelain"], cwd=checkout, text=True, timeout=10,
     ).strip(), "The proof host checkout has unreviewed changes.")
     socket_path = str(Path.cwd() / ENDPOINT)
-    compaction = compaction_settings is not None
-    proof = ("member-worker-journal-compaction.proof.ts" if compaction
-             else "member-worker-host-send.proof.ts")
-    marker = 'realLunaCompaction' if compaction else 'realHostSend'
-    limit = 240 if compaction else 90
-    with released_host_inputs(checkout, revision, backend, backend_pin, compaction), \
+    with released_host_inputs(checkout, revision, backend, backend_pin), \
             tempfile.TemporaryDirectory(prefix="host-send-", dir=Path.cwd()) as home:
         result = subprocess.run(
-            [str(node), *(["--experimental-test-module-mocks"] if compaction else []),
-             "--import", "./scripts/tsx.mjs", "--test", "--test-reporter=tap",
-             "--test-concurrency=1", f"--test-timeout={limit * 1000}", f"grogu/protected/{proof}"],
-            cwd=checkout, timeout=limit + 30, check=False, text=True,
+            [str(node), "--import", "./scripts/tsx.mjs", "--test", "--test-reporter=tap",
+             "--test-concurrency=1", "--test-timeout=90000",
+             "grogu/protected/member-worker-host-send.proof.ts"],
+            cwd=checkout, timeout=120, check=False, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             env={"HOME": home, "PATH": f"{node.parent}:/usr/bin:/bin:/usr/sbin:/sbin",
-                 "ALCOVE_DISPOSABLE_CONTROL_SOCKET": socket_path,
-                 **({"ALCOVE_PROOF_RUNTIME_SETTINGS": str(compaction_settings)} if compaction else {})},
+                 "ALCOVE_DISPOSABLE_CONTROL_SOCKET": socket_path},
         )
     receipts = [
         json.loads(line[2:]) for line in result.stdout.splitlines()
-        if line.startswith(f'# {{"{marker}":true,')
+        if line.startswith('# {"realHostSend":true,')
     ]
     if result.returncode != 0 or len(receipts) != 1 or "using tsx" in result.stdout:
-        if not compaction:
-            print(result.stdout[-16_384:], file=sys.stderr)
-        raise RuntimeError(f"The reviewed disposable proof failed ({marker}).")
+        print(result.stdout[-16_384:], file=sys.stderr)
+        raise RuntimeError("The reviewed host did not settle one real Send through the disposable worker.")
     receipt, = receipts
-    if compaction:
-        require(receipt == {"realLunaCompaction": True, "sparkyFixtureStatus": 503,
-                            "primaryWorkerSettled": True, "encryptedReadback": True,
-                            "generations": 1, "messages": 48},
-                "The compaction receipt did not prove fallback and exact encrypted readback.")
-        return {"host": revision, "backendArchiveSHA256": backend_pin, **receipt}
     require(type(receipt.get("toolCount")) is int and receipt["toolCount"] > 1,
             "The real Send did not carry the host tool catalog.")
     return {"host": revision, "backendArchiveSHA256": backend_pin, **receipt}
@@ -906,21 +888,15 @@ def probe(phase, child, owner_copilot=False, measurements=None, host_send=None):
     return sequence
 
 
-class NativeShutdownUnconfirmed(RuntimeError):
-    pass
-
-
 def stop_boot(child):
+    if child.poll() is None:
+        child.terminate()
     try:
-        if child.poll() is None:
-            child.terminate()
         exit_code = child.wait(timeout=35)
-        confirmed = child.stdout.readline(128) == b"Disposable VM stopped.\n"
-    except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-        raise NativeShutdownUnconfirmed(
-            "Native shutdown was not confirmed; retain the proof disk.") from error
-    if not confirmed:
-        raise NativeShutdownUnconfirmed("Native shutdown was not confirmed; retain the proof disk.")
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("Native shutdown was not confirmed; retain the proof disk.") from error
+    require(child.stdout.readline(128) == b"Disposable VM stopped.\n",
+            "Native shutdown was not confirmed; retain the proof disk.")
     return exit_code
 
 
@@ -950,9 +926,7 @@ def run_boot(stage, launcher, phase, owner_copilot=False, measurements=None, dis
                             b"Disposable native control listener started.\n",
                             "The disposable control listener did not start.")
                     result = probe(phase, child, owner_copilot, measurements, host_send)
-                except (NativeShutdownUnconfirmed, KeyboardInterrupt):
-                    raise
-                except Exception:
+                except BaseException:
                     exit_code = stop_boot(child)
                     if exit_code != 143:
                         print(f"The disposable VM stopped after a failure (exit {exit_code}).",
@@ -1034,41 +1008,23 @@ def native_measurement_pair(stage, baseline, baseline_pin, measured, measured_pi
 
 def main(stage, inputs, pin, owner_copilot=False, host_send=None):
     admit_stage(stage)
-    compaction_settings = host_send[5] if host_send is not None and len(host_send) == 6 else None
-    if compaction_settings is not None:
-        require(pwd.getpwuid(os.getuid()).pw_name == "groguProtected",
-                "Run the credentialed proof as groguProtected.")
-        require(compaction_settings.is_absolute() and compaction_settings.resolve() == compaction_settings
-                and compaction_settings.is_file(), "Pass the canonical installed runtime settings.")
-        require(not any(Path(f"{phase}-console.log").exists() for phase in ("old", "next")),
-                "Use a fresh private stage for compaction.")
     launcher, _ = admit(inputs, pin, sealed_worker_media=host_send is not None)
     run = Path("run")
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
     if owner_copilot == "member-files":
         Path("member-files").mkdir(mode=0o700)
-    try:
-        old_count = run_boot(stage, launcher, "old", owner_copilot, host_send=host_send)
-        require((old_count > 0) if owner_copilot in ("search", "research", "native")
-                else (old_count == 0), "The previous guest did not prove its expected Copilot route.")
-        old = disk_identity(disk)
-        result = run_boot(stage, launcher, "next", owner_copilot, host_send=host_send)
-        require(disk_identity(disk) == old,
-                "The replacement did not boot on the original disposable disk.")
-    except BaseException:
-        if compaction_settings is not None:
-            disk.unlink(missing_ok=True)
-            run.rmdir()
-            for phase in ("old", "next"):
-                Path(f"{phase}-console.log").unlink(missing_ok=True)
-        raise
+    old_count = run_boot(stage, launcher, "old", owner_copilot, host_send=host_send)
+    require((old_count > 0) if owner_copilot in ("search", "research", "native")
+            else (old_count == 0), "The previous guest did not prove its expected Copilot route.")
+    old = disk_identity(disk)
+    result = run_boot(stage, launcher, "next", owner_copilot, host_send=host_send)
+    require(disk_identity(disk) == old,
+            "The replacement did not boot on the original disposable disk.")
     receipt = {"oldBoot": True, "sameDisk": True, "diskRemoved": True}
-    if host_send is None:
-        receipt["events"] = result
-    else:
-        key = "nativeJournalCompaction" if result.get("realLunaCompaction") else "nativeHostSend"
-        receipt[key] = {**result, "workerMediaSeal": pin}
+    receipt.update({"events": result} if host_send is None else {
+        "nativeHostSend": {**result, "workerMediaSeal": pin},
+    })
     disk.unlink()
     run.rmdir()
     for phase in ("old", "next"):
@@ -1111,18 +1067,12 @@ if __name__ == "__main__":
             main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
                  host_send=(Path(sys.argv[5]), Path(sys.argv[6]), sys.argv[7],
                             Path(sys.argv[8]), sys.argv[9]))
-        elif len(sys.argv) == 11 and sys.argv[4] == "--native-journal-compaction":
-            main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
-                 host_send=(Path(sys.argv[5]), Path(sys.argv[6]), sys.argv[7],
-                            Path(sys.argv[8]), sys.argv[9], Path(sys.argv[10])))
         else:
             require(len(sys.argv) == 4 or (len(sys.argv) == 5 and sys.argv[4] in modes),
                     "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
                     "[--owner-copilot|--owner-copilot-search|--owner-copilot-research"
                     "|--owner-copilot-native|--native-member-files"
                     "|--native-host-send /path/to/node /reviewed/host HOST_SHA /reviewed/backend.tgz BACKEND_SHA"
-                    "|--native-journal-compaction /path/to/node /reviewed/host HOST_SHA "
-                    "/reviewed/backend.tgz BACKEND_SHA /installed/protected.json"
                     "|--native-measurement-pair /reviewed/measured PIN_SHA "
                     "DEVICE INODE SIZE]")
             main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],

@@ -908,25 +908,6 @@ Before installation, make sure that `nativeHostSend.realHostSend` and `diskRemov
 are `true`. Match the receipt's host commit, backend archive hash, and worker media
 seal to the planned release. A readiness receipt or a Python-built request is not enough.
 
-For a release that changes native journal compaction, run this separate proof on
-Grogubot as `groguProtected`. Use a fresh private stage, an exact compiled host
-checkout and backend archive, and a root-owned media seal readable by that
-account. Pass the canonical installed runtime settings path. The importer uses
-the configured delegation credential in place; it does not open installed chat
-state or contact the installed worker socket.
-
-```sh
-python3 -B -I member-worker-retained-proof.py /private/stage /reviewed/inputs INPUTS_SHA256 \
-  --native-journal-compaction /path/to/node /reviewed/host HOST_SHA \
-  /reviewed/backend.tgz BACKEND_SHA256 /path/to/installed/protected.json
-```
-
-Require `nativeJournalCompaction.realLunaCompaction`, `primaryWorkerSettled`,
-`encryptedReadback`, and `diskRemoved`, with one committed generation and all 48
-synthetic messages. Sparky receives only a loopback fixture 503. Luna compacts
-the imported history using real CAPI from the replacement guest. Match the
-receipt's host commit, archive hash, and worker seal to the reviewed inputs.
-
 Native media can advertise `sdkCache: true` in `readiness.native`. Only a
 checksum-pinned runtime image with the cache support label enables it. Older
 images stay cold. The host then requests an idle cache for eligible text

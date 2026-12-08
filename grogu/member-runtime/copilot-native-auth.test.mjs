@@ -2388,7 +2388,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     const userText = JSON.stringify(input.messages[userAt]?.content);
     const automation = userText.includes("Help me design an automation");
     const toolResult = JSON.stringify(result?.content);
-    const seesSkill = toolResult?.includes("Work like a careful travel planner");
+    const seesAwardSkill = toolResult?.includes("# Award flights and points");
     let next;
     let args;
     if (automation) {
@@ -2407,13 +2407,9 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     } else if (userText.includes("Any business award seats")) {
       if (!result) {
         next = loader;
-        args = { name: "travel" };
-      } else if (seesSkill && providerReady) {
-        assert.match(toolResult, /cached Seats\.aero availability, not a\\n\s*sample/u);
-        assert.match(
-          toolResult,
-          /Do not require a refresh or live search before showing\\n\s*cached results/u,
-        );
+        args = { name: "travel", skill: "award-flights" };
+      } else if (seesAwardSkill && providerReady) {
+        assert.doesNotMatch(toolResult, /```html/u);
         assert.equal(seats, undefined, "Seats schemas must not be loaded with the skill.");
         assert.ok(lookup, "Tool search must be available for live award lookup.");
         next = lookup;
@@ -2424,6 +2420,15 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       } else if (seats) {
         next = seats;
         args = search;
+      }
+    } else if (userText.includes("Build a trip dashboard for Lisbon")) {
+      assert.equal(seats, undefined);
+      if (!result) {
+        next = loader;
+        args = { name: "travel", skill: "travel-dashboard" };
+      } else {
+        assert.match(toolResult, /```html/u);
+        assert.equal(seesAwardSkill, false);
       }
     }
     const delta = next
@@ -2603,6 +2608,8 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     turn.acceptingTools = true;
     turn.seatsAero = true;
     const requestCount = calls.length;
+    await session.send({ prompt: "Build a trip dashboard for Lisbon.", signal, openSeats });
+    assert.equal(calls.length, requestCount, "Dashboard loading must not contact Seats.aero.");
     await session.send({ prompt: "Say goodbye.", signal, openSeats });
     assert.ok(!catalogs.at(-1).some(({ name }) => name.startsWith("seats-aero-")));
     const priorLoads = timings.length;

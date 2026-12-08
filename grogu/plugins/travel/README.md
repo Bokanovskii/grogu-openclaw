@@ -1,11 +1,12 @@
 # Travel
 
-Travel bundles the trip planning skill, dashboard template, and Seats.aero MCP
-configuration. Alcove lists Travel in the native Copilot prompt for Main, chats,
-side chats, and scheduled runs, including isolated runs. The agent calls
-`load_plugin` for matching requests. That mounts the package in the current
-Copilot session, returns the skill and template, and discovers connected tools
-from Seats.aero's live MCP catalog. Other turns do not contact Seats.aero.
+Travel bundles the Award flights and Travel dashboard skills, the dashboard
+template, and the Seats.aero connection. Alcove lists Travel in the native
+Copilot prompt for Main, chats, side chats, and scheduled runs.
+`load_plugin` with `name: "travel"` and `skill: "award-flights"` loads the award
+guidance and discovers Seats.aero tools on demand. Those tools stay deferred
+until a tool search selects one. Loading `skill: "travel-dashboard"` returns
+the planning guidance and HTML template without contacting Seats.aero.
 
 ## Seats.aero permission
 

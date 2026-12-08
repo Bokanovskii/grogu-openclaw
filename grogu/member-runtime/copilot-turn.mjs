@@ -49,6 +49,27 @@ const nativeFetchNotFoundGuidance = {
   additionalContext:
     "This URL returned HTTP 404. Do not cite or recommend that URL. Find a working page for the same item or say that you could not verify a link.",
 };
+export function classifyNativeFetchText(text) {
+  if (typeof text !== "string") {
+    return;
+  }
+  if (nativeFetchBlocked.test(text)) {
+    return "blocked";
+  }
+  if (nativeFetchNotFound.test(text)) {
+    return "not_found";
+  }
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return "empty";
+  }
+  if (nativeFetchJavaScriptOnly.test(trimmed)) {
+    return "javascript_shell";
+  }
+  if (text.startsWith("Failed to simplify HTML to markdown. Here is the raw content:\n")) {
+    return "raw_html";
+  }
+}
 const nativeAssistantToolFilter = [
   ...[
     "bash",
@@ -729,23 +750,20 @@ export async function createNativeCopilotSession({
               if (toolName !== "web_fetch") {
                 return;
               }
-              const text = toolResult.textResultForLlm;
-              if (nativeFetchBlocked.test(text)) {
+              const outcome = classifyNativeFetchText(toolResult.textResultForLlm);
+              if (outcome === "blocked") {
                 return nativeFetchBlockedGuidance;
               }
-              if (nativeFetchNotFound.test(text)) {
+              if (outcome === "not_found") {
                 return nativeFetchNotFoundGuidance;
               }
-              const trimmed = text.trim();
-              if (!trimmed || nativeFetchJavaScriptOnly.test(trimmed)) {
+              if (outcome === "empty" || outcome === "javascript_shell") {
                 return {
                   additionalContext:
                     "Web fetch returned no rendered page content. Use Playwright to inspect the same URL in this turn before answering, unless the site denied access.",
                 };
               }
-              if (
-                text.startsWith("Failed to simplify HTML to markdown. Here is the raw content:\n")
-              ) {
+              if (outcome === "raw_html") {
                 return {
                   additionalContext:
                     "Web fetch returned raw HTML, not a rendered page. If it lacks the requested visible content and the site did not deny access, use Playwright to inspect the same URL in this turn before answering.",

@@ -1,6 +1,9 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { ProtectedBrowserFailureEvidenceSchema } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import {
+  ProtectedBrowserFailureEvidenceSchema,
+  ProtectedFetchOutcomeSchema,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 
 export const protectedToolCallLimit = 128;
 
@@ -16,6 +19,7 @@ const call = Type.Object(
     outputBytes: Type.Optional(count),
     httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
     browserFailure: Type.Optional(ProtectedBrowserFailureEvidenceSchema),
+    fetchOutcome: Type.Optional(ProtectedFetchOutcomeSchema),
     failure: Type.Optional(
       Type.Union([
         Type.Literal("sdk_error"),

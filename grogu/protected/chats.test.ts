@@ -1547,6 +1547,10 @@ test("automation conversations use private native Main anchors and replay-bound 
     "**From Course watch \\[winter\\]**\n\n✅ Done: The class spot is booked.\n\n- The event moved to Tuesday.",
   );
   assert.equal(messages[0]?.automationAlert?.runId, runId);
+  assert.deepEqual(await chats.readForTurn(member, main.chatId), {
+    messages,
+    modelHistory: [],
+  });
   for (const invalidResult of invalidNotices.keys()) {
     await assert.rejects(
       conversations.deliver(member, {

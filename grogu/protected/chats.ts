@@ -2034,13 +2034,16 @@ export function createProtectedChats(options: {
         events,
         entry.protectedSideForkedAt !== undefined,
       );
+      const conversation = (modelHistory ?? chat.messages).filter(
+        (message) => !message.automationAlert,
+      );
       if (
         !modelHistory ||
         !events.some(
           (event) => isRecord(event) && (event.type === "compaction" || event.type === "reset"),
         )
       ) {
-        return { messages: chat.messages, modelHistory: modelHistory ?? chat.messages };
+        return { messages: chat.messages, modelHistory: conversation };
       }
       const branch = resolveParentForkSourceTranscript(events)?.branchEntries ?? [];
       const selected = Array.from(
@@ -2048,7 +2051,7 @@ export function createProtectedChats(options: {
       );
       const retained = new Set(selected.map(({ entry: selectedEntry }) => selectedEntry.id));
       const boundary = selected[0]?.entry;
-      const effectiveHistory = modelHistory.filter((message) => retained.has(message.id));
+      const effectiveHistory = conversation.filter((message) => retained.has(message.id));
       if (boundary?.type === "compaction" && boundary.summary) {
         effectiveHistory.unshift({
           id: boundary.id,

@@ -158,6 +158,17 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     firstPublicTextMs: 78,
     spans: [{ phase: "session.timing.model_websocket_connect", startMs: 40, durationMs: 8 }],
   };
+  const promptProfile = {
+    inputBytes: { identity: 196, toolInstructions: 890, pluginCatalog: 54 },
+    totalTokens: 2720,
+    systemTokens: 1395,
+    customInstructionTokens: 0,
+    systemToolTokens: 1100,
+    mcpToolTokens: 76,
+    messageTokens: 149,
+    skillTokens: null,
+    tools: [{ name: "web_fetch", descriptionBytes: 43, schemaBytes: 104, tokens: 32 }],
+  };
   const records = Array.from({ length: 25 }, (_, accessChecks) =>
     JSON.stringify({
       admissionMs: 1,
@@ -176,6 +187,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             finishedAtSec: 1_800_000_000,
             activeTurns: 2,
             nativeSdk,
+            sdkToolExposure: [{ phase: "first-response", promptProfile }],
             admissionSteps: {
               storedAccount: { wallMs: 42, loopStallMs: 9, raw: "do-not-export" },
               copilotCatalog: { wallMs: 3, loopStallMs: "private text" },
@@ -208,6 +220,15 @@ void test("maintenance returns only recent timing fields and allowlisted script 
               ...nativeSdk,
               spans: [{ ...nativeSdk.spans[0], attributes: "do-not-export" }],
             },
+            sdkToolExposure: [
+              {
+                phase: "first-response",
+                promptProfile: {
+                  ...promptProfile,
+                  tools: [{ ...promptProfile.tools[0], description: "do-not-export" }],
+                },
+              },
+            ],
           }
         : {}),
     }),
@@ -284,6 +305,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
       workerOutcome: "exited",
     },
     nativeSdk,
+    promptProfile,
   });
   assert.deepEqual(Object.keys(record(19)).slice(timingKeys.length), [
     "outcome",
@@ -294,6 +316,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     "marks",
     "scripts",
     "nativeSdk",
+    "promptProfile",
   ]);
   await writeFile(path.join(stateDir, "logs", "runtime.stdout.log"), "unrelated log text\n");
   const empty = run();

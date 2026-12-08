@@ -11,7 +11,7 @@ import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
 import { measureStorageLimits } from "./capacity.js";
 import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
-import { isNativeSdkTiming } from "./member-worker-contract.js";
+import { isNativePromptProfile, isNativeSdkTiming } from "./member-worker-contract.js";
 import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
 import { stampReleaseTiming } from "./release-timing.js";
 import { readScriptTurnEvidence } from "./script-turn-evidence.js";
@@ -585,6 +585,14 @@ async function main() {
         }
         if (isNativeSdkTiming(record.nativeSdk)) {
           printed.nativeSdk = record.nativeSdk;
+        }
+        if (Array.isArray(record.sdkToolExposure)) {
+          const first = record.sdkToolExposure.find(
+            (sample: unknown) => isRecord(sample) && sample.phase === "first-response",
+          );
+          if (isRecord(first) && isNativePromptProfile(first.promptProfile)) {
+            printed.promptProfile = first.promptProfile;
+          }
         }
         records.push(JSON.stringify(printed));
       }

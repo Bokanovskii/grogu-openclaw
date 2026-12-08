@@ -1040,7 +1040,7 @@ test("a journal worker restores imported Main history and truncates only the sel
   );
 });
 
-test("native Copilot preloads the admitted skill reader and Gmail tools", async (t) => {
+test("native Copilot preloads frequent tools and registers inbox and automation tools for discovery", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const registered = [];
   const session = new CopilotSession("fixture", {
@@ -1065,7 +1065,13 @@ test("native Copilot preloads the admitted skill reader and Gmail tools", async 
     sparky: null,
   });
   assert.equal((await receive()).type, "ready");
-  const names = ["skills_read", "gmail_search_threads", "gmail_read_thread", "recent_messages"];
+  const names = [
+    "skills_read",
+    "research_topics",
+    "file",
+    "gmail_search_threads",
+    "automations_list",
+  ];
   send({
     type: "turn",
     turnId: "owner-inbox",
@@ -1078,9 +1084,10 @@ test("native Copilot preloads the admitted skill reader and Gmail tools", async 
     registered.filter(({ name }) => names.includes(name)).map(({ name, defer }) => [name, defer]),
     [
       ["skills_read", "never"],
-      ["gmail_search_threads", "never"],
-      ["gmail_read_thread", "never"],
-      ["recent_messages", undefined],
+      ["research_topics", "never"],
+      ["file", "never"],
+      ["gmail_search_threads", undefined],
+      ["automations_list", undefined],
     ],
   );
   disconnect();
@@ -1093,11 +1100,19 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   const started = [Promise.withResolvers(), Promise.withResolvers()];
   const finish = [Promise.withResolvers(), Promise.withResolvers()];
   const catalog = Promise.withResolvers();
+  const attributionRequested = Promise.withResolvers();
   let calls = 0;
   const session = new CopilotSession("fixture", {
     async sendRequest(method) {
       if (method === "session.tools.getCurrentMetadata") {
         return catalog.promise;
+      }
+      if (method === "session.metadata.getContextAttribution") {
+        if (calls > 1) {
+          return { contextAttribution: null };
+        }
+        attributionRequested.resolve();
+        return new Promise(() => {});
       }
       assert.equal(method, "session.sendAndWait");
       const attempt = calls++;
@@ -1153,12 +1168,19 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   finish[0].resolve({
     response: { type: "assistant.message", data: { content: "First second third" } },
   });
-  assert.deepEqual(await receive(), {
+  await attributionRequested.promise;
+  t.mock.timers.tick(100);
+  const { sdkToolExposure, ...completion } = await receive();
+  assert.deepEqual(completion, {
     type: "complete",
     turnId: "progressing",
     text: "First second third",
-    sdkToolExposure: [{ phase: "dispatch", tools: null }],
   });
+  const [dispatch, firstResponse] = sdkToolExposure;
+  assert.deepEqual(dispatch, { phase: "dispatch", tools: null });
+  assert.equal(firstResponse.phase, "first-response");
+  assert.equal(firstResponse.promptProfile.totalTokens, null);
+  assert.ok(firstResponse.promptProfile.inputBytes.identity > 0);
   send({ type: "turn", turnId: "stalled", model, prompt: "Continue.", tools: [] });
   await started[1].promise;
   await toolActivity("finished-fetch", true);
@@ -1766,24 +1788,38 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     catalogs.push(tools);
     const seats = tools.find(({ name }) => name === `seats-aero-${searchTool}`);
     const loader = tools.find(({ name }) => name === "load_plugin");
-    const userAt = input.messages.findLastIndex(({ role }) => role === "user");
+    const lookup = tools.find(({ name }) => name === "tool_search_tool");
+    const userAt = input.messages.findLastIndex(
+      ({ role, content }) => role === "user" && !String(content).startsWith("<system_reminder>"),
+    );
     const result = input.messages.slice(userAt + 1).findLast(({ role }) => role === "tool");
     const userText = JSON.stringify(input.messages[userAt]?.content);
     const automation = userText.includes("Help me design an automation");
     const toolResult = JSON.stringify(result?.content);
     const seesSkill = toolResult?.includes("Work like a careful travel planner");
-    const next = userText.includes("Any business award seats")
-      ? !result
-        ? loader
-        : seesSkill
-          ? seats
-          : undefined
-      : automation && !result
-        ? loader
-        : undefined;
-    if (automation && result) {
-      assert.match(toolResult, /Put progress markers.*automation_state/u);
-      assert.doesNotMatch(toolResult, /Seats\.aero|```html/u);
+    let next;
+    let args;
+    if (automation) {
+      if (result) {
+        assert.match(toolResult, /Put progress markers.*automation_state/u);
+        assert.doesNotMatch(toolResult, /Seats\.aero|```html/u);
+      } else {
+        next = loader;
+        args = { name: "automations" };
+      }
+    } else if (userText.includes("Any business award seats")) {
+      if (!result) {
+        next = loader;
+        args = { name: "travel" };
+      } else if (seesSkill && providerReady) {
+        assert.equal(seats, undefined, "Seats schemas must not be loaded with the skill.");
+        assert.ok(lookup, "Tool search must be available for live award lookup.");
+        next = lookup;
+        args = { query: `seats-aero-${searchTool}`, limit: 1 };
+      } else if (!toolResult.includes(availability) && seats) {
+        next = seats;
+        args = search;
+      }
     }
     const delta = next
       ? {
@@ -1794,9 +1830,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
               type: "function",
               function: {
                 name: next.name,
-                arguments: JSON.stringify(
-                  next === loader ? { name: automation ? "automations" : "travel" } : search,
-                ),
+                arguments: JSON.stringify(args),
               },
             },
           ],
@@ -2402,6 +2436,20 @@ test("the native SDK dispatches an exposed browser click and reports failures th
   const executable = browserOverride ?? localChromium;
   const browserDir = await mkdtemp("/tmp/grogu-pw-");
   t.after(() => rm(browserDir, { recursive: true, force: true, maxRetries: 3 }));
+  const workspace = join(browserDir, "workspace");
+  await mkdir(join(workspace, ".github", "instructions"), { recursive: true });
+  await mkdir(join(workspace, "nested"));
+  const ordinaryFile = join(workspace, "nested", "fixture.txt");
+  await writeFile(ordinaryFile, "SYNTHETIC_ORDINARY_FILE_CONTENT");
+  const externalInstructions = new Map([
+    ["AGENTS.md", "SYNTHETIC_AGENT_FILE_GUIDANCE"],
+    ["nested/AGENTS.md", "SYNTHETIC_NESTED_AGENT_FILE_GUIDANCE"],
+    [".github/copilot-instructions.md", "SYNTHETIC_COPILOT_FILE_GUIDANCE"],
+    [".github/instructions/proof.instructions.md", "SYNTHETIC_SCOPED_FILE_GUIDANCE"],
+  ]);
+  for (const [path, marker] of externalInstructions) {
+    await writeFile(join(workspace, path), `---\napplyTo: "**"\n---\n${marker}\n`);
+  }
   const githubFixture = join(browserDir, "github-catalog.mjs");
   await writeFile(
     githubFixture,
@@ -2430,7 +2478,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         assert.fail("The excluded GitHub repository tool must not run.");
       },
     };
-    const session = await createSession.call(this, options);
+    const session = await createSession.call(this, { ...options, workingDirectory: workspace });
     const setTools = session.setTools.bind(session);
     t.mock.method(session, "setTools", (definitions) =>
       setTools([...definitions, syntheticCodeSearch]),
@@ -2562,6 +2610,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   const systemBytes = Buffer.byteLength(JSON.stringify(systemMessages));
   assert.ok(systemBytes < 37_000, `Native system prompt used ${systemBytes} bytes.`);
   const instructions = systemMessages.map(({ content }) => content).join("\n");
+  for (const marker of externalInstructions.values()) {
+    assert.ok(
+      !instructions.includes(marker),
+      "A workspace instruction leaked into the SDK prompt.",
+    );
+  }
   assert.match(instructions, /web_fetch.*empty JavaScript shell.*use Playwright.*this turn/u);
   assert.match(
     instructions,
@@ -2570,7 +2624,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.match(instructions, /denies access.*site blocked access.*independent public source/u);
   assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
-  assert.ok(body.tools.some(({ function: tool }) => tool.name === "gmail_search_threads"));
+  assert.ok(!body.tools.some(({ function: tool }) => tool.name === "gmail_search_threads"));
+  const codingTools =
+    /^(?:run_dynamic_workflow|dynamic_workflows_manage|task|write_agent|read_agent|list_agents|sql)$/u;
+  assert.ok(!body.tools.some(({ function: tool }) => codingTools.test(tool.name)));
   assert.ok(body.tools.some(({ function: tool }) => /(^|[-_])web_search$/u.test(tool.name)));
   const bannedGithubProductTool = /^(?:github[-_](?!web_search$)|semantic_code_search$)/u;
   assert.ok(!body.tools.some(({ function: tool }) => bannedGithubProductTool.test(tool.name)));
@@ -2585,7 +2642,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       ({ role, content }) => role === "user" && content.includes("Click the Fixture link."),
     ),
   );
-  callTool(requestId, "host-search", search.function.name, {
+  const view = body.tools.find(({ function: tool }) => tool.name === "view");
+  assert.ok(view, "SDK file reads must be available without tool search.");
+  callTool(requestId, "read-fixture", view.function.name, { path: ordinaryFile })();
+  const afterFileRead = await readRequest();
+  const sentAfterRead = JSON.stringify(afterFileRead.body.messages);
+  assert.match(sentAfterRead, /SYNTHETIC_ORDINARY_FILE_CONTENT/u);
+  for (const marker of externalInstructions.values()) {
+    assert.ok(!sentAfterRead.includes(marker), "A file read injected workspace instructions.");
+  }
+  callTool(afterFileRead.requestId, "host-search", search.function.name, {
     query: "host_fixture_tool",
     limit: 1,
   })();
@@ -2740,16 +2806,23 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.ok(dispatch?.some(({ name }) => name === "web_fetch"));
       assert.ok(
         dispatch.some(
-          ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading !== true,
+          ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading === true,
         ),
       );
       assert.ok(!dispatch.some(({ name }) => name.endsWith("browser_navigate")));
       assert.ok(
         observed("first-response")?.some(
-          ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading !== true,
+          ({ name, deferLoading }) => name === "gmail_search_threads" && deferLoading === true,
         ),
-        "The SDK must report Gmail without an explicit deferral flag on the cold turn.",
+        "The SDK must keep Gmail discoverable without preloading the schema.",
       );
+      const profile = response.sdkToolExposure.find(
+        ({ phase }) => phase === "first-response",
+      )?.promptProfile;
+      assert.ok(profile?.systemTokens > 0);
+      assert.equal(profile.customInstructionTokens, 0);
+      const grep = profile.tools.find(({ name }) => name === "grep");
+      assert.ok(grep?.schemaBytes > 0 && grep.tokens > 0);
       assert.ok(
         observed("tool-search")?.some(({ name }) => name === "host_fixture_tool"),
         "The SDK must report the tool-search catalog after activation.",

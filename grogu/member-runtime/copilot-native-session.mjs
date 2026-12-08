@@ -21,18 +21,54 @@ const toolNamePattern = /^[a-zA-Z0-9_.:-]{1,128}$/u;
 const modelPattern = /^[a-zA-Z0-9._/-]{1,128}$/u;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const eagerHostTools = new Set([
+  "file",
+  "publish_workspace_file",
+  "research_topics",
   "notification_decision",
   "sessions_send",
   "automation_complete",
   "automation_state",
   "next_check",
-  "gmail_search_threads",
-  "gmail_read_thread",
   "skills_read",
 ]);
 
 const isId = (value) => typeof value === "string" && idPattern.test(value);
 const isModel = (value) => typeof value === "string" && modelPattern.test(value);
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+
+function projectPromptProfile(inputBytes, metadata, attribution) {
+  const { categories, entries, totalTokens } = attribution ?? {};
+  const tokensByTool = new Map();
+  let skillTokens = null;
+  for (const { kind, id, tokens } of entries ?? []) {
+    if (!isCount(tokens)) {
+      continue;
+    }
+    if (kind === "toolDefinition" && typeof id === "string" && id.startsWith("toolDefinition:")) {
+      tokensByTool.set(id.slice("toolDefinition:".length), tokens);
+    } else if (kind === "skill") {
+      skillTokens = (skillTokens ?? 0) + tokens;
+    }
+  }
+  return {
+    inputBytes,
+    totalTokens: isCount(totalTokens) ? totalTokens : null,
+    systemTokens: categories?.systemPrompt ?? null,
+    customInstructionTokens: categories?.customInstructions ?? null,
+    systemToolTokens: categories?.systemTools ?? null,
+    mcpToolTokens: categories?.mcpTools ?? null,
+    messageTokens: categories?.messages ?? null,
+    skillTokens,
+    tools:
+      metadata?.map(({ name, description, input_schema }) => ({
+        name,
+        descriptionBytes: typeof description === "string" ? Buffer.byteLength(description) : null,
+        schemaBytes:
+          input_schema === undefined ? null : Buffer.byteLength(JSON.stringify(input_schema)),
+        tokens: tokensByTool.get(name) ?? null,
+      })) ?? null,
+  };
+}
 
 async function* readFrames(socket) {
   const frame = Buffer.alloc(maxFrameBytes);
@@ -1011,11 +1047,17 @@ export async function runNativeCopilotSocket(
       let toolEvidenceTruncated = false;
       const withExposure = (event) => {
         const terminal = toolEvidenceTruncated ? { ...event, toolEvidenceTruncated: true } : event;
-        for (let count = exposure.length; count > 0; count--) {
-          const extended = { ...terminal, sdkToolExposure: exposure.slice(0, count) };
+        const retained = exposure.slice();
+        while (retained.length > 0) {
+          const extended = { ...terminal, sdkToolExposure: retained.slice() };
           if (fitsExposureFrame(socket, extended)) {
             return extended;
           }
+          const index = retained.findLastIndex(({ phase }) => phase !== "first-response");
+          if (index === -1) {
+            break;
+          }
+          retained.splice(index, 1);
         }
         return terminal;
       };
@@ -1110,26 +1152,35 @@ export async function runNativeCopilotSocket(
                   failureTiming = await readTurnTiming();
                 },
               }),
-            onToolExposure(phase) {
-              const entry = { phase, tools: null };
+            onToolExposure(phase, inputBytes) {
+              const entry = {
+                phase,
+                tools: null,
+                ...(inputBytes && {
+                  promptProfile: projectPromptProfile(inputBytes, null, null),
+                }),
+              };
               exposure.push(entry);
-              return (metadata) => {
-                if (
-                  !Array.isArray(metadata) ||
-                  metadata.length > 96 ||
-                  metadata.some(
+              return (metadata, attribution) => {
+                const tools =
+                  Array.isArray(metadata) &&
+                  metadata.length <= 96 &&
+                  metadata.every(
                     (tool) =>
-                      typeof tool?.name !== "string" ||
-                      !/^[A-Za-z0-9_./:-]{1,128}$/u.test(tool.name) ||
-                      (tool.deferLoading !== undefined && typeof tool.deferLoading !== "boolean"),
+                      typeof tool?.name === "string" &&
+                      /^[A-Za-z0-9_./:-]{1,128}$/u.test(tool.name) &&
+                      (tool.deferLoading === undefined || typeof tool.deferLoading === "boolean"),
                   )
-                ) {
-                  return;
+                    ? metadata
+                    : null;
+                entry.tools =
+                  tools?.map(({ name, deferLoading }) => ({
+                    name,
+                    deferLoading: deferLoading ?? null,
+                  })) ?? null;
+                if (inputBytes) {
+                  entry.promptProfile = projectPromptProfile(inputBytes, tools, attribution);
                 }
-                entry.tools = metadata.map(({ name, deferLoading }) => ({
-                  name,
-                  deferLoading: deferLoading ?? null,
-                }));
               };
             },
             ...(sdkTiming && { onSdkSend: () => (sdkSendMs = sdkTiming.startSend()) }),

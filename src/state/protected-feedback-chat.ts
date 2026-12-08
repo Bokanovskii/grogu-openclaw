@@ -26,7 +26,7 @@ import {
 export const protectedFeedbackRunStorageColumns = [
   "id",
   "profile_id",
-  sql<number>`length(CAST(files_json AS BLOB)) + length(CAST(member_label AS BLOB)) + coalesce(length(CAST(error_diagnostic AS BLOB)), 0) + coalesce(length(CAST(diagnostics_json AS BLOB)), 0) + coalesce(length(CAST(tool_calls_json AS BLOB)), 0) + 36`.as(
+  sql<number>`length(CAST(files_json AS BLOB)) + length(CAST(member_label AS BLOB)) + coalesce(length(CAST(error_diagnostic AS BLOB)), 0) + coalesce(length(CAST(diagnostics_json AS BLOB)), 0) + coalesce(length(CAST(tool_calls_json AS BLOB)), 0) + coalesce(length(CAST(run_details_json AS BLOB)), 0) + coalesce(length(request_id), 0) + 36`.as(
     "bytes",
   ),
 ] as const;
@@ -302,7 +302,7 @@ export function expireProtectedReportEvidence(
           .select(protectedFeedbackRunStorageColumns)
           .where("created_at", "<=", cutoff)
           .where(
-            sql<boolean>`(chat_id is not null or response_id is not null or files_json != '[]' or error_diagnostic is not null or diagnostics_json is not null or tool_calls_json is not null)`,
+            sql<boolean>`(chat_id is not null or response_id is not null or files_json != '[]' or error_diagnostic is not null or diagnostics_json is not null or tool_calls_json is not null or request_id is not null or run_details_json is not null)`,
           )
           .where(sql<boolean>`not exists (
                 select 1 from protected_feedback_reports as report

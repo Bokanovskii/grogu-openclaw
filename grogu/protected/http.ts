@@ -403,6 +403,7 @@ import {
 } from "./gmail-foreground-http.js";
 import type { GmailReadProof } from "./gmail-foreground-read.js";
 import { createGmailSearchDiagnostics } from "./gmail-search-diagnostics.js";
+import { buildHealthDetail, readHealthSelection, summarizeHealth } from "./health.js";
 import {
   iconImageMime,
   iconPreference,
@@ -3026,6 +3027,7 @@ export function createProtectedHttp(options: {
     fallbackModel?: ProtectedAutomationDraft["fallbackModel"];
     replySource: {
       validTurn?: true;
+      requestId?: string;
       diagnostics?: ProtectedTurnDiagnostics;
     };
   }): Promise<{
@@ -3095,6 +3097,9 @@ export function createProtectedHttp(options: {
       return invalid();
     }
     context.replySource.validTurn = true;
+    if (data.requestId && uuidPattern.test(data.requestId)) {
+      context.replySource.requestId = data.requestId;
+    }
     const replyContextText = data.replyTo ? quotedReplyPost(data.replyTo) : undefined;
     const fixedModel = configuredTurnModel(data);
     if (data.account && (data.provider !== "github-copilot" || data.credential)) {
@@ -4946,6 +4951,9 @@ export function createProtectedHttp(options: {
                       send({ type: "delta", text: value });
                     },
                     reasoning: async (value) => {
+                      if (value) {
+                        timing.at("firstReasoning");
+                      }
                       send({ type: "reasoning", text: value });
                     },
                     activity: async (item) => {
@@ -5403,6 +5411,17 @@ export function createProtectedHttp(options: {
             }));
             const telemetry: ProtectedTurnTelemetryInput = {
               id: run.id,
+              requestId:
+                run.requestId && uuidPattern.test(run.requestId) ? run.requestId : undefined,
+              runDetails: {
+                ...(isProtectedMainChat(sessionEntry)
+                  ? { conversation: "main" }
+                  : sessionEntry.protectedSideParentId
+                    ? { conversation: "side-chat" }
+                    : {}),
+                landmarks: timingMetrics.landmarks,
+                ...(nativeSdkFailure?.journal && { journalFailure: nativeSdkFailure.journal }),
+              },
               profileId: profile.id,
               memberLabel: redactFeedbackText(profile.displayName?.trim() || "User"),
               createdAt: Date.now(),
@@ -5440,6 +5459,8 @@ export function createProtectedHttp(options: {
               Buffer.byteLength(JSON.stringify(telemetry.files), "utf8") +
               Buffer.byteLength(telemetry.memberLabel, "utf8") +
               Buffer.byteLength(telemetry.errorDiagnostic ?? "", "utf8") +
+              Buffer.byteLength(JSON.stringify(telemetry.runDetails), "utf8") +
+              (telemetry.requestId?.length ?? 0) +
               Buffer.byteLength(diagnostics ? JSON.stringify(diagnostics) : "", "utf8") +
               Buffer.byteLength(
                 telemetry.toolCalls ? JSON.stringify(telemetry.toolCalls) : "",
@@ -5673,7 +5694,11 @@ export function createProtectedHttp(options: {
           await chats.readEntry(context.authority, context.id);
         }
         try {
-          await recordProtectedAdmissionDiagnostics(context, diagnostics, issue.code);
+          await recordProtectedAdmissionDiagnostics(
+            { ...context, requestId: replySource.requestId },
+            diagnostics,
+            issue.code,
+          );
         } catch (diagnosticError) {
           process.stderr.write(
             `Protected admission telemetry could not be recorded (${publicError(diagnosticError).code}).\n`,
@@ -5759,7 +5784,7 @@ export function createProtectedHttp(options: {
       | "automationId"
       | "automationRunId"
       | "researchLane"
-    > & { id: string | null },
+    > & { id: string | null; requestId?: string },
     diagnostics: ProtectedTurnDiagnostics,
     errorCode: string,
   ) => {
@@ -5770,6 +5795,7 @@ export function createProtectedHttp(options: {
       assertCurrent,
       storageEntryOverheadBytes +
         38 +
+        (context.requestId?.length ?? 0) +
         Buffer.byteLength(memberLabel) +
         Buffer.byteLength(JSON.stringify(diagnostics)),
       await context.storageLimit(assertCurrent),
@@ -5779,6 +5805,7 @@ export function createProtectedHttp(options: {
         options.stateDir,
         {
           id: diagnostics.runId,
+          requestId: context.requestId,
           profileId: profile.id,
           memberLabel,
           createdAt: Date.now(),
@@ -7885,7 +7912,7 @@ export function createProtectedHttp(options: {
                   researchLane,
                 },
                 diagnostics,
-                errorCode,
+                issue.code,
               );
             } catch (diagnosticError) {
               process.stderr.write(
@@ -8378,8 +8405,61 @@ export function createProtectedHttp(options: {
         }
         return current;
       };
+      const readHealth = async (ownerProfileId: string, checkAccess: () => Promise<void>) => {
+        const selection = readHealthSelection(new URL(request.url).searchParams, Date.now());
+        if (!selection) {
+          return invalid();
+        }
+        const read = () =>
+          readProtectedOwnerReportTelemetry(options.stateDir, {
+            ownerProfileId,
+            health: true,
+            ...selection,
+          });
+        const initial = await read();
+        await checkAccess();
+        const held = new Set<string>();
+        for (const { personId, chatId } of initial.runs) {
+          const key = JSON.stringify([personId, chatId]);
+          if (chatId && !held.has(key)) {
+            await registerChatDisclosure({ ownerProfileId: personId, chatId });
+            held.add(key);
+          }
+        }
+        const current = await read();
+        await checkAccess();
+        if (
+          current.lifecycle?.some(
+            ({ personId }) => deniedProfiles.has(personId) || retiringProfiles.has(personId),
+          ) ||
+          current.runs.some(
+            ({ personId, chatId }) =>
+              deniedProfiles.has(personId) ||
+              retiringProfiles.has(personId) ||
+              (chatId !== null && !held.has(JSON.stringify([personId, chatId]))),
+          )
+        ) {
+          unavailable("Health evidence changed while it was being read. Try again.");
+        }
+        if (selection.runId !== undefined) {
+          const detail = buildHealthDetail(current, selection.runId);
+          return detail ?? notFound();
+        }
+        return { ...selection, sparkyHealth: sparkyHealth.status(), ...summarizeHealth(current) };
+      };
+      if (pathname === "/admin/health" && method === "GET") {
+        if (!isOwner || identity.kind !== "human" || identity.ownerTestLane) {
+          throw new ProtectedError(403, "owner_required", "Owner access is required.");
+        }
+        const data = await readHealth(profile.id, revalidate);
+        return new Response(redactReportReaderResponse(data), {
+          headers: { ...commonHeaders, "content-type": "application/json" },
+        });
+      }
+      const reportHealthRoute = pathname === "/report-reader/health";
       const reportTelemetryRoute = pathname === "/report-reader/telemetry";
       if (
+        reportHealthRoute ||
         reportTelemetryRoute ||
         pathname === "/report-reader/reports" ||
         pathname.startsWith("/report-reader/reports/")
@@ -8396,16 +8476,21 @@ export function createProtectedHttp(options: {
         const from = query.has("from") ? Number(query.get("from")) : undefined;
         const to = query.has("to") ? Number(query.get("to")) : undefined;
         const status = query.get("status");
-        const allowed = reportTelemetryRoute
-          ? ["chatId", "runId", "from", "to", "cursor"]
-          : listing
-            ? ["status", "cursor"]
-            : [];
+        const allowed = reportHealthRoute
+          ? ["requestId", "from", "to"]
+          : reportTelemetryRoute
+            ? ["chatId", "runId", "from", "to", "cursor"]
+            : listing
+              ? ["status", "cursor"]
+              : [];
         const windowRequested = from !== undefined || to !== undefined;
         if (
           !reports ||
           (method !== "GET" && !updating) ||
-          (!listing && !reportTelemetryRoute && (!reportId || !uuidPattern.test(reportId))) ||
+          (!listing &&
+            !reportHealthRoute &&
+            !reportTelemetryRoute &&
+            (!reportId || !uuidPattern.test(reportId))) ||
           [...query.keys()].some((key) => !allowed.includes(key) || query.getAll(key).length > 1) ||
           (readCursor !== null && !cursor) ||
           (status !== null && status !== "open" && status !== "all") ||
@@ -8415,7 +8500,8 @@ export function createProtectedHttp(options: {
             queryChatId === null &&
             queryRunId === null &&
             !windowRequested) ||
-          (windowRequested &&
+          (!reportHealthRoute &&
+            windowRequested &&
             (from === undefined ||
               to === undefined ||
               !/^\d+$/u.test(query.get("from") ?? "") ||
@@ -8482,6 +8568,11 @@ export function createProtectedHttp(options: {
             new Response(redactReportReaderResponse(data), {
               headers: { ...commonHeaders, "content-type": "application/json" },
             });
+          if (reportHealthRoute) {
+            const data = await readHealth(ownerProfileId, revalidateReport);
+            reports.audit("read");
+            return reply(data);
+          }
           const reportSummary = (report: ProtectedReportRecord) =>
             feedbackReportSummary({
               ...report,

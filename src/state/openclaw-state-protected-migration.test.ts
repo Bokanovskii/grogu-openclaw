@@ -76,6 +76,8 @@ it.each([
                 error_diagnostic: _diagnostic,
                 diagnostics_json: _diagnostics,
                 tool_calls_json: _toolCalls,
+                request_id: _requestId,
+                run_details_json: _runDetails,
                 ...existing
               } = row;
               return existing;
@@ -108,7 +110,11 @@ it.each([
       migrateProtectedSharedStateInTransaction(previous);
       previous.exec("COMMIT");
       cleanupProtectedSharedStateAfterMigration(previous, () => {});
-      previous.exec("ALTER TABLE protected_feedback_runs DROP COLUMN tool_calls_json");
+      previous.exec(`
+        ALTER TABLE protected_feedback_runs DROP COLUMN tool_calls_json;
+        ALTER TABLE protected_feedback_runs DROP COLUMN request_id;
+        ALTER TABLE protected_feedback_runs DROP COLUMN run_details_json;
+      `);
       if (!driftedIndex) {
         previous.exec(`
           PRAGMA user_version = ${PROTECTED_MODEL_GRANTS_SCHEMA_VERSION};
@@ -207,7 +213,8 @@ it.each([
       expect(
         opened.db
           .prepare(
-            "SELECT origin, error_diagnostic, diagnostics_json, tool_calls_json FROM protected_feedback_runs",
+            `SELECT origin, error_diagnostic, diagnostics_json, tool_calls_json,
+                    request_id, run_details_json FROM protected_feedback_runs`,
           )
           .get(),
       ).toEqual({
@@ -215,6 +222,8 @@ it.each([
         error_diagnostic: null,
         diagnostics_json: null,
         tool_calls_json: null,
+        request_id: null,
+        run_details_json: null,
       });
       expect(
         opened.db

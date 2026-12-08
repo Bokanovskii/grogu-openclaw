@@ -16,6 +16,7 @@ const call = Type.Object(
     operation: name,
     status: Type.Union([Type.Literal("done"), Type.Literal("failed"), Type.Literal("interrupted")]),
     durationMs: count,
+    startedAtMs: Type.Optional(count),
     inputBytes: Type.Optional(count),
     outputBytes: Type.Optional(count),
     httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),

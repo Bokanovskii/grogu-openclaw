@@ -80,6 +80,7 @@ import {
   projectScriptActivity,
 } from "./tool-events.js";
 import {
+  journalPublishFailure,
   providerTurnIssue,
   retainedSdkFailureSchema,
   sdkFailureClasses,
@@ -299,6 +300,7 @@ function retainedNativeSdkFailure(
   error: unknown,
   selection: Pick<Selection, "provider" | "model">,
   publicCode: string,
+  journal?: ReturnType<typeof journalPublishFailure>,
 ) {
   const guestFailure = error instanceof NativeWorkerRequestFailure ? error.failure : undefined;
   const guestDiagnostic = guestFailure?.diagnostic;
@@ -324,6 +326,7 @@ function retainedNativeSdkFailure(
     message:
       sdkFailureMessages.find((known) => (guestDiagnostic?.message ?? ownMessage) === known) ??
       "Exception message withheld.",
+    ...(journal && { journal }),
   };
   return Value.Check(retainedSdkFailureSchema, detail) ? detail : undefined;
 }
@@ -626,6 +629,7 @@ export async function runNativeProtectedTurn(options: {
   let emittedAnswer = false;
   let lastNativeEvent: NativeSendEvent | undefined;
   let lastNativeTool: string | undefined;
+  let journalFailure: ReturnType<typeof journalPublishFailure> | undefined;
   const reasoning: string[] = [];
   let selection: Selection = turn.input;
   let reason: string | undefined;
@@ -1832,7 +1836,7 @@ export async function runNativeProtectedTurn(options: {
         const fallbackReason =
           reason && Value.Check(ProtectedModelFallbackReasonSchema, reason) ? reason : undefined;
         const contextTokens = derivePromptTokens(usage);
-        await admittedJournal.publish(sealed.manifest, sealed.source.read, {
+        const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
           requestId: journalRequestId,
           runId: turn.runId,
           replyUsage:
@@ -1841,7 +1845,9 @@ export async function runNativeProtectedTurn(options: {
                   contextTokens,
                   ...(inputReported && usage.input > 0 && { inputTokens: usage.input }),
                   ...(outputReported && usage.output > 0 && { outputTokens: usage.output }),
-                  ...(selected.contextSize !== undefined && { contextSize: selected.contextSize }),
+                  ...(selected.contextSize !== undefined && {
+                    contextSize: selected.contextSize,
+                  }),
                   provider: selected.provider,
                   model: selected.model,
                 }
@@ -1875,6 +1881,10 @@ export async function runNativeProtectedTurn(options: {
             ...(retainedFiles.size && { files: [...retainedFiles.values()] }),
             ...(retainedSources.size && { sources: [...retainedSources.values()] }),
           },
+        });
+        await publication.catch((error: unknown) => {
+          journalFailure = journalPublishFailure(error);
+          throw error;
         });
       };
       return { session, input, binding: undefined, sessionId: session.sessionId };
@@ -2049,8 +2059,13 @@ export async function runNativeProtectedTurn(options: {
         let sdkFailure: ReturnType<typeof retainedNativeSdkFailure>;
         if (!turn.signal.aborted) {
           try {
-            if (issue.reason === "sdk_error" || issue.reason === "stream_error") {
-              sdkFailure = retainedNativeSdkFailure(error, selection, publicIssue.code);
+            if (journalFailure || issue.reason === "sdk_error" || issue.reason === "stream_error") {
+              sdkFailure = retainedNativeSdkFailure(
+                error,
+                selection,
+                publicIssue.code,
+                journalFailure,
+              );
             }
             turn.nativeErrorDiagnostic?.(
               nativeSendErrorDiagnostic(error, lastNativeEvent, lastNativeTool),

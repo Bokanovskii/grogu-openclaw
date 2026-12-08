@@ -2,6 +2,7 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -16,6 +17,8 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 from urllib.parse import quote
@@ -69,7 +72,7 @@ def digest(path, limit, mode=0o440):
     return hasher.hexdigest()
 
 
-def admit(inputs, expected):
+def admit(inputs, expected, sealed_worker_media=False):
     require(inputs.is_absolute() and inputs.resolve() == inputs,
             "The reviewed inputs must use a canonical root-owned path.")
     spec = importlib.util.spec_from_file_location(
@@ -108,7 +111,11 @@ def admit(inputs, expected):
         root = inputs / phase
         private(root, stat.S_IFDIR, 0o750, 0)
         no_acl(root, directory=True)
-        limits = {**MEDIA, "root.img": 6 * 1024**3} if phase == "old" else MEDIA
+        limits = {**MEDIA}
+        if phase == "old":
+            limits["root.img"] = 6 * 1024**3
+        if sealed_worker_media and "worker" in pins[phase]:
+            limits["worker"] = 64 * 1024**2
         require(set(pins[phase]) == set(limits) == {path.name for path in root.iterdir()},
                 "Unexpected disposable boot inputs.")
         for name, limit in limits.items():
@@ -684,7 +691,118 @@ def read_native_measurements(console, *, instrumented=True):
     return rows
 
 
-def probe(phase, child, owner_copilot=False, measurements=None):
+def stream_sha256(stream):
+    hasher = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024**2), b""):
+        hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+@contextmanager
+def released_host_inputs(checkout, revision, backend, backend_pin):
+    require(backend.is_absolute() and backend.resolve() == backend
+            and re.fullmatch(r"[a-f0-9]{64}", backend_pin),
+            "Pass the reviewed backend archive and its SHA256.")
+    protocol = checkout / "packages/gateway-protocol/dist"
+    generated = {
+        "dist/protected-runtime-source/manifest.json",
+        "dist/protected-runtime-source/source.bin",
+        *(p.relative_to(checkout).as_posix() for p in protocol.rglob("*.mjs")),
+    }
+    require("packages/gateway-protocol/dist/protected.mjs" in generated,
+            "Build the protected gateway protocol before the host proof.")
+    runtime = json.loads((checkout / "dist/protected-runtime-source/manifest.json").read_bytes())
+    require(all(f"grogu/protected/{name}.ts" in runtime["files"] for name in (
+        "http", "turns", "automations-chat", "member-scripts", "native-protected-turn",
+        "member-worker-contract", "member-worker-native-session",
+    )), "The compiled runtime does not cover the native Send path.")
+    source_pins = {name: entry[3] for name, entry in runtime["files"].items()}
+    source_pins.update(runtime["inputs"])
+    manifest_name = "grogu-release.json"
+    expected = generated | source_pins.keys() | {manifest_name}
+    verified = set()
+    manifest = None
+    fd = os.open(backend, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode) and stream_sha256(stream) == backend_pin,
+                "The backend archive does not match its reviewed SHA256.")
+        stream.seek(0)
+        with tarfile.open(fileobj=stream, mode="r|gz") as archive:
+            for entry in archive:
+                name = entry.name
+                if not (name in expected
+                        or name.startswith("packages/gateway-protocol/dist/") and name.endswith(".mjs")):
+                    continue
+                require(entry.isfile() and name not in verified,
+                        "A required release artifact is linked or duplicated.")
+                verified.add(name)
+                with archive.extractfile(entry) as content:
+                    if name == manifest_name:
+                        require(entry.size <= 4096, "The backend release manifest is too large.")
+                        manifest = content.read()
+                    elif name in source_pins:
+                        require(stream_sha256(content) == source_pins[name],
+                                f"Release source differs from the compiled runtime: {name}")
+                    else:
+                        require(name in generated, "The backend archive contains extra protocol modules.")
+                        local = checkout / name
+                        require(local.is_file() and local.resolve() == local,
+                                f"Missing regular release build output: {name}")
+                        with local.open("rb") as built:
+                            require(stream_sha256(content) == stream_sha256(built),
+                                    f"Release build bytes differ: {name}")
+    metadata = json.loads(manifest) if manifest is not None else None
+    require(verified == expected and isinstance(metadata, dict)
+            and metadata.get("kind") == "backend" and metadata.get("sourceCommit") == revision,
+            "The backend archive does not contain the exact host runtime and protocol build.")
+    marker = checkout / manifest_name
+    with marker.open("xb") as stream:
+        stream.write(manifest)
+    try:
+        yield
+    finally:
+        marker.unlink()
+
+
+def host_send_fixture(node, checkout, revision, backend, backend_pin):
+    require(node.is_absolute() and node.is_file() and os.access(node, os.X_OK)
+            and checkout.is_absolute() and checkout.resolve() == checkout
+            and re.fullmatch(r"[a-f0-9]{40}", revision),
+            "Pass the reviewed Node executable, protected host checkout, and full commit.")
+    build = json.loads((checkout / "dist/build-info.json").read_text())
+    require(build["commit"] == revision, "The proof host build does not match its reviewed commit.")
+    require(subprocess.check_output(
+        ["/usr/bin/git", "rev-parse", "HEAD"], cwd=checkout, text=True, timeout=10,
+    ).strip() == revision, "The proof host checkout does not match the build.")
+    require(not subprocess.check_output(
+        ["/usr/bin/git", "status", "--porcelain"], cwd=checkout, text=True, timeout=10,
+    ).strip(), "The proof host checkout has unreviewed changes.")
+    socket_path = str(Path.cwd() / ENDPOINT)
+    with released_host_inputs(checkout, revision, backend, backend_pin), \
+            tempfile.TemporaryDirectory(prefix="host-send-", dir=Path.cwd()) as home:
+        result = subprocess.run(
+            [str(node), "--import", "./scripts/tsx.mjs", "--test", "--test-reporter=tap",
+             "--test-concurrency=1", "--test-timeout=90000",
+             "grogu/protected/member-worker-host-send.proof.ts"],
+            cwd=checkout, timeout=120, check=False, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env={"HOME": home, "PATH": f"{node.parent}:/usr/bin:/bin:/usr/sbin:/sbin",
+                 "ALCOVE_DISPOSABLE_CONTROL_SOCKET": socket_path},
+        )
+    receipts = [
+        json.loads(line[2:]) for line in result.stdout.splitlines()
+        if line.startswith('# {"realHostSend":true,')
+    ]
+    if result.returncode != 0 or len(receipts) != 1 or "using tsx" in result.stdout:
+        print(result.stdout[-16_384:], file=sys.stderr)
+        raise RuntimeError("The reviewed host did not settle one real Send through the disposable worker.")
+    receipt, = receipts
+    require(type(receipt.get("toolCount")) is int and receipt["toolCount"] > 1,
+            "The real Send did not carry the host tool catalog.")
+    return {"host": revision, "backendArchiveSHA256": backend_pin, **receipt}
+
+
+def probe(phase, child, owner_copilot=False, measurements=None, host_send=None):
     deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
         require(child.poll() is None, "The disposable worker exited before admission.")
@@ -695,6 +813,8 @@ def probe(phase, child, owner_copilot=False, measurements=None):
         time.sleep(0.25)
     else:
         raise RuntimeError("The disposable worker did not reach boot-authenticated readiness.")
+    if phase == "old" and host_send is not None:
+        return 0
     expected = {"ready": True} if phase == "next" else {"error": "not-ready"}
     if phase == "next":
         native = exchange("readiness.native")
@@ -704,6 +824,8 @@ def probe(phase, child, owner_copilot=False, measurements=None):
                 and native.get("ready") is True
                 and native == expected,
                 "The replacement boot did not admit native job networking.")
+        if host_send is not None:
+            return host_send_fixture(*host_send)
         if measurements is not None:
             return native_measurement_fixture(measurements)
         if owner_copilot == "native":
@@ -778,15 +900,16 @@ def stop_boot(child):
     return exit_code
 
 
-def run_boot(stage, launcher, phase, owner_copilot=False, measurements=None, disk_identity=None):
+def run_boot(stage, launcher, phase, owner_copilot=False, measurements=None, disk_identity=None,
+             host_send=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(ENDPOINT)
         listener.listen(4)
         try:
             args = [str(launcher), str(stage), str(launcher.parent), phase, str(listener.fileno())]
-            if owner_copilot in (
+            if phase == "old" and (host_send is not None or owner_copilot in (
                 "search", "research", "native", "native-baseline", "native-measure",
-            ) and phase == "old":
+            )):
                 args.append("--previous-owner-media")
             if disk_identity is not None:
                 args.extend(["--retained-disk", *map(str, disk_identity)])
@@ -802,7 +925,7 @@ def run_boot(stage, launcher, phase, owner_copilot=False, measurements=None, dis
                     require(ready and child.stdout.readline(128) ==
                             b"Disposable native control listener started.\n",
                             "The disposable control listener did not start.")
-                    result = probe(phase, child, owner_copilot, measurements)
+                    result = probe(phase, child, owner_copilot, measurements, host_send)
                 except BaseException:
                     exit_code = stop_boot(child)
                     if exit_code != 143:
@@ -883,22 +1006,25 @@ def native_measurement_pair(stage, baseline, baseline_pin, measured, measured_pi
     print(json.dumps({"nativeMeasurement": evidence}))
 
 
-def main(stage, inputs, pin, owner_copilot=False):
+def main(stage, inputs, pin, owner_copilot=False, host_send=None):
     admit_stage(stage)
-    launcher, _ = admit(inputs, pin)
+    launcher, _ = admit(inputs, pin, sealed_worker_media=host_send is not None)
     run = Path("run")
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
     if owner_copilot == "member-files":
         Path("member-files").mkdir(mode=0o700)
-    old_count = run_boot(stage, launcher, "old", owner_copilot)
+    old_count = run_boot(stage, launcher, "old", owner_copilot, host_send=host_send)
     require((old_count > 0) if owner_copilot in ("search", "research", "native")
             else (old_count == 0), "The previous guest did not prove its expected Copilot route.")
     old = disk_identity(disk)
-    count = run_boot(stage, launcher, "next", owner_copilot)
+    result = run_boot(stage, launcher, "next", owner_copilot, host_send=host_send)
     require(disk_identity(disk) == old,
             "The replacement did not boot on the original disposable disk.")
-    receipt = {"oldBoot": True, "sameDisk": True, "events": count, "diskRemoved": True}
+    receipt = {"oldBoot": True, "sameDisk": True, "diskRemoved": True}
+    receipt.update({"events": result} if host_send is None else {
+        "nativeHostSend": {**result, "workerMediaSeal": pin},
+    })
     disk.unlink()
     run.rmdir()
     for phase in ("old", "next"):
@@ -937,11 +1063,16 @@ if __name__ == "__main__":
                     "Pass the reviewed device, inode and size of the retained disk.")
             native_measurement_pair(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
                                     Path(sys.argv[5]), sys.argv[6], tuple(map(int, sys.argv[7:])))
+        elif len(sys.argv) == 10 and sys.argv[4] == "--native-host-send":
+            main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
+                 host_send=(Path(sys.argv[5]), Path(sys.argv[6]), sys.argv[7],
+                            Path(sys.argv[8]), sys.argv[9]))
         else:
             require(len(sys.argv) == 4 or (len(sys.argv) == 5 and sys.argv[4] in modes),
                     "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
                     "[--owner-copilot|--owner-copilot-search|--owner-copilot-research"
                     "|--owner-copilot-native|--native-member-files"
+                    "|--native-host-send /path/to/node /reviewed/host HOST_SHA /reviewed/backend.tgz BACKEND_SHA"
                     "|--native-measurement-pair /reviewed/measured PIN_SHA "
                     "DEVICE INODE SIZE]")
             main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],

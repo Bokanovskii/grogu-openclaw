@@ -889,6 +889,25 @@ stream and complete the fixed reply. Require positive `oldOwnerEvents` and
 `nativeSparkyExchange: true` in the same-disk receipt. This proof uses no
 provider credentials. It does not qualify a live provider, browser, or image.
 
+Before a native release changes a tool declaration or the exchange protocol, run
+the host Send proof with the exact host build and worker media. Rebuild
+`@openclaw/gateway-protocol` from the reviewed host commit before the proof.
+
+```sh
+python3 -B member-worker-retained-proof.py /private/stage /reviewed/inputs INPUTS_SHA256 \
+  --native-host-send /path/to/node /reviewed/host HOST_SHA /reviewed/backend.tgz BACKEND_SHA256
+```
+
+The protected host builds the full tool catalog for a synthetic automation setup
+chat. The host sends it through the disposable worker and parses the real reply.
+The model replies from a local fixture. The socket adapter removes only the
+synthetic GitHub credential from SDK startup, so the worker does not contact
+GitHub. It sends the host's turn frame unchanged. The proof loads the compiled
+host code and verifies its bytes and the gateway protocol against the release archive.
+Before installation, make sure that `nativeHostSend.realHostSend` and `diskRemoved`
+are `true`. Match the receipt's host commit, backend archive hash, and worker media
+seal to the planned release. A readiness receipt or a Python-built request is not enough.
+
 Native media can advertise `sdkCache: true` in `readiness.native`. Only a
 checksum-pinned runtime image with the cache support label enables it. Older
 images stay cold. The host then requests an idle cache for eligible text

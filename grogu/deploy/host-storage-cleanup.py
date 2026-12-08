@@ -27,6 +27,8 @@ LEASE = ".grogu-scratch-lease"
 MANAGED = ".grogu-release-scratch"
 RELEASE_STAGE = re.compile(r"release-([a-f0-9]{40})-[A-Za-z0-9_]{8}")
 RELEASE_GENERATIONS = 3
+WORKER_BOOT_TEMPLATE_SHA256 = "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4"
+WORKER_BOOT_TEMPLATE_BYTES = 2076180480
 P0_KINDS = ("p0-builder", "p0-overlay", "p0-qualify")
 PATTERN = re.compile(
     r"grogu-(?:stage|build|soak|proof)-[A-Za-z0-9_]{8}"
@@ -47,7 +49,8 @@ RETIRED_PAYLOAD = re.compile(
 )
 RETIRED_BOOT_MEDIA = re.compile(
     r"ai\.grogu\.(?:aiare-timeout-[0-9a-f]{8}/predecessor-input"
-    r"|member-worker-cap-[0-9a-f]{8}/(?:predecessor|displaced-input))/(?:control|seed)\.iso"
+    r"|member-worker-cap-[0-9a-f]{8}/(?:predecessor|displaced-input)"
+    r"|matched-[0-9a-f]{8}-measurement/(?:baseline|measure)/(?:old|next))/(?:control|seed)\.iso"
 )
 IMAGE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:img|iso|raw|qcow2|vmdk|dmg)")
 IMAGE_RECEIPT = re.compile(r"[0-9a-f]{64}\.json")
@@ -87,29 +90,56 @@ def has_custody(name):
     )
 
 
-def disposable_tree(path, device):
+def disposable_boot_template(relative, fd, info, *, release):
+    directory = relative.parent
+    if directory.parts[:1] == ("work",):
+        directory = Path(*directory.parts[1:])
+    allowed = {"runtime", "qualified-runtime", "measurement-inputs/baseline"}
+    if release:
+        allowed.add("final-service")
+    if (directory.as_posix() not in allowed or relative.name != "root.img"
+            or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_size != WORKER_BOOT_TEMPLATE_BYTES):
+        return False
+    with os.fdopen(os.open("root.img", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                           dir_fd=fd), "rb") as stream:
+        if image_version(os.fstat(stream.fileno())) != image_version(info):
+            return False
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+        return (digest.hexdigest() == WORKER_BOOT_TEMPLATE_SHA256
+                and image_version(os.fstat(stream.fileno())) == image_version(info))
+
+
+def disposable_tree(path, device, *, managed=False, release=False):
     def fail(error):
         raise error
 
-    for _, dirs, files, fd in os.fwalk(path, onerror=fail, follow_symlinks=False):
+    for directory, dirs, files, fd in os.fwalk(path, onerror=fail, follow_symlinks=False):
         for name in dirs + files:
             info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if (
-                has_custody(name)
-                or info.st_dev != device
+                info.st_dev != device
                 or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)
                         or stat.S_ISLNK(info.st_mode))
+                or (has_custody(name) and not (
+                    managed and name == "root.img" and disposable_boot_template(
+                        (Path(directory) / name).relative_to(path), fd, info, release=release)
+                ))
             ):
                 return False
     return True
 
 
-def remove_stage(path, original):
+def remove_stage(path, original, *, managed=False, release=False):
     hold = Path(tempfile.mkdtemp(prefix=".grogu-scratch-quarantine-", dir=path.parent))
     moved = hold / "stage"
     try:
         path.rename(moved)
-        if not os.path.samestat(original, moved.lstat()) or not disposable_tree(moved, original.st_dev):
+        if not os.path.samestat(original, moved.lstat()) or not disposable_tree(
+            moved, original.st_dev, managed=managed, release=release
+        ):
             raise ValueError("Scratch changed during handoff.")
         shutil.rmtree(moved)
     finally:
@@ -119,7 +149,7 @@ def remove_stage(path, original):
             hold.rmdir()
 
 
-def sweep_tree(home, uid, now, pins, apply, *, stale_releases=()):
+def sweep_tree(home, uid, now, pins, apply, *, stale_releases=(), managed=False):
     if not shutil.rmtree.avoids_symlink_attacks:
         raise RuntimeError("This Python does not support symlink-safe directory removal.")
     stale_releases = set(stale_releases)
@@ -130,6 +160,7 @@ def sweep_tree(home, uid, now, pins, apply, *, stale_releases=()):
         try:
             original = path.lstat()
             stale = path in stale_releases
+            release = managed and RELEASE_STAGE.fullmatch(path.name) is not None
             if (not stat.S_ISDIR(original.st_mode) or original.st_uid != uid
                     or original.st_dev != home.stat().st_dev
                     or (not stale and now - original.st_mtime < DAY)):
@@ -147,12 +178,12 @@ def sweep_tree(home, uid, now, pins, apply, *, stale_releases=()):
                         or mark.st_uid != uid or mark.st_nlink != 1
                         or not stat.S_ISREG(mark.st_mode) or mark.st_size != 0
                         or (not stale and now - mark.st_mtime < DAY)
-                        or not disposable_tree(path, original.st_dev)
+                        or not disposable_tree(path, original.st_dev, managed=managed, release=release)
                         or not os.path.samestat(original, path.lstat())
                     ):
                         continue
                     if apply:
-                        remove_stage(path, original)
+                        remove_stage(path, original, managed=managed, release=release)
                     removed += 1
             finally:
                 os.close(fd)
@@ -215,7 +246,7 @@ def managed_lease(root):
 
 def sweep_managed(root, uid, now, pins, apply, *, finish_release=False):
     stale = stale_release_stages(root, uid)
-    removed = sweep_tree(root, uid, now, pins, apply, stale_releases=stale)
+    removed = sweep_tree(root, uid, now, pins, apply, stale_releases=stale, managed=True)
     if finish_release and any(os.path.lexists(path) for path in stale):
         raise ValueError("Closed releases remain outside the scratch retention limit.")
     return removed
@@ -707,7 +738,7 @@ def run_stage(home, kind, command, *, keep_completed=False, revision=None):
         return result
     try:
         with lease(stage / LEASE, os.O_RDONLY):
-            if disposable_tree(stage, stage.lstat().st_dev):
+            if disposable_tree(stage, stage.lstat().st_dev, managed=True, release=kind == "release"):
                 if kind == "release":
                     with managed_lease(root):
                         (stage / STATE).touch(exist_ok=False)
@@ -715,7 +746,7 @@ def run_stage(home, kind, command, *, keep_completed=False, revision=None):
                 elif keep_completed:
                     (stage / STATE).touch(exist_ok=False)
                 else:
-                    remove_stage(stage, stage.lstat())
+                    remove_stage(stage, stage.lstat(), managed=True)
             else:
                 print("Stage contains possible recovery custody. It was retained.", file=sys.stderr)
                 if kind == "release":

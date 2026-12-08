@@ -6178,7 +6178,11 @@ The check sends with Luna and Claude Haiku in fresh, resumed, Main, and side
 chats. It also changes the model, reasoning level, and context size on the same
 chat in both directions. Each chat needs an exact `nativeHotClaimed` mark and
 tool registration. These records do not show whether Send waited for preparation.
-The client records the first reasoning and text tokens separately. An isolated
+The client records the first token, first reasoning token, and first text token separately.
+The check uses the catalog's default reasoning level for each model.
+If a model uses `off`, the check does not require a reasoning token.
+If the target model has no context size control, the check removes the previous explicit size.
+An isolated
 automation must finish without a spare or resident worker claim. If any required
 case fails or lacks evidence, fail the release.
 

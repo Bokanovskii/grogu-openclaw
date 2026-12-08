@@ -6,6 +6,7 @@ import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { catalogSelection } from "./lib/alcove-warm-selection.mjs";
 
 const origin = "https://chat.bokanovski.com";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
@@ -219,6 +220,7 @@ async function turn(
     sendHttp: response.status,
     firstReasoningMs: null,
     firstTextMs: null,
+    firstTokenMs: null,
   };
   let carry = "";
   let terminal;
@@ -240,8 +242,10 @@ async function turn(
       }
     } else if (event.type === "reasoning" && event.text?.length) {
       result.firstReasoningMs ??= elapsed;
+      result.firstTokenMs ??= elapsed;
     } else if (event.type === "delta" && event.text?.length) {
       result.firstTextMs ??= elapsed;
+      result.firstTokenMs ??= elapsed;
     } else if (event.type === "done" || event.type === "error") {
       terminal = event.type;
       result.sendError = code(event.code);
@@ -288,6 +292,7 @@ async function turn(
     timing.registeredTools.length > 0 &&
     !("nativeGithubToolsUnavailable" in marks);
   const prepared = hotClaimed && toolsObserved;
+  const reasoningExpected = selection.thinking !== undefined && selection.thinking !== "off";
   row({
     ...result,
     terminal,
@@ -296,13 +301,15 @@ async function turn(
     residentClaimed,
     toolsObserved,
     prepared,
+    reasoningExpected,
     warmMiss: Object.keys(marks).filter((mark) => mark.startsWith("nativeHotMiss")),
     passed:
       warm.status === 204 &&
       timing?.outcome === "complete" &&
       matchingModel &&
       prepared &&
-      result.firstReasoningMs !== null &&
+      (!reasoningExpected || result.firstReasoningMs !== null) &&
+      result.firstTokenMs !== null &&
       result.firstTextMs !== null,
   });
 }
@@ -432,19 +439,35 @@ async function automationCase() {
   );
   const model = models[0];
   const name = `Warm path automation proof ${randomUUID()}`;
+  const draft = {
+    name,
+    agentId: "grogu",
+    model: { provider: "github-copilot", id: model },
+    thinking: "medium",
+    contextAccess: "isolated",
+    schedule: { kind: "every", everyMs: 1_800_000 },
+    instructions: "Return a short synthetic test report. Never post to Main or use external tools.",
+    whenToNotify: "Never notify; use notification_decision with notify:false.",
+  };
+  const validation = await json("/automations/drafts/validate", { method: "POST", body: draft });
+  if (validation.status !== 200 || validation.value?.valid !== true) {
+    row({
+      surface: "automation",
+      model,
+      validationHttp: validation.status,
+      validationErrors: Array.isArray(validation.value?.errors)
+        ? validation.value.errors.map(({ field, code: issue }) => ({
+            field: code(field),
+            code: code(issue),
+          }))
+        : undefined,
+      passed: false,
+    });
+    return;
+  }
   const created = await json("/automations", {
     method: "POST",
-    body: {
-      name,
-      agentId: "grogu",
-      model: { provider: "github-copilot", id: model },
-      thinking: "medium",
-      contextAccess: "isolated",
-      schedule: { kind: "every", everyMs: 1_800_000 },
-      instructions:
-        "Return a short synthetic test report. Never post to Main or use external tools.",
-      whenToNotify: "Never notify; use notification_decision with notify:false.",
-    },
+    body: draft,
   });
   if (created.status !== 201) {
     row({
@@ -582,22 +605,13 @@ try {
     catalogError: catalog.error,
     catalogModels: models.filter(available),
   });
+  assert.equal(catalog.status, 200, "Copilot catalog is unavailable.");
   for (const model of models) {
     stage = model;
-    const selection = {
-      model,
-      thinking: "medium",
-      contextSize: available(model)?.contextSizes?.default,
-    };
+    const selection = catalogSelection(available(model));
+    assert(selection, "A required Copilot model is unavailable.");
     const target = available(models.find((id) => id !== model));
-    const contextSize = target?.contextSizes?.options?.find(
-      (size) => size !== selection.contextSize,
-    );
-    const thinking = target?.thinking?.levels?.find((level) => ["high", "low"].includes(level));
-    const switched =
-      selection.contextSize && contextSize && thinking
-        ? { model: target.id, thinking, contextSize }
-        : undefined;
+    const switched = catalogSelection(target, selection);
     await chatCases(model, selection, switched, main.value.chatId);
   }
   stage = "automation";

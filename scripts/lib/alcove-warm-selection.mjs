@@ -1,0 +1,28 @@
+export function catalogSelection(model, previous) {
+  if (!model) return undefined;
+  const levels = model.thinking?.levels ?? [];
+  const sizes = model.contextSizes?.options ?? [];
+  const defaultThinking = levels.includes(model.thinking?.default)
+    ? model.thinking.default
+    : undefined;
+  const defaultSize = sizes.includes(model.contextSizes?.default)
+    ? model.contextSizes.default
+    : undefined;
+  const different = (items, preferred, old) =>
+    preferred !== undefined && preferred !== old ? preferred : items.find((item) => item !== old);
+  const thinking = previous
+    ? different(levels, defaultThinking, previous.thinking)
+    : defaultThinking;
+  const contextSize = previous ? different(sizes, defaultSize, previous.contextSize) : defaultSize;
+  if (
+    previous &&
+    (model.id === previous.model ||
+      thinking === previous.thinking ||
+      contextSize === previous.contextSize ||
+      (levels.length > 0 && thinking === undefined) ||
+      (sizes.length > 0 && contextSize === undefined))
+  ) {
+    return undefined;
+  }
+  return { model: model.id, thinking, contextSize };
+}

@@ -601,6 +601,7 @@ export async function createNativeCopilotSession({
   let promptContext;
   let publishGeneratedImages;
   let navigationCall;
+  let browserStarting;
   let preparationPhase = "session";
   let runtimeStartMs = 0;
   let runtimeWaitMs = 0;
@@ -700,6 +701,13 @@ export async function createNativeCopilotSession({
                 return {
                   permissionDecision: "deny",
                   permissionDecisionReason: "Image attachments are unavailable in this turn.",
+                };
+              }
+              if (browserStarting && toolName?.startsWith(`${nativeBrowserServer}-`)) {
+                return {
+                  permissionDecision: "deny",
+                  permissionDecisionReason:
+                    "Playwright is still attaching. Wait for open_alcove_browser to finish.",
                 };
               }
               if (!toolCallId || !nativeBrowserNavigationTool.test(toolName)) {
@@ -818,7 +826,6 @@ export async function createNativeCopilotSession({
   let active = false;
   let completed = false;
   let selectedModel;
-  let browserStarting;
   const openBrowser = {
     name: "open_alcove_browser",
     description: "Load Playwright tools when a browser action is needed. Does not visit a page.",
@@ -828,20 +835,27 @@ export async function createNativeCopilotSession({
       browserStarting ??= (async () => {
         const mcp = session.rpc.mcp;
         const serverName = nativeBrowserServer;
-        const running = async () => (await mcp.isServerRunning({ serverName })).running;
-        if (await running()) {
-          return false;
-        }
-        signal.throwIfAborted();
+        let phase = "initialize the session MCP host";
         try {
-          await mcp.startServer({ serverName, config: nativeBrowserServerConfig(directory) });
-          if (!(await running())) {
-            throw new Error("The Playwright MCP server did not start.");
+          await mcp.list();
+          signal.throwIfAborted();
+          phase = "check Playwright readiness";
+          const { running } = await mcp.isServerRunning({ serverName });
+          signal.throwIfAborted();
+          if (!running) {
+            phase = "start Playwright";
+            await mcp.startServer({ serverName, config: nativeBrowserServerConfig(directory) });
+            signal.throwIfAborted();
           }
-          return true;
+          phase = "discover Playwright tools";
+          const { tools } = await mcp.listTools({ serverName });
+          if (!tools.some(({ name }) => name === "browser_navigate")) {
+            throw new Error("Playwright did not expose browser_navigate.");
+          }
+          return !running;
         } catch (error) {
           signal.throwIfAborted();
-          throw new Error("Alcove could not start Playwright.", { cause: error });
+          throw new Error(`Alcove could not ${phase}.`, { cause: error });
         }
       })().finally(() => {
         browserStarting = undefined;

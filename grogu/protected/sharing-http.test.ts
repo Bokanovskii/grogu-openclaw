@@ -85,7 +85,10 @@ import {
   type ProtectedAutomationLifecycleAuthority,
 } from "./automation-lifecycle-store.js";
 import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
+import { automationRunTools } from "./automation-run-tools.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
+import { createAutomationStateTool } from "./automations-chat/automation-state.js";
+import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import { canonicalProtectedTurns, priorResearchMarker } from "./canonical-turns.test-support.js";
 import {
   createStorageAdmission,
@@ -2927,9 +2930,22 @@ void test("member automation checks its followed Research topic on Run now", asy
   const found = new Map<string, unknown>();
   const manualCheck = createDeferredCore<void>();
   const fixture = await createSharingFixture(t, async (turn) => {
+    const controls = automationRunTools(turn, turn.assertCurrent);
+    assert.ok(controls);
+    const state = createAutomationStateTool({
+      assertInvocationCurrent: turn.assertCurrent,
+      toolRuntimeBindings: { [AUTOMATIONS_CHAT_PLUGIN_ID]: controls.bindings },
+    });
+    assert.ok(state);
+    assert.match(turn.input.text, /Save findings in Research topics, not automation state/u);
+    assert.match(turn.input.text, /Run started at .+ \(\d+ Unix milliseconds\)/u);
     if (turn.automationContextAccess === "isolated") {
       assert.equal(turn.researchTopics, undefined);
       assert.doesNotMatch(turn.input.text, /Followed Research topics/u);
+      assert.deepEqual((await state.execute("isolated-get", { action: "get" })).details, {
+        status: "ok",
+        markers: {},
+      });
       return;
     }
     assert.equal(turn.researchTopics?.producer, true);
@@ -2945,6 +2961,11 @@ void test("member automation checks its followed Research topic on Run now", asy
     assert.ok(tool && !Array.isArray(tool));
     if (found.has("member")) {
       try {
+        assert.match(turn.input.text, /"lastProcessedAt":1000/u);
+        assert.deepEqual((await state.execute("member-get", { action: "get" })).details, {
+          status: "ok",
+          markers: { lastProcessedAt: 1000 },
+        });
         assert.match(turn.input.text, /Followed Research topics .*"id":"producer-goal"/u);
         assert.match(turn.input.text, /"details":"Synthetic producer brief\."/u);
         assert.match(turn.input.text, /"learned":"Synthetic prior finding\."/u);
@@ -2983,6 +3004,31 @@ void test("member automation checks its followed Research topic on Run now", asy
     assert.match(
       turn.input.text,
       /one sessions_send post per destination with the returned deliveryContextId/u,
+    );
+    const largeMarkers = { connectorPosition: '🔖"'.repeat(4_000) };
+    await state.execute("stage-large-markers", { action: "set", markers: largeMarkers });
+    let offset: number | null = 0;
+    let encoded = "";
+    while (offset !== null) {
+      const page: unknown = (await state.execute("get-marker-page", { action: "get", offset }))
+        .details;
+      assert.ok(isRecord(page) && typeof page.chunk === "string");
+      assert.ok(
+        page.nextOffset === null ||
+          (typeof page.nextOffset === "number" && page.nextOffset > offset),
+      );
+      encoded += page.chunk;
+      offset = page.nextOffset;
+    }
+    assert.deepEqual(JSON.parse(encoded), largeMarkers);
+    assert.deepEqual(
+      (
+        await state.execute("stage-marker", {
+          action: "set",
+          markers: { lastProcessedAt: 1000 },
+        })
+      ).details,
+      { status: "staged", writeApplied: false },
     );
     const createdTopic = (
       await tool.execute("intake", {

@@ -193,10 +193,10 @@ def validate_request(value):
     if op == "owner.start" and "automationTools" in value:
         optional.add("automationTools")
         tools = value["automationTools"]
-        if (not isinstance(tools, list) or not 1 <= len(tools) <= 17
+        if (not isinstance(tools, list) or not 1 <= len(tools) <= 18
                 or not all(isinstance(tool, dict) and set(tool) == {"name", "description", "parameters"}
                            and tool["name"] in ("notification_decision", "next_check",
-                                                "automation_complete", "sessions_send",
+                                                "automation_complete", "automation_state", "sessions_send",
                                                 OWNER_RESEARCH_TOOL, OWNER_MEMBER_CONTEXT_TOOL,
                                                 OWNER_DOCUMENT_TOOL, *OWNER_PUBLIC_WEB_TOOLS,
                                                 "gmail_search_threads", "gmail_read_thread", "recent_messages",

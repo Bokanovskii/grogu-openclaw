@@ -1492,8 +1492,13 @@ async function checkNativeToolCatalog(t, provider) {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   const tools = Array.from({ length: 48 }, (_, index) => ({
     name:
-      ["notification_decision", "sessions_send", "automation_complete", "next_check"][index] ??
-      `catalog_tool_${index}`,
+      [
+        "notification_decision",
+        "sessions_send",
+        "automation_complete",
+        "next_check",
+        "automation_state",
+      ][index] ?? `catalog_tool_${index}`,
     description: "Synthetic host tool.",
     parameters: { type: "object", additionalProperties: false },
   }));
@@ -1587,6 +1592,7 @@ async function checkNativeToolCatalog(t, provider) {
         "sessions_send",
         "automation_complete",
         "next_check",
+        "automation_state",
       ],
     );
     send({ type: "toolResult", turnId, callId: "last-call", text: "Tool replied." });

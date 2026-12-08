@@ -11,6 +11,7 @@ import {
   automationCompleteDefinition,
   createAutomationCompleteTool,
 } from "./automation-complete.ts";
+import { automationStateDefinition, createAutomationStateTool } from "./automation-state.ts";
 // The captured source plugin resolves its TypeScript sibling directly.
 import {
   AUTOMATION_COMPLETE_TOOL_NAME,
@@ -329,6 +330,14 @@ export default definePluginEntry({
         name: AUTOMATION_COMPLETE_TOOL_NAME,
         optional: true,
         declarations: [automationCompleteDefinition],
+      },
+    );
+    api.registerTool(
+      { contextVersion: 2, create: createAutomationStateTool },
+      {
+        name: automationStateDefinition.name,
+        optional: true,
+        declarations: [automationStateDefinition],
       },
     );
   },

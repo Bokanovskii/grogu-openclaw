@@ -13,6 +13,7 @@ import { retryRejectedModelRequest } from "../../src/agents/provider-admission-r
 import { normalizeUsage, type NormalizedUsage } from "../../src/agents/usage.js";
 import { formatProtectedSkillDirectory, type ProtectedAgentDefinition } from "./agents.js";
 import { ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
+import { automationStateDefinition } from "./automations-chat/automation-state.js";
 import {
   AUTOMATION_COMPLETE_TOOL_NAME,
   NEXT_CHECK_TOOL_NAME,
@@ -41,6 +42,7 @@ import { ownerScriptTools, type OwnerScriptToolName } from "./script-tools/contr
 const responseLimit = 4 * 1024 * 1024;
 const ownerAutomationNames = new Set<string>([
   ATTACHMENT_TOOL_NAME,
+  automationStateDefinition.name,
   AUTOMATION_COMPLETE_TOOL_NAME,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,

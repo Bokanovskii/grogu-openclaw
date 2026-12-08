@@ -44,13 +44,14 @@ function readTurn(path) {
       ("automationTools" in turn &&
         (!Array.isArray(turn.automationTools) ||
           turn.automationTools.length < 1 ||
-          turn.automationTools.length > 17 ||
+          turn.automationTools.length > 18 ||
           !turn.automationTools.every(
             (tool) =>
               [
                 "notification_decision",
                 "next_check",
                 "automation_complete",
+                "automation_state",
                 "sessions_send",
                 "research_topics",
                 "member_context",

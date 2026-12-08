@@ -3017,7 +3017,11 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
           kind: "finish",
           runId,
           now: 1_003,
-          outcome: { status: "succeeded", resultId: result.id },
+          outcome: {
+            status: "succeeded",
+            resultId: result.id,
+            stateCiphertext: "c3ludGhldGljLXNlYWxlZC1tYXJrZXJz",
+          },
         }),
         { status: "committed" },
       );
@@ -3137,7 +3141,7 @@ void test("worker-backed lifecycle admission, sealed-result delivery, retention 
       assert.deepEqual(await readProtectedAutomationResultStorageUsage(f.stateDir, () => {}), []);
       assert.deepEqual(
         await readProtectedAutomationRunChat(f.stateDir, f.automationId, owner.admission),
-        { runChatId: chatId },
+        { runChatId: chatId, stateCiphertext: "c3ludGhldGljLXNlYWxlZC1tYXJrZXJz" },
       );
       assert.deepEqual(
         await readProtectedAutomationLastScheduledAttempt(

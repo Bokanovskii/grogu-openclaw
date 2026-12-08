@@ -1005,7 +1005,7 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(protocol.validate_request(research), research)
         member = {**start, "automationTools": [
             {**definition, "name": name}
-            for name in ("notification_decision", "next_check", "automation_complete",
+            for name in ("notification_decision", "next_check", "automation_complete", "automation_state",
                          "sessions_send", "member_context")
         ]}
         self.assertEqual(protocol.validate_request(member), member)
@@ -1026,7 +1026,7 @@ class FramingTest(unittest.TestCase):
         every = {**connectors, "automationTools": connectors["automationTools"] + [
             {**definition, "name": name} for name in ("research_topics", "attachment_read")
         ]}
-        self.assertEqual(len(every["automationTools"]), 17)
+        self.assertEqual(len(every["automationTools"]), 18)
         self.assertEqual(protocol.validate_request(every), every)
         for op in ("readiness.ownerScheduled", "readiness.ownerResearch",
                    "readiness.ownerMemberContext", "readiness.ownerDocuments", "readiness.ownerWeb",

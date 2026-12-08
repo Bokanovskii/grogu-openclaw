@@ -479,12 +479,19 @@ export function readProtectedAutomationInterruptedRun(
 export function readProtectedAutomationRunChat(
   database: OpenClawStateDatabase,
   input: { profileId: string; automationId: string },
-): { runChatId: string | null } | undefined {
+): { runChatId: string | null; stateCiphertext?: string } | undefined {
   admit(database);
   if (!isOwner(database, input.profileId, input.automationId)) {
     return undefined;
   }
-  return { runChatId: chatRow(database, input.automationId)?.chat_id ?? null };
+  const row = chatRow(database, input.automationId);
+  return {
+    runChatId: row?.chat_id ?? null,
+    ...(row?.state_ciphertext !== null &&
+      row?.state_ciphertext !== undefined && {
+        stateCiphertext: row.state_ciphertext,
+      }),
+  };
 }
 
 /** Zero-charge pool rows are already funded by the retained chat/capacity entry. */

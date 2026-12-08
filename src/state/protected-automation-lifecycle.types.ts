@@ -25,6 +25,7 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
       last_scheduled_at_ms: number | null;
       reserved_run_bytes: number;
       charged_bytes: number;
+      state_ciphertext: Generated<string | null>;
     };
     protected_automation_run_lifecycle: {
       sequence: Generated<number>;
@@ -143,6 +144,7 @@ export type ProtectedAutomationLifecycleCommand = {
             resultId: string;
             proposedDelayMs?: number;
             automationCompleted?: true;
+            stateCiphertext?: string;
           }
         | {
             status: "failed" | "skipped";

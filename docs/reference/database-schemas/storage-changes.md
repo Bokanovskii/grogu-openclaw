@@ -2549,6 +2549,15 @@ for topics (row 154). Version 6 adds one nullable field to the same topic row.
 Older encrypted rows load with no short title. The full title stays canonical,
 and retention does not change. After a write, use version 6 or later to recover.
 
+## Automation progress markers
+
+The maintainer approved one nullable `state_ciphertext` field on
+`protected_automation_run_chats`. The member and automation IDs bind its
+encryption. A missing value means no markers. The existing run finish
+transaction writes new markers only for a successful run. Failed runs
+leave them unchanged. Removing the automation removes its markers.
+This adds no connector-specific fields or separate storage owner.
+
 ## Protected Copilot model grants
 
 Protected schema v32 removes the personal account ID from each Copilot model

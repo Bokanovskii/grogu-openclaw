@@ -273,6 +273,7 @@ export type ProtectedTurn = {
   availableAttachments?: readonly ProtectedAttachment[];
   automationChat?: AutomationsChatBindings;
   automationDraft?: AutomationsAuthoringBindings;
+  automationState?: import("./automations-chat/automation-state.js").AutomationStateBinding;
   researchTopics?: ResearchMemberBinding;
   researchPass?: ProtectedTopicOutcomeLane;
   replyContextText?: string;

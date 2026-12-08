@@ -3213,6 +3213,13 @@ milliseconds. The minimum is one minute and the maximum is 30 days. The fallback
 must fit between the limits. Omit `pacing` on PATCH to keep the bounds, or send
 `pacing: null` to return to a fixed schedule. A calendar schedule cannot use pacing.
 
+Member and isolated runs can use `automation_state` to get or replace progress
+markers. The run receives its last saved markers in its prompt when they fit.
+The tool can also read them. Save read positions, last-processed IDs, and times
+there. Save findings in Research topics, not in automation state. A set is
+staged until the run finishes successfully. Failed and interrupted runs leave
+the previous markers intact.
+
 Only a scheduled run can propose its next delay. The scheduler clamps the delay
 to the owner's bounds after the run succeeds. A missing proposal uses the
 fallback interval. Failures use the longer of the fallback and native retry

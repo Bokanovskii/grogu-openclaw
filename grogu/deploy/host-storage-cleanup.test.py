@@ -136,6 +136,19 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertTrue((db / "ai.grogu.personal-reader").exists())
         self.assertEqual(list(retiring.iterdir()), [])
 
+    def test_media_holders_come_from_the_lsof_listing_not_its_exit_status(self):
+        def probe(returncode, stdout, stderr=b""):
+            result = SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+            with patch.object(cleanup.subprocess, "run", return_value=result):
+                return cleanup.media_held(self.home)
+
+        self.assertFalse(probe(1, f"p{os.getpid()}\nf4\n".encode()))
+        self.assertFalse(probe(1, b""))
+        self.assertTrue(probe(1, b"p1\nf4\n"))
+        self.assertTrue(probe(0, b"p1\nf4\n"))
+        with self.assertRaisesRegex(ValueError, "Could not establish"):
+            probe(1, b"", b"lsof: status error")
+
     def test_media_retention_fails_closed_without_a_live_manifest(self):
         db, state, retiring, roles = self.media_fixture(None)
         with self.assertRaisesRegex(ValueError, "release manifest is missing"):

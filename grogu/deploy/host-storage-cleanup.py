@@ -246,9 +246,10 @@ def release_commits():
 def media_held(path):
     probe = subprocess.run(["/usr/sbin/lsof", "-F", "p", "+D", str(path)],
                            capture_output=True, timeout=120, check=False)
+    # macOS lsof can exit 1 even when it lists holders, so trust the listing, not the status.
     holders = {line[1:] for line in probe.stdout.decode().splitlines() if line.startswith("p")}
     holders.discard(str(os.getpid()))
-    if probe.returncode in (0, 1) and (probe.returncode == 0) == bool(probe.stdout):
+    if probe.returncode == 0 or probe.returncode == 1 and (probe.stdout or not probe.stderr):
         return bool(holders)
     raise ValueError("Could not establish whether a process holds the media open.")
 
@@ -310,7 +311,8 @@ def retire_state(apply, retiring):
     """Remove leftovers in the helper's own state: interrupted removals and the retired image queue."""
     result = {"removed": [], "failures": []}
     device = ROOT_STATE.stat().st_dev
-    candidates = [(path, "interrupted removal") for path in retiring.iterdir()]
+    candidates = [(path, "interrupted removal")
+                  for path in (retiring.iterdir() if retiring.is_dir() else ())]
     candidates += [(path, "retired image settlement queue and pins")
                    for path in ROOT_STATE.iterdir() if RETIRED_STATE.fullmatch(path.name)]
     for path, reason in candidates:
@@ -355,7 +357,7 @@ def cleanup(user, apply):
             if apply:
                 retiring.mkdir(mode=0o700, exist_ok=True)
             try:
-                state = retire_state(apply, retiring) if retiring.is_dir() else {"removed": [], "failures": []}
+                state = retire_state(apply, retiring)
                 record["removed"] += state["removed"]
                 record["failures"] += state["failures"]
                 media = retire_media(apply, retiring)

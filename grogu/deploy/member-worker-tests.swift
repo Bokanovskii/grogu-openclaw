@@ -41,6 +41,25 @@ func expectRefusal(_ action: () throws -> Void) {
   } catch {}
 }
 
+func nestedControlJSON(arrays: Int) -> Data {
+  Data("""
+  {"sibling":0,"private-key":[0,\(String(repeating: "[", count: arrays))null\(String(repeating: "]", count: arrays))]}
+  """.utf8)
+}
+_ = try privateJSONObject(nestedControlJSON(arrays: 14))
+let nonUTF8Control = Data(#"{"fixture":[0,1]}"#.utf16.flatMap {
+  [UInt8(truncatingIfNeeded: $0), UInt8($0 >> 8)]
+})
+expectRefusal { _ = try privateJSONObject(nonUTF8Control) }
+do {
+  _ = try ControlRequest(nestedControlJSON(arrays: 15))
+  fatalError("An over-depth worker request was admitted.")
+} catch let error as PrivateJSONDepthError {
+  let location = "$.field[1][1]" + String(repeating: "[0]", count: 14)
+  precondition(error.path == location)
+  precondition(error.localizedDescription == "Request too deeply nested at \(location).")
+}
+
 let stage = URL(fileURLWithPath: CommandLine.arguments[1])
 let console = Pipe()
 let configuration = try makeConfiguration(

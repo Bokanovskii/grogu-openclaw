@@ -30,6 +30,20 @@ const legacyControlRefusal = Type.Object(
   { version: Type.Literal(MEMBER_WORKER_VERSION), error: Type.Literal("invalid-request") },
   { additionalProperties: false },
 );
+const controlDepthRefusal = Type.Object(
+  {
+    version: Type.Literal(MEMBER_WORKER_VERSION),
+    error: Type.Literal("request-too-deep"),
+    path: Type.String({ pattern: "^\\$(?:(?:\\.field)?\\[[0-9]{1,5}\\]){16}$" }),
+  },
+  { additionalProperties: false },
+);
+
+class ControlDepthRefusal extends Error {
+  constructor(readonly path: string) {
+    super(`Request too deeply nested at ${path}.`);
+  }
+}
 
 export async function readMemberWorkerDiskPressure(
   signal: AbortSignal,
@@ -224,7 +238,10 @@ export function createMemberWorkerControl(): MemberWorkerControl {
           error.operation = request.op;
         }
         const failure = nativeWorkerStartFailure(error);
-        const reason = failure?.refusalReason ?? memberWorkerAdmissionCode(error);
+        const reason =
+          error instanceof ControlDepthRefusal
+            ? "request-too-deep"
+            : (failure?.refusalReason ?? memberWorkerAdmissionCode(error));
         if (request.op === "readiness" && reason === "not-ready") {
           return;
         }
@@ -235,6 +252,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
             owner: warmLease?.background ? "warm" : "foreground",
             leaseId: warmLease?.id,
             reason,
+            ...(error instanceof ControlDepthRefusal && { path: error.path }),
             ...(failure && { errorClass: failure.errorClass }),
             ...(failure && "exitCode" in failure && { exitCode: failure.exitCode }),
           })}\n`,
@@ -420,6 +438,10 @@ export function createMemberWorkerControl(): MemberWorkerControl {
                 );
               }
               const result = parseFrame(response);
+              // This socket can report admission failure, but never acknowledge an unbound operation.
+              if (Value.Check(controlDepthRefusal, result)) {
+                throw new ControlDepthRefusal(result.path);
+              }
               if (
                 request.op === "workspace.executeLocal" &&
                 Value.Check(legacyControlRefusal, result)

@@ -1480,6 +1480,9 @@ export async function runNativeProtectedTurn(options: {
         )[hot.outcome],
       );
       if (hot.outcome === "no-lease" && hot.reason) {
+        if (hot.workerFailure) {
+          turn.recordWarmWorkerFailure?.(hot.workerFailure);
+        }
         turn.markStep(
           (
             {

@@ -3923,6 +3923,13 @@ log, including records outside the recent window. The command returns validated
 timings, request UUIDs, outcomes, tool names and bounded tool metadata. It does not
 return prompts, tool arguments or output. It prints nothing if no record matches.
 
+`workerFailure` records refusals and control disconnects during native startup.
+`native.exchange` means the workspace opened but the chat worker did not become
+ready. `warmWorkerFailure` records a startup failure from the spare that a send
+expected to use, even if the cold fallback succeeds. A guest startup failure can
+include its stage, an observed Docker attach exit status or signal, and a fixed
+classification of the last 4 KiB of stderr. Raw stderr never leaves the guest.
+
 When the runtime fails to start, it writes two lines to its stderr log. The first is
 the fixed guidance. The second starts with `Startup failure:`. It names each error in
 the `cause` chain (up to four causes) with its class, error code, message (up to 300

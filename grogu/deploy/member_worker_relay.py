@@ -83,7 +83,9 @@ class Relay:
         try:
             return response(request, **self.operation(request))
         except Refused as error:
-            return response(request, error=external_error(error))
+            termination = ({"admissionTermination": error.admission_termination}
+                           if error.admission_termination is not None else {})
+            return response(request, error=external_error(error), **termination)
         except FileNotFoundError:
             return response(request, error="not-found")
         except (OSError, ValueError):
@@ -337,7 +339,9 @@ class Relay:
             with job.lock:
                 if (request["jobId"] == job.identity and not workspace.closing
                         and not job.cancel.is_set() and job.native_failed):
-                    raise Refused("execution-failed")
+                    raise Refused("execution-failed",
+                                  admission_termination=(job.native_admission_termination
+                                                         if request["frame"] is None else None))
                 job._require_current(workspace, request["jobId"])
                 channel = job.native_channel
                 if channel is None or not channel.admitted:
@@ -382,7 +386,24 @@ class Relay:
                 elif outbound is not None and outbound["type"] == "close" and job.sdk_parked:
                     job.sdk_close_requested = True
                 workspace.last_used = time.monotonic()
-        frame = channel.exchange(request["frame"], time.monotonic() + FRAME_SECONDS)
+        try:
+            frame = channel.exchange(request["frame"], time.monotonic() + FRAME_SECONDS)
+        except Refused as error:
+            with self.lock, job.lock:
+                if (error.code != "execution-failed" or request["frame"] is not None
+                        or job.native_admission_reported or workspace.closing or job.cancel.is_set()
+                        or self.workspaces.get(workspace.identity) is not workspace
+                        or workspace.job is not job):
+                    raise
+            # The socket can close before Docker reports the exit. Do not hold custody locks.
+            job.native_admission_settled.wait(timeout=0.25)
+            with self.lock, job.lock:
+                if (workspace.closing or job.cancel.is_set() or job.native_admission_reported
+                        or self.workspaces.get(workspace.identity) is not workspace
+                        or workspace.job is not job):
+                    raise
+                raise Refused("execution-failed", admission_termination=(
+                    job.native_admission_termination or {"stage": "early-exit"})) from error
         with self.lock, job.lock:
             if outbound is not None and outbound["type"] == "close":
                 # Normal exit can settle the job immediately after the close write.
@@ -390,6 +411,7 @@ class Relay:
                     raise Refused("not-ready")
             else:
                 job._require_current(workspace, request["jobId"])
+            job.native_admission_reported = True
             if warm is not None and frame is not None:
                 received_at = time.monotonic()
                 if (not isinstance(frame, dict) or not warm.opening_sdk or warm.sdk_ready

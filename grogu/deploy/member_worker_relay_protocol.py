@@ -88,8 +88,9 @@ ERROR_CODES = {
 class Refused(Exception):
     """A fixed, bounded error code safe to return across the private channel."""
 
-    def __init__(self, code):
+    def __init__(self, code, *, admission_termination=None):
         self.code = code
+        self.admission_termination = admission_termination
         super().__init__(code)
 
 

@@ -5,6 +5,7 @@ import { setImmediate as yieldControl, setTimeout as pause } from "node:timers/p
 import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/protected";
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
+import type { ProtectedWorkerStartFailure } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
@@ -29,6 +30,7 @@ import {
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
   MemberWorkerAdmissionFailure,
+  nativeWorkerStartFailure,
   decodeMemberWorkerChunk,
   parseMemberWorkerResponse,
   readFields,
@@ -218,7 +220,11 @@ export function createProtectedScriptBroker(options: {
   const pendingNativeOpens: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const memberKeySecret = randomBytes(32);
   const hotLeases = new Map<string, HotLease>();
-  const hotMisses = new LruCache<{ reason: HotMissReason; expires: number }>(HOT_MISS_LIMIT);
+  const hotMisses = new LruCache<{
+    reason: HotMissReason;
+    expires: number;
+    workerFailure?: ProtectedWorkerStartFailure;
+  }>(HOT_MISS_LIMIT);
   const deferredHot = new LruCache<{ start(): void; expires: number }>(HOT_MISS_LIMIT);
   const warming = new Map<string, Promise<void>>();
   let warmReadinessFailure: MemberWorkerConnectionLost | MemberWorkerFailure | undefined;
@@ -1536,9 +1542,13 @@ export function createProtectedScriptBroker(options: {
       }
       const key = hotLeaseKey(binding, model, github, traceSdk, journal?.generation);
       const missKey = JSON.stringify([target, key]);
-      const noteMiss = (reason: HotMissReason) => {
+      const noteMiss = (reason: HotMissReason, workerFailure?: ProtectedWorkerStartFailure) => {
         if (!closed) {
-          hotMisses.set(missKey, { reason, expires: performance.now() + HOT_MISS_MS });
+          hotMisses.set(missKey, {
+            reason,
+            expires: performance.now() + HOT_MISS_MS,
+            ...(workerFailure && { workerFailure }),
+          });
         }
       };
       hotMisses.delete(missKey);
@@ -1670,9 +1680,9 @@ export function createProtectedScriptBroker(options: {
               if (error.reason === "not-ready" && error.operation === "readiness.native") {
                 warmReadinessFailure = error;
               }
-              noteMiss(error.reason);
+              noteMiss(error.reason, nativeWorkerStartFailure(error));
             } else {
-              noteMiss("start-failed");
+              noteMiss("start-failed", nativeWorkerStartFailure(error));
               options.onCleanupError(error);
             }
           } else if (!(error instanceof MemberWorkerFailure && error.reason === "capacity")) {
@@ -1694,7 +1704,7 @@ export function createProtectedScriptBroker(options: {
       traceSdk?: true,
       journalGeneration?: string,
     ): Promise<
-      | { outcome: "no-lease"; reason?: HotMissReason }
+      | { outcome: "no-lease"; reason?: HotMissReason; workerFailure?: ProtectedWorkerStartFailure }
       | { outcome: "binding-mismatch" }
       | { outcome: "ready"; session: NativeSession }
     > {
@@ -1706,7 +1716,11 @@ export function createProtectedScriptBroker(options: {
         const miss = hotMisses.peek(missKey);
         hotMisses.delete(missKey);
         if (miss && performance.now() < miss.expires) {
-          return { outcome: "no-lease", reason: miss.reason } as const;
+          return {
+            outcome: "no-lease",
+            reason: miss.reason,
+            ...(miss.workerFailure && { workerFailure: miss.workerFailure }),
+          } as const;
         }
         return { outcome: "no-lease" } as const;
       };

@@ -248,6 +248,16 @@ function describeNativeSendError(error: unknown) {
   };
 }
 
+function declaredToolField(parameters: unknown, field: string | undefined) {
+  return field &&
+    /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(field) &&
+    isRecord(parameters) &&
+    isRecord(parameters.properties) &&
+    Object.hasOwn(parameters.properties, field)
+    ? field
+    : undefined;
+}
+
 export function nativeSendErrorDiagnostic(
   error: unknown,
   event?: NativeSendEvent,
@@ -800,20 +810,19 @@ export async function runNativeProtectedTurn(options: {
           ? isAutomationsChatProposeParameters(toolInput)
           : parameters && Value.Check(parameters, toolInput);
       if (!tool || !admittedArguments) {
-        const path =
-          event.name === "memory_search" && parameters
-            ? Value.Errors(parameters, toolInput)[0]?.instancePath
-            : undefined;
         const field =
-          path === "/query"
-            ? "query"
-            : path === "/maxResults"
-              ? "maxResults"
-              : path === "/minScore"
-                ? "minScore"
-                : path === "/corpus"
-                  ? "corpus"
-                  : undefined;
+          parameters &&
+          Value.Errors(parameters, toolInput)
+            .flatMap((error) => {
+              const property = error.instancePath.split("/")[1];
+              return property
+                ? [property]
+                : error.keyword === "required"
+                  ? error.params.requiredProperties
+                  : [];
+            })
+            .map((property) => declaredToolField(parameters, property))
+            .find(Boolean);
         noteFailure(tool ? "invalid_arguments" : "unavailable", "ToolInputError", field);
         if (automation) {
           return automationOutcome(
@@ -1141,6 +1150,14 @@ export async function runNativeProtectedTurn(options: {
               : event.status === "failed"
                 ? ("sdk_error" as const)
                 : undefined;
+        const diagnostic = event.toolFailure;
+        const field =
+          diagnostic?.reason === "invalid_arguments" && diagnostic.field
+            ? declaredToolField(
+                definitions.find(({ name }) => name === event.name)?.parameters,
+                diagnostic.field,
+              )
+            : undefined;
         turn.toolCalls?.finish(evidenceId, {
           status: failure ? "failed" : "done",
           ...(failure && { failure }),
@@ -1152,11 +1169,10 @@ export async function runNativeProtectedTurn(options: {
           ...(failure &&
             !browserFailure && {
               toolFailure: {
-                ...(event.toolFailure ?? {
-                  errorClass: "other",
-                  reason: failure === "http_error" ? "http_error" : "unknown",
-                }),
                 stage: "sdk",
+                errorClass: diagnostic?.errorClass ?? "other",
+                reason: diagnostic?.reason ?? (failure === "http_error" ? "http_error" : "unknown"),
+                ...(field && { field }),
               },
             }),
           ...(browserFailure && { browserFailure }),

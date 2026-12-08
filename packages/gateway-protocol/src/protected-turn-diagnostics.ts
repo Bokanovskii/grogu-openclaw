@@ -34,7 +34,7 @@ const toolFailureFields = {
     "exception",
     "unknown",
   ]),
-  field: Type.Optional(Type.Enum(["query", "maxResults", "minScore", "corpus"])),
+  field: Type.Optional(Type.String({ pattern: "^[A-Za-z_][A-Za-z0-9_-]{0,63}$" })),
 };
 export const NativeSdkToolFailureSchema = node(toolFailureFields);
 export const ProtectedToolFailureEvidenceSchema = node({

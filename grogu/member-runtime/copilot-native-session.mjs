@@ -416,7 +416,7 @@ function browserFailureText(data) {
     .map((value) => value.slice(0, 8192));
 }
 
-function sdkToolFailure(name, data, credentials, httpStatus) {
+function sdkToolFailure(parameters, data, credentials, httpStatus) {
   const message = data.error?.message ?? data.result?.content;
   const diagnostic = providerDiagnostic(
     typeof message === "string" ? message.slice(0, 8192) : "",
@@ -447,11 +447,19 @@ function sdkToolFailure(name, data, credentials, httpStatus) {
               : Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599
                 ? "http_error"
                 : "unknown";
-  const field =
-    name === "memory_search" && reason === "invalid_arguments"
-      ? /(?:\b(?:property|field|parameter|argument)\s+["']|\/)(query|maxResults|minScore|corpus)(?=["'\s/:.]|$)/u.exec(
+  const properties = parameters?.properties;
+  const candidate =
+    reason === "invalid_arguments"
+      ? /(?:\b(?:property|field|parameter|argument)\s+["']|\/)([A-Za-z_][A-Za-z0-9_-]{0,63})(?=["'\s/:.]|$)/u.exec(
           diagnostic,
         )?.[1]
+      : undefined;
+  const field =
+    candidate &&
+    properties &&
+    typeof properties === "object" &&
+    Object.hasOwn(properties, candidate)
+      ? candidate
       : undefined;
   return { errorClass: errorClass ?? "other", reason, ...(field && { field }) };
 }
@@ -524,6 +532,7 @@ function observeTools(
   overflow,
   credentials,
   classifyNativeFetchText,
+  definitions,
 ) {
   const calls = new Map();
   const browserCalls = new Map();
@@ -763,7 +772,12 @@ function observeTools(
         status: success ? "done" : "failed",
         ...(!success &&
           !browserCall && {
-            toolFailure: sdkToolFailure(call.name, data, credentials, httpStatus),
+            toolFailure: sdkToolFailure(
+              definitions.find(({ name }) => name === call.name)?.parameters,
+              data,
+              credentials,
+              httpStatus,
+            ),
           }),
         ...(fetchOutcome && { fetchOutcome }),
         durationMs: Math.round(performance.now() - call.started),
@@ -1420,6 +1434,7 @@ export async function runNativeCopilotSocket(
         },
         [githubToken, sparky?.key, seatsEndpoint?.config.headers.authorization],
         classifyNativeFetchText,
+        frame.tools,
       );
       active = Promise.resolve()
         .then(async () => {

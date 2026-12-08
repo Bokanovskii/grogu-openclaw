@@ -1,5 +1,6 @@
 import { addAbortListener } from "node:events";
 import { readFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
@@ -71,6 +72,7 @@ const pluginCatalog = Object.values(nativePlugins)
   .join("; ");
 
 function nativeBrowserServerConfig(directory) {
+  const sharedWorkspace = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1";
   return {
     type: "stdio",
     deferTools: "never",
@@ -94,7 +96,11 @@ function nativeBrowserServerConfig(directory) {
       "--timeout-navigation",
       String(nativeBrowserTimeouts.navigation),
     ],
-    env: { HOME: directory, TMPDIR: directory, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
+    env: {
+      HOME: sharedWorkspace ? homedir() : directory,
+      TMPDIR: sharedWorkspace ? tmpdir() : directory,
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
+    },
     workingDirectory: directory,
   };
 }
@@ -481,9 +487,10 @@ export async function runCopilotTurn({ directory, model, baseUrl, tools = [], ..
 }
 
 function nativeClient(directory, telemetry) {
+  const baseDirectory = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1" ? homedir() : directory;
   return new CopilotClient({
     mode: "coding-agent",
-    runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
+    runtime: RuntimeConnection.forInProcess({ baseDirectory }),
     github: { useLoggedInUser: false },
     ...(telemetry && { observability: { telemetry } }),
   });
@@ -599,6 +606,8 @@ export async function createNativeCopilotSession({
           systemMessage: nativeSystemMessage,
           ...(retainedState && {
             configDirectory: retainedState.directory,
+          }),
+          ...((retainedState || process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1") && {
             enableConfigDiscovery: false,
           }),
           github: {

@@ -42,7 +42,9 @@ enum RetainedWorkerProof {
   static func main() {
     do {
       umask(0o077)
-      let args = CommandLine.arguments
+      var args = CommandLine.arguments
+      let memberFiles = args.last == "--member-files"
+      if memberFiles { args.removeLast() }
       try require((args.count == 5 || args.count == 6 || args.count == 9 || args.count == 10)
         && args[1].hasPrefix("/")
         && args[2].hasPrefix("/") && getuid() != 0
@@ -54,6 +56,7 @@ enum RetainedWorkerProof {
       let inputs = URL(fileURLWithPath: args[2], isDirectory: true)
       let phase = args[3]
       try require(phase == "old" || phase == "next", "Unknown proof boot.")
+      try require(!memberFiles || phase == "next", "Member files require the replacement guest.")
       let previousOwnerMedia = args.count == 6
       try require(!previousOwnerMedia || (phase == "old" && args[5] == "--previous-owner-media"),
         "Unexpected retained proof mode.")
@@ -92,9 +95,13 @@ enum RetainedWorkerProof {
       try require(fcntl(listener, F_SETFL, O_NONBLOCK) == 0, "The diagnostic listener is invalid.")
       let console = Pipe()
       let nativeNetwork = phase == "next"
+      let memberFilesRoot = memberFiles
+        ? stage.appendingPathComponent("member-files", isDirectory: true) : nil
+      if let memberFilesRoot { try inspectPrivate(memberFilesRoot, directory: true) }
       let configuration = try makeConfiguration(stage: media,
         disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
-        production: true, nativeNetwork: nativeNetwork, memory: memory)
+        production: true, nativeNetwork: nativeNetwork, memory: memory,
+        memberFilesRoot: memberFilesRoot)
       guard let boot = configuration.bootLoader as? VZLinuxBootLoader else {
         throw WorkerError.refused("The retained boot configuration changed.")
       }
@@ -111,7 +118,8 @@ enum RetainedWorkerProof {
       if phase == "next" || previousOwnerMedia {
         boot.commandLine += " systemd.journald.forward_to_console=1"
       }
-      try validateIsolation(configuration, control: true, nativeNetwork: nativeNetwork, memory: memory)
+      try validateIsolation(configuration, control: true, nativeNetwork: nativeNetwork, memory: memory,
+        memberFilesRoot: memberFilesRoot)
       let service = WorkerService(configuration: configuration, listener: listener, disk: disk,
         peer: PeerIdentity(uid: getuid(), gid: getgid()), console: console)
       let capture = try ProofConsole(path: stage.appendingPathComponent("\(phase)-console.log").path)

@@ -397,6 +397,15 @@ struct ControlRequest {
         "Execution requires a fixed guest language.")
     case "workspace.status", "workspace.cancel", "orchestration.start", "native.start", "native.claim":
       keys.insert("jobId")
+      if op == "native.start", let workspace = object["chatWorkspace"] {
+        keys.insert("chatWorkspace")
+        guard let fields = workspace as? [String: Any] else {
+          throw WorkerError.refused("Invalid native chat workspace.")
+        }
+        try require(Set(fields.keys) == Set(["profileId", "chatId"])
+          && canonicalUUID(fields["profileId"]) && canonicalUUID(fields["chatId"]),
+          "Invalid native chat workspace.")
+      }
       if op == "native.start", let trace = object["traceSdk"] {
         keys.insert("traceSdk")
         try require(try boolean(trace), "Invalid native SDK timing flag.")

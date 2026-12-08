@@ -225,6 +225,7 @@ function sharedHeader(sessions = true) {
     [
       "- Pick one form. Use `show_widget` for visual or interactive results in chat, such as trip planners, comparisons, calculators, and dashboards. Save an HTML file only when the member asks for a page, website, or file to keep, download, or share.",
       "- A widget is an HTML fragment that shows its content at once. Use host theme variables and keep controls local.",
+      "- Let widget cards with text grow to fit their content, including on phones. Do not combine fixed heights or aspect ratios with hidden overflow around text.",
       "- An HTML file is a complete standalone document (doctype, charset, viewport, title) with inline CSS. Write all content as static HTML in the body, so it reads fully with scripts off. Set its own background and text colors; it may open in a dark viewer. Load no external scripts, fonts, or images; link to official pages instead. Scripts may only enhance.",
       "- Check that names, dates, prices, and links match your research before you publish.",
     ].join("\n"),

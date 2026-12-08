@@ -79,6 +79,8 @@ The classes `alcove-stack`, `alcove-grid`, `alcove-card`, `alcove-badge`,
 `alcove-badge-warn`, and `alcove-muted` provide common layouts and treatments.
 Use semantic HTML for headings, links, and tables. Custom styles can override
 the library. The Alcove-specific classes only apply inside `.alcove`.
+Let text cards grow with their content. Use fixed heights and aspect ratios with
+hidden overflow only for crops such as images, not to size text cards.
 
 An HTML file generator can embed the same exported CSS in a `<style>` element.
 The asset needs no network access and follows the browser's light or dark

@@ -42,6 +42,11 @@ export const ALCOVE_CONTENT_STYLES = `
   border-radius: 14px;
   background: var(--alcove-card);
 }
+/* Keep the rounded crop, but size text cards by their content. */
+:where(.alcove .alcove-card, .card, [style*="aspect-ratio"], [style*="border-radius"]):where([style*="overflow:hidden"], [style*="overflow: hidden"]):not(:has(> :where(img, picture, svg, video, canvas))):has(> :where(p, ul, ol, dl)) {
+  block-size: auto !important;
+  aspect-ratio: auto !important;
+}
 .alcove :where(.alcove-badge) {
   display: inline-flex;
   align-items: center;

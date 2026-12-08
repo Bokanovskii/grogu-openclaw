@@ -196,7 +196,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(all(value is None
                             for value in retained_proof.native_ready_timings(legacy).values()))
         current = {
-            **legacy, "contextTiers": True,
+            **legacy, "contextTiers": True, "workspacePublication": True, "futureCapability": True,
             "launchTiming": {"prepareMs": 11, "containerCreateMs": 17,
                              "containerPidMs": 43, "peerAdmissionMs": 7},
             "openTiming": {"runtimeStartMs": 28, "runtimeWaitMs": 12,
@@ -205,6 +205,9 @@ class BootstrapTests(unittest.TestCase):
         evidence = retained_proof.native_ready_timings(current)
         self.assertEqual(evidence["launchTiming.containerPidMs"], 43)
         self.assertEqual(evidence["openTiming.sessionMs"], 31)
+        for invalid in ({"type": None}, {"type": "prepareFailed"}, {"contextTiers": False}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(RuntimeError, "did not open"):
+                retained_proof.native_ready_timings({**current, **invalid})
         current["launchTiming"]["peerAdmissionMs"] = True
         with self.assertRaisesRegex(RuntimeError, "ready timing was invalid"):
             retained_proof.native_ready_timings(current)

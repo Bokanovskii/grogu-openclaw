@@ -39,6 +39,11 @@ write `60,000 miles · 4 seats`. If that row has no `remaining_seats`, write
 published. Never infer a count from availability, search filters, or another
 row. If the price is missing, say that it is not shown.
 
+Show cached results first. Call them cached Seats.aero availability, not a
+sample. Say they may be out of date and that a live search can confirm current
+prices and availability. Do not require a refresh or live search before showing
+cached results. Do not describe cached fares as current or bookable.
+
 If there are no matches, say so without making an empty file. If there are
 matches, complete both steps in order:
 

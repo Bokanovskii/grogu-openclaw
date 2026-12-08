@@ -4,6 +4,7 @@ import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
 export const nativeBrowserServer = "alcove_browser";
 export const nativeBrowserTimeouts = { action: 5000, navigation: 10000 };
+const nativeBrowserNavigationTool = /^(?:alcove_browser-)?browser_navigate(?:_back)?$/u;
 const nativeBrowserTools = [
   "click",
   "close",
@@ -537,6 +538,7 @@ export async function createNativeCopilotSession({
   const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
   let session;
   let promptContext;
+  let navigationCall;
   let preparationPhase = "session";
   let runtimeStartMs = 0;
   let runtimeWaitMs = 0;
@@ -627,6 +629,19 @@ export async function createNativeCopilotSession({
                 return promptContext ? { additionalContext: promptContext } : undefined;
               },
             }),
+            onPreToolUse({ toolName, toolCallId }) {
+              if (!toolCallId || !nativeBrowserNavigationTool.test(toolName)) {
+                return;
+              }
+              if (navigationCall && navigationCall !== toolCallId) {
+                return {
+                  permissionDecision: "deny",
+                  permissionDecisionReason:
+                    "Navigation is already in progress on the selected tab. Wait for it to finish before navigating again.",
+                };
+              }
+              navigationCall = toolCallId;
+            },
             onPostToolUse({ toolName, toolResult }) {
               if (toolName !== "web_fetch") {
                 return;
@@ -961,6 +976,13 @@ export async function createNativeCopilotSession({
         const reply = await sendTurn(session, {
           ...turn,
           onEvent(event) {
+            if (
+              !event.checkpoint &&
+              event.type === "tool.execution_complete" &&
+              event.data.toolCallId === navigationCall
+            ) {
+              navigationCall = undefined;
+            }
             if (!event.checkpoint && !event.agentId) {
               if (event.type === "assistant.turn_start" && !observedDispatch) {
                 observedDispatch = true;
@@ -1004,6 +1026,7 @@ export async function createNativeCopilotSession({
         throw failure;
       } finally {
         promptContext = undefined;
+        navigationCall = undefined;
         currentTurn.abort();
         active = false;
       }

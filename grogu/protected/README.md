@@ -2620,7 +2620,13 @@ Native Playwright steps show the exact tool name in live and saved chats.
 The owner also sees a short, redacted target, such as `browser_click · Log in`.
 Navigation shows only the host. Form steps show only element references, not
 selectors, descriptions, or values.
+Playwright navigation uses the selected tab. If that tab is already navigating,
+the next navigation is refused with a clear reason. It can be retried after the
+first navigation finishes.
 Saved native steps retain the redacted target, not the tool arguments.
+Report telemetry includes a fixed reason for each failed step when one is
+available, or `not-reported` when the tool does not supply one. It does not
+copy targets or raw error text into the failure field.
 Failed open, navigate, wait, and click steps show a fixed error category and any
 known timeout limit in the owner's live and saved tool rows. Page evidence is
 the requested or last successful navigation origin within the turn, not a

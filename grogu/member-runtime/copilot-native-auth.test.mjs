@@ -2171,9 +2171,23 @@ for await (const line of createInterface({ input: process.stdin })) {
       };
     });
   </script>`;
-  callTool(beforeNavigate.requestId, "nav-call", navigate.function.name, {
-    url: `data:text/html,${encodeURIComponent(page)}`,
-  })();
+  const navigationIds = ["nav-call", "parallel-nav"];
+  reply(
+    beforeNavigate.requestId,
+    {
+      role: "assistant",
+      tool_calls: navigationIds.map((id, index) => ({
+        index,
+        id,
+        type: "function",
+        function: {
+          name: navigate.function.name,
+          arguments: JSON.stringify({ url: `data:text/html,${encodeURIComponent(page)}` }),
+        },
+      })),
+    },
+    "tool_calls",
+  )();
   const navigated = await readRequest();
   const toolResult = (request, id) => {
     const result = request.body.messages.find(
@@ -2184,11 +2198,21 @@ for await (const line of createInterface({ input: process.stdin })) {
   };
   const statuses = (id) =>
     activities.filter(({ callId }) => callId === id).map(({ status }) => status);
-  const navigation = toolResult(navigated, "nav-call");
+  const completedNavigations = navigationIds.filter((id) => statuses(id).at(-1) === "done");
+  assert.equal(completedNavigations.length, 1);
+  const [completedNavigation] = completedNavigations;
+  const rejectedNavigation = navigationIds.find((id) => id !== completedNavigation);
+  const navigation = toolResult(navigated, completedNavigation);
   const targetKey = Object.hasOwn(click.function.parameters.properties, "target")
     ? "target"
     : "ref";
-  assert.deepEqual(statuses("nav-call"), ["running", "done"], navigation);
+  assert.deepEqual(statuses(completedNavigation), ["running", "done"], navigation);
+  assert.match(toolResult(navigated, rejectedNavigation), /navigation is already in progress/iu);
+  assert.equal(
+    activities.find(({ callId, status }) => callId === rejectedNavigation && status === "failed")
+      ?.browserFailure?.error,
+    "navigation-in-progress",
+  );
   const navigationSnapshot = (await readdir(browserDir)).find((name) => name.endsWith(".yml"));
   assert.ok(navigationSnapshot, navigation);
   const target = /link "Fixture link" \[ref=(e\d+)\]/u.exec(
@@ -2217,7 +2241,17 @@ for await (const line of createInterface({ input: process.stdin })) {
   const failed = await readRequest();
   assert.match(toolResult(failed, "failed-click"), /not found|doesn't exist|Error/u);
   assert.deepEqual(statuses("failed-click"), ["running", "failed"]);
-  callTool(failed.requestId, "missing-tool", `${click.function.name}_fixture_missing`, {})();
+  callTool(failed.requestId, "next-nav", navigate.function.name, {
+    url: "data:text/html,<h1>Another page</h1>",
+  })();
+  const navigatedAgain = await readRequest();
+  assert.deepEqual(statuses("next-nav"), ["running", "done"]);
+  callTool(
+    navigatedAgain.requestId,
+    "missing-tool",
+    `${click.function.name}_fixture_missing`,
+    {},
+  )();
   const missing = await readRequest();
   assert.match(toolResult(missing, "missing-tool"), /not found|unknown tool|does not exist/u);
   const end = reply(

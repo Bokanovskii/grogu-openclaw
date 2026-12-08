@@ -224,6 +224,7 @@ function browserActivityTarget(name, args) {
 const browserStages = new Map([
   ["open_alcove_browser", "open"],
   ["browser_navigate", "navigate"],
+  ["browser_navigate_back", "navigate"],
   ["browser_wait_for", "wait"],
   ["browser_click", "click"],
 ]);
@@ -238,6 +239,9 @@ function browserFailureCode(data) {
     .filter((value) => typeof value === "string")
     .map((value) => value.slice(0, 8192))
     .join("\n");
+  if (text.includes("Navigation is already in progress on the selected tab.")) {
+    return "navigation-in-progress";
+  }
   if (text.includes("No open pages available.")) {
     return "no-page";
   }

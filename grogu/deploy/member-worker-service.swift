@@ -1149,6 +1149,8 @@ final class WorkerService: VMOwner {
   let rootCheck = RootCheckConsole()
   #if MEMBER_WORKER_TEST
   var proofConsole: (@Sendable (Data) -> Void)?
+  var proofClockReady: (() -> Bool)?
+  var proofStopped: (() -> Void)?
   #endif
   var accepting: DispatchSourceRead?
   var clients = Set<Int32>()
@@ -1576,6 +1578,9 @@ final class WorkerService: VMOwner {
         exit(70)
       }
     }
+    #if MEMBER_WORKER_TEST
+    proofStopped?()
+    #endif
     FileHandle.standardError.write(
       Data(
         "\(message) Worker stopped. Installed disk retained; member readiness is not implied.\n"

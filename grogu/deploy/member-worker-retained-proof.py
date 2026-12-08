@@ -716,6 +716,18 @@ def probe(phase, child, owner_copilot=False, measurements=None):
     return sequence
 
 
+def stop_boot(child):
+    if child.poll() is None:
+        child.terminate()
+    try:
+        exit_code = child.wait(timeout=35)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("Native shutdown was not confirmed; retain the proof disk.") from error
+    require(child.stdout.readline(128) == b"Disposable VM stopped.\n",
+            "Native shutdown was not confirmed; retain the proof disk.")
+    return exit_code
+
+
 def run_boot(stage, launcher, phase, owner_copilot=False, measurements=None, disk_identity=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(ENDPOINT)
@@ -732,21 +744,25 @@ def run_boot(stage, launcher, phase, owner_copilot=False, measurements=None, dis
                 args,
                 pass_fds=(listener.fileno(),), stdout=subprocess.PIPE,
             )
-            try:
-                ready, _, _ = select.select([child.stdout], [], [], 90)
-                require(ready and child.stdout.readline(128) ==
-                        b"Disposable native control listener started.\n",
-                        "The disposable control listener did not start.")
-                return probe(phase, child, owner_copilot, measurements)
-            finally:
-                child.stdout.close()
-                if child.poll() is None:
-                    child.terminate()
-                exit_code = child.wait(timeout=35)
+            with child.stdout:
+                try:
+                    ready, _, _ = select.select([child.stdout], [], [], 90)
+                    require(ready and child.stdout.readline(128) ==
+                            b"Disposable native control listener started.\n",
+                            "The disposable control listener did not start.")
+                    result = probe(phase, child, owner_copilot, measurements)
+                except BaseException:
+                    exit_code = stop_boot(child)
+                    if exit_code != 143:
+                        print(f"The disposable VM stopped after a failure (exit {exit_code}).",
+                              file=sys.stderr)
+                    raise
+                exit_code = stop_boot(child)
                 require(exit_code == 143,
-                        "Native shutdown was not confirmed; retain the proof disk.")
+                        f"The disposable VM stopped, but the native proof failed (exit {exit_code}).")
                 if measurements is not None:
                     measurements["shutdownExitCode"] = exit_code
+                return result
         finally:
             Path(ENDPOINT).unlink()
 

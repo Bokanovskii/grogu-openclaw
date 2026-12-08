@@ -480,6 +480,9 @@ export function prepareProtectedAutomationLifecycle(
       const { outcome } = command;
       if (outcome.status === "succeeded") {
         boundedId(outcome.resultId);
+        if (outcome.stateCiphertext !== undefined && !chat) {
+          return { status: "conflict" };
+        }
         if (!matchingResult(database, row, outcome.resultId)) {
           return { status: "result-missing" };
         }
@@ -819,12 +822,17 @@ function applyWrite(database: OpenClawStateDatabase, write: ProtectedAutomationL
           .where("completed_at_ms", "is", null),
       );
     }
-    if (write.check) {
+    const stateCiphertext =
+      command.outcome.status === "succeeded" ? command.outcome.stateCiphertext : undefined;
+    if (write.check || stateCiphertext !== undefined) {
       executeSqliteQuerySync(
         db,
         k
           .updateTable("protected_automation_run_chats")
-          .set(protectedAutomationCheckColumns(write.check))
+          .set({
+            ...(write.check && protectedAutomationCheckColumns(write.check)),
+            ...(stateCiphertext !== undefined && { state_ciphertext: stateCiphertext }),
+          })
           .where("automation_id", "=", command.automationId)
           .where("profile_id", "=", command.profileId),
       );

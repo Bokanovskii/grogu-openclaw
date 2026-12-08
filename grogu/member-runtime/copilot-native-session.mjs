@@ -24,6 +24,7 @@ const eagerHostTools = new Set([
   "notification_decision",
   "sessions_send",
   "automation_complete",
+  "automation_state",
   "next_check",
   "gmail_search_threads",
   "gmail_read_thread",

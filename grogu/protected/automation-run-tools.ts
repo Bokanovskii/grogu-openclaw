@@ -7,6 +7,10 @@ import { hostResultPostMessageSchema } from "../plugins/research-topics/member-p
 import { nonblank } from "../plugins/research-topics/schema-fields.js";
 import { createAutomationCompleteTool } from "./automations-chat/automation-complete.js";
 import {
+  automationStateDefinition,
+  createAutomationStateTool,
+} from "./automations-chat/automation-state.js";
+import {
   AUTOMATION_COMPLETE_TOOL_NAME,
   AUTOMATIONS_CHAT_PLUGIN_ID,
   NEXT_CHECK_TOOL_NAME,
@@ -24,7 +28,7 @@ import type { ProtectedTurn } from "./turns.js";
 
 type AutomationControls = Pick<
   ProtectedTurn,
-  "proposeNextCheck" | "decideNotification" | "completeAutomation"
+  "proposeNextCheck" | "decideNotification" | "completeAutomation" | "automationState"
 >;
 type ScheduledToolInput = AutomationControls &
   Pick<ProtectedTurn, "assertCurrent" | "sessionAccess" | "researchPass" | "researchTopics">;
@@ -33,12 +37,14 @@ export function automationRunTools(turn: AutomationControls, assertCurrent: () =
   const next = turn.proposeNextCheck;
   const notify = turn.decideNotification;
   const complete = turn.completeAutomation;
-  if (!next && !notify && !complete) {
+  const state = turn.automationState;
+  if (!next && !notify && !complete && !state) {
     return undefined;
   }
   return {
     bindings: {
       parseDurationMs,
+      ...(state && { state }),
       ...(next
         ? {
             proposeNextCheck: (delayMs: number) => {
@@ -64,12 +70,15 @@ export function automationRunTools(turn: AutomationControls, assertCurrent: () =
           }
         : {}),
     } satisfies Partial<
-      NextCheckBindings & NotificationDecisionBindings & AutomationCompleteBindings
+      NextCheckBindings &
+        NotificationDecisionBindings &
+        AutomationCompleteBindings & { state: NonNullable<ProtectedTurn["automationState"]> }
     >,
     names: [
       ...(next ? [NEXT_CHECK_TOOL_NAME] : []),
       ...(notify ? [NOTIFICATION_DECISION_TOOL_NAME] : []),
       ...(complete ? [AUTOMATION_COMPLETE_TOOL_NAME] : []),
+      ...(state ? [automationStateDefinition.name] : []),
     ],
   };
 }
@@ -208,6 +217,7 @@ export async function ownerScheduledTools(
     createNotificationDecisionTool(context),
     createNextCheckTool(context),
     createAutomationCompleteTool(context),
+    createAutomationStateTool(context),
     researchTool,
     {
       name: "sessions_send",

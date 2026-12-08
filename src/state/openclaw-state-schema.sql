@@ -3013,7 +3013,8 @@ CREATE TABLE IF NOT EXISTS protected_automation_run_chats (
   pacing_revision INTEGER,
   pacing_next_at_ms INTEGER,
   pacing_reason INTEGER,
-  pacing_failures INTEGER
+  pacing_failures INTEGER,
+  state_ciphertext TEXT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS protected_automation_run_lifecycle (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,

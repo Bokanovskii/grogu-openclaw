@@ -68,7 +68,7 @@ it("upgrades populated automation tables without rewriting rows or resetting a c
   const schema = tables
     .map((table) => extractSqliteTableSchema(PROTECTED_SHARED_STATE_SCHEMA_SQL, table))
     .join("\n");
-  const priorSchema = schema.replace(/,\n {2}pacing_\w+ INTEGER/gu, "");
+  const priorSchema = schema.replace(/,\n {2}(?:pacing_\w+ INTEGER|state_ciphertext TEXT)/gu, "");
   const id = "00000000-0000-4000-8000-000000000001";
   try {
     db.exec(`
@@ -106,10 +106,12 @@ it("upgrades populated automation tables without rewriting rows or resetting a c
       pacing_next_at_ms: null,
       pacing_reason: null,
       pacing_failures: null,
+      state_ciphertext: null,
     });
     db.exec(`UPDATE protected_automations SET pacing_min_ms = 60000, pacing_max_ms = 90000;
       UPDATE protected_automation_run_chats SET
-        pacing_revision = 1, pacing_next_at_ms = 80000, pacing_reason = 1, pacing_failures = 0`);
+        pacing_revision = 1, pacing_next_at_ms = 80000, pacing_reason = 1, pacing_failures = 0,
+        state_ciphertext = 'synthetic encrypted markers'`);
     const paced = [definition(), chat()];
     ensureFirstUseStateColumns(db, tables);
     expect([definition(), chat()]).toEqual(paced);

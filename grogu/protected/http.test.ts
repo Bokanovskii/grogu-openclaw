@@ -100,6 +100,7 @@ import {
   readProtectedAutomationLifecycleStorageUsage,
 } from "./automation-lifecycle-store.js";
 import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
+import { AUTOMATIONS_CHAT_TOOL_NAMES } from "./automations-chat/contract.js";
 import type { ProtectedBrowserBroker } from "./browser/broker.js";
 import { createProtectedChats } from "./chats.js";
 import { sweepCopilotTokenExpiry } from "./copilot-token.js";
@@ -756,7 +757,7 @@ void test(
         const loaded = JSON.stringify(requests[firstTravel + 1]?.messages);
         assert.match(
           discovery,
-          /Travel dashboard: Plan a trip step by step and show it as a live HTML travel dashboard/u,
+          /Travel dashboard: Plan a trip step by step and save it as an HTML travel dashboard/u,
         );
         assert.doesNotMatch(discovery, /Work like a careful travel planner/u);
         assert.match(loaded, /Work like a careful travel planner/u);
@@ -769,10 +770,14 @@ void test(
         const allowedTools = new Set<string>([
           "research_topics",
           ...protectedAgentTools,
+          ...AUTOMATIONS_CHAT_TOOL_NAMES,
           ...ALCOVE_BROWSER_TOOL_NAMES,
           ...SCRIPT_TOOL_NAMES,
         ]);
-        assert.ok(toolNames.every((name) => allowedTools.has(name)));
+        assert.deepEqual(
+          toolNames.filter((name) => !allowedTools.has(name)),
+          [],
+        );
 
         const sharedToolPrefix = (request: (typeof requests)[number] | undefined) => {
           const prompt = request?.messages.find(({ role }) => role === "system")?.content;

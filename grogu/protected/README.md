@@ -2853,6 +2853,12 @@ using that reply context keeps Main held until native work settles, even if the
 reader disconnects. Chat-result reconciliation holds an exact Main source
 through native Research binding and delivery.
 
+Steer accepts `replyContext: { bindingId }` for a bound alert reply. The
+server checks the binding and returns `queued: false` when the reply must
+use the next turn. The client keeps the text and binding together in the
+normal next-message queue. `queued: true` means the active turn accepted
+the text.
+
 Cross-chat tools hold each exact Main or ordinary chat they resolve before
 reading its transcript. A closed target cannot grant new access. Earlier grants
 stay held through tool result delivery, requesting-turn cleanup, and native

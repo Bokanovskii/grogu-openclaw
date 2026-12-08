@@ -42,6 +42,7 @@ export const isProtectedServiceStatus = (value: unknown): value is ProtectedServ
 export const ProtectedSteerSchema = node({
   id,
   text: Type.String({ minLength: 1, maxLength: 16000 }),
+  replyContext: Type.Optional(node({ bindingId: id })),
 });
 export const isProtectedSteer = (value: unknown): value is Static<typeof ProtectedSteerSchema> =>
   Value.Check(ProtectedSteerSchema, value);

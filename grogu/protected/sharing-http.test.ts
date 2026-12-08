@@ -2318,6 +2318,29 @@ void test("a detached automation reply holds its Main source", async (t) => {
     assert.equal(bound.chatId, chatId);
     assert.equal(bound.context.resultId, result.id);
     assert.equal(bound.created, false);
+    const { activeRun } = await ok(await invoke(`/chats/${chatId}`));
+    assert.ok(activeRun?.id);
+    const steer = `/chats/${chatId}/runs/${activeRun.id}/steer`;
+    assert.deepEqual(
+      await ok(
+        await invoke(steer, {
+          id: randomUUID(),
+          text: "Reply about the selected alert.",
+          replyContext: { bindingId: bound.context.bindingId },
+        }),
+      ),
+      { queued: false },
+    );
+    assert.equal(
+      (
+        await invoke(steer, {
+          id: randomUUID(),
+          text: "Reply about the selected alert.",
+          replyContext: { bindingId: randomUUID() },
+        })
+      ).status,
+      404,
+    );
   } finally {
     mainResume.resolve();
   }

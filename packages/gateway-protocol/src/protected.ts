@@ -571,7 +571,7 @@ export const ProtectedReturnSideChatResponseSchema = node({
 });
 // Sent instead of 204 only to clients that negotiated side-chats-v1.
 export const ProtectedDeleteChatResponseSchema = node({ deletedSideChats: Type.Array(id) });
-export const ProtectedSteerResultSchema = node({ queued: Type.Literal(true) });
+export const ProtectedSteerResultSchema = node({ queued: Type.Boolean() });
 export const ProtectedStopResultSchema = node({ stopped: Type.Literal(true) });
 export const ProtectedWidgetResponseSchema = node({
   id,

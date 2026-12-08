@@ -15092,6 +15092,30 @@ export function createProtectedHttp(options: {
           return invalid();
         }
         await revalidate();
+        if (data.replyContext) {
+          let source: ProtectedChatWriteAdmission | undefined;
+          try {
+            if (!hasClientCapability(request.headers, protectedConversationsCapability)) {
+              return notFound();
+            }
+            await conversations.resolveReply(
+              { ...authority, revalidate },
+              id,
+              data.replyContext.bindingId,
+              (admission) => {
+                source = admission;
+              },
+            );
+            // Reference data belongs to the next turn, not to the visible steering text.
+            return json({ queued: false });
+          } catch (error) {
+            const { code, status } = publicError(error);
+            console.info("[protected-reply-steer-rejected]", { code, status });
+            throw error;
+          } finally {
+            source?.release();
+          }
+        }
         if (runs.get(id) !== run || run.controller.signal.aborted) {
           return notFound();
         }

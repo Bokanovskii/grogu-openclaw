@@ -146,14 +146,18 @@ def fetch_relay_sources(owner, revision, pins, *, owner_copilot=False):
         raise ValueError("The shared resource owner differs from the proof source pin.")
     sources = {}
     deadline = time.monotonic() + 300
+    remaining = owner.RELAY_SOURCE_BUDGET
     for name in sorted(files):
         if time.monotonic() >= deadline:
             raise ValueError("Relay source download exceeded its total deadline.")
         url = f"https://raw.githubusercontent.com/Bokanovskii/grogu-openclaw/{revision}/grogu/deploy/{name}"
         request = urllib.request.Request(url, headers={"User-Agent": "grogu-offline-proof"})
         with urllib.request.urlopen(request, timeout=30) as source:
-            content = source.read(65537)
-        if (not 0 < len(content) <= 65536 or time.monotonic() >= deadline
+            content = source.read(remaining + 1)
+        if len(content) > remaining:
+            raise ValueError("Published relay source exceeds its combined code budget.")
+        remaining -= len(content)
+        if (not content or time.monotonic() >= deadline
                 or hashlib.sha256(content).hexdigest() != pins[name]):
             raise ValueError("Published relay source differs from its byte/digest contract.")
         sources[name] = content.decode("utf-8")

@@ -1304,16 +1304,35 @@ else:
         with self.assertRaises(ValueError):
             prepare.seed_user_data("", "member-shell", "a" * 64)
 
-    def test_relay_seed_refuses_unknown_source_and_utf8_over_budget(self):
+    def test_relay_seed_refuses_unknown_source_and_combined_utf8_over_budget(self):
         sources = {name: "pass" for name in prepare.RELAY_FILES}
         with self.assertRaisesRegex(ValueError, "exact published source"):
             prepare.seed_user_data("", "relay-proof", "a" * 64,
                                    {"../escape.py": "pass"}, "b" * 40)
         with self.assertRaisesRegex(ValueError, "Only the fixed relay proof"):
             prepare.seed_user_data("", relay_sources=sources, relay_revision="b" * 40)
-        sources[prepare.RELAY_FILES[0]] = "\u20ac" * 21846
-        with self.assertRaisesRegex(ValueError, "per-file code budget"):
+        sources = dict.fromkeys(sources, "\u20ac" * 21846)
+        with self.assertRaisesRegex(ValueError, "combined code budget"):
             prepare.seed_user_data("", "relay-proof", "a" * 64, sources, "b" * 40)
+
+    def test_relay_download_and_seed_preserve_engine_larger_than_64_kib(self):
+        engine = "member_worker_relay_engine.py"
+        sources = dict.fromkeys(prepare.RELAY_FILES, b"# synthetic relay\n")
+        sources[engine] = "# \u20ac\n".encode() * 12000
+        resource = Path(media.__file__).with_name("member_worker_resources.py")
+        pins = {name: hashlib.sha256(source).hexdigest() for name, source in sources.items()}
+        pins[resource.name] = hashlib.sha256(resource.read_bytes()).hexdigest()
+
+        def download(request, *, timeout):
+            return io.BytesIO(sources[request.full_url.rsplit("/", 1)[1]])
+
+        with patch.object(media.urllib.request, "urlopen", side_effect=download):
+            fetched = media.fetch_relay_sources(prepare, "a" * 40, pins)
+        self.assertEqual(fetched[engine].encode(), sources[engine])
+        seed = prepare.seed_user_data("", "relay-proof", "b" * 64, fetched, "a" * 40)
+        _, _, labels = seed.partition(f"path: /usr/local/lib/{engine}\n")
+        _, _, content = labels.partition("content: ")
+        self.assertEqual(base64.b64decode(content.splitlines()[0]), sources[engine])
 
     def test_relay_download_refuses_changed_source_before_seeding(self):
         with tempfile.TemporaryDirectory() as directory:

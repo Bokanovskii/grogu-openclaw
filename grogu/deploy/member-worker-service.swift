@@ -1455,6 +1455,8 @@ final class WorkerService: VMOwner {
               let socket = try FramedSocket(fd, seconds: 5)
               let request = try ControlRequest(socket.readFrame())
               DispatchQueue.main.async { self.dispatch(request, client: fd) }
+            } catch let depth as PrivateJSONDepthError {
+              DispatchQueue.main.async { self.reject(fd, depth: depth) }
             } catch {
               DispatchQueue.main.async { self.reject(fd) }
             }
@@ -1609,14 +1611,14 @@ final class WorkerService: VMOwner {
     if clients.remove(client) != nil { close(client) }
   }
 
-  func reject(_ client: Int32) {
+  func reject(_ client: Int32, depth: PrivateJSONDepthError? = nil) {
     DispatchQueue.global().async {
       do {
         let socket = try FramedSocket(client, seconds: 5)
-        let error = try JSONSerialization.data(
-          withJSONObject: [
-            "version": workerVersion, "error": "invalid-request",
-          ], options: [.sortedKeys])
+        let refusal = depth.map {
+          ["version": workerVersion, "error": "request-too-deep", "path": $0.path]
+        } ?? ["version": workerVersion, "error": "invalid-request"]
+        let error = try JSONSerialization.data(withJSONObject: refusal, options: [.sortedKeys])
         try socket.writeFrame(error)
       } catch {
         FileHandle.standardError.write(

@@ -1,25 +1,40 @@
 import Foundation
 
+struct PrivateJSONDepthError: LocalizedError {
+  let path: String
+  var errorDescription: String? { "Request too deeply nested at \(path)." }
+}
+
 func privateJSONObject(_ data: Data) throws -> [String: Any] {
   guard data.count <= frameLimit,
+    String(data: data, encoding: .utf8) != nil, !data.contains(0),
     let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
   else { throw WorkerError.refused("Invalid bounded private JSON object.") }
 
   // Foundation accepts repeated object keys. Scan the already-valid JSON tokens
   // so native and guest admission reject the same ambiguity, including escaped keys.
   let bytes = [UInt8](data)
-  var objects: [Set<String>?] = []
+  var containers: [(keys: Set<String>?, childIndex: Int)] = []
   var index = 0
   while index < bytes.count {
     switch bytes[index] {
-    case 0x7b:
-      objects.append(Set<String>())
+    case 0x7b, 0x5b:
+      if containers.count == 16 {
+        // Use ordinals, never request-controlled property names, in diagnostics.
+        let path = "$" + containers.map { container in
+          "\(container.keys == nil ? "" : ".field")[\(container.childIndex)]"
+        }.joined()
+        throw PrivateJSONDepthError(path: path)
+      }
+      containers.append((bytes[index] == 0x7b ? Set<String>() : nil, 0))
       index += 1
-    case 0x5b:
-      objects.append(nil)
-      index += 1
-    case 0x7d, 0x5d:
-      objects.removeLast()
+    case 0x7d, 0x5d, 0x2c:
+      guard !containers.isEmpty else { throw WorkerError.refused("Invalid private JSON container.") }
+      if bytes[index] == 0x2c {
+        containers[containers.count - 1].childIndex += 1
+      } else {
+        containers.removeLast()
+      }
       index += 1
     case 0x22:
       let start = index
@@ -34,16 +49,15 @@ func privateJSONObject(_ data: Data) throws -> [String: Any] {
         next += 1
       }
       if next < bytes.count && bytes[next] == 0x3a {
-        guard !objects.isEmpty, var keys = objects[objects.count - 1],
+        guard !containers.isEmpty, var keys = containers[containers.count - 1].keys,
           let key = try JSONSerialization.jsonObject(
             with: Data(bytes[start..<index]), options: [.fragmentsAllowed]) as? String
         else { throw WorkerError.refused("Invalid private JSON key.") }
         try require(keys.insert(key).inserted, "Repeated private JSON keys are not admitted.")
-        objects[objects.count - 1] = keys
+        containers[containers.count - 1].keys = keys
       }
     default: index += 1
     }
-    try require(objects.count <= 16, "Private JSON exceeds its nesting bound.")
   }
   return object
 }

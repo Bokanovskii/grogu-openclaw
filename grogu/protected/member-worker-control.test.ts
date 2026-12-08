@@ -12,6 +12,7 @@ import {
   MemberWorkerAdmissionFailure,
   MemberWorkerFailure,
   parseMemberWorkerJournalRead,
+  parseMemberWorkerResponse,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
 
@@ -218,6 +219,34 @@ test("fixed native adapter bounds AF_UNIX frames and denies changed custody or r
   assert.deepEqual(diagnostics.splice(0), [
     `[protected-worker-refusal] {"op":"readiness","requestId":"${warmRequest.requestId}","owner":"warm","leaseId":"${leaseId}","reason":"capacity"}\n`,
   ]);
+  const diagnosticPath = `$.field[1][1]${"[0]".repeat(14)}`;
+  const depthRefusal = {
+    version: MEMBER_WORKER_VERSION,
+    error: "request-too-deep",
+    path: diagnosticPath,
+  };
+  const captureDepth = t.mock.method(process.stderr, "write", (line: string) => {
+    diagnostics.push(line);
+    return true;
+  });
+  reply = () => depthRefusal;
+  await assert.rejects(control.exchange(warmRequest, assertCurrent), {
+    message: `Request too deeply nested at ${diagnosticPath}.`,
+  });
+  assert.equal(
+    diagnostics.shift(),
+    `[protected-worker-refusal] {"op":"readiness","requestId":"${warmRequest.requestId}","owner":"foreground","reason":"request-too-deep","path":"${diagnosticPath}"}\n`,
+  );
+  const malformedRefusal = { ...depthRefusal, path: `${diagnosticPath}.private-key` };
+  reply = () => malformedRefusal;
+  const unbound = await control.exchange(warmRequest, assertCurrent);
+  assert.throws(
+    () => parseMemberWorkerResponse(warmRequest, {}, unbound),
+    /did not match the request/u,
+  );
+  assert.doesNotMatch(diagnostics.join(""), /private-key|request-too-deep/u);
+  captureDepth.mock.restore();
+  diagnostics.length = 0;
   const probe = control.supportsNetworklessExecution;
   assert.ok(probe);
   const probeSignal = new AbortController().signal;

@@ -4051,7 +4051,7 @@ export function createProtectedHttp(options: {
     let chatPublicationRequested = false;
     const toolAccessReleases = new Map<string, () => void>();
     const pendingSourceWrites = new Set<Promise<unknown>>();
-    const sessionAccess = {
+    const sessionAccess: ProtectedTurn["sessionAccess"] = {
       creatorProfileId: profile.id,
       transcriptWriteSettlement: {
         sessionId: id,
@@ -4071,6 +4071,7 @@ export function createProtectedHttp(options: {
       assertCurrent: assertRun,
       revalidate: checkRun,
       signal,
+      transcriptSearchMatch: "prefix",
       ...(researchOwner
         ? {
             postResult: async (
@@ -4247,9 +4248,12 @@ export function createProtectedHttp(options: {
       if (researchPass && !researchHistory) {
         return undefined;
       }
-      const targetId = reference.startsWith(profileSessionPrefix)
-        ? reference.slice(profileSessionPrefix.length)
-        : reference;
+      const targetId =
+        reference === "main" && (action === "history" || action === "search")
+          ? protectedConversationId(profile.id, "main")
+          : reference.startsWith(profileSessionPrefix)
+            ? reference.slice(profileSessionPrefix.length)
+            : reference;
       if (requesterSessionKey !== parentSessionKey) {
         return undefined;
       }

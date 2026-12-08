@@ -24,6 +24,7 @@ export type HostSessionAccess = {
   readonly isolatedAutomationRunReads?: true;
   /** Excludes memory side effects for this turn and its children, not transcript compaction. */
   readonly memoryDisabled?: true;
+  readonly transcriptSearchMatch?: "prefix";
   postResult?: (request: {
     reference: string;
     message: string;

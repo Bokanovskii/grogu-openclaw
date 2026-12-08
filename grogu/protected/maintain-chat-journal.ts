@@ -5,11 +5,7 @@ import { Value } from "typebox/value";
 import { resolveSecretRefString } from "../../src/secrets/resolve.js";
 import { uuidPattern } from "../../src/state/protected-feedback.js";
 import { createProtectedAgentCatalog } from "./agents.js";
-import {
-  maintenanceEmail,
-  refuseMaintenance,
-  withOfflineProtectedMember,
-} from "./maintain-member.js";
+import { refuseMaintenance, withOfflineProtectedMember } from "./maintain-member.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
 import { measureNativeSparkyCompactionRequest } from "./member-worker-native-sparky.js";
@@ -18,7 +14,7 @@ import { listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
 
 const requestSchema = Type.Object(
   {
-    email: Type.String({ minLength: 1, maxLength: 254 }),
+    profileId: Type.String({ pattern: uuidPattern.source }),
     chatId: Type.String({ pattern: uuidPattern.source }),
     version: Type.String({ pattern: "^[0-9]{1,16}$" }),
     preflight: Type.Optional(Type.Literal(true)),
@@ -37,10 +33,13 @@ export async function maintainProtectedChatJournal(
   input: unknown,
 ) {
   if (!Value.Check(requestSchema, input)) {
-    refuseMaintenance("invalid_input", "Supply the member email, chat ID, and exact chat version.");
+    refuseMaintenance(
+      "invalid_input",
+      "Supply the member profile ID, chat ID, and exact chat version.",
+    );
   }
-  const email = maintenanceEmail(input.email);
-  return withOfflineProtectedMember(settings, email, "importing a chat journal", async (member) => {
+  const target = { profileId: input.profileId };
+  return withOfflineProtectedMember(settings, target, "importing chat history", async (member) => {
     const { chats, storage, limit } = await member.openStorage(createProtectedAgentCatalog());
     const authority = { ...member.authority, signal: AbortSignal.timeout(15 * 60_000) };
     const entry = await chats.readEntry(authority, input.chatId);

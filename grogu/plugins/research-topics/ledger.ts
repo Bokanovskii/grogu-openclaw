@@ -92,7 +92,6 @@ export type ResearchMemberBinding = {
   ledger: ResearchLedger;
   producer?: true;
   changeTopicFollow?: (id: string, follow: boolean) => boolean;
-  followsTopic?: (id: string) => boolean;
   producerMainSession?: (
     assertCurrent: () => void,
   ) => Promise<NonNullable<LedgerOperations["request"]["input"]["mainSession"]>>;
@@ -158,11 +157,6 @@ export function isResearchMemberBinding(value: unknown): value is ResearchMember
       (!("producer" in value) ||
         value.producer !== true ||
         typeof value.changeTopicFollow !== "function")) ||
-    ("followsTopic" in value &&
-      value.followsTopic !== undefined &&
-      (!("producer" in value) ||
-        value.producer !== true ||
-        typeof value.followsTopic !== "function")) ||
     ("producerMainSession" in value &&
       value.producerMainSession !== undefined &&
       (!("producer" in value) ||

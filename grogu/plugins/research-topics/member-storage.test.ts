@@ -212,7 +212,6 @@ describe("encrypted MEMBER research owner", () => {
           assertCurrent,
           withMutationAdmission: binding.withMutationAdmission,
           producerMainSession: async () => mainSession,
-          followsTopic: (id: string) => followed.has(id),
           changeTopicFollow: (id: string, follow: boolean) => {
             if (follow) {
               followed.add(id);
@@ -234,15 +233,6 @@ describe("encrypted MEMBER research owner", () => {
       producer.execute("read-unlinked", { action: "get", id: target.id }),
     ).resolves.toMatchObject({ details: { id: target.id, revision: 1 } });
     await expect(
-      producer.execute("write-unlinked", {
-        action: "update",
-        id: target.id,
-        expectedRevision: 1,
-        changes: { notes: "Should not save." },
-      }),
-    ).rejects.toThrow(/Follow this Research topic/u);
-    await producer.execute("follow", { action: "follow", id: target.id });
-    await expect(
       producer.execute("clear-end", {
         action: "update",
         id: target.id,
@@ -250,7 +240,6 @@ describe("encrypted MEMBER research owner", () => {
         changes: { completionRule: null },
       }),
     ).rejects.toThrow(/concrete completionRule/u);
-    await producer.execute("unfollow", { action: "unfollow", id: target.id });
     await producer.execute("add-goal", {
       action: "add",
       id: "open-registration",
@@ -258,7 +247,6 @@ describe("encrypted MEMBER research owner", () => {
       completionRule: "An open course is available.",
     });
     expect([...followed]).toEqual(["open-registration"]);
-    await producer.execute("follow-again", { action: "follow", id: target.id });
     const check = {
       action: "record_check",
       id: target.id,
@@ -282,6 +270,15 @@ describe("encrypted MEMBER research owner", () => {
     ).resolves.toMatchObject({
       details: { id: target.id, serviceCount: 1, nextDueAtMs, workState: "monitoring" },
     });
+    expect(followed.has(target.id)).toBe(false);
+    await expect(
+      producer.execute("complete-unlinked", {
+        action: "complete",
+        id: target.id,
+        expectedRevision: 2,
+        reason: "The registration dates are confirmed.",
+      }),
+    ).resolves.toMatchObject({ details: { status: "completion_pending" } });
     await expect(
       producer.execute("complete", {
         action: "complete",

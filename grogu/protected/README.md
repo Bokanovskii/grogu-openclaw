@@ -3102,9 +3102,11 @@ Later passes do not replay retained reports into the model.
 adapters remain internal automation compatibility paths, not duplicate advertised
 send choices. Model-supplied completion receipt and finalization actions are refused.
 
-Other member-context automations receive Research intake. They can look up and
-update goals they discover through new evidence, including topics they do not
-follow. When evidence meets the goal and notification is allowed, they can
+Member-context automations can read, check, update, or request completion for
+any topic in their member's ledger. Links help runs coordinate. They do not
+grant access. A run that reads personal sources searches active topics for new
+signals and records verified findings on matching topics. When evidence meets
+the goal and notification is allowed, the run can
 request completion and stage a post with the returned topic context. The host
 checks the delivery receipts before closing the topic. Isolated automations
 do not receive this intake. Producers cannot select the Research queue, change

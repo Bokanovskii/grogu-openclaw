@@ -233,7 +233,6 @@ export function requireShortResearchTitle(request: Request): void {
 }
 
 export const researchCheckRefusals = {
-  follow: "Follow this Research topic before updating it or requesting completion.",
   revision: "Research ledger revision changed. Reread and reconcile before editing.",
   operation:
     "Research operationId was already used with different check facts. Reread the topic before recording another check.",
@@ -883,7 +882,7 @@ export const memberToolDescription =
 export const memberProducerToolDescription =
   "Bounded intake into this member's encrypted Research lane. Use list or lookup to find goals, then get, add, or update with new evidence, sources, and uncertainty. " +
   `${shortTitleGuidance} ` +
-  "Read any member topic. Follow a topic before updating it, recording a check, or requesting completion. " +
+  "Read, update, check, or request completion for any member topic. Follows are only for coordination. " +
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
   "Use the goal's actual deadline or a concrete completionRule. The member ledger supplies a 14-day inactivity rule when a new goal has neither. Do not invent a deadline. " +
   "Use observation to record what this run checked, what it found, and when Research might usefully check again. The host records the automation identity and time. " +

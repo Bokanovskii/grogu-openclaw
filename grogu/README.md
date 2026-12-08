@@ -715,16 +715,18 @@ The job keeps release media for every commit that an installed release names:
 `releases/candidate`. A release names its host commit in `grogu-release.json`
 and its guest, relay and seal commits in the worker media pins it ships
 (`grogu/deploy/member-worker-media.py`). Host-only releases move the host commit
-but not the guest, so the job reads every full commit from both files. It also
-keeps any media whose `.grogu-media-lease` a running process holds. A release
-that stages media before it installs a candidate holds that lease for its whole
-run, for example:
+but not the guest, so the job reads every full commit from both files.
 
-```sh
-sudo /usr/bin/lockf -k /private/var/db/ai.grogu.matched-<commit>-final/.grogu-media-lease \
-  RELEASE_COMMAND...
-```
+The release owns one more keep source, `/Users/groguProtected/releases/media.json`:
+a JSON list of full commits and nothing else, for example
+`["26d780445949c5e447099cf3cb0f7b5523ec05ba"]`. The release writes it before it
+builds any media and rewrites it after cutover, so a sealed candidate and its
+readiness witness stay protected across every release step. Do not pre-create
+`releases/candidate` for this; prepare owns that directory. If `media.json` is
+missing or malformed, the job removes no release media, keeps finishing run
+media, and records the reason as a failure.
 
+The job also keeps any media whose `.grogu-media-lease` a running process holds.
 Commit-keyed media from older proofs (`ai.grogu.matched-*`,
 `ai.grogu.aiare-timeout-*`, `ai.grogu.aiare-browser-source-*`,
 `ai.grogu.member-worker-cap-*`) outside that set is removed when no process has

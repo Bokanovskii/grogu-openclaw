@@ -1051,7 +1051,11 @@ the retained complete bundles and active work before removing its staging or loc
 
 ### Release through one command
 
-After adoption, run the host cleanup step, then select the full source commit
+After adoption, write `/Users/groguProtected/releases/media.json` with every
+full commit whose media the release builds or needs kept (sealed candidate,
+readiness witness), before building any media; rewrite it after cutover
+([retire proof and release media](../README.md#retire-proof-and-release-media)).
+Then run the host cleanup step, and select the full source commit
 and exact archive digest. Stop if the cleanup step fails; it means free space
 is below the build floor after cleanup
 ([release cleanup step](../README.md#release-cleanup-step)).

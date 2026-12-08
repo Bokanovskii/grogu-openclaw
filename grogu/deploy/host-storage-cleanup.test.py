@@ -1,5 +1,5 @@
 import errno
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
 import io
@@ -113,16 +113,21 @@ class HostStorageCleanup(unittest.TestCase):
             (db / name / "disk.img").write_bytes(b"x" * 4096)
         return db, state, retiring, roles
 
-    def retire(self, db, state, retiring, roles, apply=True, held=()):
+    def retire(self, db, state, retiring, roles, apply=True, held=(), keep="[]"):
+        keep_list = self.home / "media.json"
+        if keep is None:
+            keep_list.unlink(missing_ok=True)
+        else:
+            keep_list.write_text(keep)
         with (patch.object(cleanup, "HOST_DB", db), patch.object(cleanup, "ROOT_STATE", state),
-              patch.object(cleanup, "RELEASE_ROLES", roles),
+              patch.object(cleanup, "RELEASE_ROLES", roles), patch.object(cleanup, "KEEP_LIST", keep_list),
               patch.object(cleanup, "media_held", side_effect=lambda path: path.name in held)):
             return cleanup.retire_media(apply, retiring)
 
     def test_release_media_retention_follows_the_installed_manifests(self):
         db, state, retiring, roles = self.media_fixture("a" * 40, "b" * 40)
         result = self.retire(db, state, retiring, roles, held={f"ai.grogu.aiare-timeout-{'d' * 8}"})
-        self.assertEqual(result["releases"], {"live": ["a" * 40], "predecessor": ["b" * 40]})
+        self.assertEqual(result["releases"], {"live": ["a" * 40], "predecessor": ["b" * 40], "media.json": []})
         self.assertEqual({item["path"] for item in result["removed"]},
                          {f"ai.grogu.matched-{'c' * 8}-measurement"})
         kept = {item["path"]: item["reason"] for item in result["kept"]}
@@ -136,9 +141,9 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertTrue((db / "ai.grogu.personal-reader").exists())
         self.assertEqual(list(retiring.iterdir()), [])
 
-    def test_todays_grogubot_layout_keeps_every_commit_a_release_names_and_leased_media(self):
+    def test_todays_grogubot_layout_keeps_every_commit_a_release_names(self):
         # Host-only releases moved the host commit; the guest and relay stayed on b7b242a4.
-        # The active routing release holds its candidate seal and readiness proof by lease.
+        # The active routing release lists its candidate seal and readiness proof in media.json.
         db = self.home / "db"
         retiring = db / "ai.grogu.host-storage" / "retiring"
         retiring.mkdir(parents=True)
@@ -163,13 +168,9 @@ class HostStorageCleanup(unittest.TestCase):
         for name in names:
             (db / name).mkdir()
             (db / name / "disk.img").write_bytes(b"x" * 4096)
-        held = ("ai.grogu.matched-26d78044-final", "ai.grogu.matched-26d78044-measurement",
-                "ai.grogu.matched-release-067cb71b")
-        with ExitStack() as stack:
-            for name in held:
-                stack.enter_context(cleanup.lease(db / name / cleanup.MEDIA_LEASE,
-                                                  os.O_RDWR | os.O_CREAT))
-            result = self.retire(db, retiring.parent, retiring, roles)
+        keep = json.dumps(["26d780445949c5e447099cf3cb0f7b5523ec05ba",
+                           "067cb71b53ad7b4f115cddc3c54f36a790034b02"])
+        result = self.retire(db, retiring.parent, retiring, roles, keep=keep)
         self.assertEqual(result["failures"], [])
         kept = {item["path"]: item["reason"] for item in result["kept"]}
         self.assertEqual(kept, {
@@ -177,13 +178,29 @@ class HostStorageCleanup(unittest.TestCase):
             "ai.grogu.member-worker-payload": "live worker",
             "ai.grogu.matched-b7b242a4-final": "live+predecessor release media",
             "ai.grogu.matched-b7b242a4-measurement": "live+predecessor release media",
-            **{name: "lease held by a running proof" for name in held},
+            "ai.grogu.matched-26d78044-final": "media.json release media",
+            "ai.grogu.matched-26d78044-measurement": "media.json release media",
+            "ai.grogu.matched-release-067cb71b": "media.json release media",
         })
         self.assertEqual(sorted(item["path"] for item in result["removed"]), [
             "ai.grogu.aiare-browser-source-18c00ae0", "ai.grogu.aiare-timeout-a5f84e99",
             "ai.grogu.matched-e1b87c5d-final", "ai.grogu.matched-e1b87c5d-measurement"])
         self.assertEqual(sorted(p.name for p in db.iterdir()),
                          sorted(["ai.grogu.host-storage", *kept]))
+
+    def test_missing_or_malformed_keep_list_removes_only_run_media(self):
+        db, state, retiring, roles = self.media_fixture("a" * 40)
+        abandoned = db / f"ai.grogu.media-{'e' * 40}-abcdefgh"
+        for keep, reason in ((None, "missing"), ('{"commits": []}', "malformed"),
+                             (json.dumps(["c" * 8]), "malformed")):
+            abandoned.mkdir()
+            result = self.retire(db, state, retiring, roles, keep=keep)
+            self.assertEqual([item["path"] for item in result["removed"]], [abandoned.name])
+            self.assertEqual(len(result["failures"]), 1)
+            self.assertEqual(result["failures"][0]["path"], "releases/media.json")
+            self.assertTrue(result["failures"][0]["reason"].startswith(reason))
+            self.assertIn(cleanup.entry(f"ai.grogu.matched-{'c' * 8}-measurement",
+                                        "release keep list unavailable"), result["kept"])
 
     def test_media_holders_come_from_the_lsof_listing_not_its_exit_status(self):
         def probe(returncode, stdout, stderr=b""):

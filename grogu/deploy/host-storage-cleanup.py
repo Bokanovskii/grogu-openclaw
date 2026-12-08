@@ -54,6 +54,7 @@ RELEASE_ROLES = (
 )
 RELEASE_COMMIT = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 MEDIA_PINS = "grogu/deploy/member-worker-media.py"
+KEEP_LIST = PROTECTED / "releases/media.json"
 RELEASE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
 CACHE_TOOLS = (
     ("node-v26.12.1/bin/node",
@@ -256,6 +257,33 @@ def release_commits():
     return commits
 
 
+def release_keep_list():
+    """Read the release-owned keep list: a JSON list of full commits and nothing else.
+
+    The release writes it before it builds media and rewrites it after cutover.
+    Returns (commits, None) or ([], reason) when it is missing or malformed.
+    """
+    try:
+        fd = os.open(KEEP_LIST, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return [], "missing"
+    except OSError as error:
+        return [], f"unreadable: {error.strerror}"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return [], "not a regular file"
+        with os.fdopen(os.dup(fd), "rb") as handle:
+            listed = json.loads(handle.read(1 << 20))
+    except (OSError, ValueError) as error:
+        return [], f"malformed: {error}"
+    finally:
+        os.close(fd)
+    if (not isinstance(listed, list)
+            or not all(isinstance(c, str) and re.fullmatch(r"[0-9a-f]{40}", c) for c in listed)):
+        return [], "malformed: expected a list of full commits"
+    return sorted(set(listed)), None
+
+
 def media_held(path):
     probe = subprocess.run(["/usr/sbin/lsof", "-F", "p", "+D", str(path)],
                            capture_output=True, timeout=120, check=False)
@@ -272,6 +300,12 @@ def retire_media(apply, retiring):
     result = {"removed": [], "kept": [], "failures": [], "unmanaged": []}
     commits = release_commits()
     result["releases"] = commits
+    held, keep_error = release_keep_list()
+    if keep_error:
+        result["failures"].append(entry("releases/media.json", keep_error))
+    else:
+        commits = {**commits, "media.json": held}
+        result["releases"] = commits
     device = HOST_DB.stat().st_dev
     for path in sorted(HOST_DB.iterdir()):
         name = path.name
@@ -295,6 +329,9 @@ def retire_media(apply, retiring):
                          if any(commit.startswith(release[1]) for commit in named)]
                 if roles:
                     result["kept"].append(entry(name, f"{'+'.join(roles)} release media"))
+                    continue
+                if keep_error:
+                    result["kept"].append(entry(name, "release keep list unavailable"))
                     continue
                 reason = "release media outside the live, predecessor and candidate releases"
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

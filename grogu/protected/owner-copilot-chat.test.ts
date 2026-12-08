@@ -155,7 +155,16 @@ test("only the owner can persist the platform chat fallback; members can use it 
   );
   const disabled = { enabled: false, replacementModel: null };
   await ok(await call("admin", "/model-fallback", { method: "PUT", body: disabled }));
-  await fixture.restart({});
+  let heartbeatSignal: AbortSignal | undefined;
+  await fixture.restart({
+    heartbeatSparky(signal) {
+      heartbeatSignal = signal;
+      return new Promise((resolve) =>
+        signal.addEventListener("abort", () => resolve(null), { once: true }),
+      );
+    },
+  });
+  assert.equal(heartbeatSignal?.aborted, false);
   assert.deepEqual(await ok(await call("recipient", "/model-fallback")), {
     ...disabled,
     sparkyHealth: "unknown",
@@ -313,6 +322,11 @@ test("only the owner can persist the platform chat fallback; members can use it 
   fixture.useCanonicalTurns({
     models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
     async run(turn) {
+      assert.equal(
+        heartbeatSignal?.aborted,
+        true,
+        "Chat admission must yield no slot to the probe.",
+      );
       assert.ok(turn.nativeHistory);
       return runNativeProtectedTurn({
         turn: {
@@ -389,14 +403,14 @@ test("only the owner can persist the platform chat fallback; members can use it 
   // The owner test profile uses the owner's model accounts but stores its chat separately.
   assert.deepEqual(await chatIds("admin"), ownerChatsBefore);
   assert.equal((await chatIds("development")).length, testChatsBefore.length + 1);
+  assert.equal((await ok(await call("recipient", "/model-fallback"))).sparkyHealth, "unknown");
   for (const [expected, failure, health] of [
-    [[sparkySdkModel], undefined, "unknown"],
-    [[sparkySdkModel, luna], rateLimit, "unknown"],
-    [[sparkySdkModel, luna], outage, "down"],
+    [[sparkySdkModel], undefined, "up"],
+    [[sparkySdkModel, luna], rateLimit, "down"],
     [[luna], outage, "down"],
   ] as const) {
     refusal = failure;
-    const mainRetry = failure === outage && expected.length === 2;
+    const mainRetry = failure === rateLimit;
     let target = endpoint;
     if (mainRetry) {
       const { chatId } = await ok(

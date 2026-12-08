@@ -299,6 +299,7 @@ export async function createSharingFixture(
         | "ownerCopilotScheduled"
         | "copilotTestSubject"
         | "ownerGmail"
+        | "heartbeatSparky"
         | "localForegroundCalendarList"
         | "localForegroundRecentMessages"
         | "syntheticForegroundRecentMessages"

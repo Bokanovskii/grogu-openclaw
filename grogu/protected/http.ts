@@ -335,7 +335,6 @@ import {
   createSparkyHealth,
   defaultChatModelFallback,
   isChatModelFallbackSettings,
-  isSparkyOutage,
 } from "./chat-model-fallback.js";
 import {
   chatPagesCapability,
@@ -885,7 +884,9 @@ export function createProtectedHttp(options: {
   usersRoot: Parameters<typeof measureProtectedStorage>[0]["usersRoot"];
   encryption?: Parameters<typeof createAuthorizedUserFiles>[0]["encryption"];
   turns: ProtectedTurns;
-  probeSparky?: (signal: AbortSignal) => Promise<number>;
+  heartbeatSparky?: (
+    signal: AbortSignal,
+  ) => Promise<ProtectedChatModelFallbackStatus["sparkyHealth"] | null>;
   agentExtensions?: readonly ProtectedAgentExtension[];
   providerRelay?: ReturnType<typeof createProviderRelay>;
   memberMemory?: ReturnType<typeof createProtectedMemberMemory>;
@@ -1472,6 +1473,7 @@ export function createProtectedHttp(options: {
     }
   };
   const runs = new Map<string, Run>();
+  let activeSparkyHeartbeat: AbortController | undefined;
   const pending = new Set<Promise<unknown>>();
   const revokedSessions = new Set<string>();
   const deniedProfiles = new Set<string>();
@@ -1497,7 +1499,7 @@ export function createProtectedHttp(options: {
   let fallbackSettings: Omit<ProtectedChatModelFallbackStatus, "sparkyHealth"> =
     defaultChatModelFallback;
   let fallbackReplacementLabel: string | undefined;
-  let sparkyProbeTimer: ReturnType<typeof setTimeout> | undefined;
+  let sparkyHeartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   const fallbackStatus = (): ProtectedChatModelFallbackStatus => ({
     ...fallbackSettings,
     replacementModel:
@@ -3605,6 +3607,7 @@ export function createProtectedHttp(options: {
           releaseUserDrain: context.automationId ? () => {} : releaseMaintenance.trackUser(),
         };
         runs.set(id, run);
+        activeSparkyHeartbeat?.abort();
         timing.note("activeTurns", runs.size);
         if (context.principal) {
           process.stderr.write(
@@ -4206,7 +4209,7 @@ export function createProtectedHttp(options: {
           let answeringModel: ProtectedMessage["answeringModel"];
           let fallbackReason: ProtectedMessage["fallbackReason"];
           let modelFallback: ProtectedMessage["modelFallback"];
-          let sparkyObservation: boolean | undefined;
+          let sparkyObservation: Promise<void> | undefined;
           const canUseChatFallback =
             context.humanChat &&
             input.provider === "sparky" &&
@@ -4813,14 +4816,54 @@ export function createProtectedHttp(options: {
                       if (issue) {
                         attemptIssues.set(record.requestId, issue);
                       }
-                      if (record.provider === "sparky") {
+                      if (
+                        canUseChatFallback &&
+                        !context.principal &&
+                        record.provider === "sparky"
+                      ) {
+                        let health: ProtectedChatModelFallbackStatus["sparkyHealth"] | undefined;
                         if (record.outcome === "complete") {
-                          sparkyObservation = true;
+                          health = "up";
+                        } else if (
+                          issue?.reason === "auth" ||
+                          issue?.httpStatus === 401 ||
+                          issue?.httpStatus === 403
+                        ) {
+                          health = "unknown";
                         } else if (
                           issue &&
-                          isSparkyOutage({ reason: issue.reason, status: issue.httpStatus ?? null })
+                          canFallbackSparkyChat({
+                            reason: issue.reason,
+                            status: issue.httpStatus ?? null,
+                          })
                         ) {
-                          sparkyObservation = false;
+                          health = "down";
+                        }
+                        if (health) {
+                          const observed = health;
+                          const at = Date.now();
+                          sparkyObservation = chats
+                            .isOwnerPrivate(
+                              { profileId: profile.id, assertCurrent: assertRunLifetime },
+                              id,
+                            )
+                            .then((privateChat) => {
+                              if (!privateChat) {
+                                sparkyHealth.turn(observed, at);
+                              }
+                            })
+                            .catch((error: unknown) => {
+                              process.stderr.write(
+                                `${JSON.stringify({
+                                  event: "protected.sparky-health",
+                                  phase: "chat_evidence",
+                                  reason: "privacy_check_failed",
+                                  httpStatus: issue?.httpStatus ?? null,
+                                  elapsedMs: Date.now() - at,
+                                  error: publicError(error).code,
+                                })}\n`,
+                              );
+                            });
                         }
                       }
                       if (!grantId || record.provider !== "github-copilot" || !record.model) {
@@ -5297,20 +5340,7 @@ export function createProtectedHttp(options: {
             } else {
               firstJournalAdmission?.resolve();
             }
-            if (
-              sparkyObservation === false ||
-              (sparkyObservation && sparkyHealth.status() !== "up")
-            ) {
-              try {
-                if (!(await chats.isOwnerPrivate(runAuthority, id))) {
-                  sparkyHealth.turn(sparkyObservation);
-                }
-              } catch (error) {
-                process.stderr.write(
-                  `Protected Sparky turn health could not be recorded (${publicError(error).code}).\n`,
-                );
-              }
-            }
+            await sparkyObservation;
             if (createdAttachments.length) {
               const cleanupAuthority = {
                 profileId: profile.id,
@@ -16080,28 +16110,49 @@ export function createProtectedHttp(options: {
           );
         }
       }
-      const probe = options.probeSparky;
-      if (probe) {
+      const heartbeat = options.heartbeatSparky;
+      if (heartbeat) {
         const refresh = async () => {
+          const started = performance.now();
           try {
-            await sparkyHealth.refresh(() => probe(shutdown.signal));
+            if (!runs.size) {
+              await sparkyHealth.refresh(async () => {
+                const probe = new AbortController();
+                activeSparkyHeartbeat = probe;
+                try {
+                  return await heartbeat(AbortSignal.any([shutdown.signal, probe.signal]));
+                } finally {
+                  activeSparkyHeartbeat = undefined;
+                }
+              });
+            }
           } catch (error) {
             if (!shutdown.signal.aborted) {
-              process.stderr.write(`Protected Sparky probe failed (${publicError(error).code}).\n`);
+              process.stderr.write(
+                `${JSON.stringify({
+                  event: "protected.sparky-heartbeat",
+                  at: Date.now(),
+                  elapsedMs: Math.round(performance.now() - started),
+                  phase: "health_refresh",
+                  reason: "heartbeat_unavailable",
+                  httpStatus: null,
+                  error: publicError(error).code,
+                })}\n`,
+              );
             }
           } finally {
             if (!shutdown.signal.aborted) {
-              sparkyProbeTimer = setTimeout(() => void refresh(), 30_000).unref();
+              sparkyHeartbeatTimer = setTimeout(() => void track(refresh()), 15_000).unref();
             }
           }
         };
-        void refresh();
+        void track(refresh());
       }
     },
     async shutdown() {
       automationScheduler.beginClose();
       shutdown.abort();
-      clearTimeout(sparkyProbeTimer);
+      clearTimeout(sparkyHeartbeatTimer);
       ownerGmail?.disable();
       options.providerRelay?.close();
       for (const run of runs.values()) {

@@ -11,35 +11,154 @@ import { createSparkyHealth } from "./chat-model-fallback.js";
 import { ProtectedError } from "./errors.js";
 import type { ProtectedTurnTelemetryInput } from "./feedback-store.js";
 import { createProtectedHttp } from "./http.js";
+import { MemberWorkerFailure } from "./member-worker-contract.js";
+import {
+  exchangeNativeSparkyResponse,
+  prepareNativeSparkyHeartbeat,
+  prepareNativeSparkyRelay,
+} from "./member-worker-native-sparky.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { recordProtectedUsage } from "./usage-store.js";
 
-void test("Sparky health ignores unauthenticated probes and requires confirmed recovery", async () => {
+void test("Sparky health uses recent chats and confirms recovery with authenticated inference", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const system = { role: "system", content: "Synthetic SDK-generated new-chat prefix." };
+  const signal = new AbortController().signal;
+  const reports: Record<string, unknown>[] = [];
+  t.mock.method(process.stderr, "write", (line: string) => {
+    reports.push(JSON.parse(line));
+    return true;
+  });
+  let status = 200;
+  let empty = false;
+  let spareAvailable = true;
+  const fetch = t.mock.method(globalThis, "fetch", async (url: URL, request: RequestInit) => {
+    assert.equal(url.pathname, "/v1/chat/completions");
+    assert.equal(new Headers(request.headers).get("authorization"), "Bearer fixture");
+    const body = JSON.parse(String(request.body));
+    assert.deepEqual(body.messages[0], system);
+    assert.equal(body.tool_choice, "none");
+    assert.equal(body.stream, false);
+    assert.ok(body.max_tokens <= 64);
+    return new Response(
+      status === 200 && !empty
+        ? JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { role: "assistant", content: "OK" } }],
+          })
+        : "{}",
+      { status },
+    );
+  });
+  const check = prepareNativeSparkyHeartbeat(
+    {
+      baseUrl: "https://sparky.example/v1",
+      model: "fixture",
+      resolveCredential: async () => "fixture",
+    },
+    {
+      async openNativeCopilot(_invocation, opening, route, _markSetup, warm) {
+        assert.ok(route);
+        assert.ok(warm, "The heartbeat must use spare worker capacity.");
+        assert.equal(opening.prepareSdk, true);
+        assert.equal(opening.github, null);
+        if (!spareAvailable) {
+          throw new MemberWorkerFailure("capacity", "workspace.open");
+        }
+        return {
+          sessionId: opening.sessionId,
+          async close() {},
+          async claim() {
+            return true;
+          },
+          async send({ authority, turn }) {
+            const body = JSON.stringify({
+              model: route.model,
+              messages: [system, { role: "user", content: turn.prompt }],
+            });
+            for await (const frame of exchangeNativeSparkyResponse(
+              prepareNativeSparkyRelay(route),
+              body,
+              authority,
+              authority.signal,
+              "turn",
+              "request",
+            )) {
+              assert.fail(`The provider response reached the SDK: ${frame.phase}`);
+            }
+            assert.fail("Expected a heartbeat result.");
+          },
+        };
+      },
+    },
+    () => {},
+  );
   const health = createSparkyHealth();
-  await health.refresh(async () => 401);
-  await health.refresh(async () => 401);
-  assert.equal(health.status(), "unknown");
-
-  await health.refresh(async () => 530);
-  assert.equal(health.status(), "unknown");
-  await health.refresh(async () => 503);
-  assert.equal(health.status(), "down");
-
-  await health.refresh(async () => 200);
-  await health.refresh(async () => 401);
-  await health.refresh(async () => 200);
-  assert.equal(health.status(), "down");
-  const slow = Promise.withResolvers<number>();
-  const staleProbe = health.refresh(() => slow.promise);
-  health.turn(false);
-  slow.resolve(200);
-  await staleProbe;
-
-  await health.refresh(async () => 200);
-  assert.equal(health.status(), "down");
-  await health.refresh(async () => 200);
+  const refresh = () => health.refresh(() => check(signal));
+  const ageChat = () => t.mock.timers.tick(2 * 60_000);
+  health.turn("up");
+  await refresh();
+  assert.equal(fetch.mock.callCount(), 0);
   assert.equal(health.status(), "up");
+  ageChat();
+  status = 429;
+  await refresh();
+  assert.equal(health.status(), "down");
+  status = 200;
+  ageChat();
+  await refresh();
+  assert.equal(health.status(), "down");
+  ageChat();
+  await refresh();
+  assert.equal(health.status(), "up");
+  status = 401;
+  ageChat();
+  await refresh();
+  assert.equal(health.status(), "unknown");
+  status = 200;
+  empty = true;
+  ageChat();
+  await refresh();
+  assert.equal(health.status(), "down");
+  status = 503;
+  ageChat();
+  await refresh();
+  assert.equal(health.status(), "down");
+  spareAvailable = false;
+  ageChat();
+  await refresh();
+  assert.equal(fetch.mock.callCount(), 6);
+  assert.deepEqual(
+    reports.map(({ phase, reason, httpStatus }) => [phase, reason, httpStatus]),
+    [
+      ["provider_request", "http_error", 429],
+      ["provider_request", "completed", 200],
+      ["provider_request", "completed", 200],
+      ["provider_request", "http_error", 401],
+      ["provider_request", "invalid_completion", 200],
+      ["provider_request", "http_error", 503],
+      ["sdk_session", "worker_capacity", null],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(reports), /synthetic sdk|bearer fixture/i);
+});
+
+void test("a heartbeat cannot replace newer chat evidence and stale health expires", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const health = createSparkyHealth();
+  const slow = Promise.withResolvers<"down">();
+  const staleHeartbeat = health.refresh(() => slow.promise);
+  health.turn("up");
+  slow.resolve("down");
+  await staleHeartbeat;
+  assert.equal(health.status(), "up");
+  t.mock.timers.tick(3 * 60_000);
+  await health.refresh(async () => null);
+  assert.equal(health.status(), "unknown");
+  health.turn("down");
+  assert.equal(health.status(), "down");
+  t.mock.timers.tick(3 * 60_000);
+  assert.equal(health.status(), "unknown");
 });
 
 void test("model health flags offered models with a recent majority of unavailable turns", async (t) => {

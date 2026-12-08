@@ -45,9 +45,25 @@ Members' regular chats, including Main, use the replacement automatically when S
 selected and its cached health is down. A server or connection failure or an
 HTTP 429 rate limit can also switch the current turn, but only after the
 original attempt has settled and before any output or tool work. Rate limits
-do not change cached health. Auth errors do not trigger fallback.
-Background authenticated probes and real turn outcomes update health; recovery
-requires two successful observations. The owner-test login uses the same chat
+and server failures mark health down. Auth errors make health unknown and do
+not trigger fallback.
+
+Standard chat requests provide health evidence for two minutes. If that window
+has no evidence, the service tries one authenticated inference heartbeat every
+two minutes when no chat turn is active and spare worker capacity is available.
+A new chat turn cancels the probe. The probe uses a disposable SDK session and
+the same system prompt builder as a new chat. It sends no member data and does
+not execute tools. The two-minute
+interval limits idle traffic and gives the provider a chance to reuse cached
+prompt tokens. Recovery from a recent failure takes two fresh successes. If no
+fresh evidence arrives for three minutes, the service reports unknown.
+
+For heartbeat evidence, filter the operator's `startup-log` output for
+`protected.sparky-heartbeat`. Each record shows the phase, result, HTTP status
+when known, timings, and a fixed error label. It does not show prompts or
+credentials. A successful heartbeat can also show provider-reported cache reads.
+
+The owner-test login uses the same chat
 fallback as an ordinary owner login, but cannot change the platform setting.
 Scheduled automations, Research, and development identities do not use chat
 fallback. The final `done` event and the saved assistant message include

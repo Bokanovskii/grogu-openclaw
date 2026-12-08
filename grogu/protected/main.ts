@@ -25,7 +25,7 @@ import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptanc
 import { MemberWorkerFailure } from "./member-worker-contract.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
 import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
-import { prepareNativeSparkyProbe } from "./member-worker-native-sparky.js";
+import { prepareNativeSparkyHeartbeat } from "./member-worker-native-sparky.js";
 import {
   prepareProtectedRuntimeDistribution,
   ProtectedWorkerBuildError,
@@ -477,12 +477,12 @@ async function startProtectedRuntimeWithEntries({
     accessIssuer,
     ownerSubject: settings.ownerSubject,
     ownerCopilotDelegation,
-    probeSparky: sparkyBaseUrl
-      ? prepareNativeSparkyProbe({
-          baseUrl: sparkyBaseUrl,
-          model: sparky.id,
-          resolveCredential: resolveSparkyKey,
-        })
+    heartbeatSparky: sparkyBaseUrl
+      ? prepareNativeSparkyHeartbeat(
+          { baseUrl: sparkyBaseUrl, model: sparky.id, resolveCredential: resolveSparkyKey },
+          scripts,
+          stateOwner.assertCurrent,
+        )
       : undefined,
     ownerCopilotChat: settings.ownerCopilotChat,
     ownerCopilotAllChats: settings.ownerCopilotAllChats,

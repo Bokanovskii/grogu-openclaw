@@ -218,6 +218,11 @@ internal ID continuation in an authenticated member-bound cursor.
 `ledger.readTopic(id, assertCurrent)` reads the compact topic and its existing
 revision/operation tombstone without creating missing storage.
 
+For member topics, give a new or renamed topic a plain title of two to five
+words, such as `Fed December decision`. Put the longer description in `brief`.
+An edit that does not change the title can keep a saved title as it is.
+The list and detail APIs both return the same title.
+
 ### Confirmed Close
 
 The host-only owner operation is:

@@ -24,6 +24,7 @@ import {
   producerActions,
   producerToolSchema,
   researchReadActions,
+  requireShortResearchTitle,
   requireTopicEnd,
   toolSchema,
   toolDescription,
@@ -313,6 +314,9 @@ export function createResearchTopicsTool(
         return { content: [{ type: "text", text: JSON.stringify(details) }], details };
       }
       let request = parseRequest(value);
+      if (member) {
+        requireShortResearchTitle(request);
+      }
       if (
         member &&
         ["prepare_text", "confirm_completion", "finalize", "forget"].includes(request.action)

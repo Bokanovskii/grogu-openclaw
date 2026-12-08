@@ -2418,6 +2418,24 @@ test("native web and Playwright activity crosses the socket without host wrapper
           toolTelemetry: { metrics: { httpStatusCode: 404 } },
         },
       });
+      emit({
+        type: "tool.execution_start",
+        data: {
+          toolCallId: "memory-search-rejected",
+          toolName: "memory_search",
+          arguments: { query: "synthetic private query" },
+        },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: {
+          toolCallId: "memory-search-rejected",
+          success: false,
+          result: {
+            content: "TypeError: Invalid tool arguments for field 'query': synthetic private value",
+          },
+        },
+      });
       for (const [index, [name, args]] of [
         ["browser_click", { element: "Log in", target: "e12" }],
         ["browser_navigate", { url: "https://u:p@example.test/private?token=secret#private" }],
@@ -2601,6 +2619,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ...fetch,
     status: "failed",
     httpStatus: 403,
+    toolFailure: { errorClass: "other", reason: "http_error" },
   });
   const verified = { ...fetch, callId: "fetch-verified" };
   const verifiedStart = await receiveActivity("running");
@@ -2638,6 +2657,26 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ...missing,
     status: "failed",
     httpStatus: 404,
+    toolFailure: { errorClass: "other", reason: "http_error" },
+  });
+  const rejectedMemory = {
+    type: "activity",
+    turnId,
+    callId: "memory-search-rejected",
+    name: "memory_search",
+  };
+  assert.deepEqual((await receiveActivity("running")).event, {
+    ...rejectedMemory,
+    status: "running",
+  });
+  assert.deepEqual((await receiveActivity("failed")).event, {
+    ...rejectedMemory,
+    status: "failed",
+    toolFailure: {
+      errorClass: "TypeError",
+      reason: "invalid_arguments",
+      field: "query",
+    },
   });
   for (const [index, [name, target]] of [
     ["browser_click", "Log in"],

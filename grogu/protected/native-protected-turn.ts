@@ -11,6 +11,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedFilenameSchema } from "../../packages/gateway-protocol/src/protected-files.js";
+import type { ProtectedToolFailureEvidence } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import {
   chargeTranscriptWrite,
   hasTranscriptWriteBudget,
@@ -651,7 +652,25 @@ export async function runNativeProtectedTurn(options: {
   const dispatchHost: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
     const evidenceId = `${event.turnId}:${event.callId}`;
     const toolEvidence = turn.toolCalls;
-    const noteFailure = () => toolEvidence?.note(evidenceId, { failure: "tool_error" });
+    let specificToolFailure = false;
+    const noteFailure = (
+      failureReason?: ProtectedToolFailureEvidence["reason"],
+      errorClass: ProtectedToolFailureEvidence["errorClass"] = "Error",
+      field?: ProtectedToolFailureEvidence["field"],
+    ) => {
+      if (failureReason || !specificToolFailure) {
+        toolEvidence?.note(evidenceId, {
+          failure: "tool_error",
+          toolFailure: {
+            stage: "host",
+            errorClass,
+            reason: failureReason ?? "unknown",
+            ...(field && { field }),
+          },
+        });
+        specificToolFailure ||= failureReason !== undefined;
+      }
+    };
     if (event.name === "script_execute") {
       // A launch can replace the broker job even when it returns a refusal.
       currentScriptRows.clear();
@@ -781,7 +800,21 @@ export async function runNativeProtectedTurn(options: {
           ? isAutomationsChatProposeParameters(toolInput)
           : parameters && Value.Check(parameters, toolInput);
       if (!tool || !admittedArguments) {
-        noteFailure();
+        const path =
+          event.name === "memory_search" && parameters
+            ? Value.Errors(parameters, toolInput)[0]?.instancePath
+            : undefined;
+        const field =
+          path === "/query"
+            ? "query"
+            : path === "/maxResults"
+              ? "maxResults"
+              : path === "/minScore"
+                ? "minScore"
+                : path === "/corpus"
+                  ? "corpus"
+                  : undefined;
+        noteFailure(tool ? "invalid_arguments" : "unavailable", "ToolInputError", field);
         if (automation) {
           return automationOutcome(
             "invalid",
@@ -867,7 +900,7 @@ export async function runNativeProtectedTurn(options: {
       await turn.revalidate();
       signal.throwIfAborted();
       turn.assertCurrent();
-      noteFailure();
+      noteFailure("exception", describeNativeSendError(error).errorClass);
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
       if (
         readWorkspaceFile &&
@@ -947,7 +980,7 @@ export async function runNativeProtectedTurn(options: {
       });
     }
     if (Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
-      noteFailure();
+      noteFailure("result_too_large", "RangeError");
       if (research) {
         return failResearch(
           "The Research result is too large to return. Read a smaller page. If this was a write, reread before retrying it.",
@@ -1116,6 +1149,16 @@ export async function runNativeProtectedTurn(options: {
           ...(httpStatus !== undefined && { httpStatus }),
           ...(event.name === "web_fetch" &&
             event.fetchOutcome && { fetchOutcome: event.fetchOutcome }),
+          ...(failure &&
+            !browserFailure && {
+              toolFailure: {
+                ...(event.toolFailure ?? {
+                  errorClass: "other",
+                  reason: failure === "http_error" ? "http_error" : "unknown",
+                }),
+                stage: "sdk",
+              },
+            }),
           ...(browserFailure && { browserFailure }),
         });
         if (

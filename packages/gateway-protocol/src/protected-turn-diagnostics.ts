@@ -10,6 +10,39 @@ export const ProtectedFetchOutcomeSchema = Type.Union([
   Type.Literal("raw_html"),
 ]);
 
+const toolFailureFields = {
+  errorClass: Type.Enum([
+    "Error",
+    "TypeError",
+    "RangeError",
+    "TimeoutError",
+    "AbortError",
+    "ToolInputError",
+    "ProtectedError",
+    "MemberWorkerFailure",
+    "non-Error",
+    "other",
+  ]),
+  reason: Type.Enum([
+    "invalid_arguments",
+    "unavailable",
+    "permission_denied",
+    "timeout",
+    "interrupted",
+    "http_error",
+    "result_too_large",
+    "exception",
+    "unknown",
+  ]),
+  field: Type.Optional(Type.Enum(["query", "maxResults", "minScore", "corpus"])),
+};
+export const NativeSdkToolFailureSchema = node(toolFailureFields);
+export const ProtectedToolFailureEvidenceSchema = node({
+  stage: Type.Enum(["sdk", "host"]),
+  ...toolFailureFields,
+});
+export type ProtectedToolFailureEvidence = Static<typeof ProtectedToolFailureEvidenceSchema>;
+
 export const ProtectedWorkerRefusalSchema = Type.Union([
   Type.Literal("invalid-request"),
   Type.Literal("capacity"),

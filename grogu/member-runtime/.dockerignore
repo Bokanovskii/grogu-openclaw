@@ -11,6 +11,7 @@
 !browser-process.mjs
 !browser-window-manager.py
 !copilot-control-proof.mjs
+!copilot-native-seats.mjs
 !copilot-native-session.mjs
 !copilot-native-sparky.mjs
 !copilot-owner-turn.mjs

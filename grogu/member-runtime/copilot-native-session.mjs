@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createConnection } from "node:net";
+import { openNativeSeatsEndpoint } from "./copilot-native-seats.mjs";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
 
 const maxFrameBytes = 96 * 1024;
@@ -429,6 +430,7 @@ export async function runNativeCopilotSocket(
   let runtime;
   let session;
   let sparky;
+  let seatsEndpoint;
   let turn;
   let active;
   let pendingImages;
@@ -748,12 +750,17 @@ export async function runNativeCopilotSocket(
         resolve({ resultType: "success", textResultForLlm: frame.text });
         continue;
       }
+      if (frame.type === "seatsResponse" && seatsEndpoint) {
+        seatsEndpoint.accept(frame);
+        continue;
+      }
       if (
         frame.type !== "turn" ||
         historyOnly ||
         turn ||
         tracingSettled ||
         frame.traceWarmSdk !== (bufferedWarm ? true : undefined) ||
+        (frame.seatsAero !== undefined && frame.seatsAero !== true) ||
         !isId(frame.turnId) ||
         (frame.clientTurnId !== undefined &&
           (!retainedState?.journal || !isId(frame.clientTurnId))) ||
@@ -780,7 +787,12 @@ export async function runNativeCopilotSocket(
       ) {
         throw new Error("Invalid native session turn.");
       }
-      const accepted = { id: frame.turnId, calls: new Map(), acceptingTools: true };
+      const accepted = {
+        id: frame.turnId,
+        calls: new Map(),
+        acceptingTools: true,
+        seatsAero: frame.seatsAero,
+      };
       const exposure = [];
       const withExposure = (event) => {
         for (let count = exposure.length; count > 0; count--) {
@@ -839,68 +851,92 @@ export async function runNativeCopilotSocket(
         nativeBrowserTimeouts,
         (event) => writeFrame(socket, event),
       );
-      active = session
-        .send({
-          model: frame.model,
-          reasoningEffort: frame.reasoningEffort,
-          reasoningSummary: frame.reasoningSummary,
-          streamReasoning: frame.streamReasoning,
-          contextSize: frame.contextSize,
-          contextTier: frame.contextTier,
-          prompt: frame.prompt,
-          clientTurnId: frame.clientTurnId,
-          promptContext: frame.promptContext,
-          attachments,
-          signal: lifetime.signal,
-          tools: bindTools(frame.tools, accepted, socket),
-          ...(!traceSdk &&
-            sdkTiming && {
-              async onBeforeFailureClose() {
-                failureTiming = await readSlowTiming();
-              },
-            }),
-          onToolExposure(phase) {
-            const entry = { phase, tools: null };
-            exposure.push(entry);
-            return (metadata) => {
-              if (
-                !Array.isArray(metadata) ||
-                metadata.length > 96 ||
-                metadata.some(
-                  (tool) =>
-                    typeof tool?.name !== "string" ||
-                    !/^[A-Za-z0-9_./:-]{1,128}$/u.test(tool.name) ||
-                    (tool.deferLoading !== undefined && typeof tool.deferLoading !== "boolean"),
-                )
-              ) {
-                return;
-              }
-              entry.tools = metadata.map(({ name, deferLoading }) => ({
-                name,
-                deferLoading: deferLoading ?? null,
-              }));
-            };
-          },
-          ...(sdkTiming && { onSdkSend: () => (sdkSendMs = sdkTiming.startSend()) }),
-          onDelta: (text, sdkFirstTextMs) => {
-            markPublicDelta(text);
-            writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs });
-          },
-          onReasoning: (text) => {
-            markPublicDelta(text);
-            writeFrame(socket, { type: "reasoning", turnId: accepted.id, text });
-          },
-          onUsage: (usage) => writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
-          onEvent(event) {
-            if (
-              event.type === "tool.execution_start" ||
-              event.type === "assistant.server_tool_progress" ||
-              event.type === "subagent.started"
-            ) {
-              usedSdkTools = true;
+      active = Promise.resolve()
+        .then(async () => {
+          if (accepted.seatsAero) {
+            seatsEndpoint ??= await openNativeSeatsEndpoint({
+              getTurn: () => turn,
+              publish: (event) => writeFrame(socket, event),
+              signal: lifetime.signal,
+            });
+          }
+          if (seatsEndpoint) {
+            const result = await session.configureSeatsAero(
+              accepted.seatsAero ? seatsEndpoint.config : undefined,
+            );
+            if (result === "unavailable") {
+              writeFrame(socket, {
+                type: "activity",
+                turnId: accepted.id,
+                callId: randomUUID(),
+                name: "seats-aero",
+                status: "failed",
+              });
             }
-            publishActivity(event);
-          },
+          }
+          return await session.send({
+            model: frame.model,
+            reasoningEffort: frame.reasoningEffort,
+            reasoningSummary: frame.reasoningSummary,
+            streamReasoning: frame.streamReasoning,
+            contextSize: frame.contextSize,
+            contextTier: frame.contextTier,
+            prompt: frame.prompt,
+            clientTurnId: frame.clientTurnId,
+            promptContext: frame.promptContext,
+            attachments,
+            signal: lifetime.signal,
+            tools: bindTools(frame.tools, accepted, socket),
+            ...(!traceSdk &&
+              sdkTiming && {
+                async onBeforeFailureClose() {
+                  failureTiming = await readSlowTiming();
+                },
+              }),
+            onToolExposure(phase) {
+              const entry = { phase, tools: null };
+              exposure.push(entry);
+              return (metadata) => {
+                if (
+                  !Array.isArray(metadata) ||
+                  metadata.length > 96 ||
+                  metadata.some(
+                    (tool) =>
+                      typeof tool?.name !== "string" ||
+                      !/^[A-Za-z0-9_./:-]{1,128}$/u.test(tool.name) ||
+                      (tool.deferLoading !== undefined && typeof tool.deferLoading !== "boolean"),
+                  )
+                ) {
+                  return;
+                }
+                entry.tools = metadata.map(({ name, deferLoading }) => ({
+                  name,
+                  deferLoading: deferLoading ?? null,
+                }));
+              };
+            },
+            ...(sdkTiming && { onSdkSend: () => (sdkSendMs = sdkTiming.startSend()) }),
+            onDelta: (text, sdkFirstTextMs) => {
+              markPublicDelta(text);
+              writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs });
+            },
+            onReasoning: (text) => {
+              markPublicDelta(text);
+              writeFrame(socket, { type: "reasoning", turnId: accepted.id, text });
+            },
+            onUsage: (usage) =>
+              writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
+            onEvent(event) {
+              if (
+                event.type === "tool.execution_start" ||
+                event.type === "assistant.server_tool_progress" ||
+                event.type === "subagent.started"
+              ) {
+                usedSdkTools = true;
+              }
+              publishActivity(event);
+            },
+          });
         })
         .then(
           async (text) => {
@@ -949,6 +985,7 @@ export async function runNativeCopilotSocket(
                 diagnostic: providerDiagnostic(failure ? failure.cause : error, [
                   githubToken,
                   sparky?.key,
+                  seatsEndpoint?.config.headers.authorization,
                 ]),
               }),
             );
@@ -973,7 +1010,7 @@ export async function runNativeCopilotSocket(
       await active;
     } finally {
       try {
-        await sparky?.close();
+        await Promise.all([sparky?.close(), seatsEndpoint?.close()]);
       } finally {
         await sdkTiming?.dispose().catch(() => {
           process.stderr.write("Native SDK timing scratch could not be removed.\n");

@@ -894,6 +894,21 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**send, "frame": frame})
 
+    def test_native_seats_frames_bind_turn_and_request(self):
+        turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
+                "prompt": "Answer.", "tools": [], "seatsAero": True}
+        reply = {"type": "seatsResponse", "turnId": REQUEST_ID, "requestId": TRANSFER_ID,
+                 "status": 200, "contentType": "application/json", "data": "e30="}
+        def exchange(frame):
+            return request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                           frame=frame)
+        for frame in (turn, reply, {**reply, "status": 502}):
+            protocol.validate_request(exchange(frame))
+        for frame in ({**turn, "seatsAero": 1}, {**reply, "requestId": "bad-id"},
+                      {**reply, "data": ""}, {**reply, "authorization": "unexpected"}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request(exchange(frame))
+
     def test_owner_automation_tools_reject_unknown_duplicate_and_capability_fields(self):
         definition = {"name": "notification_decision", "description": "Record intent.",
                       "parameters": {"type": "object"}}

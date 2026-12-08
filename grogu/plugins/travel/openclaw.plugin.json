@@ -1,8 +1,0 @@
-{
-  "id": "alcove-travel",
-  "name": "Travel",
-  "description": "Trip planning and on-demand Seats.aero award flight search.",
-  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} },
-  "contracts": { "tools": ["travel_awards"] },
-  "toolMetadata": { "travel_awards": { "optional": true } }
-}

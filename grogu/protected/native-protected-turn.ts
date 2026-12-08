@@ -348,6 +348,19 @@ export async function runNativeProtectedTurn(options: {
   resolveSparkyKey(): Promise<string>;
 }) {
   const { turn, scriptBroker } = options;
+  let seatsAero: true | undefined;
+  if (turn.seatsAeroEligible) {
+    const { readTravelOAuthStatus } = await import("./travel-oauth.js");
+    await turn.revalidate();
+    const status = await readTravelOAuthStatus();
+    turn.assertCurrent();
+    if (status === "connected") {
+      seatsAero = true;
+    }
+  }
+  const systemPrompt = seatsAero
+    ? `${options.systemPrompt}\n\nFor award-flight availability, use the connected Seats.aero tools when they are available. Do not claim a Seats.aero result unless a tool returned it.`
+    : options.systemPrompt;
   const journalRequestId = turn.prepareMainJournal && (turn.input.requestId ?? turn.runId);
   const { images, messages } = await collectInput(turn, journalRequestId ? [] : options.history);
   const recorder = turn.userTurnTranscriptRecorder;
@@ -844,15 +857,16 @@ export async function runNativeProtectedTurn(options: {
         reasoningSummary,
         ...(streamReasoning && { streamReasoning: true }),
         ...(contextTier && { contextTier }),
+        ...(seatsAero && { seatsAero }),
         ...(sparky && { contextSize: selected.contextSize }),
         ...(journalRequestId
           ? {
               prompt: turn.input.text,
               clientTurnId: journalRequestId,
-              promptContext: options.systemPrompt,
+              promptContext: systemPrompt,
             }
           : {
-              prompt: `${options.systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}`,
+              prompt: `${systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}`,
             }),
         tools: definitions,
       };
@@ -877,6 +891,14 @@ export async function runNativeProtectedTurn(options: {
           turn: request,
           images: turnImages,
           authority: attemptAuthority,
+          ...(seatsAero && {
+            onSeatsAeroCall(call) {
+              console.info(
+                "[protected-seats-aero-call]",
+                JSON.stringify({ requestId: turn.input.requestId ?? turn.runId, ...call }),
+              );
+            },
+          }),
           async onEvent(event) {
             if (event.type !== "sdkTiming" || !turn.traceNativeSdk || traceSdk) {
               await onEvent(event);

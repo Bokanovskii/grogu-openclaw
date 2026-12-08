@@ -1722,6 +1722,93 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   assert.equal(provider.mock.callCount(), 2);
 });
 
+test("native Seats discovery preserves model fallback and requires turn admission", async (t) => {
+  const { scope } = invocation();
+  const requestId = randomUUID();
+  const relaySeatsAeroMcp = t.mock.fn(async () => ({ status: 200 }));
+  t.mock.module("./seats-aero-mcp.js", { namedExports: { relaySeatsAeroMcp } });
+  const { broker } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op === "native.exchange") {
+      const frame = request.frame;
+      if (frame?.type === "open") {
+        return { admitted: true, frame: { type: "ready" } };
+      }
+      if (frame?.type === "turn") {
+        return {
+          admitted: true,
+          frame: {
+            type: "seatsRequest",
+            turnId: frame.turnId,
+            requestId,
+            method: "POST",
+            body: JSON.stringify({ jsonrpc: "2.0", method: "tools/list", id: 1 }),
+          },
+        };
+      }
+      if (frame?.type === "seatsResponse") {
+        assert.equal(frame.requestId, requestId);
+        assert.equal(frame.status, 200);
+        return {
+          admitted: true,
+          frame: {
+            type: "requestFailed",
+            turnId: frame.turnId,
+            reason: "overloaded",
+            status: 503,
+            replaySafe: true,
+          },
+        };
+      }
+      return { admitted: true, frame: null };
+    }
+    if (request.op === "workspace.close") {
+      return { closing: true, settled: true };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  for (const admitted of [true, false]) {
+    const session = await broker.openNativeCopilot(scope, {
+      type: "open",
+      sessionId: randomUUID(),
+      model: "fixture",
+      github: null,
+      sparky: null,
+    });
+    await assert.rejects(
+      session.send({
+        authority: scope,
+        turn: {
+          model: "fixture",
+          prompt: "Hello.",
+          tools: [],
+          ...(admitted && { seatsAero: true }),
+        },
+        onSeatsAeroCall() {
+          assert.fail("Discovery is not a Seats.aero tool call.");
+        },
+        onEvent() {},
+        onTool: async () => assert.fail("Unexpected tool call."),
+      }),
+      (error) =>
+        admitted
+          ? typeof error === "object" &&
+            error !== null &&
+            "replaySafe" in error &&
+            error.replaySafe === true
+          : error instanceof MemberWorkerFailure,
+    );
+    await session.close();
+  }
+  assert.equal(relaySeatsAeroMcp.mock.callCount(), 1);
+});
+
 test("native foreground open waits for old cleanup only under legacy host admission", async (t) => {
   const { scope } = invocation();
   const cleanupError = new Error("Synthetic worker close receipt lost.");

@@ -11,7 +11,6 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
-import { isSeatsAeroOperationName, seatsAeroToolName } from "../plugins/travel/index.js";
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { NativeBrowserFailureSchema, type NativeBrowserFailure } from "./member-worker-contract.js";
 import { SCRIPT_TOOL_NAMES, scriptRefusalText } from "./script-tools/contract.js";
@@ -156,7 +155,6 @@ export function projectActivity(
   name: unknown,
   toolCallId: unknown,
   status: ProtectedActivity["status"],
-  args?: unknown,
 ): ProtectedActivity | undefined {
   const id = projectToolCallId(toolCallId);
   if (!id || typeof name !== "string") {
@@ -170,21 +168,11 @@ export function projectActivity(
         : name === "show_widget"
           ? "widget"
           : "tool";
-  const travel =
-    name === seatsAeroToolName && isRecord(args)
-      ? args.action === "discover"
-        ? "Discover tools"
-        : args.action === "call" && isSeatsAeroOperationName(args.operation)
-          ? redactSensitiveText(args.operation)
-          : undefined
-      : undefined;
-  const named = travel ? `Seats.aero · ${travel}` : undefined;
   return {
     id,
     kind,
-    label: named ?? toolPresentation[name]?.label ?? "Using a tool",
+    label: toolPresentation[name]?.label ?? "Using a tool",
     status,
-    ...(named ? { tool: named.slice(0, 64) } : {}),
   };
 }
 
@@ -216,7 +204,7 @@ export function projectNativeToolActivity(
     browser.detail = projectNativeBrowserFailure(name, browserFailure) ?? browser.detail;
     return browser;
   }
-  const activity = projectActivity(name, toolCallId, status, args);
+  const activity = projectActivity(name, toolCallId, status);
   if (activity && name === "web_fetch" && isRecord(args)) {
     const detail = mergeActivityDetail(
       projectToolInput(name, { url: args.target }),
@@ -228,6 +216,9 @@ export function projectNativeToolActivity(
   }
   if (activity && typeof name === "string" && nativeToolName.test(name)) {
     const safe = redactSensitiveText(name, { mode: "tools" });
+    if (name === "seats-aero") {
+      activity.label = "Seats.aero is unavailable";
+    }
     activity.tool ??=
       activityToolName(name) ?? (nativeToolName.test(safe) ? safe.slice(0, 64) : undefined);
   }

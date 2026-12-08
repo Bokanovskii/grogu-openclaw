@@ -45,6 +45,7 @@ const nativeAssistantToolFilter = [
   `mcp:${nativeGithubServer}-${nativeGithubTool}`,
   ...nativeBrowserTools.map((name) => `mcp:${nativeBrowserServer}-browser_${name}`),
 ];
+const nativeSeatsServer = "seats-aero";
 
 function nativeBrowserServerConfig(directory) {
   return {
@@ -751,7 +752,51 @@ export async function createNativeCopilotSession({
     // The process owner awaits close and reports settlement errors.
     void close().catch(() => undefined);
   });
+  let seatsAttached = false;
   return {
+    async configureSeatsAero(config) {
+      if (!config && !seatsAttached) {
+        return;
+      }
+      if (!config) {
+        await session.rpc.mcp.stopServer({ serverName: nativeSeatsServer });
+        seatsAttached = false;
+      }
+      const availableTools = [...nativeAssistantToolFilter];
+      let unavailable = false;
+      if (config) {
+        try {
+          if (!seatsAttached) {
+            await session.rpc.mcp.startServer({
+              serverName: nativeSeatsServer,
+              config: { ...config, disableToolCache: true, deferTools: "never", timeout: 15_000 },
+            });
+            seatsAttached = true;
+          }
+          const { tools } = await session.rpc.mcp.listTools({ serverName: nativeSeatsServer });
+          for (const { name } of tools) {
+            if (/^[A-Za-z0-9_.:-]{1,128}$/u.test(name)) {
+              availableTools.push(`mcp:${nativeSeatsServer}-${name}`);
+            }
+          }
+        } catch (error) {
+          sessionSignal.throwIfAborted();
+          if (!(error instanceof Error)) {
+            throw error;
+          }
+          unavailable = true;
+          if (seatsAttached) {
+            await session.rpc.mcp.stopServer({ serverName: nativeSeatsServer });
+            seatsAttached = false;
+          }
+        }
+      }
+      const { success } = await session.rpc.options.update({ tools: { availableTools } });
+      if (!success) {
+        throw new Error("The SDK could not apply the Seats.aero tool filter.");
+      }
+      return unavailable ? "unavailable" : undefined;
+    },
     ...(historyOnly && {
       async importMessage(event) {
         sessionSignal.throwIfAborted();

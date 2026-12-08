@@ -385,6 +385,23 @@ expectRefusal {
   _ = try nativeExchange(["type": "close", "prepareSdk": true])
 }
 _ = try nativeExchange(nativeTurn)
+var seatsTurn = nativeTurn
+seatsTurn["seatsAero"] = true
+let seatsExchange = try nativeExchange(seatsTurn)
+try seatsExchange.validateResponse(json([
+  "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
+  "frame": ["type": "seatsRequest", "turnId": requestID, "requestId": jobID, "method": "POST"],
+]))
+_ = try nativeExchange([
+  "type": "seatsResponse", "turnId": requestID, "requestId": jobID,
+  "status": 200, "contentType": "application/json", "data": "e30=",
+])
+expectRefusal {
+  _ = try nativeExchange([
+    "type": "seatsResponse", "turnId": requestID, "requestId": "bad-id", "status": 200,
+  ])
+}
 for tier in ["default", "long_context"] {
   var copilotTurn = nativeTurn
   copilotTurn["model"] = "claude-haiku-5.5"

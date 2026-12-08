@@ -77,6 +77,7 @@ type TurnInput = {
   turn: Omit<Turn, "type" | "turnId" | "imageCount" | "traceWarmSdk">;
   images?: NativeImages;
   authority: Authority;
+  onSeatsAeroCall?(call: import("./seats-aero-mcp.js").SeatsAeroCall): void;
   onFrame?(type: NativeSessionEvent["type"], tool?: string): void;
   onToolExposure?(
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
@@ -725,6 +726,7 @@ export async function openMemberWorkerNativeSession(options: {
       const tools = new Set(input.turn.tools.map(({ name }) => name));
       const handled = new Set<string>();
       const sparkyRequests = new Set<string>();
+      const seatsRequests = new Set<string>();
       let sparkyInput: { id: string; chunks: Uint8Array[]; bytes: number } | undefined;
       let sparkyOutput: ReturnType<typeof exchangeNativeSparkyResponse> | undefined;
       type SparkyFrame = Awaited<ReturnType<NonNullable<typeof sparkyOutput>["next"]>>;
@@ -932,6 +934,45 @@ export async function openMemberWorkerNativeSession(options: {
                   event.requestId,
                 );
               }
+              break;
+            }
+            case "seatsRequest": {
+              if (!turn.seatsAero || !input.onSeatsAeroCall || seatsRequests.has(event.requestId)) {
+                throw unexpected();
+              }
+              if (seatsRequests.size >= 64) {
+                outbound = {
+                  type: "seatsResponse",
+                  turnId,
+                  requestId: event.requestId,
+                  status: 429,
+                };
+                break;
+              }
+              seatsRequests.add(event.requestId);
+              const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
+              const result = await relaySeatsAeroMcp(
+                event,
+                {
+                  async revalidate() {
+                    await admitted.revalidate();
+                    if (current !== admitted) {
+                      await current.revalidate();
+                    }
+                  },
+                  assertCurrent() {
+                    admitted.assertCurrent();
+                    current.assertCurrent();
+                  },
+                },
+                signal,
+                (call) => {
+                  // Discovery does not spend a tool call and must not suppress model fallback.
+                  replaySafe = false;
+                  input.onSeatsAeroCall?.(call);
+                },
+              );
+              outbound = { type: "seatsResponse", turnId, requestId: event.requestId, ...result };
               break;
             }
             case "tool": {

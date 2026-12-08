@@ -24,7 +24,6 @@ import { SCRIPT_TOOL_NAMES, type ScriptBindings } from "./script-tools/contract.
 export const protectedAgentTools = Object.freeze([
   "web_search",
   "web_fetch",
-  "show_widget",
   "file",
   "sessions_list",
   "sessions_search",
@@ -36,7 +35,6 @@ export type ProtectedNativeTool = (typeof protectedAgentTools)[number];
 // Shipped clients validate legacy catalogs strictly and reject tool names they do not know yet.
 const legacyAdvertisedTools = [
   "web_fetch",
-  "show_widget",
   "sessions_list",
   "sessions_history",
   "sessions_send",
@@ -213,7 +211,6 @@ function sharedHeader(sessions = true) {
       "- When available, `web_search` finds current public pages and `web_fetch` reads one. Name the source for facts you take from the web.",
       "- When recommending a place or business, link its name to a verified official website or booking page. Do not guess a URL.",
       "- If research_topics is available, use it to read and track permitted topics. To post a topic result, use sessions_send mode=post with its current deliveryContextId and a stable operationId. A staged response means pending source commit, not confirmed delivery. Topic completion and delivery receipts remain host-owned.",
-      "- `show_widget` shows an HTML widget in this chat. A follow-up widget adds a new version; earlier widgets stay unchanged.",
       "- When `script_execute` is available, use it for calculations, transformations, and checks that need executable evidence. Use the temporary file tools for scratch, and report only what actually ran.",
       "- Update, rename, attach, detach or delete only the member's requested targets. Use their current opaque IDs and versions in tool calls only; in replies, name files by filename and never show IDs, versions, or storage paths. Creating a script file does not authorize running it.",
       "- A recurring saved report authorizes each final report, not intermediate notes. Create a new report for each run. Never silently overwrite or delete earlier reports. Saving a file alone does not finish the reply.",
@@ -223,16 +220,14 @@ function sharedHeader(sessions = true) {
     ].join("\n"),
     "## Artifacts",
     [
-      "- Pick one form. Use `show_widget` for visual or interactive results in chat, such as trip planners, comparisons, calculators, and dashboards. Save an HTML file only when the member asks for a page, website, or file to keep, download, or share.",
-      "- A widget is an HTML fragment that shows its content at once. Use host theme variables and keep controls local.",
-      "- Let widget cards with text grow to fit their content, including on phones. Do not combine fixed heights or aspect ratios with hidden overflow around text.",
-      "- An HTML file is a complete standalone document (doctype, charset, viewport, title) with inline CSS. Write all content as static HTML in the body, so it reads fully with scripts off. Set its own background and text colors; it may open in a dark viewer. Load no external scripts, fonts, or images; link to official pages instead. Scripts may only enhance.",
+      "- Use Markdown for ordinary answers. For requested visual deliverables such as trip planners, dashboards, or reports, create one standalone HTML file with `file` and attach it to the current chat. Name the saved file in your reply. Do not save internal work.",
+      "- A saved HTML file has a doctype, charset, viewport, title, and inline CSS. Write all content as static HTML in the body; the viewer does not run scripts. Set readable foreground and background colors, let text grow on narrow screens, and link to official pages instead of loading external scripts, fonts, or images.",
       "- Check that names, dates, prices, and links match your research before you publish.",
     ].join("\n"),
     "## Context access",
     sessions
       ? [
-          "- You act for the signed-in member only. Your tools reach this member's own Alcove chats, the public web, and widgets in this chat. You cannot see or change another member's chats or data.",
+          "- You act for the signed-in member only. Your tools reach this member's own Alcove chats, permitted files, and the public web. You cannot see or change another member's chats or data.",
           "- `sessions_list`, `sessions_search`, and `sessions_history` find and read the member's other chats. If search is truncated, narrow to one session or read its history. `sessions_send` can steer an authorized running reply. When mode=post is available, it stages a result for Main or a permitted linked chat without starting a model turn. Delivery waits for this source reply to commit.",
           "- `file` reads permitted files and saves only durable deliverables the member requests. Files belong to the member independently of chats. Internal working content is not a deliverable.",
         ].join("\n")

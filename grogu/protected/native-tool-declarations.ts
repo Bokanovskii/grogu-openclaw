@@ -17,7 +17,6 @@ import { declareSessionsHistoryTool } from "../../src/agents/tools/sessions-hist
 import { declareSessionsListTool } from "../../src/agents/tools/sessions-list-tool.js";
 import { declareSessionsSearchTool } from "../../src/agents/tools/sessions-search-tool.js";
 import { declareSessionsSendTool } from "../../src/agents/tools/sessions-send-tool.js";
-import { declarePrivateWidgetTool } from "../../src/canvas/widget-tool.js";
 import { collectClawToolPolicyCandidates } from "../../src/claws/tool-policy-candidates.js";
 import { resolveControlUiSessionLinkBase } from "../../src/config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
@@ -51,7 +50,6 @@ export function declareProtectedNativeTools(policy: NativeToolPolicy) {
   const linkOptions = { sessionLinkBase: resolveControlUiSessionLinkBase(config) };
   const coreDefinitions: PluginToolDeclaration[] = [
     installedSkillReadDefinition,
-    declarePrivateWidgetTool(),
     declareSessionsListTool({ ...linkOptions, supportsActiveOnly: !embedded }),
     declareSessionsHistoryTool(linkOptions),
     declareSessionsSearchTool(linkOptions),
@@ -84,7 +82,6 @@ export function declareProtectedNativeTools(policy: NativeToolPolicy) {
     hasAutomationGrant: false,
   });
   const pluginPolicy = resolveCodingPluginToolPolicy(capabilityProfile, ownerOnlyCoreToolDenylist);
-  const clientCaps = ["inline-widgets"];
   const plugins = declareOpenClawPluginToolsForOptions({
     options: {
       ...pluginPolicy,
@@ -95,7 +92,6 @@ export function declareProtectedNativeTools(policy: NativeToolPolicy) {
       requesterAgentIdOverride: agentId,
       senderIsOwner: policy.senderIsOwner,
       memoryAudience: policy.memoryAudience,
-      clientCaps,
     },
     resolvedConfig: config,
     existingToolNames: new Set(coreCandidates.map((tool) => tool.name)),
@@ -106,7 +102,7 @@ export function declareProtectedNativeTools(policy: NativeToolPolicy) {
     return undefined;
   }
   const candidates = applyModelProviderToolPolicy(
-    filterToolsByClientCaps([...coreCandidates, ...plugins], clientCaps),
+    filterToolsByClientCaps([...coreCandidates, ...plugins], undefined),
     {
       config,
       agentId: capabilityProfile.policy.agentId,

@@ -1472,6 +1472,8 @@ return an ETag, and stream version-pinned reads. Widget viewing keeps the existi
 HTML limit and sandbox contract. Saved file references appear in negotiated
 messages and `file` stream events. Saving alone does not complete
 a reply. A failed reply publication does not delete a committed file.
+Completed native replies keep their saved file cards when reopened, including
+replies stored in Main's SDK journal.
 
 Shared routes use `/shared/chats/:owner/:chat/artifacts/:id` with optional
 `/download` or `/widget`. They require a surviving chat grant and a current

@@ -4,6 +4,7 @@ import {
   ProtectedModelFallbackReasonSchema,
   ProtectedResearchTopicIdSchema,
   type ProtectedActivity,
+  type ProtectedFileReference,
   type ProtectedMessage,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -438,6 +439,7 @@ export async function runNativeProtectedTurn(options: {
     }
   >();
   const retainedWidgets = new Map<string, { id: string; title: string }>();
+  const retainedFiles = new Map<string, ProtectedFileReference>();
   const retainedSources = new Map<string, Source>();
   const publishSources = async (sources: Source[]) => {
     const added = [];
@@ -735,6 +737,7 @@ export async function runNativeProtectedTurn(options: {
       retainedWidgets.set(event.callId, widget);
     }
     for (const file of projection.files ?? []) {
+      retainedFiles.set(file.id, file);
       await turn.file?.(file);
     }
     const activity =
@@ -1314,6 +1317,7 @@ export async function runNativeProtectedTurn(options: {
                 activityOrder: activityOrderForJournal,
               }),
             ...(widgets.length && { widgets }),
+            ...(retainedFiles.size && { files: [...retainedFiles.values()] }),
             ...(retainedSources.size && { sources: [...retainedSources.values()] }),
           },
         });
@@ -1556,12 +1560,14 @@ export async function runNativeProtectedTurn(options: {
         },
       }),
       ...(modelFallback && { protectedModelFallback: modelFallback }),
+      ...(retainedFiles.size && { protectedNativeFiles: [...retainedFiles.values()] }),
       ...(retainedSources.size && { protectedNativeSources: [...retainedSources.values()] }),
     } satisfies SessionTranscriptAssistantMessage & {
       protectedAnsweringModel: unknown;
       protectedFallbackReason?: string;
       protectedRequestedModel?: unknown;
       protectedModelFallback?: ProtectedMessage["modelFallback"];
+      protectedNativeFiles?: ProtectedFileReference[];
       protectedNativeSources?: Source[];
     };
     const guards = {

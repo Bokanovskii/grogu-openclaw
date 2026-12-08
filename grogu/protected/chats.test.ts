@@ -489,6 +489,12 @@ test("Main journal import must resolve stored notification targets before publis
     requestedModel: { provider: "sparky", id: "primary-fixture" },
     effectiveModel: { provider: "github-copilot", id: "fixture" },
   } as const;
+  const savedFile = {
+    id: `artifact-${randomUUID()}`,
+    version: randomUUID(),
+    name: "studio.html",
+    size: 42,
+  };
   const saved = await custody.publish(
     {
       leaseId: custody.opening.leaseId,
@@ -516,12 +522,13 @@ test("Main journal import must resolve stored notification targets before publis
       ownerTestSessionHash,
       userText: "Disposable.",
       answer: "Synthetic reply.",
-      reply: { answeringModel: modelFallback.effectiveModel, modelFallback },
+      reply: { answeringModel: modelFallback.effectiveModel, modelFallback, files: [savedFile] },
     },
   );
   const currentReply = (await chats.reopen().read(authority, chatId)).messages.at(-1);
   assert.deepEqual(currentReply?.answeringModel, modelFallback.effectiveModel);
   assert.deepEqual(currentReply?.modelFallback, modelFallback);
+  assert.deepEqual(currentReply?.files, [savedFile]);
   const afterSend = await reopened.readEntry(authority, chatId);
   assert.ok(afterSend.lifecycleRevision);
   const sharePin = await reopened.withRefreshedSharePin(

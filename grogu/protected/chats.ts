@@ -1719,6 +1719,16 @@ export function createProtectedChats(options: {
                 ...projections,
                 ...(nativeReply &&
                 status === "complete" &&
+                Array.isArray(message.protectedNativeFiles)
+                  ? {
+                      files: message.protectedNativeFiles.filter(
+                        (file): file is ProtectedFileReference =>
+                          Value.Check(ProtectedFileReferenceSchema, file),
+                      ),
+                    }
+                  : {}),
+                ...(nativeReply &&
+                status === "complete" &&
                 Array.isArray(message.protectedNativeSources)
                   ? { sources: projectWebSources(message.protectedNativeSources) }
                   : {}),
@@ -2302,6 +2312,7 @@ export function createProtectedChats(options: {
               | "activity"
               | "activityOrder"
               | "widgets"
+              | "files"
             >;
           },
         ) {

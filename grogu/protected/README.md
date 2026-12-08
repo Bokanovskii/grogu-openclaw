@@ -6136,12 +6136,24 @@ Existing installations need this runtime command and the updated maintenance and
 control helpers before the automatic gates are available.
 Do not treat this child-recovery check as a complete release acceptance test.
 
-After the protected host is ready, run the production request matrix in a
-serial Release window with the isolated owner test grant:
+After each release, run a small live check in the isolated owner test lane.
+Run the two commands in order and use a new private witness for each command.
 
 ```sh
 node scripts/alcove-production-matrix.mjs \
-  --owner-test --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC \
+  --owner-test --owner-tools --model github-copilot/gpt-6-luna \
+  --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC --witness NEW_PRIVATE_LUNA_JSON
+node scripts/alcove-production-matrix.mjs \
+  --owner-test --model github-copilot/claude-haiku-5.5 \
+  --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC --witness NEW_PRIVATE_HAIKU_JSON
+```
+
+Run the full production request matrix only for model or runtime routing
+changes, or on request. Run it in a serial Release window:
+
+```sh
+node scripts/alcove-production-matrix.mjs \
+  --owner-test --owner-tools --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC \
   --witness NEW_PRIVATE_JSON
 ```
 
@@ -6149,7 +6161,7 @@ The grant gives the test member access to the owner's Copilot catalog.
 The runner makes sure that the grant uses the ordinary test member's storage.
 Owner tools and connections still act on the owner's data.
 It checks each admitted model in the live catalog in a new and resumed chat.
-For each model, it also checks one tool call in a separate disposable chat.
+With `--owner-tools`, it checks one tool call per model in a separate disposable chat.
 The tool prints a test code and does not read or change the owner's data.
 It records streamed replies, saved replies, latency, and fixture deletion.
 Use `--model PROVIDER/ID --tools` without `--owner-test` for the public tool cases.
@@ -6163,7 +6175,7 @@ rules to fill gaps in this matrix.
 
 ### Production warm path
 
-After each release, run the warm path check in the same serial Release window.
+Run the warm path check for runtime routing changes or on request.
 A warm worker is a signed-in worker with tools ready when Send claims it. Use the
 isolated owner test lane, which has owner permissions but uses the test member's
 storage. Do not use the owner's real Main chat.

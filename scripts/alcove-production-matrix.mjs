@@ -94,19 +94,24 @@ async function main() {
       model: { type: "string" },
       "catalog-only": { type: "boolean" },
       "owner-test": { type: "boolean" },
+      "owner-tools": { type: "boolean" },
       tools: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) {
     console.log(
-      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--owner-test] [--catalog-only | --model PROVIDER/ID] [--tools]",
+      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--owner-test [--owner-tools]] [--catalog-only | --model PROVIDER/ID] [--tools]",
     );
     return;
   }
   requireFact(
     !values["owner-test"] || !values.tools,
     "Run public tool fixtures without --owner-test.",
+  );
+  requireFact(
+    !values["owner-tools"] || (values["owner-test"] && !values["catalog-only"]),
+    "Run owner tool fixtures with --owner-test and without --catalog-only.",
   );
   const deadline = Date.parse(values.until ?? "");
   requireFact(
@@ -194,7 +199,7 @@ async function main() {
   requireFact(uuid.test(me.user?.id ?? ""), "No admitted test profile.");
   headers["X-Grogu-Profile"] = me.user.id;
   let catalogProfile = me;
-  if (values["owner-test"]) {
+  if (values["owner-tools"]) {
     const token = execFileSync(
       "/usr/bin/security",
       ["find-generic-password", "-s", "ai.grogu.alcove-owner-test", "-a", origin, "-w"],

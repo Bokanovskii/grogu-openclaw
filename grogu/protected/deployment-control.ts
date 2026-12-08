@@ -25,6 +25,16 @@ import type { OnProtectedResponseSettled } from "./server.js";
 
 const acceptanceAction = "member-worker-acceptance";
 export const ownerCopilotQualificationAction = "qualify-owner-copilot";
+const storageAlertActions = {
+  "host-storage-alert-20": { thresholdGiB: 20 },
+  "host-storage-alert-30": { thresholdGiB: 30 },
+  "worker-storage-alert-warning": { pressure: "warning" },
+  "worker-storage-alert-critical": { pressure: "critical" },
+} as const;
+
+export function getStorageAlertAction(action: string) {
+  return Object.entries(storageAlertActions).find(([name]) => name === action)?.[1];
+}
 const disclosureHoldAction = "hold-disclosure";
 const disclosureStatusAction = "disclosure-status";
 const disclosureFenceAction = "fence-disclosure";
@@ -72,7 +82,12 @@ type DisclosureRuntime = {
   chatDisclosures: { closeTrackedAdmission: CloseLocalDisclosure };
 };
 const actionsByTarget = {
-  runtime: ["drain", acceptanceAction, ownerCopilotQualificationAction],
+  runtime: [
+    "drain",
+    acceptanceAction,
+    ownerCopilotQualificationAction,
+    ...Object.keys(storageAlertActions),
+  ],
   entry: ["begin", "ready", "status", "probe"],
 };
 type DeploymentControlTarget = keyof typeof actionsByTarget;
@@ -86,6 +101,9 @@ function controlActions(target: DeploymentControlTarget) {
 }
 
 function operationTimeout(action: string) {
+  if (getStorageAlertAction(action)) {
+    return 35_000;
+  }
   if (action === disclosureHoldAction || action === disclosureStatusAction) {
     return disclosureTimeoutMs;
   }
@@ -346,6 +364,12 @@ export function callProtectedDeploymentControl(
   return callControl(socketPath, action);
 }
 
+export class DeploymentControlHttpError extends Error {
+  constructor(readonly statusCode: number | undefined) {
+    super("Deployment control refused the operation. Inspect the service logs.");
+  }
+}
+
 function callControl(
   socketPath: string,
   action: string,
@@ -377,9 +401,7 @@ function callControl(
         response.on("end", () => {
           try {
             if (response.statusCode !== 200) {
-              throw new Error(
-                "Deployment control refused the operation. Inspect the service logs.",
-              );
+              throw new DeploymentControlHttpError(response.statusCode);
             }
             resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown);
           } catch (error) {

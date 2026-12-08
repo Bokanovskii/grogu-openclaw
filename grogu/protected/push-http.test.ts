@@ -11,13 +11,23 @@ import { migrateProtectedSubjects } from "./admission-store.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 
 void test("members manage their own push devices and only the owner receives request pushes", async (t) => {
+  let storageRejection: number | undefined;
   const sendNotification = mock.fn(
-    async (subscription: { endpoint: string }, _payload: string, _options?: unknown) => {
+    async (
+      subscription: { endpoint: string },
+      _payload: string,
+      _options?: { timeout?: number },
+    ) => {
       if (subscription.endpoint.endsWith("/expired")) {
         throw Object.assign(new Error("private expired response"), { statusCode: 410 });
       }
       if (subscription.endpoint.endsWith("/offline")) {
         throw new Error("private transport failure");
+      }
+      if (storageRejection) {
+        throw Object.assign(new Error("private rejection response"), {
+          statusCode: storageRejection,
+        });
       }
       return { statusCode: 201 };
     },
@@ -275,8 +285,12 @@ void test("members manage their own push devices and only the owner receives req
   sendNotification.mock.resetCalls();
 
   const { notifyProtectedHostStorage, notifyProtectedWorkerStorage } = await import("./push.js");
-  await notifyProtectedHostStorage({ stateDir, issuer, ownerSubject, thresholdGiB: 30 });
-  await notifyProtectedWorkerStorage({ stateDir, issuer, ownerSubject, pressure: "critical" });
+  const hostAlert = { stateDir, issuer, ownerSubject, thresholdGiB: 30 } as const;
+  assert.equal(await notifyProtectedHostStorage(hostAlert), true);
+  assert.equal(
+    await notifyProtectedWorkerStorage({ stateDir, issuer, ownerSubject, pressure: "critical" }),
+    true,
+  );
   assert.deepEqual(
     sendNotification.mock.calls.map(({ arguments: [device, payload] }) => [
       device.endpoint,
@@ -286,6 +300,95 @@ void test("members manage their own push devices and only the owner receives req
       [subscription.endpoint, { tag: "host-storage-low:30" }],
       [subscription.endpoint, { tag: "worker-storage-low:critical" }],
     ],
+  );
+  sendNotification.mock.resetCalls();
+  const logs: string[] = [];
+  const stderr = t.mock.method(process.stderr, "write", (line: string) => {
+    logs.push(line);
+    return true;
+  });
+  try {
+    storageRejection = 429;
+    await assert.rejects(notifyProtectedHostStorage(hostAlert), /Owner push delivery failed/);
+    storageRejection = undefined;
+    await assert.rejects(
+      notifyProtectedHostStorage({
+        ...hostAlert,
+        assertCurrent() {
+          throw new Error("private authority failure");
+        },
+      }),
+      /private authority failure/,
+    );
+  } finally {
+    stderr.mock.restore();
+  }
+  assert.deepEqual(
+    logs.map((line) => JSON.parse(line)),
+    [
+      {
+        event: "storage-alert-push",
+        tag: "host-storage-low:30",
+        phase: "provider-send",
+        outcome: "rejected",
+        statusCodes: [429],
+        attempted: 1,
+        accepted: 0,
+        expired: 0,
+        failed: 1,
+      },
+      {
+        event: "storage-alert-push",
+        tag: "host-storage-low:30",
+        phase: "device-selection",
+        outcome: "failed",
+        statusCodes: [],
+      },
+    ],
+  );
+  sendNotification.mock.resetCalls();
+
+  await subscribe(
+    ownerSubject,
+    { ...subscription, endpoint: offlineEndpoint },
+    "admin/push/subscribe",
+  );
+  const partialLogs: string[] = [];
+  const partialStderr = t.mock.method(process.stderr, "write", (line: string) => {
+    partialLogs.push(line);
+    return true;
+  });
+  try {
+    assert.equal(await notifyProtectedHostStorage(hostAlert), true);
+  } finally {
+    partialStderr.mock.restore();
+  }
+  assert.deepEqual(
+    partialLogs.map((line) => JSON.parse(line)),
+    [
+      {
+        event: "storage-alert-push",
+        tag: "host-storage-low:30",
+        phase: "provider-send",
+        outcome: "partially-accepted",
+        statusCodes: [201],
+        attempted: 2,
+        accepted: 1,
+        expired: 0,
+        failed: 1,
+      },
+    ],
+  );
+  assert.ok(
+    sendNotification.mock.calls.every(({ arguments: [, , options] }) => options?.timeout === 5_000),
+  );
+  assert.equal(
+    (
+      await call(`${api}/admin/push/unsubscribe`, "POST", ownerSubject, {
+        endpoint: offlineEndpoint,
+      })
+    ).status,
+    200,
   );
   sendNotification.mock.resetCalls();
 

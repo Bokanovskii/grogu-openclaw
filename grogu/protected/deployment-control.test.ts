@@ -38,7 +38,15 @@ test("private runtime control carries only fixed empty operations", async (t) =>
     return { operation: action };
   });
   assert.equal((await lstat(f.socketPath)).mode & 0o777, 0o600);
-  const operations = ["member-worker-acceptance", "drain", "qualify-owner-copilot"];
+  const operations = [
+    "member-worker-acceptance",
+    "drain",
+    "qualify-owner-copilot",
+    "host-storage-alert-20",
+    "host-storage-alert-30",
+    "worker-storage-alert-warning",
+    "worker-storage-alert-critical",
+  ];
   for (const action of operations) {
     assert.deepEqual(await callProtectedDeploymentControl(f.socketPath, action), {
       operation: action,
@@ -64,6 +72,8 @@ test("private control rejects methods, payloads and caller-selected options befo
     { method: "GET", route: "/member-worker-acceptance" },
     { method: "POST", route: "/member-worker-acceptance?runId=chosen" },
     { method: "POST", route: "/qualify-owner-copilot?profile=chosen" },
+    { method: "POST", route: "/host-storage-alert-30?profile=chosen" },
+    { method: "POST", route: "/host-storage-alert-25" },
     { method: "POST", route: "/execute" },
     { method: "POST", route: "/begin" },
     { method: "POST", route: "/ready" },

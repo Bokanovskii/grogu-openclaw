@@ -669,6 +669,9 @@ This gives a disposable worker proof room to meet its 33 GiB start requirement.
 It sends one owner push below 30 GiB and another below 20 GiB. Each threshold
 stays claimed until free space returns to 30 GiB. The job does not retry an
 uncertain send. Treat its log as an attempt record, not a delivery receipt.
+The job asks the running Alcove service to send the push through its private
+control socket. The Alcove runtime log records the send phase and any HTTP
+status from the push provider. A failed push does not undo or hide the sweep.
 
 The job scans managed scratch under `~/.grogu-release-scratch` and allowlisted
 legacy stages in the operator's home. It

@@ -1,10 +1,12 @@
 import errno
+from contextlib import redirect_stderr
 import hashlib
 import importlib.util
 import io
 import json
 import os
 import plistlib
+import subprocess
 import sys
 import tempfile
 import time
@@ -403,6 +405,22 @@ class HostStorageCleanup(unittest.TestCase):
                 cleanup.alert(receipt, set(), [30, 20])
             dispatch.assert_not_called()
         self.assertEqual(receipt["sent"], [])
+
+    def test_failed_alert_preserves_sweep_receipt_and_is_not_retried(self):
+        receipt = {"swept": "2026-12-07", "sent": []}
+        error = subprocess.CalledProcessError(1, ["maintenance"])
+        log = io.StringIO()
+        with patch.object(cleanup.pwd, "getpwnam"), patch.object(
+            cleanup, "as_user", side_effect=error
+        ) as dispatch, patch.object(cleanup, "save") as save, redirect_stderr(log):
+            self.assertFalse(cleanup.alert(receipt, set(), [30]))
+            self.assertTrue(cleanup.alert(receipt, {30}, []))
+            dispatch.assert_called_once()
+            save.assert_called_once_with({"swept": "2026-12-07", "sent": [30]})
+        result = json.loads(log.getvalue().splitlines()[0])
+        self.assertEqual(result["phase"], "maintenance-dispatch")
+        self.assertEqual(result["reason"], "maintenance-exit")
+        self.assertIsNone(result["httpStatus"])
 
     def test_worker_alerts_escalate_once_and_only_rearm_on_recovery(self):
         receipt = {"swept": "", "sent": [30]}

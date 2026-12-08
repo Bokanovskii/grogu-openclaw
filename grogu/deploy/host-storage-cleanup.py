@@ -671,8 +671,14 @@ def alert(receipt, sent, due, *, worker=False):
             service = pwd.getpwnam("groguProtected")
             as_user(service, ["/Library/PrivilegedHelperTools/ai.grogu.protected-maintain",
                               "run", action, str(threshold)], timeout=45)
-        except (subprocess.SubprocessError, OSError, KeyError):
+        except (subprocess.SubprocessError, OSError, KeyError) as error:
             label = f"Worker disk {threshold}" if worker else f"Host storage {threshold} GiB"
+            reason = ("timeout" if isinstance(error, subprocess.TimeoutExpired)
+                      else "maintenance-exit" if isinstance(error, subprocess.CalledProcessError)
+                      else "maintenance-unavailable")
+            print(json.dumps({"event": "storage-alert-push", "phase": "maintenance-dispatch",
+                              "action": action, "threshold": threshold, "reason": reason,
+                              "httpStatus": None}), file=sys.stderr, flush=True)
             print(f"{label} push failed; not retried.",
                   file=sys.stderr, flush=True)
             ok = False

@@ -121,6 +121,7 @@ type IdleSession = {
   chatId: string;
   sessionId: string;
   binding: string;
+  reasoningEffort?: Send["turn"]["reasoningEffort"];
   history: string;
   anchor: TranscriptEntryAnchor;
   expires: number;
@@ -1156,7 +1157,7 @@ export async function runNativeProtectedTurn(options: {
       images.length === 0 &&
       selectedStart === 0 &&
       messages.length === options.history.length + 1;
-    // Partition by transcript target and live model configuration.
+    // Partition by transcript target and model settings that require a new SDK session.
     // Do not store a credential, a prompt, or transcript text in the host index.
     const cacheKeyForSparky = cacheable && sparky ? await options.resolveSparkyKey() : undefined;
     const binding = cacheable
@@ -1165,7 +1166,6 @@ export async function runNativeProtectedTurn(options: {
           selected.accountGrantId,
           selected.contextSize,
           contextTier,
-          reasoningEffort,
           reasoningSummary,
           streamReasoning,
           github,
@@ -1227,6 +1227,10 @@ export async function runNativeProtectedTurn(options: {
       previous &&
       previous.expires > performance.now() &&
       previous.binding === binding &&
+      (previous.reasoningEffort === reasoningEffort ||
+        ("resident" in previous &&
+          previous.reasoningEffort !== undefined &&
+          reasoningEffort !== undefined)) &&
       options.history.at(-1)?.id === previous.anchor.entryId &&
       previous.history === digest(messages.slice(0, -1))
     ) {
@@ -1799,6 +1803,7 @@ export async function runNativeProtectedTurn(options: {
           chatId: turn.id,
           sessionId: primary.sessionId,
           binding: primary.binding,
+          reasoningEffort: primary.input.turn.reasoningEffort,
           anchor,
           history: digest([...messages, { role: "assistant", text: reply.text }]),
           expires: performance.now() + idleSessionMaxAgeMs,

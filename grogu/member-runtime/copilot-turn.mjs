@@ -974,18 +974,35 @@ export async function createNativeCopilotSession({
           if (sparky && model !== `sparky/${sparky.model}`) {
             throw new Error("This session cannot select a GitHub Copilot model.");
           }
-          await Promise.race([
-            setup.promise,
-            session.setModel(model, {
-              reasoningEffort,
-              ...(reasoningSummary && { reasoningSummary }),
-              ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
-              ...(sparky &&
-                contextSize !== undefined && {
-                  modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
-                }),
-            }),
-          ]);
+          if (
+            !sparky &&
+            selectedModel?.id === model &&
+            reasoningEffort !== undefined &&
+            reasoningSummary === selectedModel.reasoningSummary &&
+            contextSize === selectedModel.contextSize &&
+            (effectiveTier ?? "default") === (selectedModel.contextTier ?? "default")
+          ) {
+            const applied = await Promise.race([
+              setup.promise,
+              session.rpc.model.setReasoningEffort({ reasoningEffort }),
+            ]);
+            if (applied.reasoningEffort !== reasoningEffort) {
+              throw new Error("The SDK could not apply the requested reasoning effort.");
+            }
+          } else {
+            await Promise.race([
+              setup.promise,
+              session.setModel(model, {
+                reasoningEffort,
+                ...(reasoningSummary && { reasoningSummary }),
+                ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
+                ...(sparky &&
+                  contextSize !== undefined && {
+                    modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
+                  }),
+              }),
+            ]);
+          }
           selectedModel = {
             id: model,
             reasoningEffort,

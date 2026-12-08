@@ -144,7 +144,7 @@ async function serverAccountFixture(
                 provider: "github-copilot",
                 id: modelId,
                 label: "Luna",
-                thinking: { levels: ["medium"], default: "medium" },
+                thinking: { levels: ["low", "medium"], default: "medium" },
               },
               definition: {
                 id: modelId,
@@ -303,6 +303,7 @@ void test("server-account first turns preserve warm routing and account lifetime
   const starts = new Map<string, string | undefined>();
   const sends: string[] = [];
   let lastPrompt: string | undefined;
+  let lastEffort: string | undefined;
   const parked = new Set<string>();
   const closeDisconnected = new MemberWorkerConnectionLost("Resident close disconnected.");
   let disconnectCloseFor: string | undefined;
@@ -407,6 +408,7 @@ void test("server-account first turns preserve warm routing and account lifetime
             if (frame?.type === "turn") {
               sends.push(request.workspaceId);
               lastPrompt = frame.prompt;
+              lastEffort = frame.reasoningEffort;
               return {
                 ...base,
                 admitted: true,
@@ -645,7 +647,7 @@ void test("server-account first turns preserve warm routing and account lifetime
             provider: "github-copilot",
             model: modelId,
             account: "server",
-            thinking: "medium",
+            thinking: run === "ready" ? "low" : "medium",
             text: "Continue the saved chat.",
           }),
         });
@@ -655,6 +657,8 @@ void test("server-account first turns preserve warm routing and account lifetime
         assert.doesNotMatch(followUpStream, /"type":"error"/u);
         assert.equal(sends.at(-1), workspace, "The next Send must use the first turn's workspace.");
         assert.equal(claims.at(-1), workspace);
+        assert.equal(lastEffort, run === "ready" ? "low" : "medium");
+        assert.equal(lastPrompt, "Continue the saved chat.");
         assert.deepEqual(
           (await fixture.readChat(chatId)).messages.map(({ role, text }) => [role, text]),
           [

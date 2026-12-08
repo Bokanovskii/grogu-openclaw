@@ -46,7 +46,7 @@ const automationDefinitions = {
   proposeCreate: {
     name: "automations_propose_create",
     description:
-      "Propose a new automation for the member to review and save; load the automations skill for design guidance.",
+      "When the member asks to set up an automation and the chat establishes the check and notification condition, call this now to show the review card. Choose a sensible recurring schedule if none was specified. This proposes the draft; the member reviews and saves it.",
     parameters: AutomationsChatProposeCreateParametersSchema,
   },
   proposePatch: {

@@ -1355,10 +1355,13 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const copilotModel = "gpt-6-luna";
   const delegationPat = "github_pat_syntheticDedicated";
   const timingRecords: Record<string, unknown>[] = [];
+  const authoringRecords: Record<string, unknown>[] = [];
   const originalInfo = console.info;
   t.mock.method(console, "info", (tag: unknown, payload: unknown) => {
     if (tag === "[protected-turn-timing]" && typeof payload === "string") {
       timingRecords.push(JSON.parse(payload));
+    } else if (tag === "[protected-automation-authoring]" && typeof payload === "string") {
+      authoringRecords.push(JSON.parse(payload));
     } else {
       originalInfo(tag, payload);
     }
@@ -2758,6 +2761,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     const chatId = events.find(({ type }) => type === "start")?.chatId;
     assert.ok(chatId);
     assert.equal(warmedTargets.at(-1), chatId);
+    assert.deepEqual(
+      authoringRecords.filter((record) => record.requestId === requestId),
+      setup ? [{ requestId, finalKind: "tool_call" }] : [],
+    );
     if (setup) {
       const cards = events.filter(({ type }) => type === "automation-proposal");
       assert.equal(cards.length, 1);

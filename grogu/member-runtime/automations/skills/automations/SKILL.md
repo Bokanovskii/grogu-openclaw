@@ -5,11 +5,16 @@ description: Design, create, or update Alcove automations with clear checks, sch
 
 # Automations
 
-Use the available chat tools to research the request before drafting. For an
-edit, read the saved automation and preserve choices the member did not ask to
-change. To revise an unsaved proposal, use the latest proposal in this chat.
-Ask about missing details; do not invent a location, credential, time zone, or
-decision threshold.
+If the member asks to set up a new automation and the chat establishes what to
+check and when to notify them, call `automations_propose_create` in this turn.
+Do not stop after describing a plan or ask the member to confirm before showing
+the card. The card is the confirmation step. Ask only if an essential detail
+cannot be found in the chat and guessing it would make the check wrong.
+
+Research when it helps make the check actionable; a proposal does not require a
+successful test run. For an edit, read the saved automation and preserve choices
+the member did not ask to change. To revise an unsaved proposal, use the latest
+proposal in this chat. Do not invent a location, credential, or time zone.
 
 ## Write the instructions for the run
 
@@ -28,8 +33,10 @@ decision threshold.
 ## Set the schedule, model, and access
 
 - Use a calendar schedule and a time zone for a wall-clock time, or an interval
-  for an elapsed-time check. Ask before changing a choice that affects when the
-  automation runs. Respect the supported schedule and pacing options.
+  for an elapsed-time check. When the member leaves the cadence open for a new
+  automation, propose a sensible interval they can review and edit. Ask before
+  changing the cadence of a saved automation unless the member requested it.
+  Respect supported schedule and pacing options.
 - Pick the scheduled model and fallback from the member's eligible models.
   Balance cost, speed, and the reasoning the check needs. The chat's model does
   not set the scheduled model.

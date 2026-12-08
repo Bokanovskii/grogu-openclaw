@@ -207,12 +207,13 @@ class HostStorageCleanup(unittest.TestCase):
         command = [sys.executable, "-c",
                    "import os; from pathlib import Path; (Path(os.environ['GROGU_STAGE']) / 'proof.txt').touch()"]
         self.assertEqual(cleanup.run_stage(self.home, "proof", command), 0)
-        self.assertEqual(list(self.home.iterdir()), [])
+        root = self.home / cleanup.MANAGED
+        self.assertEqual(list(root.iterdir()), [])
         self.assertEqual(cleanup.run_stage(self.home, "build", [sys.executable, "-c", "raise SystemExit(8)"]), 8)
         command[2] = command[2].replace("proof.txt", "root.img")
         self.assertEqual(cleanup.run_stage(self.home, "soak", command), 0)
-        self.assertEqual(len(list(self.home.iterdir())), 2)
-        for stage in self.home.iterdir():
+        self.assertEqual(len(list(root.iterdir())), 2)
+        for stage in root.iterdir():
             self.assertFalse((stage / cleanup.STATE).exists())
 
     def test_tiers_alert_once_during_one_low_space_episode(self):
@@ -231,7 +232,7 @@ class HostStorageCleanup(unittest.TestCase):
     def test_completed_output_can_expire_after_the_retention_window(self):
         self.assertEqual(cleanup.run_stage(self.home, "build", ["/usr/bin/true"],
                                            keep_completed=True), 0)
-        stage, = self.home.iterdir()
+        stage, = (self.home / cleanup.MANAGED).iterdir()
         self.assertTrue((stage / cleanup.STATE).exists())
         self.assertEqual(self.sweep(), 0)
         for path in (stage, stage / cleanup.STATE):
@@ -242,7 +243,7 @@ class HostStorageCleanup(unittest.TestCase):
     def test_p0_stages_require_producer_settlement_and_no_disk_custody(self):
         self.assertEqual(cleanup.run_stage(self.home, "p0-overlay", ["/usr/bin/true"],
                                            keep_completed=True), 0)
-        eligible, = self.home.iterdir()
+        eligible, = (self.home / cleanup.MANAGED).iterdir()
         self.assertTrue(eligible.name.startswith("p0-overlay-"))
         legacy = self.stage("p0-builder-a5f84e99", settled=False)
         delivery = self.stage("p0-final-a5f84e99")
@@ -253,6 +254,36 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(self.sweep(), 1)
         self.assertFalse(eligible.exists())
         self.assertTrue(all(path.exists() for path in (legacy, delivery, disk)))
+
+    def test_release_finish_keeps_three_distinct_completed_revisions(self):
+        root = self.home / cleanup.MANAGED
+        for digit in "abcdc":
+            self.assertEqual(cleanup.run_stage(
+                self.home, "release", ["/usr/bin/true"], revision=digit * 40), 0)
+        self.assertCountEqual([cleanup.RELEASE_STAGE.fullmatch(path.name)[1][0]
+                               for path in root.iterdir()], ["b", "c", "d"])
+
+    def test_regular_sweep_retries_stale_release_after_lease_ends(self):
+        for digit in "abc":
+            self.assertEqual(cleanup.run_stage(
+                self.home, "release", ["/usr/bin/true"], revision=digit * 40), 0)
+        root = self.home / cleanup.MANAGED
+        oldest, = root.glob("release-" + "a" * 40 + "-*")
+        with cleanup.lease(oldest / cleanup.LEASE, os.O_RDONLY):
+            with self.assertRaisesRegex(ValueError, "retention limit"):
+                cleanup.run_stage(self.home, "release", ["/usr/bin/true"], revision="d" * 40)
+            self.assertEqual(self.sweep(), 0)
+            self.assertTrue(oldest.exists())
+        self.assertEqual(self.sweep(), 1)
+        self.assertFalse(oldest.exists())
+
+    def test_managed_root_does_not_follow_symlinks(self):
+        outside = self.home / "outside"
+        outside.mkdir()
+        (self.home / cleanup.MANAGED).symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "private directory"):
+            cleanup.run_stage(self.home, "release", ["/usr/bin/true"], revision="a" * 40)
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_protected_store_prune_uses_fixed_account_and_release_lock(self):
         protected = self.home / "protected"

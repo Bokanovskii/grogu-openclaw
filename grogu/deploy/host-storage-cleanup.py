@@ -24,6 +24,9 @@ CLEANUP_FLOOR = 34 * GIB
 EARLY_SWEEP_INTERVAL = 3600
 STATE = ".grogu-scratch-settled"
 LEASE = ".grogu-scratch-lease"
+MANAGED = ".grogu-release-scratch"
+RELEASE_STAGE = re.compile(r"release-([a-f0-9]{40})-[A-Za-z0-9_]{8}")
+RELEASE_GENERATIONS = 3
 P0_KINDS = ("p0-builder", "p0-overlay", "p0-qualify")
 PATTERN = re.compile(
     r"grogu-(?:stage|build|soak|proof)-[A-Za-z0-9_]{8}"
@@ -116,18 +119,20 @@ def remove_stage(path, original):
             hold.rmdir()
 
 
-def sweep(home, uid, now, pins, apply):
+def sweep_tree(home, uid, now, pins, apply, *, stale_releases=()):
     if not shutil.rmtree.avoids_symlink_attacks:
         raise RuntimeError("This Python does not support symlink-safe directory removal.")
+    stale_releases = set(stale_releases)
     removed = 0
     for path in home.iterdir():
-        if not PATTERN.fullmatch(path.name):
+        if path not in stale_releases and not PATTERN.fullmatch(path.name):
             continue
         try:
             original = path.lstat()
+            stale = path in stale_releases
             if (not stat.S_ISDIR(original.st_mode) or original.st_uid != uid
                     or original.st_dev != home.stat().st_dev
-                    or now - original.st_mtime < DAY):
+                    or (not stale and now - original.st_mtime < DAY)):
                 continue
             if any(pin == path or path in pin.parents or pin in path.parents for pin in pins):
                 continue
@@ -141,7 +146,7 @@ def sweep(home, uid, now, pins, apply):
                         os.fstat(lock).st_uid != uid
                         or mark.st_uid != uid or mark.st_nlink != 1
                         or not stat.S_ISREG(mark.st_mode) or mark.st_size != 0
-                        or now - mark.st_mtime < DAY
+                        or (not stale and now - mark.st_mtime < DAY)
                         or not disposable_tree(path, original.st_dev)
                         or not os.path.samestat(original, path.lstat())
                     ):
@@ -158,6 +163,73 @@ def sweep(home, uid, now, pins, apply):
                 raise
             print(f"Retained scratch with invalid lease or custody: {path.name}.",
                   file=sys.stderr, flush=True)
+    return removed
+
+
+def managed_root(home, uid, *, create=False):
+    root = home / MANAGED
+    if create:
+        root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
+            or info.st_dev != home.stat().st_dev or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError("Managed scratch must be a private directory owned by the operator.")
+    return root
+
+
+def stale_release_stages(root, uid):
+    completed = []
+    for path in root.iterdir():
+        match = RELEASE_STAGE.fullmatch(path.name)
+        if not match:
+            continue
+        try:
+            folder = path.lstat()
+            if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != uid:
+                continue
+            receipt = (path / STATE).lstat()
+            if (stat.S_ISREG(receipt.st_mode) and receipt.st_uid == uid
+                    and receipt.st_nlink == 1 and receipt.st_size == 0):
+                completed.append((receipt.st_mtime_ns, path.name, match[1], path))
+        except FileNotFoundError:
+            continue
+    revisions = set()
+    stale = []
+    for _, _, revision, path in sorted(completed, reverse=True):
+        if revision in revisions or len(revisions) >= RELEASE_GENERATIONS:
+            stale.append(path)
+        else:
+            revisions.add(revision)
+    return stale
+
+
+@contextmanager
+def managed_lease(root):
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def sweep_managed(root, uid, now, pins, apply, *, finish_release=False):
+    stale = stale_release_stages(root, uid)
+    removed = sweep_tree(root, uid, now, pins, apply, stale_releases=stale)
+    if finish_release and any(os.path.lexists(path) for path in stale):
+        raise ValueError("Closed releases remain outside the scratch retention limit.")
+    return removed
+
+
+def sweep(home, uid, now, pins, apply):
+    try:
+        root = managed_root(home, uid)
+    except FileNotFoundError:
+        root = None
+    removed = sweep_tree(home, uid, now, pins, apply)
+    if root is not None:
+        with managed_lease(root):
+            removed += sweep_managed(root, uid, now, pins, apply)
     return removed
 
 
@@ -611,9 +683,14 @@ def cache_lease(home, *, shared=False):
     return lease(home / ".grogu-package-cache-lease", os.O_RDWR | os.O_CREAT, shared=shared)
 
 
-def run_stage(home, kind, command, *, keep_completed=False):
+def run_stage(home, kind, command, *, keep_completed=False, revision=None):
+    if kind == "release" and (revision is None or not re.fullmatch(r"[a-f0-9]{40}", revision)):
+        raise ValueError("A release stage requires a full reviewed revision.")
+    root = managed_root(home, os.getuid(), create=True)
     prefix = kind if kind in P0_KINDS else f"grogu-{kind}"
-    stage = Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=home))
+    if kind == "release":
+        prefix = f"release-{revision}"
+    stage = Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=root))
     print(f"Host scratch: {stage}", flush=True)
     with lease(stage / LEASE, os.O_RDWR | os.O_CREAT | os.O_EXCL) as lock:
         result = subprocess.call(
@@ -625,14 +702,22 @@ def run_stage(home, kind, command, *, keep_completed=False):
     try:
         with lease(stage / LEASE, os.O_RDONLY):
             if disposable_tree(stage, stage.lstat().st_dev):
-                if keep_completed:
+                if kind == "release":
+                    with managed_lease(root):
+                        (stage / STATE).touch(exist_ok=False)
+                        sweep_managed(root, os.getuid(), int(time.time()), (), True, finish_release=True)
+                elif keep_completed:
                     (stage / STATE).touch(exist_ok=False)
                 else:
                     remove_stage(stage, stage.lstat())
             else:
                 print("Stage contains possible recovery custody. It was retained.", file=sys.stderr)
+                if kind == "release":
+                    return 1
     except BlockingIOError:
         print("A producer still holds the stage lease. The stage was retained.", file=sys.stderr)
+        if kind == "release":
+            return 1
     return 0
 
 
@@ -663,13 +748,14 @@ def main(args):
             result = subprocess.call(args[1:], pass_fds=(lock,))
             raise SystemExit(result if result >= 0 else 128 - result)
     elif (len(args) > 2 and args[0] == "stage"
-          and args[1] in ("stage", "build", "soak", "proof", *P0_KINDS) and os.geteuid() != 0):
-        keep_completed = args[2] == "--keep-completed"
-        command = args[3:] if keep_completed else args[2:]
+          and args[1] in ("stage", "build", "soak", "proof", "release", *P0_KINDS) and os.geteuid() != 0):
+        release = args[1] == "release"
+        keep_completed = not release and args[2] == "--keep-completed"
+        command = args[3:] if release or keep_completed else args[2:]
         if not command:
             raise SystemExit("The stage command is required.")
         code = run_stage(Path(pwd.getpwuid(os.getuid()).pw_dir), args[1], command,
-                         keep_completed=keep_completed)
+                         keep_completed=keep_completed, revision=args[2] if release else None)
         raise SystemExit(code if code >= 0 else 128 - code)
     else:
         raise SystemExit("Use apply|preview with the operator account as root.")

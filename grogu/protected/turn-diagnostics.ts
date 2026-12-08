@@ -1,3 +1,4 @@
+import { Type, type Static } from "typebox";
 import type {
   ProtectedTurnDiagnostics,
   ProtectedTurnIssue,
@@ -8,6 +9,52 @@ import { MemberWorkerConnectionLost, MemberWorkerFailure } from "./member-worker
 import type { NativeWorkerRequestFailure } from "./member-worker-native-session.js";
 
 type Issue = ProtectedTurnIssue;
+export const sdkFailureMessages = [
+  "Main did not claim a restored SDK journal.",
+  "Main did not admit an SDK journal.",
+  "Native fallback started without an admitted model.",
+  "Exception message withheld.",
+] as const;
+export const sdkFailureCodes = [
+  "ERR_INVALID_STATE",
+  "ERR_STREAM_PREMATURE_CLOSE",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EPIPE",
+  "main_journal_resume_failed",
+  "main_journal_open_failed",
+  "operation_failed",
+  "sdk_error",
+] as const;
+export const sdkFailureClasses = [
+  "MemberWorkerFailure",
+  "NativeWorkerRequestFailure",
+  "ProtectedError",
+  "TypeError",
+  "ToolInputError",
+  "RangeError",
+  "Error",
+  "non-Error",
+] as const;
+export const retainedSdkFailureSchema = Type.Object(
+  {
+    provider: Type.String({ pattern: "^[a-z][a-z0-9-]{0,63}$" }),
+    model: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}$" }),
+    code: Type.Enum(sdkFailureCodes),
+    errorClass: Type.Enum(sdkFailureClasses),
+    httpStatus: Type.Optional(Type.Integer({ minimum: 400, maximum: 599 })),
+    frames: Type.Array(
+      Type.String({
+        pattern:
+          "^(?:native-protected-turn|member-worker-native-session|member-worker-native-sparky|member-worker-contract|turns|http)\\.[cm]?[jt]s:[0-9]{1,6}:[0-9]{1,4}$",
+      }),
+      { maxItems: 4 },
+    ),
+    message: Type.Enum(sdkFailureMessages),
+  },
+  { additionalProperties: false },
+);
+export type RetainedSdkFailure = Static<typeof retainedSdkFailureSchema>;
 
 export class ProtectedTurnAdmissionError extends ProtectedError {
   constructor(

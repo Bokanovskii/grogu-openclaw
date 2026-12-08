@@ -6,7 +6,10 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
-import { protectedWorkerStartFailureSchema } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import {
+  ProtectedTurnIssueSchema,
+  protectedWorkerStartFailureSchema,
+} from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { SessionCanonicalKeyMigrationRequiredError } from "../../src/config/sessions/session-canonical-key-error.js";
 import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
 import { withFileLock } from "../../src/infra/file-lock.js";
@@ -40,6 +43,7 @@ import {
   requireProtectedStorageEncryption,
   resolveProtectedStorageKeyFile,
 } from "./storage-key.js";
+import { retainedSdkFailureSchema } from "./turn-diagnostics.js";
 import { protectedAdmissionSteps, protectedTurnExtras, protectedTurnMarks } from "./turn-timing.js";
 
 class MaintenanceRefused extends Error {}
@@ -583,6 +587,18 @@ async function main() {
         );
         if (outcomes.has(record.outcome)) {
           printed.outcome = record.outcome;
+        }
+        if (Value.Check(ProtectedTurnIssueSchema.properties.phase, record.failurePhase)) {
+          printed.failurePhase = record.failurePhase;
+        }
+        if (Value.Check(ProtectedTurnIssueSchema.properties.reason, record.failureReason)) {
+          printed.failureReason = record.failureReason;
+        }
+        if (
+          record.outcome === "failed" &&
+          Value.Check(retainedSdkFailureSchema, record.sdkFailure)
+        ) {
+          printed.sdkFailure = record.sdkFailure;
         }
         if (typeof record.requestId === "string" && uuidPattern.test(record.requestId)) {
           printed.requestId = record.requestId;

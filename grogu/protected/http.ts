@@ -541,6 +541,7 @@ import {
   toolTurnIssue,
   turnDiagnostics,
   turnErrorIssue,
+  type RetainedSdkFailure,
 } from "./turn-diagnostics.js";
 import { turnProgressCapability } from "./turn-progress.js";
 import { createProtectedTurnTiming, type ProtectedTurnTimer } from "./turn-timing.js";
@@ -4331,6 +4332,7 @@ export function createProtectedHttp(options: {
           let workerStartFailure: ProtectedWorkerStartFailure | undefined;
           let providerFailure: ProtectedTurnCompletion["providerFailure"];
           let nativeIssue: ProtectedTurnIssue | undefined;
+          let nativeSdkFailure: RetainedSdkFailure | undefined;
           let degradedIssue: ProtectedTurnIssue | undefined;
           let diagnostics: ProtectedTurnDiagnostics | undefined;
           let phase: ProtectedTurnIssue["phase"] = "admission";
@@ -4741,9 +4743,10 @@ export function createProtectedHttp(options: {
                     nativeErrorDiagnostic: (diagnostic) => {
                       errorDiagnostic = diagnostic;
                     },
-                    nativeTurnFailure: (issue, diagnostic) => {
+                    nativeTurnFailure: (issue, diagnostic, sdkFailure) => {
                       providerFailure = diagnostic;
                       nativeIssue = issue;
+                      nativeSdkFailure = sdkFailure;
                       if (diagnostic?.reason === "auth" && activeModelAccount) {
                         evictServerCopilotCatalog(activeModelAccount);
                       }
@@ -5197,6 +5200,7 @@ export function createProtectedHttp(options: {
               workerStartFailure,
               run.requestId && uuidPattern.test(run.requestId) ? run.requestId : undefined,
               uuidPattern.test(run.id) ? run.id : undefined,
+              nativeSdkFailure,
             );
             const telemetryRequests = modelRequests.map((record) => ({
               requestId: record.requestId,

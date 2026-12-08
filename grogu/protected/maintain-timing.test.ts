@@ -253,6 +253,14 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     calls: [{ tool: "web_fetch", operation: "web_fetch", status: "done", durationMs: 2 }],
     truncated: false,
   };
+  const sdkFailure = {
+    provider: "github-copilot",
+    model: "synthetic",
+    code: "ERR_INVALID_STATE",
+    errorClass: "TypeError",
+    frames: ["native-protected-turn.ts:380:12"],
+    message: "Exception message withheld.",
+  };
   const records = Array.from({ length: 25 }, (_, accessChecks) =>
     JSON.stringify({
       admissionMs: 1,
@@ -270,6 +278,10 @@ void test("maintenance returns only recent timing fields and allowlisted script 
         ? {
             requestId,
             evidenceRunId,
+            outcome: "failed",
+            failurePhase: "sdk_session",
+            failureReason: "sdk_error",
+            sdkFailure,
             turnOrdinal: 7,
             finishedAtSec: 1_800_000_000,
             activeTurns: 2,
@@ -305,7 +317,10 @@ void test("maintenance returns only recent timing fields and allowlisted script 
       ...(accessChecks === 23
         ? {
             requestId: "not-a-uuid",
-            outcome: "private text",
+            outcome: "failed",
+            failurePhase: "private text",
+            failureReason: "private text",
+            sdkFailure: { ...sdkFailure, message: "do-not-export" },
             activeTurns: -1,
             marks: "private text",
             nativeSdk: {
@@ -380,7 +395,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   ];
   assert.deepEqual(Object.keys(record(0)), [...timingKeys, "outcome"]);
   // Invalid optional values are dropped without discarding the record.
-  assert.deepEqual(Object.keys(record(18)), timingKeys);
+  assert.deepEqual(Object.keys(record(18)), [...timingKeys, "outcome"]);
   assert.deepEqual(record(19), {
     admissionMs: 1,
     providerRequestStartMs: 2,
@@ -389,7 +404,10 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     accessChecks: 24,
     accessValidationMs: 4,
     completionMs: 5,
-    outcome: "complete",
+    outcome: "failed",
+    failurePhase: "sdk_session",
+    failureReason: "sdk_error",
+    sdkFailure,
     requestId,
     turnOrdinal: 7,
     admissionSteps: { storedAccount: { wallMs: 42, loopStallMs: 9 } },
@@ -415,6 +433,9 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   });
   assert.deepEqual(Object.keys(record(19)).slice(timingKeys.length), [
     "outcome",
+    "failurePhase",
+    "failureReason",
+    "sdkFailure",
     "requestId",
     "turnOrdinal",
     "finishedAtSec",

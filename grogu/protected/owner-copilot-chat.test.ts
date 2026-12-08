@@ -159,7 +159,9 @@ test("only the owner can persist the platform chat fallback; members can use it 
   });
   const openedModels: string[] = [];
   const requests: Extract<MemberWorkerRequest, { op: "native.exchange" }>[] = [];
-  let sparkyFailing = false;
+  const rateLimit = { reason: "rate_limit", status: 429 } as const;
+  const outage = { reason: "server_error", status: 530 } as const;
+  let refusal: typeof rateLimit | typeof outage | undefined;
   const scripts = createProtectedScriptBroker({
     enabled: true,
     onCleanupError: (error) => assert.fail(String(error)),
@@ -210,12 +212,11 @@ test("only the owner can persist the platform chat fallback; members can use it 
                 ...base,
                 admitted: true,
                 frame:
-                  frame.model === sparkySdkModel && sparkyFailing
+                  frame.model === sparkySdkModel && refusal
                     ? {
                         type: "requestFailed",
                         turnId: frame.turnId,
-                        reason: "server_error",
-                        status: 530,
+                        ...refusal,
                         replaySafe: true,
                       }
                     : { type: "complete", turnId: frame.turnId, text: `${frame.model} reply.` },
@@ -258,10 +259,16 @@ test("only the owner can persist the platform chat fallback; members can use it 
     requestedModel: { provider: "sparky", id: "synthetic" },
     effectiveModel: { ...settings.replacementModel, label: "Luna" },
   };
-  for (const expected of [[sparkySdkModel], [sparkySdkModel, luna], [luna]]) {
-    const retry = expected.length === 2;
+  for (const [expected, failure, health] of [
+    [[sparkySdkModel], undefined, "unknown"],
+    [[sparkySdkModel, luna], rateLimit, "unknown"],
+    [[sparkySdkModel, luna], outage, "down"],
+    [[luna], outage, "down"],
+  ] as const) {
+    refusal = failure;
+    const mainRetry = failure === outage && expected.length === 2;
     let target = endpoint;
-    if (retry) {
+    if (mainRetry) {
       const { chatId } = await ok(
         await call("recipient", "/conversations/main", {}, "automation-conversations-v1"),
       );
@@ -308,9 +315,13 @@ test("only the owner can persist the platform chat fallback; members can use it 
       .split("\n")
       .map((line) => JSON.parse(line));
     assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
-    assert.deepEqual(events.at(-1)?.modelFallback, sparkyFailing ? marker : undefined);
+    assert.deepEqual(events.at(-1)?.modelFallback, refusal ? marker : undefined);
+    if (refusal === rateLimit) {
+      assert.equal(events.at(-1)?.diagnostics?.attempts[0]?.issue?.reason, "rate_limit");
+      assert.equal(events.at(-1)?.diagnostics?.attempts[0]?.issue?.httpStatus, 429);
+    }
     assert.deepEqual(openedModels.slice(start), expected);
-    if (retry) {
+    if (mainRetry) {
       const [primary, fallback] = requests.slice(-2).map(({ frame }) => {
         assert.ok(frame?.type === "turn");
         return frame.prompt;
@@ -321,12 +332,8 @@ test("only the owner can persist the platform chat fallback; members can use it 
     }
     const { chat: reloaded } = await ok(await call("recipient", target));
     assert.equal(reloaded.messages.at(-1)?.text, `${expected.at(-1)} reply.`);
-    assert.deepEqual(reloaded.messages.at(-1)?.modelFallback, sparkyFailing ? marker : undefined);
-    assert.equal(
-      (await ok(await call("recipient", "/model-fallback"))).sparkyHealth,
-      sparkyFailing ? "down" : "unknown",
-    );
-    sparkyFailing = true;
+    assert.deepEqual(reloaded.messages.at(-1)?.modelFallback, refusal ? marker : undefined);
+    assert.equal((await ok(await call("recipient", "/model-fallback"))).sparkyHealth, health);
   }
   assert.deepEqual((await ok(await call("recipient", "/model-health"))).models, [
     marker.requestedModel,

@@ -625,6 +625,81 @@ void test("isolated automation edits wait until the active run settles", async (
   assert.equal((await patch()).status, "updated");
 });
 
+void test("a run moves off a legacy bound run chat only when it names that chat", async (t) => {
+  const f = await fixture(t);
+  const owner = authority(f.ownerId);
+  const write = (command: WithoutOwner<ProtectedAutomationLifecycleCommand>) =>
+    writeProtectedAutomationLifecycle(
+      f.stateDir,
+      { ...command, profileId: f.ownerId, automationId: f.automationId },
+      owner.admission,
+    );
+  const run = async (at: number) => {
+    const runId = randomUUID();
+    assert.deepEqual(
+      await write({
+        kind: "queue",
+        runId,
+        definitionRevision: f.revision,
+        contextAccess: "member",
+        trigger: "manual",
+        scheduledAtMs: at,
+        now: at,
+      }),
+      queuedAdmission(f.revision, "member"),
+    );
+    return runId;
+  };
+  const legacyChatId = randomUUID();
+  const freshChatId = randomUUID();
+
+  assert.deepEqual(await write({ kind: "provision" }), { status: "committed" });
+  const first = await run(10);
+  assert.equal(
+    (await write({ kind: "start", runId: first, chatId: legacyChatId, now: 11 })).status,
+    "committed",
+  );
+  assert.equal(
+    (
+      await write({
+        kind: "finish",
+        runId: first,
+        now: 12,
+        outcome: { status: "failed", errorCode: "turn_failed" },
+      })
+    ).status,
+    "committed",
+  );
+  const second = await run(20);
+  assert.deepEqual(await write({ kind: "start", runId: second, chatId: freshChatId, now: 21 }), {
+    status: "conflict",
+  });
+  assert.deepEqual(
+    await write({
+      kind: "start",
+      runId: second,
+      chatId: freshChatId,
+      replacesChatId: randomUUID(),
+      now: 21,
+    }),
+    { status: "conflict" },
+  );
+  assert.deepEqual(
+    await write({
+      kind: "start",
+      runId: second,
+      chatId: freshChatId,
+      replacesChatId: legacyChatId,
+      now: 21,
+    }),
+    { status: "committed" },
+  );
+  assert.equal(
+    (await readProtectedAutomationRunChat(f.stateDir, f.automationId, owner.admission))?.runChatId,
+    freshChatId,
+  );
+});
+
 void test("personal mirror fixtures stay paused unless explicitly enabled in isolated state", async (t) => {
   const f = await memberFixture(t);
   const owner = authority(f.ownerId).admission;

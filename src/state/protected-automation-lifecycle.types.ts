@@ -117,7 +117,14 @@ export type ProtectedAutomationLifecycleCommand = {
       now: number;
       errorCode: "quota_exceeded" | "member_inactive";
     }
-  | { kind: "start"; runId: string; chatId: string; now: number }
+  | {
+      kind: "start";
+      runId: string;
+      chatId: string;
+      /** A bound run chat without an SDK journal; the run rebinds to `chatId`. */
+      replacesChatId?: string;
+      now: number;
+    }
   | {
       kind: "reserve-private" | "claim-private" | "confirm-private-running";
       runId: string;

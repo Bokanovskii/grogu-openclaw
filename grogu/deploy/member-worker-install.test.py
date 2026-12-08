@@ -91,14 +91,14 @@ class WorkerCustodyTest(unittest.TestCase):
 
     def test_production_media_transition_is_forward_only(self):
         predecessor = {
-            "worker": "d9820c9f173c64de2bf7c8b82f96a95e5d4707d68e7d6db66fa7f164155bb6ba",
-            "seed.iso": "144ac7c1b278d69ab930ca0d8ac80d93fcdd3c312e6710bc38fc86545d02b445",
-            "control.iso": "1aec51c4692b651ac18301fa4a9ef5ff03cb659ceb485ac3085ed383587b5478",
-        }
-        routing = {
             "worker": "8a95f47b15e807bfee2738e6758e8db5c18d526e1a2b3fc1914111c655502c0a",
             "seed.iso": "ab6a6c59c48295a8c5a4543a28feb1efc854e1d4a72c68c0374252b63d9fbfa9",
             "control.iso": "424075b4c36a541fb2d9d6d78915de2e359aee706ec84e1e14570c6e12f62e55",
+        }
+        routing = {
+            "worker": "9de7fafd9a40fb3343ba00389c843d87ac0f879e6f9283588211937cdc22ec1a",
+            "seed.iso": "49ed90ed14e63c38dfedfb4de8e803b15f74fb07196046ae05b12628d1f2001d",
+            "control.iso": "b39cba4ece8e084f7d550b9d1de9784ba3d3b7165dbda85dbb913de1ba8645dc",
         }
         previous, target, changed = worker.media_replacement_contract()
         self.assertEqual(changed, set(routing))

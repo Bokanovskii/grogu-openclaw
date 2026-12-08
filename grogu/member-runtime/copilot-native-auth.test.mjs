@@ -473,8 +473,10 @@ test("successive native sends reuse unchanged settings and apply a changed effor
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const setModel = t.mock.fn(async () => {});
+  const setReasoningEffort = t.mock.fn(async ({ reasoningEffort }) => ({ reasoningEffort }));
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setModel,
+    rpc: { model: { setReasoningEffort } },
     setTools: async () => {},
     on: () => () => {},
     sendAndWait: async ({ prompt }) => ({ data: { content: prompt } }),
@@ -504,9 +506,12 @@ test("successive native sends reuse unchanged settings and apply a changed effor
     setModel.mock.calls.map(({ arguments: args }) => args),
     [
       [model, { reasoningEffort: "medium", contextTier: "long_context" }],
-      [model, { reasoningEffort: "low", contextTier: "long_context" }],
       [model, { reasoningEffort: "low", contextTier: "default" }],
     ],
+  );
+  assert.deepEqual(
+    setReasoningEffort.mock.calls.map(({ arguments: args }) => args),
+    [[{ reasoningEffort: "low" }]],
   );
 });
 

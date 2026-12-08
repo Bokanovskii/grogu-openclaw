@@ -34,6 +34,8 @@ const nativeBrowserTools = [
 const nativeGithubServer = "github";
 const nativeGithubTool = "web_search";
 const nativeFetchBlocked = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u;
+const nativeFetchJavaScriptOnly =
+  /^(?:You need to|Please) enable JavaScript to (?:run this app|view this (?:page|site))\.?$/iu;
 const nativeFetchBlockedGuidance = {
   additionalContext:
     "The site blocked access (HTTP 403). Tell the user plainly, then look for the same information from an independent public source. Do not reopen the blocked URL in Playwright.",
@@ -101,7 +103,7 @@ const nativeSystemMessage = {
       content: [
         "Use the tools exposed to this session. Use tool search to load a tool that is not already in context.",
         "A search result that only shows human verification, a sign-in page, or a search error is not evidence. If search is blocked or unavailable, use fetch or Playwright to look up the subject through an independent public source, such as its official website, a publisher, or a public directory. Do not retry or bypass the blocked source. Cite the pages you could actually read.",
-        "If web_fetch returns an empty JavaScript shell, it has not read the rendered page. Use Playwright to load the URL and inspect its rendered content.",
+        "If web_fetch returns an empty JavaScript shell or no readable page content, it has not read the rendered page. Unless access was denied, use Playwright to open the same URL in this turn and inspect its rendered content before answering. Search snippets alone do not verify that page's details.",
         "If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first.",
         "For a requested browser action, call the matching Playwright tool. A fetched page or an expected result does not confirm a click.",
         "If the browser tool is unavailable, denied, or fails, tell the user what did not complete. Do not report an unconfirmed action as complete.",
@@ -633,12 +635,19 @@ export async function createNativeCopilotSession({
               if (nativeFetchBlocked.test(text)) {
                 return nativeFetchBlockedGuidance;
               }
+              const trimmed = text.trim();
+              if (!trimmed || nativeFetchJavaScriptOnly.test(trimmed)) {
+                return {
+                  additionalContext:
+                    "Web fetch returned no rendered page content. Use Playwright to inspect the same URL in this turn before answering, unless the site denied access.",
+                };
+              }
               if (
                 text.startsWith("Failed to simplify HTML to markdown. Here is the raw content:\n")
               ) {
                 return {
                   additionalContext:
-                    "Web fetch returned raw HTML, not a rendered page. If it does not contain the requested information, use Playwright to inspect the rendered page.",
+                    "Web fetch returned raw HTML, not a rendered page. If it lacks the requested visible content and the site did not deny access, use Playwright to inspect the same URL in this turn before answering.",
                 };
               }
             },

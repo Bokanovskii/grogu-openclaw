@@ -230,7 +230,7 @@ test("native sends forward the logical journal turn ID separately from the promp
   }
 });
 
-test("native fetch distinguishes blocked sites from raw HTML and ordinary results", async (t) => {
+test("native fetch routes unreadable pages to Playwright without retrying blocked sites", async (t) => {
   const start = t.mock.method(CopilotClient.prototype, "createSession", async () => ({}));
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
@@ -248,7 +248,17 @@ test("native fetch distinguishes blocked sites from raw HTML and ordinary result
       onPostToolUse({ toolName, toolResult: { resultType: "success", textResultForLlm } });
     assert.match(
       capture("web_fetch", `${fallback}<div id="root"></div>`).additionalContext,
-      /raw HTML, not a rendered page.*use Playwright/u,
+      /raw HTML, not a rendered page.*use Playwright.*this turn/u,
+    );
+    for (const result of [" \n", "You need to enable JavaScript to run this app."]) {
+      assert.match(
+        capture("web_fetch", result)?.additionalContext ?? "",
+        /no rendered page content.*Use Playwright.*this turn.*before answering/u,
+      );
+    }
+    assert.equal(
+      capture("web_fetch", "You need to enable JavaScript to run this app.\nStore hours: 9 to 5."),
+      undefined,
     );
     assert.equal(capture("web_fetch", `<div>${fallback}</div>`), undefined);
     const blocked = "Error: Failed to fetch https://example.org/ - status code 403";
@@ -2094,7 +2104,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const systemBytes = Buffer.byteLength(JSON.stringify(systemMessages));
   assert.ok(systemBytes < 37_000, `Native system prompt used ${systemBytes} bytes.`);
   const instructions = systemMessages.map(({ content }) => content).join("\n");
-  assert.match(instructions, /web_fetch.*empty JavaScript shell.*Use Playwright/u);
+  assert.match(instructions, /web_fetch.*empty JavaScript shell.*use Playwright.*this turn/u);
   assert.match(
     instructions,
     /human verification.*independent public source.*Do not retry or bypass/u,

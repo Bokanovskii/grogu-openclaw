@@ -755,9 +755,13 @@ error. Read the telemetry to see what was kept and why.
 ### Cleanup telemetry
 
 Each run appends one JSON line to `/private/var/log/ai.grogu.host-storage.jsonl`.
-The record has `freeBefore`, `freeAfter`, `freedBytes`, `buildFloor`, the
-`releases` keep set, and `removed`, `kept`, and `failures` lists. Each item
-names the path, the reason, and the bytes for removals. Read the last run with
+The record has `freeBefore`, `freeAfter`, `freedBytes`, `logicalBytes`,
+`buildFloor`, the `releases` keep set, and `removed`, `kept`, and `failures`
+lists. `freedBytes` is the real gain, `freeAfter - freeBefore`; it can be
+negative when other writers use space during the run. `logicalBytes` is the
+total size of removed items, which can be much larger because APFS clones
+share blocks with kept media. Each item names the path, the reason, and the
+bytes for removals. Read the last run with
 `tail -n 1 /private/var/log/ai.grogu.host-storage.jsonl`. The file is trimmed
 when it passes 4 MiB.
 

@@ -13223,6 +13223,7 @@ export function createProtectedHttp(options: {
                 }
               : undefined,
             prime,
+            account && !account.grant ? ownCopilotSpareBinding(account.authProfileId) : undefined,
           );
         }
       }

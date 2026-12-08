@@ -7,6 +7,7 @@ import { ProtectedError } from "./errors.js";
 import {
   decodeMemberWorkerChunk,
   MEMBER_WORKER_CHUNK_BYTES,
+  MEMBER_WORKER_HISTORY_RECORD_BYTES,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
   MemberWorkerConnectionLost,
@@ -21,6 +22,7 @@ import {
   parseNativeSessionExchange,
   statusFields,
   type MemberWorkerControl,
+  type NativeHistoryImportMessage,
   type NativeSessionEvent,
   type NativeSessionFrame,
   type SeatsResponsePhase,
@@ -135,8 +137,9 @@ export type NativeSession = {
   importHistoryMessage?(
     input:
       | { role: "user"; text: string; images?: NativeImages }
-      | { role: "assistant"; text: string; messageId: string },
+      | (Exclude<NativeHistoryImportMessage, { role: "user" }> & { text: string }),
   ): Promise<void>;
+  compactHistory?(): Promise<void>;
   truncateHistory?(eventId: string): Promise<void>;
   send(input: TurnInput, fallback?: Fallback): Promise<TurnResult>;
 };
@@ -313,6 +316,77 @@ export async function openMemberWorkerNativeSession(options: {
       }
     }
   }
+  async function compactHistory() {
+    const current = openingAuthority;
+    if (
+      !journal ||
+      !opening.historyOnly ||
+      !opening.historyCompaction ||
+      !sparky ||
+      !current ||
+      active ||
+      sealing ||
+      closing ||
+      !claimed
+    ) {
+      throw unexpected();
+    }
+    active = true;
+    const turnId = randomUUID();
+    const signal = AbortSignal.any([current.signal, lifetime.signal, AbortSignal.timeout(120_000)]);
+    const request = { id: "", chunks: [] as Buffer[], bytes: 0 };
+    let providerCompleted = false;
+    try {
+      let result = (await exchange({ type: "historyCompact", turnId }, current, signal, turnId))
+        .frame;
+      for (;;) {
+        if (!result) {
+          await pause(25, undefined, { signal });
+          result = (await exchange(null, current, signal, turnId)).frame;
+          continue;
+        }
+        if (result.type === "historyCompacted" && providerCompleted) {
+          return;
+        }
+        if (
+          result.type !== "sparkyRequest" ||
+          providerCompleted ||
+          (request.id && request.id !== result.requestId)
+        ) {
+          throw unexpected();
+        }
+        request.id = result.requestId;
+        appendNativeSparkyRequest(request, result.data);
+        const last = result.last;
+        result = null;
+        if (!last) {
+          continue;
+        }
+        const body = new TextDecoder("utf-8", { fatal: true }).decode(
+          Buffer.concat(request.chunks, request.bytes),
+        );
+        for await (const response of exchangeNativeSparkyResponse(
+          sparky,
+          body,
+          current,
+          signal,
+          turnId,
+          request.id,
+        )) {
+          const reply = await exchange(response, current, signal, turnId);
+          if (!reply.admitted || (reply.frame && response.phase !== "end")) {
+            throw unexpected();
+          }
+          result = reply.frame;
+        }
+        providerCompleted = true;
+      }
+    } catch (error) {
+      return retireAfterError(error);
+    } finally {
+      active = false;
+    }
+  }
   async function mutateHistory(
     frame: Extract<NativeSessionFrame, { type: "historyImport" | "historyTruncate" }>,
     images: NativeImages = [],
@@ -325,7 +399,34 @@ export async function openMemberWorkerNativeSession(options: {
     const signal = AbortSignal.any([current.signal, lifetime.signal, AbortSignal.timeout(30_000)]);
     try {
       await transferImages(images, frame.turnId, current, signal);
-      let result = (await exchange(frame, current, signal, frame.turnId)).frame;
+      const encoded = frame.type === "historyImport" ? Buffer.from(JSON.stringify(frame)) : null;
+      if (encoded && encoded.byteLength > MEMBER_WORKER_HISTORY_RECORD_BYTES) {
+        throw new Error("A legacy history record exceeds the SDK import limit.");
+      }
+      let result: NativeSessionEvent | null = null;
+      if (encoded && encoded.byteLength > 16 * 1024) {
+        for (let offset = 0; offset < encoded.byteLength; offset += MEMBER_WORKER_CHUNK_BYTES) {
+          const end = Math.min(offset + MEMBER_WORKER_CHUNK_BYTES, encoded.byteLength);
+          const last = end === encoded.byteLength;
+          const reply = await exchange(
+            {
+              type: "historyImportChunk",
+              turnId: frame.turnId,
+              data: encoded.subarray(offset, end).toString("base64"),
+              last,
+            },
+            current,
+            signal,
+            frame.turnId,
+          );
+          if (!reply.admitted || (!last && reply.frame)) {
+            throw unexpected();
+          }
+          result = reply.frame;
+        }
+      } else {
+        result = (await exchange(frame, current, signal, frame.turnId)).frame;
+      }
       while (!result) {
         await pause(25, undefined, { signal });
         result = (await exchange(null, current, signal, frame.turnId)).frame;
@@ -646,21 +747,23 @@ export async function openMemberWorkerNativeSession(options: {
   return {
     sessionId: opening.sessionId,
     ...(sealJournal && { sealJournal }),
+    ...(opening.historyCompaction && { compactHistory }),
     ...(journal &&
       opening.historyOnly && {
         async importHistoryMessage(
           input: Parameters<NonNullable<NativeSession["importHistoryMessage"]>>[0],
         ) {
           const images = input.role === "user" ? (input.images ?? []) : [];
+          const { text, ...record } = input;
           await mutateHistory(
             {
               type: "historyImport",
               turnId: randomUUID(),
-              text: input.text,
+              text,
               message:
-                input.role === "user"
+                record.role === "user"
                   ? { role: "user", ...(images.length && { imageCount: images.length }) }
-                  : { role: "assistant", messageId: input.messageId },
+                  : record,
             },
             images,
           );

@@ -28,7 +28,25 @@ export type SdkJournalImportedMessage = ProtectedSdkJournalMessage;
 type SdkJournalImportSource = SdkJournalImportedMessage &
   Pick<ProtectedMessage, "text"> & {
     nativeImages?: readonly { mimeType: string; sha256: string }[];
+    toolRequests?: readonly import("./member-worker-contract.js").NativeHistoryToolRequest[];
+    sourceTurnId?: string;
   };
+
+export type SdkJournalImportedToolEvent =
+  | {
+      afterMessageCount: number;
+      type: "tool.execution_start";
+      turnId: string;
+      request: import("./member-worker-contract.js").NativeHistoryToolRequest;
+    }
+  | {
+      afterMessageCount: number;
+      type: "tool.execution_complete";
+      turnId: string;
+      toolCallId: string;
+      success: boolean;
+      text: string;
+    };
 
 export function sdkJournalTailBoundary(
   projection: SdkJournalProjection,
@@ -57,6 +75,7 @@ export async function verifySdkJournalImport(
   records: AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
   notificationTargets: readonly string[],
   linkedMessageTargets: readonly string[] = [],
+  toolEvents?: readonly SdkJournalImportedToolEvent[],
 ) {
   if (
     new Set(source.map(({ id }) => id)).size !== source.length ||
@@ -65,9 +84,55 @@ export async function verifySdkJournalImport(
     throw new Error("The imported SDK history does not match the source message set.");
   }
   const identities = new Map<string, SdkJournalImportedMessage>();
+  let checkedTools = 0;
+  let compacted = false;
   async function* bindRecords() {
     for await (const record of records) {
       const { event } = record;
+      if (
+        isRecord(event) &&
+        event.agentId === undefined &&
+        event.checkpoint !== true &&
+        event.ephemeral !== true
+      ) {
+        if (toolEvents && event.type === "session.compaction_complete") {
+          if (
+            compacted ||
+            identities.size !== source.length ||
+            checkedTools !== toolEvents.length ||
+            !isRecord(event.data) ||
+            event.data.success !== true ||
+            event.data.trigger !== "manual"
+          ) {
+            throw new Error("The SDK did not seal a compaction after the full imported history.");
+          }
+          compacted = true;
+        }
+        if (
+          toolEvents &&
+          (event.type === "tool.execution_start" || event.type === "tool.execution_complete")
+        ) {
+          const expected = toolEvents[checkedTools++];
+          if (
+            !expected ||
+            expected.type !== event.type ||
+            expected.afterMessageCount !== identities.size ||
+            !isRecord(event.data) ||
+            event.data.turnId !== expected.turnId ||
+            (expected.type === "tool.execution_start"
+              ? event.data.toolCallId !== expected.request.toolCallId ||
+                event.data.toolName !== expected.request.name ||
+                !isDeepStrictEqual(event.data.arguments, expected.request.arguments)
+              : event.data.toolCallId !== expected.toolCallId ||
+                event.data.success !== expected.success ||
+                (expected.success
+                  ? !isRecord(event.data.result) || event.data.result.content !== expected.text
+                  : !isRecord(event.data.error) || event.data.error.message !== expected.text))
+          ) {
+            throw new Error("The imported SDK history changed a tool event or its order.");
+          }
+        }
+      }
       if (
         isRecord(event) &&
         event.agentId === undefined &&
@@ -82,11 +147,20 @@ export async function verifySdkJournalImport(
           typeof event.id !== "string" ||
           identities.has(event.id) ||
           event.type !== `${expected.role}.message` ||
-          event.data.content !== expected.text
+          event.data.content !== expected.text ||
+          (expected.sourceTurnId !== undefined && event.data.turnId !== expected.sourceTurnId) ||
+          (expected.toolRequests !== undefined &&
+            !isDeepStrictEqual(event.data.toolRequests, expected.toolRequests))
         ) {
           throw new Error("The imported SDK history changed a source message or its order.");
         }
-        const { text: _text, nativeImages, ...identity } = expected;
+        const {
+          text: _text,
+          nativeImages,
+          sourceTurnId: _turn,
+          toolRequests: _tools,
+          ...identity
+        } = expected;
         const blobs = Array.isArray(event.data.attachments) ? event.data.attachments : [];
         if (
           blobs.length !== (nativeImages?.length ?? 0) ||
@@ -109,14 +183,23 @@ export async function verifySdkJournalImport(
     }
   }
   const projected = await projectSdkJournal(chatId, bindRecords(), identities);
-  const visible = source.filter((message) => !isHiddenSdkJournalOperation(message));
+  const visible = source.filter(
+    (message) => !message.modelOnly && !isHiddenSdkJournalOperation(message),
+  );
   if (
     identities.size !== source.length ||
+    (toolEvents !== undefined && (!compacted || checkedTools !== toolEvents.length)) ||
     projected.messages.length !== visible.length ||
     !isDeepStrictEqual(
       projected.messages,
-      visible.map(({ text, nativeImages: _nativeImages, ...message }) =>
-        publicImportedMessage(message, text),
+      visible.map(
+        ({
+          text,
+          nativeImages: _nativeImages,
+          sourceTurnId: _turn,
+          toolRequests: _tools,
+          ...message
+        }) => publicImportedMessage(message, text),
       ),
     )
   ) {
@@ -190,6 +273,9 @@ function publicImportedMessage(
     operation: _operation,
     creationIntents: _creationIntents,
     ownerTestSessionHash: _ownerTestSessionHash,
+    replyUsage: _replyUsage,
+    sourceRunIds: _sourceRunIds,
+    modelOnly: _modelOnly,
     native: _native,
     ...message
   }: SdkJournalImportedMessage,
@@ -340,6 +426,9 @@ export async function projectSdkJournal(
     if (legacy && !legacy.native) {
       if (event.type !== `${legacy.role}.message` || typeof data.content !== "string") {
         throw new Error("An imported SDK message no longer matches its identity.");
+      }
+      if (legacy.modelOnly) {
+        continue;
       }
       lastMessageId = legacy.id;
       if (!isHiddenSdkJournalOperation(legacy)) {

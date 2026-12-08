@@ -285,6 +285,8 @@ def validate_request(value):
                 "toolResult": {"turnId", "callId", "text"},
                 "workspaceFileRead": {"turnId", "callId", "offset"},
                 "historyImport": {"turnId", "text", "message"},
+                "historyImportChunk": {"turnId", "data", "last"},
+                "historyCompact": {"turnId"},
                 "historyTruncate": {"turnId", "eventId"},
                 "park": {"turnId"},
                 "close": set(),
@@ -294,11 +296,17 @@ def validate_request(value):
                          "seatsAero"}
                         if frame["type"] == "turn" else set())
             if frame["type"] == "open":
-                optional = {"prepareSdk", "historyOnly"}
+                optional = {"prepareSdk", "historyOnly", "historyCompaction"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
                     raise Refused("invalid-request")
+                compaction = "historyCompaction" in frame
+                if compaction and (frame["historyCompaction"] is not True
+                        or frame.get("historyOnly") is not True):
+                    raise Refused("invalid-request")
                 if "historyOnly" in frame and (frame["historyOnly"] is not True or "prepareSdk" in frame
-                        or frame.get("github") is not None or frame.get("sparky") is not None):
+                        or frame.get("github") is not None
+                        or (not isinstance(frame.get("sparky"), dict) if compaction
+                            else frame.get("sparky") is not None)):
                     raise Refused("invalid-request")
             if frame["type"] == "park" and frame.get("resident") is True:
                 optional.add("resident")
@@ -350,7 +358,8 @@ def validate_request(value):
             if fields is None or not required <= set(frame) <= required | optional:
                 raise Refused("invalid-request")
             if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "seatsResponse", "park",
-                                 "historyImport", "historyTruncate", "workspaceFileRead"):
+                                 "historyImport", "historyImportChunk", "historyCompact",
+                                 "historyTruncate", "workspaceFileRead"):
                 handle(frame["turnId"])
             if frame["type"] == "workspaceFileRead":
                 if not isinstance(frame["callId"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", frame["callId"]):
@@ -358,6 +367,9 @@ def validate_request(value):
                 integer(frame["offset"], 0, 8 * 1024 * 1024 - 1)
             if frame["type"] == "historyTruncate":
                 handle(frame["eventId"])
+            if frame["type"] == "historyImportChunk" and (
+                    type(frame["last"]) is not bool or not decode_chunk(frame["data"])):
+                raise Refused("invalid-request")
             if frame["type"] == "historyImport":
                 message = frame["message"]
                 if not isinstance(frame["text"], str) or not isinstance(message, dict):
@@ -365,8 +377,29 @@ def validate_request(value):
                 if message.get("role") == "user" and set(message) <= {"role", "imageCount"}:
                     if "imageCount" in message:
                         integer(message["imageCount"], 1, 10)
-                elif message.get("role") == "assistant" and set(message) == {"role", "messageId"}:
-                    handle(message["messageId"])
+                elif (message.get("role") == "assistant"
+                      and set(message) <= {"role", "messageId", "sourceTurnId", "toolRequests"}):
+                    handle(message.get("messageId"))
+                    if "sourceTurnId" in message:
+                        handle(message["sourceTurnId"])
+                    if "toolRequests" in message and (
+                        "sourceTurnId" not in message or not isinstance(message["toolRequests"], list)
+                    ):
+                        raise Refused("invalid-request")
+                elif message.get("role") == "tool":
+                    handle(message.get("sourceTurnId"))
+                    if (message.get("phase") == "start" and
+                            set(message) == {"role", "phase", "sourceTurnId", "request"} and
+                            isinstance(message["request"], dict) and not frame["text"]):
+                        pass
+                    elif (message.get("phase") == "complete" and set(message) ==
+                            {"role", "phase", "sourceTurnId", "toolCallId", "success"} and
+                            type(message["success"]) is bool):
+                        if not isinstance(message["toolCallId"], str) or not re.fullmatch(
+                                r"[A-Za-z0-9_-]{1,128}", message["toolCallId"]):
+                            raise Refused("invalid-request")
+                    else:
+                        raise Refused("invalid-request")
                 else:
                     raise Refused("invalid-request")
             if "clientTurnId" in frame:

@@ -215,7 +215,7 @@ export type TurnInput = {
   };
 };
 
-type PrepareMainSdkTurn = ReturnType<typeof createProtectedChats>["prepareMainSdkTurn"];
+type PrepareMainSdkTurn = ReturnType<typeof createProtectedChats>["prepareSdkJournalTurn"];
 
 export type ProtectedTurn = {
   id: string;

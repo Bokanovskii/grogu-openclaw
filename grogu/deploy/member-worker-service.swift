@@ -440,6 +440,8 @@ struct ControlRequest {
             "toolResult": ["turnId", "callId", "text"],
             "workspaceFileRead": ["turnId", "callId", "offset"],
             "historyImport": ["turnId", "text", "message"],
+            "historyImportChunk": ["turnId", "data", "last"],
+            "historyCompact": ["turnId"],
             "historyTruncate": ["turnId", "eventId"],
             "park": ["turnId"],
             "close": [],
@@ -452,9 +454,15 @@ struct ControlRequest {
         }
         if type == "open", let history = frame["historyOnly"] {
           keys.insert("historyOnly")
+          let compaction = frame["historyCompaction"]
+          if let compaction {
+            keys.insert("historyCompaction")
+            try require(try boolean(compaction) && frame["sparky"] is [String: Any],
+              "Invalid SDK journal compaction route.")
+          }
           try require(try boolean(history) && frame["prepareSdk"] == nil
-            && frame["github"] is NSNull && frame["sparky"] is NSNull,
-            "Invalid model-free SDK journal open.")
+            && frame["github"] is NSNull && (compaction != nil || frame["sparky"] is NSNull),
+            "Invalid SDK journal editor open.")
         }
         if type == "park", let resident = frame["resident"] {
           keys.insert("resident")
@@ -562,20 +570,48 @@ struct ControlRequest {
           try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["eventId"]),
             "Invalid native journal truncate binding.")
         }
+        if type == "historyCompact" {
+          try require(canonicalUUID(frame["turnId"]), "Invalid native journal compaction binding.")
+        }
+        if type == "historyImportChunk" {
+          try require(canonicalUUID(frame["turnId"]), "Invalid native journal import chunk binding.")
+          try require(try !chunk(frame["data"]).isEmpty, "Empty native journal import chunk.")
+          _ = try boolean(frame["last"])
+        }
         if type == "historyImport" {
           guard canonicalUUID(frame["turnId"]), frame["text"] is String,
             let message = frame["message"] as? [String: Any]
           else { throw WorkerError.refused("Invalid native journal import.") }
-          if message["role"] as? String == "user" {
+          switch message["role"] as? String {
+          case "user":
             try require(Set(message.keys).isSubset(of: ["role", "imageCount"]),
               "Invalid imported native user message.")
             if let count = message["imageCount"] {
               _ = try boundedInteger(count, maximum: 10, minimum: 1)
             }
-          } else {
-            try require(message["role"] as? String == "assistant"
-              && Set(message.keys) == ["role", "messageId"] && canonicalUUID(message["messageId"]),
+          case "assistant":
+            try require(Set(message.keys).isSubset(of: ["role", "messageId", "sourceTurnId", "toolRequests"])
+              && canonicalUUID(message["messageId"])
+              && (message["sourceTurnId"] == nil || canonicalUUID(message["sourceTurnId"]))
+              && (message["toolRequests"] == nil
+                || (canonicalUUID(message["sourceTurnId"])
+                  && message["toolRequests"] is [[String: Any]])),
               "Invalid imported native assistant message.")
+          case "tool":
+            try require(canonicalUUID(message["sourceTurnId"]), "Invalid imported native tool turn.")
+            if message["phase"] as? String == "start" {
+              try require(Set(message.keys) == ["role", "phase", "sourceTurnId", "request"]
+                && message["request"] is [String: Any] && frame["text"] as? String == "",
+                "Invalid imported native tool invocation.")
+            } else {
+              try require(message["phase"] as? String == "complete"
+                && Set(message.keys) == ["role", "phase", "sourceTurnId", "toolCallId", "success"]
+                && nativeCallID(message["toolCallId"]),
+                "Invalid imported native tool completion.")
+              _ = try boolean(message["success"])
+            }
+          default:
+            throw WorkerError.refused("Invalid native journal import role.")
           }
         }
         if type == "imageChunk" {
@@ -865,7 +901,7 @@ struct ControlRequest {
             ["ready", "delta", "reasoning", "sources", "usage", "activity", "tool", "complete",
               "requestFailed", "sparkyRequest", "seatsRequest", "pluginLoad", "sdkTiming", "parked", "parkSkipped",
               "resumeMiss", "githubToolsUnavailable", "prepareFailed", "historyImported",
-              "historyTruncated", "journalOpenFailed", "workspaceFileChunk"].contains(type)
+              "historyTruncated", "historyCompacted", "journalOpenFailed", "workspaceFileChunk"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
           if type == "workspaceFileChunk" {
             let binding: Set<String> = ["type", "turnId", "callId", "offset"]
@@ -886,7 +922,7 @@ struct ControlRequest {
             try require(Set(frame.keys) == ["type", "turnId"] && canonicalUUID(frame["turnId"]),
               "Invalid native idle retention receipt.")
           }
-          if type == "historyImported" || type == "historyTruncated" {
+          if type == "historyImported" || type == "historyTruncated" || type == "historyCompacted" {
             var fields: Set<String> = ["type", "turnId"]
             if type == "historyTruncated" {
               fields.insert("eventsRemoved")

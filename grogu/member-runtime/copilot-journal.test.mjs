@@ -103,7 +103,15 @@ test(
       [afterCompaction, "Synthetic later-turn answer."],
     ]);
     let compacting = false;
+    let compactionAnswer = summary;
     let compactedSessionId;
+    const migrationQuestions = Array.from(
+      { length: 24 },
+      (_, index) => `Synthetic migration question ${index}.`,
+    );
+    const migrationReplies = migrationQuestions.map(
+      (_, index) => `Synthetic migration reply ${index}.`,
+    );
     const requests = [];
     const usageEvents = [];
     let toolExecutions = 0;
@@ -133,7 +141,16 @@ test(
         request.headers.authorization === `Bearer ${token}`,
         "Fixture bearer was not admitted.",
       );
-      const isInitial = body.messages.at(-1)?.content?.includes(initial);
+      const lastPrompt = body.messages.at(-1)?.content;
+      const migrationIndex = migrationQuestions.findIndex(
+        (prompt) =>
+          lastPrompt?.includes(prompt) ||
+          (body.messages.at(-1)?.role === "tool" &&
+            body.messages.some(
+              ({ role, content }) => role === "user" && content?.includes(prompt),
+            )),
+      );
+      const isInitial = lastPrompt?.includes(initial) || migrationIndex === 0;
       if (body.messages.at(-1)?.content?.includes(failedPrompt)) {
         response.writeHead(400, { "content-type": "application/json" });
         response.end(JSON.stringify({ error: { message: "Synthetic provider rejection." } }));
@@ -148,7 +165,9 @@ test(
       const fixtureAnswer = [...removedAnswers].find(([prompt]) =>
         body.messages.at(-1)?.content?.includes(prompt),
       )?.[1];
-      const answer = summarizeResult ? summary : (fixtureAnswer ?? "Synthetic answer.");
+      const answer = summarizeResult
+        ? compactionAnswer
+        : (migrationReplies[migrationIndex] ?? fixtureAnswer ?? "Synthetic answer.");
       const deltas =
         isInitial && !hasResult
           ? [
@@ -584,6 +603,177 @@ test(
       );
       assert.doesNotMatch(JSON.stringify(otherMemberRequest), /"image_url"/u);
       assert.ok(!JSON.stringify(otherMemberRequest).includes(image));
+      const importedSummary = "Summary of earlier conversation:\nSynthetic legacy summary.";
+      const retainedQuestion = "Synthetic retained question.";
+      const retainedResult = "Synthetic retained tool result.";
+      const retainedAnswer = "Synthetic retained answer.";
+      const importedFollowup = "Synthetic imported compacted history follow-up.";
+      const importedSessionId = randomUUID();
+      const toolCallId = "synthetic-imported-call";
+      await withSdk(async (client) => {
+        const session = await client.createSession({
+          ...config,
+          configDirectory: truncated,
+          sessionId: importedSessionId,
+        });
+        const toolName = "lookup_fixture";
+        const turnId = randomUUID();
+        await session.rpc.history.importConversation({
+          events: [
+            {
+              type: "assistant.message",
+              data: { messageId: randomUUID(), content: importedSummary },
+            },
+            { type: "user.message", data: { content: retainedQuestion } },
+            {
+              type: "assistant.message",
+              data: {
+                messageId: randomUUID(),
+                content: "",
+                turnId,
+                toolRequests: [{ name: toolName, toolCallId, arguments: {} }],
+              },
+            },
+            {
+              type: "tool.execution_start",
+              data: { toolName, toolCallId, arguments: {}, turnId },
+            },
+            {
+              type: "tool.execution_complete",
+              data: { toolCallId, success: true, result: { content: retainedResult }, turnId },
+            },
+            {
+              type: "assistant.message",
+              data: { messageId: randomUUID(), content: retainedAnswer, turnId },
+            },
+          ],
+        });
+        await session.disconnect();
+      }, truncated);
+      await withSdk(async (client) => {
+        const session = await client.resumeSession(importedSessionId, {
+          ...config,
+          configDirectory: truncated,
+          continuePendingWork: false,
+          allowTranscriptRecovery: false,
+        });
+        await send(session, importedFollowup);
+        await session.disconnect();
+      }, truncated);
+      const importedRequest = requests.at(-1);
+      const conversation = importedRequest.filter(
+        ({ role }) => role !== "system" && role !== "developer",
+      );
+      assert.deepEqual(
+        conversation.slice(0, 5).map(({ role, content }) => [role, content ?? ""]),
+        [
+          ["assistant", importedSummary],
+          ["user", retainedQuestion],
+          ["assistant", ""],
+          ["tool", retainedResult],
+          ["assistant", retainedAnswer],
+        ],
+      );
+      assert.equal(conversation[2]?.tool_calls?.[0]?.id, toolCallId);
+      assert.equal(conversation[3]?.tool_call_id, toolCallId);
+      assert.ok(
+        conversation
+          .slice(5, -1)
+          .every(({ role, content }) => role === "user" && content.startsWith("<system_reminder>")),
+      );
+      assert.ok(conversation.at(-1)?.content?.endsWith(importedFollowup));
+      assert.equal(toolExecutions, 1, "Imported tool history must not run the tool again.");
+
+      const migrationSummary = "Synthetic SDK-native migration summary.";
+      const migrationFollowup = "Synthetic request after migration compaction.";
+      async function compactedMigrationReplay(importHistory) {
+        const migrationId = randomUUID();
+        await withSdk(async (client) => {
+          const session = await client.createSession({
+            ...config,
+            configDirectory: truncated,
+            sessionId: migrationId,
+          });
+          if (importHistory) {
+            const turnId = randomUUID();
+            const toolName = "lookup_fixture";
+            const events = migrationQuestions.flatMap((content, index) => [
+              { type: "user.message", data: { content } },
+              ...(index === 0
+                ? [
+                    {
+                      type: "assistant.message",
+                      data: {
+                        messageId: randomUUID(),
+                        content: "",
+                        turnId,
+                        toolRequests: [{ name: toolName, toolCallId, arguments: {} }],
+                      },
+                    },
+                    { type: "tool.execution_start", data: { toolName, toolCallId, turnId } },
+                    {
+                      type: "tool.execution_complete",
+                      data: { toolCallId, success: true, result: { content: toolResult }, turnId },
+                    },
+                  ]
+                : []),
+              {
+                type: "assistant.message",
+                data: { messageId: randomUUID(), content: migrationReplies[index] },
+              },
+            ]);
+            for (const event of events) {
+              await session.rpc.history.importConversation({ events: [event] });
+            }
+          } else {
+            for (const question of migrationQuestions) {
+              await send(session, question);
+            }
+          }
+          compacting = true;
+          compactionAnswer = migrationSummary;
+          const result = await session.rpc.history.compact({ trigger: "manual" }).finally(() => {
+            compacting = false;
+            compactionAnswer = summary;
+          });
+          assert.ok(result.success && result.messagesRemoved > 0, JSON.stringify(result));
+          assert.ok(result.summaryContent?.includes(migrationSummary));
+          await session.disconnect();
+        }, truncated);
+        await copyJournal(truncated, compacted, migrationId);
+        await withSdk(async (client) => {
+          const session = await client.resumeSession(migrationId, {
+            ...config,
+            configDirectory: compacted,
+            continuePendingWork: false,
+            allowTranscriptRecovery: false,
+          });
+          const history = await session.getEvents();
+          for (const content of [...migrationQuestions, ...migrationReplies]) {
+            assert.ok(
+              history.some(
+                ({ data, checkpoint }) => data?.content === content && checkpoint !== true,
+              ),
+              `Compaction erased visible history: ${content}`,
+            );
+          }
+          assert.ok(history.some(({ type }) => type === "tool.execution_complete"));
+          await send(session, migrationFollowup);
+          await session.disconnect();
+        }, compacted);
+        const request = requests.at(-1);
+        assert.ok(request.at(-1)?.content?.endsWith(migrationFollowup));
+        const context = JSON.stringify(request);
+        assert.ok(context.includes(migrationSummary));
+        for (const retired of [...migrationReplies, toolResult]) {
+          assert.ok(!context.includes(retired), `Compaction replayed a retired record: ${retired}`);
+        }
+        return migrationQuestions.filter((question) => context.includes(question));
+      }
+      const nativeReplay = await compactedMigrationReplay(false);
+      assert.ok(nativeReplay.length > 0 && nativeReplay.length < migrationQuestions.length);
+      assert.deepEqual(await compactedMigrationReplay(true), nativeReplay);
+      assert.equal(toolExecutions, 2, "Import, compaction, and restore must not re-run tools.");
       const files = (await readdir(restored, { recursive: true, withFileTypes: true })).filter(
         (entry) => entry.isFile(),
       );

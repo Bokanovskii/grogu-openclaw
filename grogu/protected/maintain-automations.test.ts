@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
@@ -29,6 +29,7 @@ import { readProtectedAutomationStorageUsage } from "./automations-store.js";
 import { createStorageAdmission } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
 import { maintainProtectedAutomations } from "./maintain-automations.js";
+import { withOfflineProtectedMember } from "./maintain-member.js";
 import { withThinking } from "./models.js";
 import { parseRuntimeSettings, protectedMaxFileBytes, sparky, sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
@@ -38,7 +39,7 @@ import {
 } from "./storage-key.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
 
-void test("offline automation maintenance preserves member ownership, retries, revisions and quotas", async (t) => {
+async function createOfflineMaintenanceFixture(t: TestContext) {
   const home = path.resolve(".artifacts", `automation-maintenance-${randomUUID()}`);
   const stateDir = path.join(home, "state");
   for (const directory of [home, stateDir, path.join(home, "config"), path.join(home, "secrets")]) {
@@ -139,6 +140,67 @@ void test("offline automation maintenance preserves member ownership, retries, r
   } finally {
     setupOwner.release();
   }
+  const resetWorkers = async () => {
+    await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(environment));
+    await closeOpenClawAgentDatabasesAsync(stateDir);
+  };
+  return { environment, stateDir, settings, member, other, resetWorkers };
+}
+
+test("offline chat journal import fences the version and reaches the worker", async (t) => {
+  const { settings, resetWorkers } = await createOfflineMaintenanceFixture(t);
+  const email = "member@example.test";
+  const catalog = createProtectedAgentCatalog();
+  await resetWorkers();
+  const { chatId, version } = await withOfflineProtectedMember(
+    settings,
+    email,
+    "seeding a journal import fixture",
+    async ({ authority, openStorage }) => {
+      const { chats } = await openStorage(catalog);
+      const chat = await chats.create(authority, "Journal import fixture");
+      const entry = await chats.readEntry(authority, chat.id);
+      return { chatId: chat.id, version: String(entry.updatedAt) };
+    },
+  );
+  const workerReached = new Error("Fixture worker refused admission");
+  const openNativeCopilot = t.mock.fn(async () => {
+    throw workerReached;
+  });
+  t.mock.module(new URL("./member-scripts.ts", import.meta.url).href, {
+    exports: {
+      createProtectedScriptBroker: () => ({
+        start: async () => ({ available: true }),
+        shutdown: async () => {},
+        openNativeCopilot,
+      }),
+    },
+  });
+  const { maintainProtectedChatJournal } = await import("./maintain-chat-journal.js");
+  const runImport = async (expectedVersion: string) => {
+    await resetWorkers();
+    return maintainProtectedChatJournal(settings, { email, chatId, version: expectedVersion });
+  };
+  await assert.rejects(runImport("0"), { code: "version_mismatch" });
+  assert.equal(openNativeCopilot.mock.callCount(), 0);
+  await assert.rejects(runImport(version), (error) => error === workerReached);
+  assert.equal(openNativeCopilot.mock.callCount(), 1);
+  await withOfflineProtectedMember(
+    settings,
+    email,
+    "checking the failed import",
+    async ({ authority, openStorage }) => {
+      const { chats } = await openStorage(catalog);
+      const entry = await chats.readEntry(authority, chatId);
+      assert.equal(String(entry.updatedAt), version);
+      assert.equal(entry.protectedSdkJournal, undefined);
+    },
+  );
+});
+
+void test("offline automation maintenance preserves member ownership, retries, revisions and quotas", async (t) => {
+  const { environment, stateDir, settings, member, other, resetWorkers } =
+    await createOfflineMaintenanceFixture(t);
   const membersBefore = await listProtectedAdmissions(stateDir);
   const profilesBefore = await readUserProfileSnapshot(undefined, { env: environment });
   const command = async (
@@ -147,8 +209,7 @@ void test("offline automation maintenance preserves member ownership, retries, r
     options?: Parameters<typeof maintainProtectedAutomations>[2],
   ) => {
     // Each CLI invocation starts with fresh workers, unlike this shared-process fixture.
-    await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(environment));
-    await closeOpenClawAgentDatabasesAsync(stateDir);
+    await resetWorkers();
     return maintainProtectedAutomations(configuration, input, options);
   };
   const inspect = (email = "member@example.test", automationId?: string) =>

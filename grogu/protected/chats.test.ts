@@ -173,10 +173,13 @@ test("Main journal import must resolve stored notification targets before publis
   const legacyUser = (await chats.read(authority, chatId)).messages.at(-1);
   assert.equal(legacyUser?.text, userText);
   let workerOpens = 0;
-  const runEdit = (edit: Parameters<typeof chats.editMainSdkJournal>[0]["edit"]) =>
-    chats.editMainSdkJournal({
+  const runEdit = (
+    edit: Parameters<typeof chats.editSdkJournal>[0]["edit"],
+    targetChatId = chatId,
+  ) =>
+    chats.editSdkJournal({
       authority,
-      chatId,
+      chatId: targetChatId,
       files,
       edit,
       retainForRecovery: () =>
@@ -220,6 +223,14 @@ test("Main journal import must resolve stored notification targets before publis
               assert.fail("An initial import cannot restore a previous journal.");
             },
           };
+          const appendSealedEvent = (type: string, data: object) => {
+            contents["events.jsonl"] = Buffer.concat([
+              contents["events.jsonl"],
+              Buffer.from(
+                `${JSON.stringify({ id: randomUUID(), type, data, timestamp: new Date().toISOString() })}\n`,
+              ),
+            ]);
+          };
           return {
             sessionId,
             async truncateHistory(eventId) {
@@ -229,27 +240,47 @@ test("Main journal import must resolve stored notification targets before publis
               contents["events.jsonl"] = Buffer.from(`${lines.slice(0, boundary).join("\n")}\n`);
             },
             async importHistoryMessage(message) {
-              contents["events.jsonl"] = Buffer.concat([
-                contents["events.jsonl"],
-                Buffer.from(
-                  `${JSON.stringify({
-                    id: randomUUID(),
-                    type: `${message.role}.message`,
-                    timestamp: new Date().toISOString(),
-                    data:
-                      message.role === "assistant"
-                        ? { messageId: message.messageId, content: message.text }
-                        : {
-                            content: message.text,
-                            attachments: message.images?.map(({ bytes, mimeType }) => ({
-                              type: "blob",
-                              mimeType,
-                              data: Buffer.from(bytes).toString("base64"),
-                            })),
-                          },
-                  })}\n`,
-                ),
-              ]);
+              if (message.role === "user") {
+                appendSealedEvent("user.message", {
+                  content: message.text,
+                  attachments: message.images?.map(({ bytes, mimeType }) => ({
+                    type: "blob",
+                    mimeType,
+                    data: Buffer.from(bytes).toString("base64"),
+                  })),
+                });
+              } else if (message.role === "assistant") {
+                appendSealedEvent("assistant.message", {
+                  messageId: message.messageId,
+                  content: message.text,
+                  turnId: message.sourceTurnId,
+                  toolRequests: message.toolRequests,
+                });
+              } else if (message.phase === "start") {
+                const { name, toolCallId, arguments: args } = message.request;
+                appendSealedEvent("tool.execution_start", {
+                  toolName: name,
+                  toolCallId,
+                  arguments: args,
+                  turnId: message.sourceTurnId,
+                });
+              } else {
+                appendSealedEvent("tool.execution_complete", {
+                  toolCallId: message.toolCallId,
+                  turnId: message.sourceTurnId,
+                  success: message.success,
+                  ...(message.success
+                    ? { result: { content: message.text } }
+                    : { error: { message: message.text } }),
+                });
+              }
+            },
+            async compactHistory() {
+              assert.equal(opening.historyCompaction, true);
+              appendSealedEvent("session.compaction_complete", {
+                success: true,
+                trigger: "manual",
+              });
             },
             async sealJournal() {
               return { manifest: await source.manifest(), source };
@@ -278,6 +309,216 @@ test("Main journal import must resolve stored notification targets before publis
   }
   await assert.rejects(runImport(["missing-target"]), /notification target/u);
   assert.equal((await chats.readEntry(authority, chatId)).protectedSdkJournal, undefined);
+  const compacted = await chats.create(authority, "Compacted ordinary", "grogu");
+  const compactedScope = { ...chats.scope(authority, compacted.id), sessionId: compacted.id };
+  const compactedLifecycle =
+    (await chats.readEntry(authority, compacted.id)).lifecycleRevision ?? null;
+  await chats.saveUserMessage(authority, compacted.id, {
+    runId: randomUUID(),
+    requestId: randomUUID(),
+    text: "Synthetic retired question.",
+    timestamp: Date.now(),
+    parentLifecycleRevision: compactedLifecycle,
+  });
+  const call = {
+    type: "toolCall" as const,
+    id: "legacy-call",
+    name: "lookup_fixture",
+    arguments: { query: "fixture" },
+  };
+  const assistantFields = {
+    role: "assistant" as const,
+    api: "openai-completions" as const,
+    provider: "sparky",
+    model: "synthetic",
+    usage: makeZeroUsageSnapshot(),
+    timestamp: Date.now(),
+  };
+  await appendTranscriptMessages(compactedScope, {
+    messages: [
+      { message: { ...assistantFields, content: [call], stopReason: "toolUse" } },
+      {
+        message: {
+          role: "toolResult",
+          toolCallId: call.id,
+          toolName: call.name,
+          content: [{ type: "text", text: "Synthetic retired tool result." }],
+          isError: false,
+          timestamp: Date.now(),
+        },
+      },
+      {
+        message: {
+          ...assistantFields,
+          content: [{ type: "text", text: "Synthetic retired answer." }],
+          stopReason: "stop",
+        },
+      },
+    ],
+  });
+  const compactedEvents = await loadTranscriptEvents(compactedScope);
+  const lastCompactedEvent = compactedEvents.at(-1);
+  assert.ok(isRecord(lastCompactedEvent) && typeof lastCompactedEvent.id === "string");
+  await replaceTranscriptEvents(compactedScope, [
+    ...compactedEvents,
+    {
+      type: "compaction",
+      id: randomUUID(),
+      parentId: lastCompactedEvent.id,
+      timestamp: new Date().toISOString(),
+      summary: "Synthetic legacy compaction.",
+      firstKeptEntryId: lastCompactedEvent.id,
+      tokensBefore: 100,
+    },
+  ]);
+  const compactedBefore = await chats.read(authority, compacted.id);
+  const compactedImport = await runEdit(
+    {
+      type: "import",
+      notificationTargets: [],
+      linkedMessageTargets: compactedBefore.messages.map(({ id }) => id),
+      version: compactedBefore.version,
+      compactionRoute: {
+        baseUrl: "https://compaction.invalid/v1",
+        model: "synthetic",
+        async resolveCredential() {
+          assert.fail("The synthetic worker must not access the model route.");
+        },
+      },
+    },
+    compacted.id,
+  );
+  assert.equal(
+    (await chats.readEntry(authority, compacted.id)).protectedSdkJournal?.generation,
+    compactedImport.generation,
+  );
+  const compactedAfter = await chats.read(authority, compacted.id);
+  assert.deepEqual(compactedAfter.messages, compactedBefore.messages);
+  await chats.delete(authority, compacted.id, compactedAfter.version, async () => {});
+  const ordinary = await chats.create(authority, "Ordinary", "grogu");
+  const ordinaryLifecycle =
+    (await chats.readEntry(authority, ordinary.id)).lifecycleRevision ?? null;
+  const ordinaryRun = randomUUID();
+  await chats.saveUserMessage(authority, ordinary.id, {
+    runId: ordinaryRun,
+    text: "Synthetic ordinary chat history.",
+    requestId: randomUUID(),
+    timestamp: Date.now(),
+    parentLifecycleRevision: ordinaryLifecycle,
+  });
+  const ordinaryScope = chats.scope(authority, ordinary.id);
+  await appendTranscriptMessages(
+    { ...ordinaryScope, sessionId: ordinary.id },
+    {
+      messages: [
+        {
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Synthetic metered reply." }],
+            api: "openai-completions",
+            provider: "sparky",
+            model: "synthetic",
+            usage: { ...makeZeroUsageSnapshot(), input: 11, output: 2, totalTokens: 13 },
+            stopReason: "stop",
+            timestamp: Date.now(),
+          },
+        },
+      ],
+    },
+  );
+  const responseId = (await chats.read(authority, ordinary.id)).messages.at(-1)?.id;
+  assert.ok(responseId);
+  await chats.saveRunUsage(authority, ordinary.id, {
+    runId: ordinaryRun,
+    responseId,
+    parentLifecycleRevision: ordinaryLifecycle,
+    requests: [],
+  });
+  await chats.saveContextBudget(authority, ordinary.id, {
+    runId: ordinaryRun,
+    responseId,
+    lifecycleRevision: ordinaryLifecycle,
+    contextSize: 4096,
+  });
+  const beforeDryRun = await chats.readWithUsage(authority, ordinary.id);
+  assert.deepEqual(beforeDryRun.usage, {
+    contextTokens: 11,
+    inputTokens: 11,
+    outputTokens: 2,
+    contextSize: 4096,
+    provider: "sparky",
+    model: "synthetic",
+  });
+  let checkedPrefix = false;
+  await runEdit(
+    {
+      type: "import",
+      notificationTargets: [],
+      verifyOnly: true,
+      report({ prefixCheck, journalVersionAfter }) {
+        assert.equal(journalVersionAfter, undefined);
+        checkedPrefix ||= prefixCheck === "passed";
+      },
+    },
+    ordinary.id,
+  );
+  assert.equal(checkedPrefix, true);
+  assert.deepEqual(await chats.readWithUsage(authority, ordinary.id), beforeDryRun);
+  await assert.rejects(files.list(`chats/${ordinary.id}/sdk-journal`), { code: "not-found" });
+  const imported = await runEdit(
+    { type: "import", notificationTargets: [], version: beforeDryRun.chat.version },
+    ordinary.id,
+  );
+  const ordinaryEntry = await chats.readEntry(authority, ordinary.id);
+  assert.equal(ordinaryEntry.protectedSdkJournal?.generation, imported.generation);
+  const afterImport = await chats.readWithUsage(authority, ordinary.id);
+  assert.deepEqual(afterImport.chat.messages, beforeDryRun.chat.messages);
+  assert.deepEqual(afterImport.usage, beforeDryRun.usage);
+  const ordinaryReport = await chats.readReportChatSource(authority, ordinary.id);
+  assert.equal(ordinaryReport.source, "sdk-journal");
+  const beforeReplyPin = captureProtectedReportChatReference(
+    ordinaryReport.events.slice(0, 1),
+    [],
+    Date.now(),
+    ordinaryReport.chat.title,
+    ordinaryReport.source,
+  );
+  const beforeReplyReport = await chats.readRetainedReportChatSource(
+    authority,
+    ordinary.id,
+    beforeReplyPin,
+  );
+  assert.deepEqual(beforeReplyReport?.chat.messages, afterImport.chat.messages.slice(0, 1));
+  assert.equal(beforeReplyReport?.usage, undefined);
+  assert.deepEqual(
+    await chats.readRunSource(authority, {
+      sessionKey: ordinaryScope.sessionKey,
+      sessionId: ordinary.id,
+      lifecycleRevision: ordinaryLifecycle,
+      runId: ordinaryRun,
+    }),
+    { responseId },
+  );
+  assert.deepEqual(
+    (await chats.readForTurn(authority, ordinary.id)).modelHistory,
+    beforeDryRun.chat.messages,
+  );
+  const ordinaryWorker = {
+    bootGeneration: randomUUID(),
+    workspaceId: randomUUID(),
+    jobId: randomUUID(),
+  };
+  const ordinaryRestore = await chats.prepareSdkJournalWarm({
+    authority,
+    chatId: ordinary.id,
+    files,
+    worker: ordinaryWorker,
+    expectedGeneration: imported.generation,
+  });
+  assert.equal(ordinaryRestore.sdkSessionId, imported.sdkSessionId);
+  assert.ok(
+    (await ordinaryRestore.restore.read("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES)).data.length,
+  );
   const next = await runImport([alert.messageId]);
   const reopened = chats.reopen();
   assert.equal(
@@ -448,7 +689,7 @@ test("Main journal import must resolve stored notification targets before publis
   const newReply = randomUUID();
   const turnId = "fixture-turn";
   const worker = { bootGeneration: randomUUID(), workspaceId: randomUUID(), jobId: randomUUID() };
-  const warmed = await reopened.prepareMainSdkWarm({
+  const warmed = await reopened.prepareSdkJournalWarm({
     authority,
     chatId,
     files,
@@ -471,10 +712,10 @@ test("Main journal import must resolve stored notification targets before publis
     retainForRecovery: () => assert.fail("The test turn must settle."),
   };
   await assert.rejects(
-    reopened.prepareMainSdkTurn({ ...send, worker: { ...worker, jobId: randomUUID() } }),
+    reopened.prepareSdkJournalTurn({ ...send, worker: { ...worker, jobId: randomUUID() } }),
     /publication lease is no longer current/u,
   );
-  const custody = await reopened.prepareMainSdkTurn(send);
+  const custody = await reopened.prepareSdkJournalTurn(send);
   assert.equal(custody.opening.leaseId, warmed.leaseId);
   const log = await warmed.restore.read("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES);
   const workspace = await warmed.restore.read("workspace.yaml", 0, MEMBER_WORKER_CHUNK_BYTES);
@@ -510,6 +751,12 @@ test("Main journal import must resolve stored notification targets before publis
     name: "studio.html",
     size: 42,
   };
+  const nativeReplyUsage = {
+    contextTokens: 100,
+    outputTokens: 3,
+    provider: "github-copilot",
+    model: "fixture",
+  } as const;
   const saved = await custody.publish(
     {
       leaseId: custody.opening.leaseId,
@@ -534,13 +781,16 @@ test("Main journal import must resolve stored notification targets before publis
     {
       requestId,
       runId: nativeRunId,
+      replyUsage: nativeReplyUsage,
       ownerTestSessionHash,
       userText: "Disposable.",
       answer: "Synthetic reply.",
       reply: { answeringModel: modelFallback.effectiveModel, modelFallback, files: [savedFile] },
     },
   );
-  const currentReply = (await chats.reopen().read(authority, chatId)).messages.at(-1);
+  const currentRead = await chats.reopen().readWithUsage(authority, chatId);
+  assert.deepEqual(currentRead.usage, nativeReplyUsage);
+  const currentReply = currentRead.chat.messages.at(-1);
   assert.deepEqual(currentReply?.answeringModel, modelFallback.effectiveModel);
   assert.deepEqual(currentReply?.modelFallback, modelFallback);
   assert.deepEqual(currentReply?.files, [savedFile]);
@@ -644,7 +894,7 @@ test("Main journal import must resolve stored notification targets before publis
     },
   } as const;
   const queuedRun = randomUUID();
-  const staged = await reopened.prepareMainSdkTurn({
+  const staged = await reopened.prepareSdkJournalTurn({
     authority,
     chatId,
     files,
@@ -839,10 +1089,12 @@ test("publishes an SDK journal only under the current chat and worker lease", as
   });
   assert.ok(journal);
   await assert.rejects(
-    publish(worker, next, false, async (staged) => {
-      const stagedRead = openCommittedSdkJournal({ chatId: chat.id, journal: staged, files });
-      const chunk = await stagedRead("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES);
-      assert.ok(chunk.data.includes(Buffer.from("system.message")));
+    publish(worker, next, false, async (records) => {
+      const staged: unknown[] = [];
+      for await (const { event } of records) {
+        staged.push(event);
+      }
+      assert.deepEqual(staged, events);
       throw new Error("A saved Main notification target did not resolve.");
     }),
     /notification target did not resolve/u,
@@ -2732,6 +2984,28 @@ void test("a fork replays the frozen parent compaction without exposing retired 
       "Parent reply before fork",
     ],
   );
+  const files = await createAuthorizedUserFiles({
+    usersRoot: chats.usersRoot,
+    ...authority,
+    maxBytes: 64_000,
+  });
+  t.after(() => files.dispose());
+  await assert.rejects(
+    chats.editSdkJournal({
+      authority: { ...authority, async revalidate() {}, signal: new AbortController().signal },
+      chatId: side.id,
+      files,
+      scripts: {
+        async openNativeCopilot() {
+          assert.fail("Import must refuse before opening a worker.");
+        },
+      },
+      retainForRecovery: () => assert.fail("A refused import must not retain a candidate."),
+      edit: { type: "import", notificationTargets: [], verifyOnly: true },
+    }),
+    { code: "unavailable", message: /A member model route is required/u },
+  );
+  assert.equal((await chats.readEntry(authority, side.id)).protectedSdkJournal, undefined);
 });
 
 void test("a chat with more than 2 MiB of transcript opens and starts a side chat", async (t) => {

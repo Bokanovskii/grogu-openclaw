@@ -27,6 +27,7 @@ import type { HostNetworkExchange } from "./member-network/contract.js";
 export const MEMBER_WORKER_VERSION = "member-worker-private-v1";
 export const MEMBER_WORKER_ORCHESTRATION_PROOF_MS = 60_000;
 export const MEMBER_WORKER_CHUNK_BYTES = 49152;
+export const MEMBER_WORKER_HISTORY_RECORD_BYTES = 8 * 1024 * 1024;
 export const MEMBER_WORKER_PUBLICATION_BYTES = 8 * 1024 * 1024;
 export const NATIVE_WORKSPACE_PUBLICATION_TOOL = "publish_workspace_file";
 export const MEMBER_WORKER_TEXT_BYTES = 65536;
@@ -111,6 +112,34 @@ export function nativeSessionCredential(
   return /^github_pat_[A-Za-z0-9_]+$/u.test(token) ? { kind: "delegated-copilot", token } : null;
 }
 
+export type NativeHistoryToolRequest = {
+  name: string;
+  toolCallId: string;
+  arguments: Record<string, unknown>;
+};
+
+export type NativeHistoryImportMessage =
+  | { role: "user"; imageCount?: number }
+  | {
+      role: "assistant";
+      messageId: string;
+      sourceTurnId?: string;
+      toolRequests?: readonly NativeHistoryToolRequest[];
+    }
+  | {
+      role: "tool";
+      phase: "start";
+      sourceTurnId: string;
+      request: NativeHistoryToolRequest;
+    }
+  | {
+      role: "tool";
+      phase: "complete";
+      sourceTurnId: string;
+      toolCallId: string;
+      success: boolean;
+    };
+
 export type NativeSessionFrame =
   | {
       type: "open";
@@ -120,6 +149,7 @@ export type NativeSessionFrame =
       sparky: { model: string } | null;
       prepareSdk?: true;
       historyOnly?: true;
+      historyCompaction?: true;
     }
   | {
       type: "turn";
@@ -166,8 +196,10 @@ export type NativeSessionFrame =
       type: "historyImport";
       turnId: string;
       text: string;
-      message: { role: "user"; imageCount?: number } | { role: "assistant"; messageId: string };
+      message: NativeHistoryImportMessage;
     }
+  | { type: "historyImportChunk"; turnId: string; data: string; last: boolean }
+  | { type: "historyCompact"; turnId: string }
   | { type: "historyTruncate"; turnId: string; eventId: string }
   | { type: "park"; turnId: string; resident?: true }
   | { type: "close" };
@@ -403,6 +435,10 @@ const nativeEvent = Type.Union([
   ),
   Type.Object(
     { type: Type.Literal("historyImported"), turnId: nativeId },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal("historyCompacted"), turnId: nativeId },
     { additionalProperties: false },
   ),
   Type.Object(

@@ -1543,8 +1543,12 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       if (warming.has(target)) {
-        existing?.retire();
-        defer();
+        if (journal || existing?.journalGeneration !== undefined) {
+          existing?.retire();
+          defer();
+        } else {
+          noteMiss("host-busy");
+        }
         return;
       }
       deferredHot.delete(target);

@@ -741,6 +741,7 @@ def prepare_runtime_base(context, recipe_files):
         for p in (context / "travel").rglob("*") if p.is_file()
     } == {
         "connectors.json", ".plugin/plugin.json",
+        "skills/award-flights/SKILL.md",
         "skills/travel-dashboard/SKILL.md", "skills/travel-dashboard/template.html",
     }, "The reviewed Travel plugin has unknown or missing files.")
     require({

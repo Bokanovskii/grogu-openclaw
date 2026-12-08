@@ -1,11 +1,12 @@
 # Travel
 
-Travel bundles the trip planning skill, dashboard template, and Seats.aero MCP
-configuration. Alcove lists Travel in the native Copilot prompt for Main, chats,
-side chats, and scheduled runs, including isolated runs. The agent calls
-`load_plugin` for matching requests. That mounts the package in the current
-Copilot session, returns the skill and template, and discovers connected tools
-from Seats.aero's live MCP catalog. Other turns do not contact Seats.aero.
+Travel bundles the Award flights and Travel dashboard skills, the dashboard
+template, and the Seats.aero connection. Alcove lists Travel in the native
+Copilot prompt for Main, chats, side chats, and scheduled runs.
+`load_plugin` with `name: "travel"` and `skill: "award-flights"` loads the award
+guidance and discovers Seats.aero tools on demand. Those tools stay deferred
+until a tool search selects one. Loading `skill: "travel-dashboard"` returns
+the planning guidance and HTML template without contacting Seats.aero.
 
 ## Seats.aero permission
 
@@ -45,8 +46,9 @@ ties that call to the loader offer, load request and result, MCP connection and
 catalog timings, and discovered tool count. The logs omit inputs, results, and
 credentials.
 
-Before you enable the new host, install the matching Swift worker service and
-guest image. The guest image must include the matching runtime and relay pins.
+The host accepts skill IDs on plugin load receipts before a guest sends them.
+Pair the host with the matching Swift worker service and guest image, including
+the matching runtime and relay pins.
 
 Test a natural award question on the native SDK route in disposable owner and
 non-owner chats and an isolated automation. Match each request ID to a real

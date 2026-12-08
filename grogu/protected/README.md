@@ -5906,9 +5906,10 @@ is reported as `unknown`; writer quiescence is not established, and the command
 does not read transcript contents or delete files. This report does not authorize
 cleanup.
 
-Travel ships with its skill and template in `grogu/member-runtime/travel/`.
-The [Travel plugin](../plugins/travel/README.md) loads live Seats.aero tools on
-request in native Copilot turns.
+Travel ships with two skills and the dashboard template in
+`grogu/member-runtime/travel/`. The [Travel plugin](../plugins/travel/README.md)
+discovers Seats.aero tools when a native Copilot turn loads the Award flights
+skill. Loading the Travel dashboard skill does not contact Seats.aero.
 Agent-specific skills live in `grogu/protected/agent-skills/<id>/SKILL.md`.
 Skill frontmatter supplies `name` and `description`. The shared skill reader
 includes Travel's bundled `template.html`. The prompt lists skill names

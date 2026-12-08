@@ -183,7 +183,10 @@ matching preparation in progress, it waits for it instead of opening a second
 workspace. Send can cancel its wait without canceling the preparation. If
 preparation fails, Send can still open a session through the normal cold path.
 Other warm hints cannot replace a spare while Send waits for it.
-Ordinary claims request a background replacement, including
+Focus and typing hints reuse a compatible own-account startup spare, including
+one still preparing. They do not restart it under a new chat binding.
+Ordinary claims start a background replacement as soon as the guest confirms
+custody, including when a hint arrived during the claim. They also refill
 after a confirmed guest refusal once the refused workspace settles. Main waits for a new
 hint so it does not prepare the journal generation that Send just consumed. Unused spares
 follow the worker's ten-minute

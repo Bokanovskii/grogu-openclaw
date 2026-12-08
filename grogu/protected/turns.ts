@@ -1304,6 +1304,7 @@ export function createCanonicalProtectedTurns(options: {
             provider: "github-copilot" | "sparky",
             journal?: Parameters<typeof warmBroker.requestHot>[6],
             prime?: true,
+            startupBinding?: string,
           ) {
             if (provider === "github-copilot" && github) {
               warmBroker.requestHot(
@@ -1315,6 +1316,7 @@ export function createCanonicalProtectedTurns(options: {
                 undefined,
                 journal,
                 prime,
+                startupBinding,
               );
             } else if (provider === "sparky" && sparkyBaseUrl) {
               warmBroker.requestHot(

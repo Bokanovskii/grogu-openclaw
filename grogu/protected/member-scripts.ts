@@ -170,6 +170,7 @@ type HotLease = {
   waitingClaims: number;
   prime?: true;
   journalGeneration?: string;
+  accountCurrent(): boolean;
   refill(): void;
   retire(): void;
   disarm(): void;
@@ -194,6 +195,22 @@ function hotLeaseKey(
       ]),
     )
     .digest("hex");
+}
+
+function matchesStartupHotLease(
+  lease: HotLease,
+  startupBinding: string | undefined,
+  model: string,
+  github: NativeOpening["github"],
+  traceSdk?: true,
+  journalGeneration?: string,
+) {
+  return (
+    startupBinding !== undefined &&
+    !traceSdk &&
+    journalGeneration === undefined &&
+    lease.key === hotLeaseKey(startupBinding, model, github)
+  );
 }
 function invalid(): never {
   throw new ProtectedError(422, "script_invalid", "Invalid temporary script request.");
@@ -1535,6 +1552,7 @@ export function createProtectedScriptBroker(options: {
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
       journal?: WarmNativeJournal,
       prime?: true,
+      startupBinding?: string,
     ): void {
       const target = invocation.memberId;
       if (prime && !broker.canPrimeHot(target)) {
@@ -1557,12 +1575,29 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       const existing = hotLeases.get(target);
-      if (existing?.key === key) {
-        existing.prime = undefined;
-        deferredHot.delete(target);
-        return;
+      const sameKey = existing?.key === key;
+      const compatible =
+        existing &&
+        (sameKey ||
+          matchesStartupHotLease(
+            existing,
+            startupBinding,
+            model,
+            github,
+            traceSdk,
+            journal?.generation,
+          ));
+      if (compatible) {
+        if (existing.accountCurrent()) {
+          if (sameKey) {
+            existing.prime = undefined;
+            deferredHot.delete(target);
+          }
+          return;
+        }
+        existing.retire();
       }
-      if (existing?.waitingClaims) {
+      if (!compatible && existing?.waitingClaims) {
         noteMiss("host-busy");
         return;
       }
@@ -1576,6 +1611,7 @@ export function createProtectedScriptBroker(options: {
           sparky,
           journal,
           queuedPrime,
+          startupBinding,
         );
       const defer = () => {
         deferredHot.set(target, {
@@ -1592,7 +1628,7 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       if (warming.has(target)) {
-        if (journal || existing?.journalGeneration !== undefined || existing?.prime) {
+        if (compatible || journal || existing?.journalGeneration !== undefined || existing?.prime) {
           existing?.retire();
           defer();
         } else {
@@ -1613,6 +1649,20 @@ export function createProtectedScriptBroker(options: {
         waitingClaims: 0,
         prime,
         ...(journal && { journalGeneration: journal.generation }),
+        accountCurrent() {
+          try {
+            invocation.assertCurrent();
+            return true;
+          } catch (error) {
+            if (
+              error instanceof ProtectedError &&
+              error.code === "model_account_reconnect_required"
+            ) {
+              return false;
+            }
+            throw error;
+          }
+        },
         refill: () => refill(lease.prime),
         disarm: () => clearTimeout(timer),
         retire() {
@@ -1730,12 +1780,7 @@ export function createProtectedScriptBroker(options: {
       }
       if (
         lease.key !== key &&
-        !(
-          startupBinding &&
-          journalGeneration === undefined &&
-          !traceSdk &&
-          lease.key === hotLeaseKey(startupBinding, model, github)
-        )
+        !matchesStartupHotLease(lease, startupBinding, model, github, traceSdk, journalGeneration)
       ) {
         if (
           journalGeneration !== undefined &&
@@ -1745,6 +1790,10 @@ export function createProtectedScriptBroker(options: {
           lease.retire();
         }
         return { outcome: "binding-mismatch" };
+      }
+      if (!lease.accountCurrent()) {
+        lease.retire();
+        return noLease();
       }
       const preparation = warming.get(target);
       if (!lease.session && preparation) {
@@ -1764,6 +1813,10 @@ export function createProtectedScriptBroker(options: {
         if (hotLeases.get(target) !== lease) {
           return noLease();
         }
+        if (!lease.accountCurrent()) {
+          lease.retire();
+          return noLease();
+        }
       }
       if (!lease.session) {
         return noLease();
@@ -1777,12 +1830,13 @@ export function createProtectedScriptBroker(options: {
           ...session,
           async claim(current, resolveSparkyCredential) {
             const claimed = await session.claim(current, resolveSparkyCredential);
-            if (
-              journalGeneration === undefined &&
-              !hotLeases.has(target) &&
-              !deferredHot.peek(target)
-            ) {
-              lease.refill();
+            if (journalGeneration === undefined) {
+              if (claimed) {
+                drainDeferredHot();
+              }
+              if (!hotLeases.has(target) && !deferredHot.peek(target)) {
+                lease.refill();
+              }
             }
             return claimed;
           },

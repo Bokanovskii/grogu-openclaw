@@ -95,7 +95,7 @@ async function serverAccountFixture(
   >,
 ) {
   t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
-  const account = { revoked: false, token: "gho_synthetic" };
+  const account = { revoked: false, token: "gho_synthetic", revision: 0 };
   let catalogReads = 0;
   let catalogWarm: () => Promise<void> = async () => {};
   let beforeCatalogRead: (() => Promise<void>) | undefined;
@@ -111,10 +111,10 @@ async function serverAccountFixture(
           ...accounts,
           async prepare(authority: Parameters<typeof accounts.prepare>[0]) {
             await authority.revalidate();
-            const token = account.token;
+            const { token, revision } = account;
             const assertCurrent = () => {
               authority.assertCurrent();
-              if (account.revoked || account.token !== token) {
+              if (account.revoked || account.token !== token || account.revision !== revision) {
                 throw new ProtectedError(
                   401,
                   "model_account_reconnect_required",
@@ -513,9 +513,29 @@ void test("server-account first turns preserve warm routing and account lifetime
     canPrimeNativeChatWarm: (memberId) => nativeDraftProof && broker.canPrimeHot(memberId),
     requestNativeChatWarm: (...args) => {
       if (nativeDraftProof) {
-        const [invocation, binding, model, github, traceSdk, provider, journal, prime] = args;
+        const [
+          invocation,
+          binding,
+          model,
+          github,
+          traceSdk,
+          provider,
+          journal,
+          prime,
+          startupBinding,
+        ] = args;
         assert.equal(provider, "github-copilot");
-        broker.requestHot(invocation, binding, model, github, traceSdk, undefined, journal, prime);
+        broker.requestHot(
+          invocation,
+          binding,
+          model,
+          github,
+          traceSdk,
+          undefined,
+          journal,
+          prime,
+          startupBinding,
+        );
       } else {
         warmups.push(args);
       }
@@ -971,30 +991,50 @@ void test("server-account first turns preserve warm routing and account lifetime
       releaseCatalog.resolve();
       await withinTest(catalogSettled.promise, t.signal);
       await withinTest(ready.promise, t.signal);
-      const offered = warmWorkspace;
-      assert.ok(offered);
-      const created = await fixture.memberRequest("/chats", {
-        method: "POST",
-        body: JSON.stringify({ title: "After listener startup" }),
-      });
-      assert.equal(created.status, 200, created.ok ? "" : await created.text());
-      const { chat } = await created.json();
-      await fixture.readChat(chat.id);
-      const sent = await fixture.memberRequest(`/chats/${chat.id}/turns`, {
-        method: "POST",
-        body: JSON.stringify({
-          provider: "github-copilot",
-          model: secondModelId,
-          account: "server",
-          text: "Send on the startup spare.",
-        }),
-      });
-      const stream = await sent.text();
-      assert.equal(sent.status, 200, stream);
-      assert.match(stream, /"type":"done"/u);
-      assert.doesNotMatch(stream, /"type":"error"/u);
+      for (const resaved of [false, true]) {
+        const offered: string | undefined = warmWorkspace;
+        assert.ok(offered);
+        const created = await fixture.memberRequest("/chats", {
+          method: "POST",
+          body: JSON.stringify({ title: "After listener startup" }),
+        });
+        assert.equal(created.status, 200, created.ok ? "" : await created.text());
+        const { chat } = await created.json();
+        await fixture.readChat(chat.id);
+        if (resaved) {
+          fixture.account.revision++;
+        }
+        ready = createDeferred<void>();
+        const focused = await fixture.memberRequest("/chat-warm", {
+          method: "POST",
+          body: JSON.stringify({
+            chatId: chat.id,
+            provider: "github-copilot",
+            model: secondModelId,
+          }),
+        });
+        assert.equal(focused.status, 204);
+        const sent = await fixture.memberRequest(`/chats/${chat.id}/turns`, {
+          method: "POST",
+          body: JSON.stringify({
+            provider: "github-copilot",
+            model: secondModelId,
+            account: "server",
+            text: "Send after focusing the composer.",
+          }),
+        });
+        const stream = await sent.text();
+        assert.equal(sent.status, 200, stream);
+        assert.match(stream, /"type":"done"/u);
+        assert.doesNotMatch(stream, /"type":"error"/u);
+        if (resaved) {
+          assert.notEqual(sends.at(-1), offered, "Send must not claim a stale account lease.");
+        } else {
+          assert.equal(sends.at(-1), offered);
+          await withinTest(ready.promise, t.signal);
+        }
+      }
       assert.equal(fixture.catalogReads(), reads + 1, "Send must reuse the confirmed replacement.");
-      assert.equal(sends.at(-1), offered);
     } finally {
       releaseCatalog.resolve();
       resetCatalog();

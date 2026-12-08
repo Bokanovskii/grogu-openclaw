@@ -680,6 +680,8 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   let openFailure: "capacity" | "not-ready" | undefined;
   let failStart = false;
   let claimResult: "claimed" | "unready" | "disconnected" = "claimed";
+  let heldClaim: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  const claiming = Promise.withResolvers<void>();
   let closeUnavailable = false;
   const refusedWithoutWorkspace = new Set<string>();
   const { broker, calls, errors } = fixture(async (request) => {
@@ -709,6 +711,10 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
         }
         return { accepted: true };
       case "native.claim":
+        if (heldClaim) {
+          claiming.resolve();
+          await heldClaim.promise;
+        }
         if (claimResult === "disconnected") {
           throw new Error("Claim transport lost.");
         }
@@ -754,6 +760,7 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
     finishWarmPreparation.resolve();
     finishWarmStart.resolve();
     releaseForegroundReadiness.resolve();
+    heldClaim?.resolve();
     await broker.shutdown();
   });
   const opening = {
@@ -920,7 +927,20 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
     "no-lease",
   );
   await assert.rejects(hot.send(send), /conflict/u);
-  assert.equal(await hot.claim(returning), true);
+  const beforeRefill = calls.filter(({ op }) => op === "readiness.native").length;
+  heldClaim = Promise.withResolvers<void>();
+  const custody = hot.claim(returning);
+  await claiming.promise;
+  broker.requestHot(returning, "binding", opening.model, github);
+  heldClaim.resolve();
+  heldClaim = undefined;
+  assert.equal(await custody, true);
+  await setImmediate();
+  assert.equal(
+    calls.filter(({ op }) => op === "readiness.native").length,
+    beforeRefill + 1,
+    "A hint queued during the claim starts refilling before the claimed turn is sent.",
+  );
   assert.deepEqual(await hot.send(send), { type: "complete", text: "Ready." });
   await hot.close();
   await setImmediate();
@@ -974,13 +994,37 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   finishWarmPreparation = Promise.withResolvers<void>();
   assert.equal(await primed.session.claim(scope), true);
   await warmPreparing.promise;
-  broker.requestHot(scope, "explicit", opening.model, github);
+  broker.requestHot(
+    scope,
+    "explicit",
+    opening.model,
+    github,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "default",
+  );
+  const refillOpen = calls.findLast(
+    (request) => request.op === "native.exchange" && request.frame?.type === "open",
+  );
   holdWarmPreparation = false;
   finishWarmPreparation.resolve();
   await primed.session.close();
   await setImmediate();
-  const afterRefill = await broker.takeReadyHot(scope, "explicit", opening.model, github);
-  assert.equal(afterRefill.outcome, "ready", "A refill keeps its background priority.");
+  const afterRefill = await broker.takeReadyHot(
+    scope,
+    "explicit",
+    opening.model,
+    github,
+    undefined,
+    undefined,
+    "default",
+  );
+  assert.equal(afterRefill.outcome, "ready", "A compatible hint must preserve the refill.");
+  assert.equal(refillOpen?.op, "native.exchange");
+  assert.equal(refillOpen.frame?.type, "open");
+  assert.equal(afterRefill.session.sessionId, refillOpen.frame.sessionId);
   await afterRefill.session.close();
 
   for (const result of ["unready", "disconnected"] as const) {

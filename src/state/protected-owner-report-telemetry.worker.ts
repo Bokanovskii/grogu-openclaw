@@ -9,6 +9,7 @@ import {
   type FeedbackDatabase,
 } from "./protected-feedback.js";
 import { isNotProtectedOwnerPrivateChat } from "./protected-sharing.js";
+import { parseProtectedToolEvidence } from "./protected-tool-telemetry.js";
 
 export type ProtectedReportTelemetryQuery = { ownerProfileId: string } & (
   | { reportProfileId: string; chatId: string; automationRunId?: string }
@@ -100,6 +101,7 @@ export function readProtectedOwnerReportTelemetry(
   return {
     runs: runRows.map((row) => {
       const diagnostics = parseProtectedTurnDiagnostics(row.diagnostics_json);
+      const toolCalls = parseProtectedToolEvidence(row.tool_calls_json);
       const workerFailure = row.chat_id
         ? parseProtectedWorkerStartFailure(row.error_diagnostic)
         : undefined;
@@ -107,6 +109,7 @@ export function readProtectedOwnerReportTelemetry(
         ...toRun(row),
         feature: row.origin ?? "unclassified",
         ...(diagnostics && { diagnostics }),
+        ...(toolCalls && { toolCalls }),
         ...(workerFailure && { workerFailure }),
         ...(!workerFailure &&
         row.profile_id === input.ownerProfileId &&

@@ -2530,6 +2530,23 @@ The checkpoint normally does not apply to a read-only query that preserves exist
 
 For an urgent data-loss, security, or recovery fix, a maintainer may authorize a narrowly scoped exception before implementation. The appropriate public or private review record must capture the reason, temporary scope, rollback and validation plan, and any follow-up needed for the full design decision. The exception accelerates the design record; it does not waive review before merge.
 
+## Protected tool call evidence
+
+The maintainer approved storing bounded, typed tool call evidence on existing
+Alcove feedback run rows. Protected schema v33 adds one nullable JSON column.
+The run settlement worker writes it in the same transaction as the run.
+Older runs have no call evidence. Cap the record at 128 calls and report
+truncation explicitly. Store tool and operation names, outcomes, durations,
+measured byte counts, fixed failure codes, and HTTP status codes, not URLs.
+Research `due`, `list`, and
+`lookup` can include the bounded requested limit and returned count. Do not
+store raw arguments, results, sender data, or Research topic IDs or order.
+
+The existing report reader and its chat disclosure rules own access. The
+existing run quota, chat deletion, and evidence expiry own storage and
+cleanup. There is no new table or background writer. Upgrade through the
+protected state schema owner and repair forward after publishing v33.
+
 ## Research topic activity ordering
 
 The maintainer approved a forward-only change for Alcove's Research list (row 153).

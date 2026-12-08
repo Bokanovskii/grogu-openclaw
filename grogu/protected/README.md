@@ -1795,6 +1795,19 @@ Available telemetry includes timing, model and provider usage, and known tool
 names and status. The reader filters credentials in supported formats from all
 responses.
 
+New native turns also retain bounded `toolCalls` evidence on the run. Each
+call records its tool and operation, outcome, elapsed time, and measured
+argument and result byte counts when the worker reports them. An interrupted
+call has no assumed result. Fetch evidence can include the HTTP status, not
+the requested URL, the resolved URL, or SDK citations.
+Older workers do not provide argument and result sizes for SDK tools. Deploy
+the accepting host before workers that emit those additional fields.
+`truncated` indicates that the turn exceeded the retained call limit. This
+evidence does not contain raw arguments or results and expires with existing
+chat evidence. Research `due`, `list`, and `lookup` calls record their requested
+page limit and returned topic count when available. They do not record topic
+IDs, queries, or result order.
+
 Use `--run-id RUN_ID` for one chat, automation, or Research turn, or
 `--chat-id CHAT_ID` for a chat's telemetry. Use `--from START_MS
 --to END_MS` for a time window, with inclusive start and exclusive end in Unix

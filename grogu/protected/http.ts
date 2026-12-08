@@ -4974,6 +4974,7 @@ export function createProtectedHttp(options: {
                     noteNativeSdkTiming: timing.nativeSdk,
                     noteNativeToolExposure: timing.nativeToolExposure,
                     toolTiming: timing.tool,
+                    toolCalls: timing.toolCalls,
                     scriptEvidence: timing.scripts,
                     saveUserMessage: (postContext) =>
                       saveUserMessage(
@@ -5537,6 +5538,7 @@ export function createProtectedHttp(options: {
                     ? `gmail-proof:${JSON.stringify(gmailProof)}`
                     : undefined)),
               diagnostics,
+              toolCalls: timing.toolCalls.snapshot(),
               reasoningSummaryChars,
               admissionMs: timingMetrics.admissionMs,
               providerStartMs: timingMetrics.providerRequestStartMs,
@@ -5553,6 +5555,10 @@ export function createProtectedHttp(options: {
               Buffer.byteLength(telemetry.memberLabel, "utf8") +
               Buffer.byteLength(telemetry.errorDiagnostic ?? "", "utf8") +
               Buffer.byteLength(diagnostics ? JSON.stringify(diagnostics) : "", "utf8") +
+              Buffer.byteLength(
+                telemetry.toolCalls ? JSON.stringify(telemetry.toolCalls) : "",
+                "utf8",
+              ) +
               telemetry.id.length +
               telemetry.requests.reduce(
                 (total, record) =>

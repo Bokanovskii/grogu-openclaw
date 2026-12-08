@@ -364,6 +364,9 @@ const nativeEvent = Type.Union([
       target: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
       browserFailure: Type.Optional(NativeBrowserFailureSchema),
       httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
+      durationMs: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+      inputBytes: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+      outputBytes: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
     },
     { additionalProperties: false },
   ),
@@ -464,6 +467,7 @@ const nativeEvent = Type.Union([
       turnId: nativeId,
       text: nativeText,
       sdkToolExposure: Type.Optional(nativeToolExposure),
+      toolEvidenceTruncated: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: false },
   ),
@@ -533,6 +537,7 @@ const nativeEvent = Type.Union([
       timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
       replaySafe: Type.Boolean(),
       sdkToolExposure: Type.Optional(nativeToolExposure),
+      toolEvidenceTruncated: Type.Optional(Type.Literal(true)),
       diagnostic: Type.Optional(
         Type.Object(
           {

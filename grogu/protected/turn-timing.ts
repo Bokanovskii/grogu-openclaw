@@ -6,6 +6,11 @@ import type {
   ProtectedTurnIssue,
   ProtectedWorkerStartFailure,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
+import {
+  protectedToolCallLimit,
+  type ProtectedToolCall,
+  type ProtectedToolEvidence,
+} from "../../src/state/protected-tool-telemetry.js";
 import type { NativeSdkTiming, NativeToolExposure } from "./member-worker-contract.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
@@ -202,7 +207,72 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
   const scripts = createScriptTurnEvidence();
+  const calls = new Map<string, { started: number; evidence: ProtectedToolCall }>();
+  let truncated = false;
   return {
+    toolCalls: {
+      start(id: string, tool: string, inputBytes?: number) {
+        const prior = calls.get(id);
+        if (prior) {
+          prior.evidence.inputBytes ??= inputBytes;
+          return;
+        }
+        if (calls.size >= protectedToolCallLimit) {
+          truncated = true;
+          return;
+        }
+        calls.set(id, {
+          started: performance.now(),
+          evidence: { tool, operation: tool, status: "interrupted", durationMs: 0, inputBytes },
+        });
+      },
+      finish(id: string, fact: Partial<Omit<ProtectedToolCall, "tool">>) {
+        const call = calls.get(id);
+        if (call) {
+          Object.assign(call.evidence, fact, {
+            durationMs: fact.durationMs ?? Math.round(performance.now() - call.started),
+          });
+          if (call.evidence.failure !== undefined) {
+            call.evidence.status = "failed";
+          }
+        }
+      },
+      note(
+        id: string,
+        fact: Partial<
+          Pick<
+            ProtectedToolCall,
+            "failure" | "operation" | "httpStatus" | "requestedLimit" | "returnedCount"
+          >
+        >,
+      ) {
+        const call = calls.get(id);
+        if (call) {
+          Object.assign(call.evidence, fact);
+        }
+      },
+      truncate() {
+        truncated = true;
+      },
+      snapshot(): ProtectedToolEvidence | undefined {
+        if (!calls.size && !truncated) {
+          return undefined;
+        }
+        const ended = performance.now();
+        return {
+          calls: Array.from(calls.values(), ({ started, evidence }) =>
+            evidence.status === "interrupted"
+              ? {
+                  ...evidence,
+                  status: evidence.failure ? "failed" : "interrupted",
+                  durationMs: Math.round(ended - started),
+                }
+              : evidence,
+          ),
+          truncated,
+        };
+      },
+    },
     scripts,
     elapsedMs: () => Math.round(performance.now() - startedAt),
     mark: (phase: Phase) => {

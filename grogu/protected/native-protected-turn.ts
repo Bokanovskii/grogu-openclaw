@@ -29,6 +29,10 @@ import {
   researchCheckRefusals,
 } from "../plugins/research-topics/schema.js";
 import { protectedAttachmentPolicy, readSavedAttachmentImage } from "./attachments.js";
+import {
+  protectedUserModelText,
+  renderMainAutomationPostContext,
+} from "./automation-notification-text.js";
 import { ProtectedError, publicError } from "./errors.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
 import {
@@ -63,6 +67,24 @@ import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
 type NativeSendEvent = Parameters<NonNullable<Send["onFrame"]>>[0];
+// The guest accepts ASCII model and effort IDs of up to 128 bytes.
+const longestNativeId = "x".repeat(128);
+const largestNativeModelFields: Pick<
+  Send["turn"],
+  | "model"
+  | "reasoningEffort"
+  | "reasoningSummary"
+  | "streamReasoning"
+  | "contextSize"
+  | "contextTier"
+> = {
+  model: longestNativeId,
+  reasoningEffort: longestNativeId,
+  reasoningSummary: "concise",
+  streamReasoning: true,
+  contextSize: Number.MAX_SAFE_INTEGER,
+  contextTier: "long_context",
+};
 type Selection = Pick<
   TurnInput,
   | "provider"
@@ -363,6 +385,7 @@ export async function runNativeProtectedTurn(options: {
     : options.systemPrompt;
   const journalRequestId = turn.prepareMainJournal && (turn.input.requestId ?? turn.runId);
   const { images, messages } = await collectInput(turn, journalRequestId ? [] : options.history);
+  let mainAutomationPostContext: string | undefined;
   const recorder = turn.userTurnTranscriptRecorder;
   const admitted = recorder?.getAdmissionReceipt();
   const firstAdmission =
@@ -849,6 +872,68 @@ export async function runNativeProtectedTurn(options: {
     const sizeProbeId = randomUUID();
     const traceSdk =
       !journalRequestId && turn.traceNativeSdk && selected === selection ? true : undefined;
+    const buildRequest = (context: typeof messages): Send["turn"] => ({
+      model,
+      reasoningEffort,
+      reasoningSummary,
+      ...(streamReasoning && { streamReasoning: true }),
+      ...(contextTier && { contextTier }),
+      ...(seatsAero && { seatsAero }),
+      ...(sparky && { contextSize: selected.contextSize }),
+      ...(journalRequestId
+        ? {
+            prompt: turn.replyContextText
+              ? `${turn.input.text}\n\n${turn.replyContextText}`
+              : turn.input.text,
+            ...(turn.replyContextText && { displayPrompt: turn.input.text }),
+            clientTurnId: journalRequestId,
+            promptContext: systemPrompt,
+          }
+        : {
+            prompt: `${systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}${turn.replyContextText ? `\n\n${turn.replyContextText}` : ""}`,
+          }),
+      tools: definitions,
+    });
+    const fits = (request: Send["turn"], imageCount: number) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          version: MEMBER_WORKER_VERSION,
+          requestId: sizeProbeId,
+          op: "native.exchange",
+          workspaceId: sizeProbeId,
+          jobId: sizeProbeId,
+          frame: {
+            ...request,
+            ...(imageCount > 0 && { imageCount }),
+            type: "turn",
+            turnId: sizeProbeId,
+          },
+        }),
+      ) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES;
+    if (turn.mainAutomationPosts && mainAutomationPostContext === undefined) {
+      const current = messages.at(-1)!;
+      const { posts } = turn.mainAutomationPosts;
+      const currentImages = current.images?.map((_, index) => index);
+      const imageCount = currentImages?.length ?? 0;
+      const mayFallback =
+        selected === turn.input && (turn.input.fallback || turn.prepareNativeFallback);
+      // Fit the newest suffix against the actual envelope, before trimming ordinary history.
+      // A retry must use the same saved bytes, even when its model fields are larger.
+      mainAutomationPostContext = "";
+      for (let start = 0; start < posts.length; start++) {
+        const context = renderMainAutomationPostContext(posts.slice(start));
+        const text = protectedUserModelText(turn.input.text, context);
+        const request = buildRequest([{ ...current, text, images: currentImages }]);
+        if (
+          fits(request, imageCount) &&
+          (!mayFallback || fits({ ...request, ...largestNativeModelFields }, imageCount))
+        ) {
+          mainAutomationPostContext = context;
+          current.text = text;
+          break;
+        }
+      }
+    }
     let input: Send | undefined;
     let selectedStart: number | undefined;
     let low = 0;
@@ -865,44 +950,8 @@ export async function runNativeProtectedTurn(options: {
         text,
         images: indices?.map((index) => index - firstImage),
       }));
-      const request: Send["turn"] = {
-        model,
-        reasoningEffort,
-        reasoningSummary,
-        ...(streamReasoning && { streamReasoning: true }),
-        ...(contextTier && { contextTier }),
-        ...(seatsAero && { seatsAero }),
-        ...(sparky && { contextSize: selected.contextSize }),
-        ...(journalRequestId
-          ? {
-              prompt: turn.replyContextText
-                ? `${turn.input.text}\n\n${turn.replyContextText}`
-                : turn.input.text,
-              ...(turn.replyContextText && { displayPrompt: turn.input.text }),
-              clientTurnId: journalRequestId,
-              promptContext: systemPrompt,
-            }
-          : {
-              prompt: `${systemPrompt}\n\nContinue this conversation using the available history and answer its last user message. Images, if any, are attached in numerical order.\n${JSON.stringify(context)}${turn.replyContextText ? `\n\n${turn.replyContextText}` : ""}`,
-            }),
-        tools: definitions,
-      };
-      const bytes = Buffer.byteLength(
-        JSON.stringify({
-          version: MEMBER_WORKER_VERSION,
-          requestId: sizeProbeId,
-          op: "native.exchange",
-          workspaceId: sizeProbeId,
-          jobId: sizeProbeId,
-          frame: {
-            ...request,
-            ...(turnImages.length > 0 && { imageCount: turnImages.length }),
-            type: "turn",
-            turnId: sizeProbeId,
-          },
-        }),
-      );
-      if (bytes <= OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
+      const request = buildRequest(context);
+      if (fits(request, turnImages.length)) {
         selectedStart = start;
         input = {
           turn: request,
@@ -1071,7 +1120,10 @@ export async function runNativeProtectedTurn(options: {
               sessionId: previous.sessionId,
               input: {
                 ...input,
-                turn: { ...input.turn, prompt: turn.input.text },
+                turn: {
+                  ...input.turn,
+                  prompt: messages.at(-1)!.text,
+                },
               },
             };
           }
@@ -1243,7 +1295,7 @@ export async function runNativeProtectedTurn(options: {
   let keptResident = false;
   try {
     if (!journalRequestId) {
-      await turn.saveUserMessage();
+      await turn.saveUserMessage(mainAutomationPostContext);
     }
     if (selection.accountGrantId) {
       turn.checkDelegatedModel?.(

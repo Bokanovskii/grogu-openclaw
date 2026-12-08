@@ -288,6 +288,7 @@ export type ProtectedTurn = {
   researchTopics?: ResearchMemberBinding;
   researchPass?: ProtectedTopicOutcomeLane;
   replyContextText?: string;
+  mainAutomationPosts?: import("./automation-notification-text.js").MainAutomationPostSelection;
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
   proposeNextCheck?: (delayMs: number) => void;
   decideNotification?: (notify: boolean) => void;
@@ -322,7 +323,7 @@ export type ProtectedTurn = {
     "offered" | "tool"
   >;
   /** Saves the member's message for native turns. */
-  saveUserMessage: () => Promise<void>;
+  saveUserMessage: (mainAutomationPostContext?: string) => Promise<void>;
   usage: (tokens: number | null) => void;
   answeringModel?: (
     model: { provider: ProtectedModel["provider"]; id: string; accountGrantId?: string },
@@ -1551,7 +1552,7 @@ export function createCanonicalProtectedTurns(options: {
         (provider === "sparky" || provider === "github-copilot")
           ? { scripts: options.scripts, history: turn.nativeHistory }
           : undefined;
-      if (!native && turn.prepareMainJournal) {
+      if (!native && (turn.prepareMainJournal || turn.mainAutomationPosts?.posts.length)) {
         throw new ProtectedError(422, "model_unavailable", "Main requires a native Copilot model.");
       }
       if (!native && turn.hasCappedDelegatedModel?.()) {

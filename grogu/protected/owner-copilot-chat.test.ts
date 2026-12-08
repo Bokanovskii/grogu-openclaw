@@ -36,6 +36,10 @@ import { resolveResearchMemberToolPolicy } from "../plugins/research-topics/inde
 import { isResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import { parseRequest } from "../plugins/research-topics/schema.js";
 import { attachmentPath } from "./attachments.js";
+import {
+  protectedUserModelText,
+  renderMainAutomationPostContext,
+} from "./automation-notification-text.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import { createStorageAdmission } from "./capacity.js";
 import { ProtectedError } from "./errors.js";
@@ -46,6 +50,7 @@ import { createProtectedScriptBroker } from "./member-scripts.js";
 import {
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
+  OWNER_WORKER_INFERENCE_REQUEST_BYTES,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
@@ -115,7 +120,7 @@ test("only the owner can persist the platform chat fallback; members can use it 
       ownerCopilotDelegation: { kind: "delegated-copilot", token: "github_pat_syntheticDedicated" },
     },
   );
-  const { call, ok } = fixture;
+  const { call, chats, id, ok } = fixture;
   const settings = { enabled: true, replacementModel: { provider: "github-copilot", id: luna } };
   const update = { method: "PUT", body: settings };
   assert.deepEqual(await ok(await call("recipient", "/model-fallback")), {
@@ -152,6 +157,7 @@ test("only the owner can persist the platform chat fallback; members can use it 
   assert.equal(restartedStatus.replacementModel.id, luna);
   assert.equal(restartedStatus.sparkyHealth, "unknown");
   const openedModels: string[] = [];
+  const requests: Extract<MemberWorkerRequest, { op: "native.exchange" }>[] = [];
   let sparkyFailing = false;
   const scripts = createProtectedScriptBroker({
     enabled: true,
@@ -195,6 +201,10 @@ test("only the owner can persist the platform chat fallback; members can use it 
               return { ...base, admitted: true, frame: { type: "ready" } };
             }
             if (frame?.type === "turn") {
+              requests.push(request);
+              assert.ok(
+                Buffer.byteLength(JSON.stringify(request)) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES,
+              );
               return {
                 ...base,
                 admitted: true,
@@ -240,19 +250,55 @@ test("only the owner can persist the platform chat fallback; members can use it 
   });
   const { chat } = await ok(await call("recipient", "/chats", { method: "POST", body: {} }));
   const endpoint = `/chats/${chat.id}`;
+  const text = "Synthetic outage question.";
+  const notice = "Newest fallback notice.";
   const marker = {
     reason: "sparky_unavailable",
     requestedModel: { provider: "sparky", id: "synthetic" },
     effectiveModel: { ...settings.replacementModel, label: "Luna" },
   };
   for (const expected of [[sparkySdkModel], [sparkySdkModel, luna], [luna]]) {
+    const retry = expected.length === 2;
+    let target = endpoint;
+    if (retry) {
+      const { chatId } = await ok(
+        await call("recipient", "/conversations/main", {}, "automation-conversations-v1"),
+      );
+      target = `/chats/${chatId}`;
+      const probe = requests.at(-1);
+      assert.ok(probe?.frame?.type === "turn");
+      const older = "Oversized fallback notice.";
+      const context = renderMainAutomationPostContext([{ text: older }, { text: notice }]);
+      const quoted = JSON.stringify(protectedUserModelText(text, context)).slice(1, -1);
+      const prompt = probe.frame.prompt.replace(text, () => quoted);
+      const available =
+        OWNER_WORKER_INFERENCE_REQUEST_BYTES -
+        Buffer.byteLength(JSON.stringify({ ...probe, frame: { ...probe.frame, prompt } }));
+      assert.ok(available > 0);
+      for (const post of [older + "x".repeat(available), notice]) {
+        await chats.appendConversationMessage(
+          { profileId: id("recipient"), assertCurrent() {} },
+          chatId,
+          {
+            operationId: randomUUID(),
+            text: `[[GROGU_NOTIFICATION]]\n${post}\n[[/GROGU_NOTIFICATION]]`,
+            alert: {
+              automationId: randomUUID(),
+              resultId: randomUUID(),
+              runId: randomUUID(),
+              audience: "owner",
+            },
+          },
+        );
+      }
+    }
     const start = openedModels.length;
-    const turn = await call("recipient", `${endpoint}/turns`, {
+    const turn = await call("recipient", `${target}/turns`, {
       method: "POST",
       body: {
         provider: "sparky",
         model: "synthetic",
-        text: "Synthetic outage question.",
+        text,
         requestId: randomUUID(),
       },
     });
@@ -263,7 +309,16 @@ test("only the owner can persist the platform chat fallback; members can use it 
     assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
     assert.deepEqual(events.at(-1)?.modelFallback, sparkyFailing ? marker : undefined);
     assert.deepEqual(openedModels.slice(start), expected);
-    const { chat: reloaded } = await ok(await call("recipient", endpoint));
+    if (retry) {
+      const [primary, fallback] = requests.slice(-2).map(({ frame }) => {
+        assert.ok(frame?.type === "turn");
+        return frame.prompt;
+      });
+      assert.equal(fallback, primary);
+      assert.match(fallback ?? "", /Newest fallback notice\./u);
+      assert.doesNotMatch(fallback ?? "", /Oversized fallback notice/u);
+    }
+    const { chat: reloaded } = await ok(await call("recipient", target));
     assert.equal(reloaded.messages.at(-1)?.text, `${expected.at(-1)} reply.`);
     assert.deepEqual(reloaded.messages.at(-1)?.modelFallback, sparkyFailing ? marker : undefined);
     assert.equal(
@@ -473,6 +528,9 @@ test("native idle cache uses only exact saved chat history and falls back before
                     : { type: "ready" },
             };
           case "turn":
+            assert.ok(
+              Buffer.byteLength(JSON.stringify(request)) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES,
+            );
             prompts.push(frame.prompt);
             if (frame.prompt.includes("Synthetic fork image budget.")) {
               forkImageCount = frame.imageCount;
@@ -641,13 +699,18 @@ test("native idle cache uses only exact saved chat history and falls back before
     },
   });
   const { chat } = await ok(await call("admin", "/chats", { method: "POST", body: {} }));
-  const send = async (text: string, member: "admin" | "recipient" = "admin", chatId = chat.id) => {
+  const send = async (
+    text: string,
+    member: "admin" | "recipient" = "admin",
+    chatId = chat.id,
+    replyTo?: { postId: string; text: string; automationName: string; postedAt: number },
+  ) => {
     const response = await call(
       member,
       `/chats/${chatId}/turns`,
       {
         method: "POST",
-        body: { provider: "sparky", model: "synthetic", text, requestId: randomUUID() },
+        body: { provider: "sparky", model: "synthetic", text, requestId: randomUUID(), replyTo },
       },
       "side-chats-v1",
     );
@@ -930,6 +993,59 @@ test("native idle cache uses only exact saved chat history and falls back before
   assert.equal(deniedTiming.failureReason, "auth");
   assert.equal(deniedTiming.providerRequestStartMs, null);
   assert.equal(prompts.length, promptsBeforeFailures);
+
+  cacheCapable = true;
+  const { chatId: mainId } = await ok(
+    await call("admin", "/conversations/main", {}, "automation-conversations-v1"),
+  );
+  const notice = "The synthetic lighthouse is visible again.";
+  await chats.appendConversationMessage(authority, mainId, {
+    operationId: randomUUID(),
+    text: `[[GROGU_NOTIFICATION]]\n${notice}\n[[/GROGU_NOTIFICATION]]`,
+    alert: {
+      automationId: randomUUID(),
+      resultId: randomUUID(),
+      runId: randomUUID(),
+      audience: "owner",
+    },
+  });
+  await send("What is new?", "admin", mainId);
+  assert.equal(prompts.at(-1)?.split(notice).length, 2);
+  await send("What else?", "admin", mainId);
+  assert.equal(prompts.at(-1), "What else?");
+  refusal = "missing";
+  await send("Continue after a cold open.", "admin", mainId);
+  assert.equal(prompts.at(-1)?.split(notice).length, 2);
+
+  cacheCapable = false;
+  for (let index = 0; index < 6; index++) {
+    await chats.appendConversationMessage(authority, mainId, {
+      operationId: randomUUID(),
+      text: `[[GROGU_NOTIFICATION]]\nLarge post [${index}] ${"界".repeat(7_000)}\n[[/GROGU_NOTIFICATION]]`,
+      alert: {
+        automationId: randomUUID(),
+        resultId: randomUUID(),
+        runId: randomUUID(),
+        audience: "owner",
+      },
+    });
+  }
+  await send("Explain that older notice.", "admin", mainId, {
+    postId: "older-notice",
+    text: "Explicit earlier quote.",
+    automationName: "Synthetic lighthouse",
+    postedAt: 2_000,
+  });
+  assert.match(prompts.at(-1) ?? "", /Explicit earlier quote\./u);
+  assert.doesNotMatch(prompts.at(-1) ?? "", /Large post/u);
+  await send("What is the latest notice?", "admin", mainId);
+  assert.match(prompts.at(-1) ?? "", /Large post \[5\]/u);
+  assert.doesNotMatch(prompts.at(-1) ?? "", /Large post \[0\]/u);
+  assert.deepEqual((await chats.readForTurn(authority, mainId, "send")).automationPosts?.posts, []);
+  await send("Keep going.", "admin", mainId);
+  assert.match(prompts.at(-1) ?? "", /Keep going\./u);
+  assert.doesNotMatch(prompts.at(-1) ?? "", /Large post \[0\]/u);
+  assert.ok((prompts.at(-1) ?? "").split("Large post [5]").length <= 2);
 });
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {

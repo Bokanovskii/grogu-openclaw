@@ -23,6 +23,7 @@ import { buildRunUserTurnIdempotencyKey } from "../../src/sessions/user-turn-tra
 import type { PersistedUserTurnMessage } from "../../src/sessions/user-turn-transcript.types.js";
 import { StorageValueCorruptionError } from "../../src/storage/encryption.js";
 import type { AttachmentBindings } from "./attachment-tools/contract.js";
+import type { MainAutomationPosts } from "./automation-notification-text.js";
 import { chatArtifactsDirectory, isChatAttachmentFilename } from "./chat-files.js";
 import { ProtectedError } from "./errors.js";
 
@@ -242,6 +243,7 @@ export function protectedUserMessage(input: {
   requestId?: string;
   attachments?: readonly PreparedAttachment[];
   timestamp?: number;
+  mainAutomationPosts?: MainAutomationPosts;
 }): PersistedUserTurnMessage {
   const message = buildPersistedUserTurnMessage({
     text: input.text,
@@ -264,6 +266,7 @@ export function protectedUserMessage(input: {
     __openclaw: {
       ...message["__openclaw"],
       ...(input.requestId ? { protectedRequestId: input.requestId } : {}),
+      ...(input.mainAutomationPosts && { protectedMainAutomationPosts: input.mainAutomationPosts }),
     },
   };
 }

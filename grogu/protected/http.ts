@@ -4015,7 +4015,9 @@ export function createProtectedHttp(options: {
         : undefined;
     const profileSessionPrefix = chats.scope(runAuthority, "").sessionKey;
     const mainChatId = protectedConversationId(profile.id, "main");
-    const saveUserMessage: ProtectedTurn["saveUserMessage"] = async () => {
+    const saveUserMessage = async (
+      mainAutomationPosts: Parameters<typeof chats.saveUserMessage>[2]["mainAutomationPosts"],
+    ) => {
       await checkRun();
       if (firstRecorder) {
         return;
@@ -4026,6 +4028,7 @@ export function createProtectedHttp(options: {
           text: input.text,
           requestId: input.requestId,
           attachments: input.attachments,
+          mainAutomationPosts,
           timestamp: Date.now(),
           parentLifecycleRevision,
         });
@@ -4604,8 +4607,16 @@ export function createProtectedHttp(options: {
                 : {}),
             });
             const before = firstRecorder
-              ? { messages: [], modelHistory: [] }
-              : await chats.readForTurn(runAuthority, id);
+              ? { messages: [], modelHistory: [], automationPosts: undefined }
+              : await chats.readForTurn(
+                  runAuthority,
+                  id,
+                  context.automationId || context.automationContextAccess
+                    ? undefined
+                    : replyContextText
+                      ? "reply"
+                      : "send",
+                );
             const mainJournalGeneration = isProtectedMainChat(sessionEntry)
               ? sessionEntry.protectedSdkJournal?.generation
               : undefined;
@@ -4705,6 +4716,7 @@ export function createProtectedHttp(options: {
                         }
                       : {}),
                     nativeHistory: context.automationRunId ? [] : before.modelHistory,
+                    mainAutomationPosts: before.automationPosts,
                     ownerTestSessionHash: context.ownerTestSessionHash,
                     ...(mainJournalGeneration && {
                       mainCreationIntents: () => [...mainCreationIntents.values()],
@@ -4882,7 +4894,13 @@ export function createProtectedHttp(options: {
                     noteNativeToolExposure: timing.nativeToolExposure,
                     toolTiming: timing.tool,
                     scriptEvidence: timing.scripts,
-                    saveUserMessage,
+                    saveUserMessage: (postContext) =>
+                      saveUserMessage(
+                        before.automationPosts && {
+                          through: before.automationPosts.through,
+                          context: postContext ?? "",
+                        },
+                      ),
                     usage: (value) => {
                       tokens = value;
                     },

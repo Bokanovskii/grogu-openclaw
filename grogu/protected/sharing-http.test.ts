@@ -1512,7 +1512,8 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.equal(second.topics[0].id, "synthetic-goal");
     assert.equal(second.topics[0].lane, "member");
     assert.equal(second.topics[0].lastFindingAtMs, null);
-    assert.ok(second.topics[0].lastCheckedAtMs >= second.topics[0].createdAtMs);
+    assert.equal(second.topics[0].lastCheckedAtMs, activityTime + 3);
+    assert.equal(typeof second.topics[0].createdAtMs, "number");
     assert.ok(second.nextCursor);
     const third = await ok(await topics("owner", `?limit=1&cursor=${second.nextCursor}`));
     assert.ok(Value.Check(ProtectedResearchTopicsResponseSchema, third));
@@ -1551,6 +1552,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
     );
     assert.ok(Value.Check(ProtectedResearchTopicDetailResponseSchema, history));
     assert.equal(history.topic.learnedFetchFlow, "Read the source.\nCheck the date.");
+    assert.ok(history.topic.history);
     assert.deepEqual(
       history.topic.history.map(({ text, source }: { text: string; source: unknown }) => ({
         text,

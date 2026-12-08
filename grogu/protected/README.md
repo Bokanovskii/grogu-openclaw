@@ -218,9 +218,9 @@ With resident-capable worker media, an eligible saved reply can leave its SDK
 session connected for a follow-up. An attachment-free first turn can do this
 only when its saved reply directly follows the exact admitted user message;
 it does not seed or write the disk SDK cache. The next Send must match the saved
-transcript and the current account, model, prompt, and tool catalog. With the
-same reasoning summary and context tier, a different explicit reasoning effort
-can use the connected session and update its effort before Send.
+transcript, account, prompt, and tool catalog. A connected Copilot session can
+apply a different Copilot model, reasoning setting, or context tier before
+Send. Sparky routes and disk cache receipts still require the same settings.
 Idle sessions cannot run tools, do not depend on disk-cache slots, still count
 against worker memory, and yield to memory pressure. The private timing report
 marks confirmed reuse as `nativeResidentClaimed`. Workers without resident

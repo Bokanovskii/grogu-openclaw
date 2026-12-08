@@ -31,6 +31,8 @@ import { useTestStorageKey } from "./storage-key.test-support.js";
 import type { ProtectedTurns } from "./turns.js";
 
 const modelId = "gpt-6-luna";
+const secondModelId = "gpt-6-sol";
+const contextSizes = { options: [32_000, 128_000], default: 32_000, longContextSurcharge: true };
 
 test("native send diagnostics retain useful metadata without copying input or stack paths", () => {
   const message = "Private prompt text.\n    at spoof (/tmp/dist/http.js:17:42)";
@@ -138,27 +140,26 @@ async function serverAccountFixture(
         ): Promise<models.ProtectedCopilotModel[]> => {
           authority.signal.throwIfAborted();
           await authority.revalidate();
-          return [
-            {
-              model: {
-                provider: "github-copilot",
-                id: modelId,
-                label: "Luna",
-                thinking: { levels: ["low", "medium"], default: "medium" },
-              },
-              definition: {
-                id: modelId,
-                name: "Luna",
-                api: "openai-responses",
-                reasoning: true,
-                input: ["text"],
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                contextWindow: 32_000,
-                maxTokens: 1024,
-              },
-              baseUrl: "https://copilot.synthetic.example",
+          return [modelId, secondModelId].map((id) => ({
+            model: {
+              provider: "github-copilot",
+              id,
+              label: id,
+              contextSizes,
+              thinking: { levels: ["low", "medium"], default: "medium" },
             },
-          ];
+            definition: {
+              id,
+              name: id,
+              api: "openai-responses",
+              reasoning: true,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 32_000,
+              maxTokens: 1024,
+            },
+            baseUrl: "https://copilot.synthetic.example",
+          }));
         };
         return Object.assign(lookup, { warm: () => catalogWarm() });
       },
@@ -220,7 +221,7 @@ async function serverAccountFixture(
     headers.set("content-type", "application/json");
     headers.set(
       "x-alcove-capabilities",
-      "first-turn-v1, model-accounts-server-v1, chat-warm-v1, automation-runs-v1, automation-results-v1, automations-context-v1, automation-conversations-v1",
+      "first-turn-v1, model-accounts-server-v1, model-context-v1, chat-warm-v1, automation-runs-v1, automation-results-v1, automations-context-v1, automation-conversations-v1",
     );
     return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));
   };
@@ -301,9 +302,12 @@ void test("server-account first turns preserve warm routing and account lifetime
     isolated: createDeferred<boolean>(),
   };
   const starts = new Map<string, string | undefined>();
+  const warmModels = new Map<string, string>();
   const sends: string[] = [];
   let lastPrompt: string | undefined;
   let lastEffort: string | undefined;
+  let lastModel: string | undefined;
+  let lastContextTier: string | undefined;
   const parked = new Set<string>();
   const closeDisconnected = new MemberWorkerConnectionLost("Resident close disconnected.");
   let disconnectCloseFor: string | undefined;
@@ -339,6 +343,7 @@ void test("server-account first turns preserve warm routing and account lifetime
               memoryAdmission: true,
               warmAdmission: true,
               residentAdmission: true,
+              contextTiers: true,
             };
           case "workspace.open":
             if (request.priority === "warm") {
@@ -379,6 +384,7 @@ void test("server-account first turns preserve warm routing and account lifetime
                 );
               }
               if (frame.prepareSdk === true && request.workspaceId !== discardedWorkspace) {
+                warmModels.set(request.workspaceId, frame.model);
                 ready.resolve();
               }
               return {
@@ -386,6 +392,7 @@ void test("server-account first turns preserve warm routing and account lifetime
                 admitted: true,
                 frame: {
                   type: "ready",
+                  contextTiers: true,
                   ...(frame.prepareSdk && { prepareSdk: true }),
                   ...(!frame.prepareSdk && {
                     launchTiming: {
@@ -409,6 +416,8 @@ void test("server-account first turns preserve warm routing and account lifetime
               sends.push(request.workspaceId);
               lastPrompt = frame.prompt;
               lastEffort = frame.reasoningEffort;
+              lastModel = frame.model;
+              lastContextTier = frame.contextTier;
               return {
                 ...base,
                 admitted: true,
@@ -566,15 +575,17 @@ void test("server-account first turns preserve warm routing and account lifetime
         );
         await setImmediate();
         const offeredWorkspace = warmWorkspace;
+        const firstModel = run === "ready" ? secondModelId : modelId;
         const sendsBefore = sends.length;
         const responsePromise = fixture.memberRequest("/first-turns", {
           method: "POST",
           body: JSON.stringify({
             requestId: draftRequestId,
             provider: "github-copilot",
-            model: modelId,
+            model: firstModel,
             account: "server",
             thinking: "medium",
+            ...(run === "ready" && { contextSize: contextSizes.default }),
             text: `Local warm first turn (${run}).`,
           }),
         });
@@ -640,14 +651,19 @@ void test("server-account first turns preserve warm routing and account lifetime
         const workspace = sends.at(-1);
         if (run === "ready") {
           assert.equal(claims.at(-1), offeredWorkspace);
+          assert.ok(offeredWorkspace);
+          assert.equal(warmModels.get(offeredWorkspace), modelId);
+          assert.equal(lastModel, secondModelId);
+          assert.equal(lastContextTier, "default");
         }
         const followUp = await fixture.memberRequest(`/chats/${chatId}/turns`, {
           method: "POST",
           body: JSON.stringify({
             provider: "github-copilot",
-            model: modelId,
+            model: firstModel,
             account: "server",
             thinking: run === "ready" ? "low" : "medium",
+            ...(run === "ready" && { contextSize: contextSizes.default }),
             text: "Continue the saved chat.",
           }),
         });
@@ -669,6 +685,48 @@ void test("server-account first turns preserve warm routing and account lifetime
           ],
         );
         if (run === "ready") {
+          const changedSettings = [
+            {
+              contextSize: contextSizes.default,
+              tier: "default",
+              text: "Continue on another model.",
+            },
+            {
+              contextSize: contextSizes.options[1],
+              tier: "long_context",
+              text: "Use the larger context.",
+            },
+          ] as const;
+          const reusedSettings: Record<string, boolean> = {};
+          for (const { contextSize, tier, text } of changedSettings) {
+            const beforeChange = sends.at(-1);
+            assert.equal((await fixture.memberRequest(`/chats/${chatId}`)).status, 200);
+            const changed = await fixture.memberRequest(`/chats/${chatId}/turns`, {
+              method: "POST",
+              body: JSON.stringify({
+                provider: "github-copilot",
+                model: modelId,
+                account: "server",
+                thinking: "low",
+                contextSize,
+                text,
+              }),
+            });
+            const changedStream = await changed.text();
+            assert.equal(changed.status, 200, changedStream);
+            assert.match(changedStream, /"type":"done"/u);
+            assert.doesNotMatch(changedStream, /"type":"error"/u);
+            assert.equal(lastModel, modelId);
+            assert.equal(lastContextTier, tier);
+            reusedSettings[text] =
+              sends.at(-1) === beforeChange &&
+              claims.at(-1) === beforeChange &&
+              Object.is(lastPrompt, text);
+          }
+          assert.deepEqual(reusedSettings, {
+            "Continue on another model.": true,
+            "Use the larger context.": true,
+          });
           const refilledWorkspace = warmWorkspace;
           assert.ok(refilledWorkspace && refilledWorkspace !== workspace);
           evictResident = true;
@@ -693,6 +751,10 @@ void test("server-account first turns preserve warm routing and account lifetime
             { role: "assistant", text: "Exact local reply." },
             { role: "user", text: "Continue the saved chat." },
             { role: "assistant", text: "Exact local reply." },
+            ...changedSettings.flatMap(({ text }) => [
+              { role: "user", text },
+              { role: "assistant", text: "Exact local reply." },
+            ]),
             { role: "user", text: "Return after resident eviction." },
           ]);
           assert.ok(
@@ -723,7 +785,7 @@ void test("server-account first turns preserve warm routing and account lifetime
           );
         }
       }
-      assert.equal(sends.length, 5);
+      assert.equal(sends.length, 7);
       assert.deepEqual(warmErrors, [closeDisconnected]);
     },
   );

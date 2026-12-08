@@ -984,14 +984,11 @@ export async function createNativeCopilotSession({
         if (
           model !== undefined &&
           (model !== (selectedModel?.id ?? initialModel) ||
-            ((reasoningEffort !== undefined ||
-              reasoningSummary !== undefined ||
-              contextSize !== undefined ||
-              effectiveTier !== undefined) &&
-              (reasoningEffort !== selectedModel?.reasoningEffort ||
-                reasoningSummary !== selectedModel?.reasoningSummary ||
-                contextSize !== selectedModel?.contextSize ||
-                (effectiveTier ?? "default") !== (selectedModel?.contextTier ?? "default"))))
+            reasoningEffort !== selectedModel?.reasoningEffort ||
+            reasoningSummary !== selectedModel?.reasoningSummary ||
+            contextSize !== selectedModel?.contextSize ||
+            (effectiveTier ?? "default") !== (selectedModel?.contextTier ?? "default") ||
+            (effectiveTier !== undefined && selectedModel === undefined))
         ) {
           if (sparky && model !== `sparky/${sparky.model}`) {
             throw new Error("This session cannot select a GitHub Copilot model.");
@@ -1012,18 +1009,42 @@ export async function createNativeCopilotSession({
               throw new Error("The SDK could not apply the requested reasoning effort.");
             }
           } else {
-            await Promise.race([
-              setup.promise,
-              session.setModel(model, {
-                reasoningEffort,
-                ...(reasoningSummary && { reasoningSummary }),
-                ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
-                ...(sparky &&
-                  contextSize !== undefined && {
+            const summary = reasoningSummary ?? (selectedModel?.reasoningSummary && "none");
+            const settings = {
+              reasoningEffort,
+              ...(summary && { reasoningSummary: summary }),
+              ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
+            };
+            if (sparky) {
+              await Promise.race([
+                setup.promise,
+                session.setModel(model, {
+                  ...settings,
+                  ...(contextSize !== undefined && {
                     modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
                   }),
-              }),
-            ]);
+                }),
+              ]);
+            } else {
+              const applied = await Promise.race([
+                setup.promise,
+                session.rpc.model.switchTo({
+                  ...settings,
+                  modelId: model,
+                  reasoningEffort:
+                    reasoningEffort ??
+                    (selectedModel?.reasoningEffort === undefined ? undefined : null),
+                }),
+              ]);
+              if (
+                applied.deferred ||
+                applied.confirmation ||
+                applied.status === "confirmation_required" ||
+                (applied.modelId !== undefined && applied.modelId !== model)
+              ) {
+                throw new Error("The SDK could not apply the requested model settings.");
+              }
+            }
           }
           selectedModel = {
             id: model,

@@ -4446,7 +4446,7 @@ export function createProtectedHttp(options: {
               !settings.enabled ||
               !replacement ||
               (failure
-                ? !isSparkyOutage(failure)
+                ? failure.status !== 429 && !isSparkyOutage(failure)
                 : !fallbackFault && sparkyHealth.status() !== "down")
             ) {
               return undefined;

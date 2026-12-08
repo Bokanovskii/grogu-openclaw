@@ -42,9 +42,10 @@ The owner can fetch supported replacements with `GET /model-fallback?catalog=1`,
 which returns `{models: [{provider, id, label}]}`.
 
 Members' regular chats, including Main, use the replacement automatically when Sparky is
-selected and its cached health is down. A server or connection failure can also
-switch the current turn, but only after the original attempt has settled and
-before any output or tool work. Auth errors and rate limits are not outages.
+selected and its cached health is down. A server or connection failure or an
+HTTP 429 rate limit can also switch the current turn, but only after the
+original attempt has settled and before any output or tool work. Rate limits
+do not change cached health. Auth errors do not trigger fallback.
 Background authenticated probes and real turn outcomes update health; recovery
 requires two successful observations. Automation, Research, and service-token
 model selection do not change. The final `done` event and the saved assistant message include

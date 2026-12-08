@@ -237,6 +237,7 @@ export const NativeBrowserFailureSchema = Type.Object(
     error: ProtectedBrowserFailureEvidenceSchema.properties.cause,
     rpcPhase: ProtectedBrowserFailureEvidenceSchema.properties.rpcPhase,
     errorClass: ProtectedBrowserFailureEvidenceSchema.properties.errorClass,
+    errorMessage: ProtectedBrowserFailureEvidenceSchema.properties.errorMessage,
     pageState: Type.Union([
       Type.Literal("requested"),
       Type.Literal("navigated"),

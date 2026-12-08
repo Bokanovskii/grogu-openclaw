@@ -2520,8 +2520,15 @@ test("native web and Playwright activity crosses the socket without host wrapper
           error: name === "browser_snapshot" ? "timeout" : "unknown",
           pageState: "navigated",
           origin: "https://example.test",
-          ...(name === "browser_snapshot" && { errorClass: "TimeoutError" }),
-          ...(name === "open_alcove_browser" && { rpcPhase: "discover", errorClass: "Error" }),
+          ...(name === "browser_snapshot" && {
+            errorClass: "TimeoutError",
+            errorMessage: "TimeoutError: snapshot timed out at [redacted path]",
+          }),
+          ...(name === "open_alcove_browser" && {
+            rpcPhase: "discover",
+            errorClass: "Error",
+            errorMessage: "Alcove could not discover Playwright tools.",
+          }),
         },
       }),
     });

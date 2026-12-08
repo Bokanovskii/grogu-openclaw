@@ -136,7 +136,7 @@ function writeFrame(socket, frame) {
   socket.write(Buffer.concat([header, value]));
 }
 
-function providerDiagnostic(error, credentials) {
+function providerDiagnostic(error, credentials, messageLimit = 800) {
   const bounded = (value, limit) => {
     if (typeof value !== "string") {
       return "";
@@ -162,7 +162,7 @@ function providerDiagnostic(error, credentials) {
   };
   return {
     name: bounded(error?.name, 64) || "Error",
-    message: bounded(error?.message ?? error?.data?.message ?? error, 800),
+    message: bounded(error?.message ?? error?.data?.message ?? error, messageLimit),
     code: bounded(
       error?.data?.providerErrorCode ?? error?.data?.errorCode ?? error?.data?.code ?? error?.code,
       96,
@@ -427,6 +427,12 @@ function browserFailureCode(text) {
   ) {
     return "closed";
   }
+  if (/\b(?:page crashed|target crashed|page has crashed)\b/iu.test(text)) {
+    return "page-crashed";
+  }
+  if (/\bnet::ERR_[A-Z0-9_]+\b/u.test(text)) {
+    return "network-error";
+  }
   if (/TimeoutError|timeout[^\n]*exceeded|timed out/iu.test(text)) {
     if (/waiting for scheduled navigations to finish/iu.test(text)) {
       return "navigation-timeout";
@@ -475,6 +481,7 @@ function observeTools(
   sources,
   missingPages,
   overflow,
+  credentials,
 ) {
   const calls = new Map();
   const browserCalls = new Map();
@@ -660,6 +667,24 @@ function observeTools(
               )
               .find(Boolean) ?? "other")
           : undefined;
+      const diagnosticText = error
+        ? (failureText
+            .map((text) => /^### Error\r?\n([\s\S]*?)(?:\r?\n### |$)/u.exec(text)?.[1])
+            .find(Boolean) ??
+          (typeof data.error?.message === "string" ? data.error.message.slice(0, 8192) : ""))
+        : "";
+      const errorMessage =
+        diagnosticText &&
+        providerDiagnostic(
+          diagnosticText
+            .replace(
+              /https?:\/\/[^\s<>"']+/gu,
+              (value) => webActivityOrigin(value) ?? "[redacted URL]",
+            )
+            .replace(/(^|[\s(])(?:[A-Za-z]:[\\/]|\/)[^\s)]+/gu, "$1[redacted path]"),
+          credentials,
+          1024,
+        ).message;
       if (error === "no-page" || error === "closed") {
         navigation = undefined;
       }
@@ -701,6 +726,7 @@ function observeTools(
             error,
             ...(rpcPhase && { rpcPhase }),
             ...(errorClass && { errorClass }),
+            ...(errorMessage && { errorMessage }),
             pageState:
               error === "no-page"
                 ? "no-page"
@@ -1226,6 +1252,7 @@ export async function runNativeCopilotSocket(
         () => {
           toolEvidenceTruncated = true;
         },
+        [githubToken, sparky?.key, seatsEndpoint?.config.headers.authorization],
       );
       active = Promise.resolve()
         .then(async () => {

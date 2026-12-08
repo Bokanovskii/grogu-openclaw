@@ -1089,6 +1089,7 @@ export async function runNativeProtectedTurn(options: {
           cause: browser.error,
           ...(browser.rpcPhase && { rpcPhase: browser.rpcPhase }),
           ...(browser.errorClass && { errorClass: browser.errorClass }),
+          ...(browser.errorMessage && { errorMessage: browser.errorMessage }),
           ...(event.durationMs !== undefined && { durationMs: event.durationMs }),
         };
         const failure =

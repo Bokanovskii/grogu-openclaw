@@ -252,6 +252,8 @@ const browserFailureLabels = {
   "navigation-timeout": "Navigation timed out",
   "navigation-in-progress": "Navigation already in progress",
   "target-missing": "Target not found",
+  "page-crashed": "Browser page crashed",
+  "network-error": "Browser network request failed",
   unknown: "Error not reported",
 } satisfies Record<NativeBrowserFailure["error"], string>;
 

@@ -2622,9 +2622,10 @@ source card shows the linked page. It is not proof that the page was fetched.
 Native browser failures retain the operation stage, elapsed time, and a fixed
 failure label in the saved turn warning and exact-run tool evidence. Browser
 startup failures include the MCP RPC phase when the SDK reports it. The
-records use a bounded SDK error class when available. They do not include raw
-SDK error text, paths, or tool arguments. Deploy the host reader before the
-worker that emits the new browser failure fields.
+records use a bounded SDK error class when available. They also retain up to
+1 KiB of scrubbed error text from the SDK error or MCP error section, not the
+page snapshot. The user-facing summary uses fixed labels. Deploy the host
+reader before the worker that emits these fields.
 
 Native replies replace an unfinished status for the latest script job with the
 worker's terminal receipt after workspace close. The receipt keeps the exit

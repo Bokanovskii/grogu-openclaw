@@ -114,9 +114,12 @@ export const ProtectedBrowserFailureEvidenceSchema = node({
     Type.Literal("navigation-timeout"),
     Type.Literal("navigation-in-progress"),
     Type.Literal("target-missing"),
+    Type.Literal("page-crashed"),
+    Type.Literal("network-error"),
     Type.Literal("unknown"),
   ]),
   durationMs: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+  errorMessage: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
 });
 export type ProtectedBrowserFailureEvidence = Static<typeof ProtectedBrowserFailureEvidenceSchema>;
 

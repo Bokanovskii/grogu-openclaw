@@ -639,6 +639,7 @@ test("native idle cache uses only exact saved chat history and falls back before
                     pageState: "unknown",
                     rpcPhase: "discover",
                     errorClass: "Error",
+                    errorMessage: "Alcove could not discover Playwright tools.",
                   },
                 },
               };
@@ -1365,6 +1366,7 @@ test("native idle cache uses only exact saved chat history and falls back before
     cause: "unknown",
     rpcPhase: "discover",
     errorClass: "Error",
+    errorMessage: "Alcove could not discover Playwright tools.",
     durationMs: 27,
   });
   const browserRunId = failedBrowser.find(({ type }) => type === "start")?.runId;

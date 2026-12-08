@@ -1459,6 +1459,11 @@ relative path and a safe filename. Publication accepts an unchanged regular
 file up to 8 MiB, not links. The bytes do not pass through the model; the same
 file owner stores the result. Other file operations still use `file`.
 
+Native Copilot chats can generate images if their Copilot account has access
+to the SDK's image model. The worker attaches each complete generated image
+through the same file publisher. The chat keeps the file when you reopen it.
+Sparky and other bring-your-own-key chats do not offer native image generation.
+
 Creation accepts a safe filename, `utf8` or canonical `base64`, and content.
 `attachToChat` defaults to true. Updates replace all bytes. Mutations of an
 existing artifact require its opaque ID and `expectedVersion`. A stale version

@@ -727,6 +727,87 @@ test(
   },
 );
 
+test("native Copilot attaches the generated image once and does not publish a preview", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-generated-image-"));
+  const previousDirectory = process.cwd();
+  process.chdir(directory);
+  t.after(async () => {
+    process.chdir(previousDirectory);
+    await rm(directory, { recursive: true, force: true });
+  });
+  const data =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+  const imageId = "sha256:4ff6ab670a58c14270e034e2090d9a432caa263a14e0a25785386b0c12f880b5";
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  t.mock.method(CopilotClient.prototype, "createSession", async ({ hooks, tools }) => {
+    assert.ok(tools.availableTools.includes("builtin:image_generation"));
+    assert.equal(tools.imageGeneration.enabled, true);
+    return {
+      setTools: async () => {},
+      on: () => () => {},
+      async sendAndWait({ prompt }) {
+        const toolName = "image_generation";
+        const preflight = hooks.onPreToolUse({ toolName });
+        if (preflight) {
+          assert.equal(preflight.permissionDecision, "deny");
+          return { data: { content: preflight.permissionDecisionReason } };
+        }
+        const result = await hooks.onPostToolUse({
+          toolName,
+          toolResult: {
+            resultType: "success",
+            contents: [{ type: "image", mimeType: "image/png", data }],
+            structuredContent: {
+              imageGeneration: {
+                images: [{ contentIndex: 0, mimeType: "image/png", imageId: prompt }],
+              },
+            },
+          },
+        });
+        return { data: { content: result.additionalContext } };
+      },
+    };
+  });
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "member-oauth", token: "gho_syntheticfixture" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  const tools = [{ name: "publish_workspace_file", description: "Publish", parameters: {} }];
+  send({ type: "turn", turnId: "image", model, prompt: imageId, tools });
+  const publication = await receive();
+  assert.equal(publication.type, "tool");
+  assert.equal(publication.name, "publish_workspace_file");
+  assert.equal(publication.arguments.attachToChat, true);
+  assert.equal(publication.arguments.filename, "generated-image.png");
+  assert.deepEqual(
+    await readFile(join(directory, publication.arguments.path)),
+    Buffer.from(data, "base64"),
+  );
+  send({
+    type: "toolResult",
+    turnId: "image",
+    callId: publication.callId,
+    text: JSON.stringify({ writeApplied: true, artifact: { kind: "file" } }),
+  });
+  assert.match((await receive()).text, /already attached as chat file cards/u);
+  assert.ok(!(await readdir(directory)).includes(publication.arguments.path));
+  send({ type: "turn", turnId: "preview", model, prompt: "sha256:other", tools });
+  const preview = await receive();
+  assert.equal(preview.type, "complete");
+  assert.match(preview.text, /Attached 0 generated image/u);
+  send({ type: "turn", turnId: "no-attachments", model, prompt: imageId, tools: [] });
+  assert.match((await receive()).text, /Image attachments are unavailable/u);
+  send({ type: "close" });
+  await worker;
+});
+
 test("Main journal open exposes only a bounded SDK reason, not the exception text", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});

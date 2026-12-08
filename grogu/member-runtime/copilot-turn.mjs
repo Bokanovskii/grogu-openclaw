@@ -36,6 +36,7 @@ const nativeBrowserTools = [
 ];
 const nativeGithubServer = "github";
 const nativeGithubTool = "web_search";
+const nativeImageTool = "image_generation";
 const nativeFetchBlocked = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u;
 const nativeFetchNotFound = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 404\b/u;
 const nativeFetchJavaScriptOnly =
@@ -589,11 +590,15 @@ export async function createNativeCopilotSession({
     throw new Error("Native Copilot requires an admitted Sparky provider and model.");
   }
   const allowCopilotInference = Boolean(github) && !sparky;
+  const availableTools = allowCopilotInference
+    ? [...nativeAssistantToolFilter, `builtin:${nativeImageTool}`]
+    : nativeAssistantToolFilter;
   const client = runtime?.client ?? nativeClient(directory);
   let stopping;
   const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
   let session;
   let promptContext;
+  let publishGeneratedImages;
   let navigationCall;
   let preparationPhase = "session";
   let runtimeStartMs = 0;
@@ -676,9 +681,10 @@ export async function createNativeCopilotSession({
           },
           events: { streaming: true },
           tools: {
-            availableTools: nativeAssistantToolFilter,
+            availableTools,
             excludedTools: ["semantic_code_search"],
             search: { enabled: true, deferThreshold: 1 },
+            ...(allowCopilotInference && { imageGeneration: { enabled: true, saveToDisk: false } }),
           },
           hooks: {
             ...(retainedState?.journal && {
@@ -687,6 +693,12 @@ export async function createNativeCopilotSession({
               },
             }),
             onPreToolUse({ toolName, toolCallId }) {
+              if (toolName === nativeImageTool && !publishGeneratedImages) {
+                return {
+                  permissionDecision: "deny",
+                  permissionDecisionReason: "Image attachments are unavailable in this turn.",
+                };
+              }
               if (!toolCallId || !nativeBrowserNavigationTool.test(toolName)) {
                 return;
               }
@@ -700,6 +712,9 @@ export async function createNativeCopilotSession({
               navigationCall = toolCallId;
             },
             onPostToolUse({ toolName, toolResult }) {
+              if (toolName === nativeImageTool && toolResult.resultType === "success") {
+                return publishGeneratedImages?.(toolResult);
+              }
               if (toolName !== "web_fetch") {
                 return;
               }
@@ -852,7 +867,7 @@ export async function createNativeCopilotSession({
       return;
     }
     const { success } = await session.rpc.options.update({
-      tools: { availableTools: nativeAssistantToolFilter },
+      tools: { availableTools },
     });
     if (!success) {
       throw new Error("The SDK could not remove the Seats.aero tools.");
@@ -918,15 +933,15 @@ export async function createNativeCopilotSession({
     }
     signal.throwIfAborted();
     const listStarted = performance.now();
-    const availableTools = [...nativeAssistantToolFilter];
+    const connectedTools = [...availableTools];
     try {
       const { tools } = await session.rpc.mcp.listTools({ serverName });
       for (const { name } of tools) {
         if (/^[A-Za-z0-9_.:-]{1,128}$/u.test(name)) {
-          availableTools.push(`mcp:${serverName}-${name}`);
+          connectedTools.push(`mcp:${serverName}-${name}`);
         }
       }
-      timing.toolCount = availableTools.length - nativeAssistantToolFilter.length;
+      timing.toolCount = connectedTools.length - availableTools.length;
       if (!timing.toolCount) {
         throw new Error("Seats.aero returned no tools.");
       }
@@ -934,7 +949,9 @@ export async function createNativeCopilotSession({
       timing.listMs = Math.round(performance.now() - listStarted);
     }
     signal.throwIfAborted();
-    const { success } = await session.rpc.options.update({ tools: { availableTools } });
+    const { success } = await session.rpc.options.update({
+      tools: { availableTools: connectedTools },
+    });
     if (!success) {
       throw new Error("The SDK could not apply the Seats.aero tool filter.");
     }
@@ -971,6 +988,7 @@ export async function createNativeCopilotSession({
       openSeats,
       onPluginLoad,
       preloadSkill,
+      onGeneratedImages,
       tools = [],
       ...turn
     }) {
@@ -985,6 +1003,9 @@ export async function createNativeCopilotSession({
       }
       active = true;
       promptContext = turn.promptContext;
+      publishGeneratedImages = onGeneratedImages
+        ? (result) => onGeneratedImages(result, signal)
+        : undefined;
       const setup = Promise.withResolvers();
       const setupTimer = setTimeout(() => {
         setup.reject(
@@ -1299,6 +1320,7 @@ export async function createNativeCopilotSession({
         throw failure;
       } finally {
         promptContext = undefined;
+        publishGeneratedImages = undefined;
         navigationCall = undefined;
         currentTurn.abort();
         active = false;

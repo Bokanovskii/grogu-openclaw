@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, unlink } from "node:fs/promises";
 import { createConnection } from "node:net";
+import { join } from "node:path";
 import { openNativeSeatsEndpoint } from "./copilot-native-seats.mjs";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
 
@@ -16,6 +17,11 @@ const maxImageChunkBytes = 48 * 1024;
 const maxWorkspaceFileBytes = 8 * 1024 * 1024;
 const maxImages = 10;
 const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const generatedImageExtensions = new Map([
+  ["image/png", "png"],
+  ["image/jpeg", "jpg"],
+  ["image/webp", "webp"],
+]);
 const idPattern = /^[a-zA-Z0-9_-]{1,128}$/u;
 const toolNamePattern = /^[a-zA-Z0-9_.:-]{1,128}$/u;
 const modelPattern = /^[a-zA-Z0-9._/-]{1,128}$/u;
@@ -161,6 +167,69 @@ function providerDiagnostic(error, credentials) {
       error?.data?.providerErrorCode ?? error?.data?.errorCode ?? error?.data?.code ?? error?.code,
       96,
     ),
+  };
+}
+
+async function publishGeneratedImage(directory, result, image, publish, signal) {
+  const extension = generatedImageExtensions.get(image?.mimeType);
+  const content = result.contents?.[image?.contentIndex];
+  if (
+    !extension ||
+    content?.type !== "image" ||
+    content.mimeType !== image.mimeType ||
+    typeof content.data !== "string" ||
+    content.data.length > Math.ceil(maxWorkspaceFileBytes / 3) * 4
+  ) {
+    return false;
+  }
+  const bytes = Buffer.from(content.data, "base64");
+  // A preview or omitted SDK result is not the generated file.
+  if (
+    !bytes.length ||
+    bytes.length > maxWorkspaceFileBytes ||
+    image.imageId !== `sha256:${createHash("sha256").update(bytes).digest("hex")}`
+  ) {
+    return false;
+  }
+  signal.throwIfAborted();
+  const toolCallId = randomUUID();
+  const path = `generated-image-${toolCallId}.${extension}`;
+  const stagingPath = join(directory, path);
+  const staged = await open(stagingPath, "wx", 0o600);
+  try {
+    try {
+      await staged.writeFile(bytes);
+    } finally {
+      await staged.close();
+    }
+    signal.throwIfAborted();
+    const { textResultForLlm } = await publish(
+      { path, filename: `generated-image.${extension}`, attachToChat: true },
+      { toolCallId, signal },
+    );
+    if (!textResultForLlm.startsWith("{")) {
+      return false;
+    }
+    const receipt = JSON.parse(textResultForLlm);
+    return receipt?.writeApplied === true && receipt.artifact?.kind === "file";
+  } finally {
+    await unlink(stagingPath);
+  }
+}
+
+async function onGeneratedImages(directory, result, publish, signal) {
+  const images = result.structuredContent?.imageGeneration?.images;
+  let attached = 0;
+  if (Array.isArray(images)) {
+    for (const image of images) {
+      attached += Number(await publishGeneratedImage(directory, result, image, publish, signal));
+    }
+  }
+  return {
+    additionalContext:
+      attached > 0 && attached === images.length
+        ? "The generated images are already attached as chat file cards. Do not create duplicates."
+        : `Attached ${attached} generated image file(s). Do not regenerate automatically or claim that missing files were attached.`,
   };
 }
 
@@ -1120,6 +1189,8 @@ export async function runNativeCopilotSocket(
       );
       active = Promise.resolve()
         .then(async () => {
+          const turnTools = bindTools(frame.tools, accepted, socket);
+          const publisher = turnTools.find(({ name }) => name === "publish_workspace_file");
           return await session.send({
             model: frame.model,
             reasoningEffort: frame.reasoningEffort,
@@ -1144,7 +1215,11 @@ export async function runNativeCopilotSocket(
                 return seatsEndpoint.config;
               },
             }),
-            tools: bindTools(frame.tools, accepted, socket),
+            tools: turnTools,
+            ...(publisher && {
+              onGeneratedImages: (result, signal) =>
+                onGeneratedImages(directory, result, publisher.handler, signal),
+            }),
             onPluginLoad(event) {
               writeFrame(socket, { type: "pluginLoad", turnId: accepted.id, ...event });
             },

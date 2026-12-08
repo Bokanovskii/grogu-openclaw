@@ -469,6 +469,10 @@ struct ControlRequest {
               && (promptContext as? String).map { !$0.isEmpty && $0.utf8.count <= 64 * 1024 } == true,
               "Invalid native SDK prompt context.")
           }
+          if let preload = frame["preloadSkill"] {
+            keys.insert("preloadSkill")
+            try require(preload as? String == "automations", "Invalid native SDK skill preload.")
+          }
           if let displayPrompt = frame["displayPrompt"] {
             keys.insert("displayPrompt")
             try require(canonicalUUID(frame["clientTurnId"])

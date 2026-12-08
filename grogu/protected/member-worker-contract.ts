@@ -132,6 +132,7 @@ export type NativeSessionFrame =
       imageCount?: number;
       clientTurnId?: string;
       promptContext?: string;
+      preloadSkill?: "automations";
       seatsAero?: true;
       displayPrompt?: string;
       tools: readonly { name: string; description: string; parameters: object }[];

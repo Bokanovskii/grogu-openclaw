@@ -882,6 +882,24 @@ export async function createNativeCopilotSession({
     }
     installedPlugins.set(plugin.name, record);
   }
+  async function loadPluginSkill(plugin, signal) {
+    const skillFile = new URL("SKILL.md", plugin.skillDirectory);
+    if (!plugin.connector) {
+      return readFileSync(skillFile, "utf8");
+    }
+    await addPlugin(plugin);
+    signal.throwIfAborted();
+    const { skills } = await session.rpc.skills.getDefinitions();
+    signal.throwIfAborted();
+    const skillPath = fileURLToPath(skillFile);
+    const skill = skills.find(
+      (definition) => definition.pluginName === plugin.name && definition.filePath === skillPath,
+    );
+    if (!skill) {
+      throw new Error("The SDK did not expose the mounted plugin skill.");
+    }
+    return skill.content;
+  }
   async function attachSeats(openSeats, signal, timing) {
     const config = await openSeats();
     signal.throwIfAborted();
@@ -952,6 +970,7 @@ export async function createNativeCopilotSession({
       onBeforeFailureClose,
       openSeats,
       onPluginLoad,
+      preloadSkill,
       tools = [],
       ...turn
     }) {
@@ -1041,6 +1060,15 @@ export async function createNativeCopilotSession({
         }
       };
       try {
+        let prompt = turn.prompt;
+        if (preloadSkill === "automations") {
+          const skill = await loadPluginSkill(nativePlugins[preloadSkill], signal);
+          if (retainedState?.journal) {
+            promptContext = [promptContext, skill].filter(Boolean).join("\n\n");
+          } else {
+            prompt = `${prompt}\n\n${skill}`;
+          }
+        }
         const effectiveTier =
           contextTier ?? (selectedModel?.contextTier === "long_context" ? "default" : undefined);
         if (reasoningSummary && !allowCopilotInference) {
@@ -1144,18 +1172,7 @@ export async function createNativeCopilotSession({
                   const timing = { status: "failed", connectMs: null, listMs: null, toolCount: 0 };
                   onPluginLoad?.({ plugin: name, phase: "requested" });
                   try {
-                    await addPlugin(plugin);
-                    toolSignal.throwIfAborted();
-                    const { skills } = await session.rpc.skills.getDefinitions();
-                    toolSignal.throwIfAborted();
-                    const skillPath = fileURLToPath(new URL("SKILL.md", plugin.skillDirectory));
-                    const skill = skills.find(
-                      (definition) =>
-                        definition.pluginName === name && definition.filePath === skillPath,
-                    );
-                    if (!skill) {
-                      throw new Error("The SDK did not expose the mounted plugin skill.");
-                    }
+                    const skill = await loadPluginSkill(plugin, toolSignal);
                     const template = plugin.template && readFileSync(plugin.template, "utf8");
                     timing.status = "loaded";
                     let connection;
@@ -1175,11 +1192,7 @@ export async function createNativeCopilotSession({
                           "Seats.aero could not connect. Do not claim live Seats.aero results.";
                       }
                     }
-                    return [
-                      connection,
-                      skill.content,
-                      template && `\`\`\`html\n${template}\n\`\`\``,
-                    ]
+                    return [connection, skill, template && `\`\`\`html\n${template}\n\`\`\``]
                       .filter(Boolean)
                       .join("\n\n");
                   } catch (error) {
@@ -1232,6 +1245,7 @@ export async function createNativeCopilotSession({
         let observedDispatch = false;
         const reply = await sendTurn(session, {
           ...turn,
+          prompt,
           onEvent(event) {
             if (
               !event.checkpoint &&

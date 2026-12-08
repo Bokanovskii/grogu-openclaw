@@ -423,13 +423,13 @@ test("native Copilot retires the session when tool setup stalls before a send", 
 });
 
 test("native provider refusal emits only bounded request facts and applies model settings", async (t) => {
-  const setModel = t.mock.fn(async () => {});
+  const switchTo = t.mock.fn(async ({ modelId }) => ({ modelId }));
   let emit;
   const error = Object.assign(new Error("Private provider response"), {
     data: { errorType: "query", statusCode: 503, turnId: "fixture-turn" },
   });
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    setModel,
+    rpc: { model: { switchTo } },
     setTools: async () => {},
     on: (listener) => {
       emit = listener;
@@ -467,26 +467,28 @@ test("native provider refusal emits only bounded request facts and applies model
       replaySafe: true,
     },
   );
-  assert.deepEqual(setModel.mock.calls[0].arguments, [
-    model,
+  assert.deepEqual(switchTo.mock.calls[0].arguments, [
     {
+      modelId: model,
       reasoningEffort: "low",
       contextTier: "default",
     },
   ]);
 });
 
-test("successive native sends reuse unchanged settings and apply a changed effort", async (t) => {
+test("successive native sends reuse unchanged settings and apply changed model settings", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
-  const setModel = t.mock.fn(async () => {});
   const setReasoningEffort = t.mock.fn(async ({ reasoningEffort }) => ({ reasoningEffort }));
+  const switchTo = t.mock.fn(async ({ modelId }) =>
+    modelId === "deferred-model" ? { deferred: true } : { modelId },
+  );
+  const sendAndWait = t.mock.fn(async ({ prompt }) => ({ data: { content: prompt } }));
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    setModel,
-    rpc: { model: { setReasoningEffort } },
+    rpc: { model: { setReasoningEffort, switchTo } },
     setTools: async () => {},
     on: () => () => {},
-    sendAndWait: async ({ prompt }) => ({ data: { content: prompt } }),
+    sendAndWait,
   }));
   const { send, receive, worker } = await nativeSocketFixture(t);
   const model = "gpt-5.4";
@@ -507,13 +509,44 @@ test("successive native sends reuse unchanged settings and apply a changed effor
     send({ type: "turn", turnId, model, reasoningEffort, contextTier, prompt: turnId, tools: [] });
     assert.deepEqual(await receive(), { type: "complete", turnId, text: turnId });
   }
+  const nextModel = "gpt-6-luna";
+  for (const [turnId, reasoningEffort, reasoningSummary] of [
+    ["change-model", "medium", "concise"],
+    ["clear-effort-and-summary", undefined, undefined],
+  ]) {
+    send({
+      type: "turn",
+      turnId,
+      model: nextModel,
+      reasoningEffort,
+      reasoningSummary,
+      prompt: turnId,
+      tools: [],
+    });
+    assert.deepEqual(await receive(), { type: "complete", turnId, text: turnId });
+  }
+  const dispatched = sendAndWait.mock.callCount();
+  send({
+    type: "turn",
+    turnId: "deferred-switch",
+    model: "deferred-model",
+    prompt: "Must not be sent with the old model.",
+    tools: [],
+  });
+  const failed = await receive();
+  assert.equal(failed.type, "requestFailed");
+  assert.equal(failed.reason, "sdk_error");
+  assert.equal(sendAndWait.mock.callCount(), dispatched);
   send({ type: "close" });
   await worker;
   assert.deepEqual(
-    setModel.mock.calls.map(({ arguments: args }) => args),
+    switchTo.mock.calls.map(({ arguments: args }) => args),
     [
-      [model, { reasoningEffort: "medium", contextTier: "long_context" }],
-      [model, { reasoningEffort: "low", contextTier: "default" }],
+      [{ modelId: model, reasoningEffort: "medium", contextTier: "long_context" }],
+      [{ modelId: model, reasoningEffort: "low", contextTier: "default" }],
+      [{ modelId: nextModel, reasoningEffort: "medium", reasoningSummary: "concise" }],
+      [{ modelId: nextModel, reasoningEffort: null, reasoningSummary: "none" }],
+      [{ modelId: "deferred-model", reasoningEffort: undefined }],
     ],
   );
   assert.deepEqual(
@@ -1855,14 +1888,14 @@ test("native web and Playwright activity crosses the socket without host wrapper
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   let emit;
   const largeReply = "\u6f22".repeat(16_330);
-  const setModel = t.mock.fn(async () => {});
+  const switchTo = t.mock.fn(async ({ modelId }) => ({ modelId }));
   const setTools = t.mock.fn(async () => {});
   let searched = false;
   let browserStarted = false;
   const createSession = t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    setModel,
     setTools,
     rpc: {
+      model: { switchTo },
       tools: {
         async getCurrentMetadata() {
           return {
@@ -2186,9 +2219,8 @@ test("native web and Playwright activity crosses the socket without host wrapper
       { phase: "playwright", tools: [gmail, custom, navigate] },
     ],
   });
-  assert.deepEqual(setModel.mock.calls[0].arguments, [
-    model,
-    { reasoningEffort: "medium", reasoningSummary: "concise" },
+  assert.deepEqual(switchTo.mock.calls[0].arguments, [
+    { modelId: model, reasoningEffort: "medium", reasoningSummary: "concise" },
   ]);
   assert.deepEqual(
     setTools.mock.calls[0].arguments[0].map(({ name }) => name),

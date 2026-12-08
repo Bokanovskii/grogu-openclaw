@@ -129,7 +129,7 @@ type InvalidProposal = {
 };
 
 export type AutomationsChatBindings = {
-  listProposalModelIds: () => Promise<string[]>;
+  proposalModelIds: readonly string[];
   list: (input: AutomationsChatListParameters) => Promise<{
     status: "ok";
     writeApplied: false;

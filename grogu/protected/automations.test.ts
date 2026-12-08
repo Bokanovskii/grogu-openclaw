@@ -10,7 +10,10 @@ import {
 } from "../../packages/gateway-protocol/src/protected.js";
 import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-scheduler-clock.js";
 import { createProtectedAutomationScheduler } from "./automation-scheduler.js";
-import { createProtectedAutomationsChatBindings } from "./automations-chat.js";
+import {
+  automationProposalModelIds,
+  createProtectedAutomationsChatBindings,
+} from "./automations-chat.js";
 import {
   automationProposalParameters,
   isAutomationsChatProposeParameters,
@@ -206,6 +209,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   const proposals: ProtectedAutomationProposal[] = [];
   const tool = createProtectedAutomationsChatBindings({
     stateDir: "unused",
+    proposalModelIds: automationProposalModelIds(catalog.models),
     validationCatalog: async () => catalog,
     modelDefault: async () => ({ provider: "github-copilot", id: luna.id, thinking: "medium" }),
     defaultContextAccess: "isolated",
@@ -241,7 +245,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
     false,
   );
   const invalid = await propose(fixture);
-  const schema = automationProposalParameters(await tool.listProposalModelIds());
+  const schema = automationProposalParameters(tool.proposalModelIds);
   assert.equal(Value.Check(schema, fixture), false);
   assert.equal(invalid.status, "invalid");
   assert.equal(invalid.errors[0]?.field, "model");

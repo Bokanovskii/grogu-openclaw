@@ -3,6 +3,7 @@ import type { ProtectedAutomationProposal } from "../../packages/gateway-protoco
 import type {
   ProtectedAutomationModelDefault,
   ProtectedAutomationRecord,
+  ProtectedModel,
 } from "../../packages/gateway-protocol/src/protected.js";
 import {
   isAutomationsChatProposalPatch,
@@ -23,10 +24,15 @@ import { isManagedResearchAutomation } from "./managed-research.js";
 
 type Authority = Parameters<typeof listProtectedAutomationRecords>[1];
 
-function proposalModels(catalog: AutomationValidationCatalog) {
-  const models = new Map<string, (typeof catalog.models)[number]>();
+export type AutomationProposalModelIdentity = Pick<
+  ProtectedModel,
+  "id" | "provider" | "accountGrantId"
+>;
+
+function proposalModels<Model extends AutomationProposalModelIdentity>(catalog: readonly Model[]) {
+  const models = new Map<string, Model>();
   const ambiguous = new Set<string>();
-  for (const model of catalog.models) {
+  for (const model of catalog) {
     const prior = models.get(model.id);
     if (
       prior &&
@@ -43,6 +49,12 @@ function proposalModels(catalog: AutomationValidationCatalog) {
   return models;
 }
 
+export function automationProposalModelIds(
+  catalog: readonly AutomationProposalModelIdentity[],
+): string[] {
+  return [...proposalModels(catalog).keys()].toSorted();
+}
+
 function invalidProposal(errors: AutomationProposalValidationErrors) {
   return {
     status: "invalid" as const,
@@ -54,7 +66,8 @@ function invalidProposal(errors: AutomationProposalValidationErrors) {
 
 export function createProtectedAutomationsChatBindings(input: {
   stateDir: string;
-  validationCatalog: (purpose?: "presentation") => Promise<AutomationValidationCatalog>;
+  validationCatalog: () => Promise<AutomationValidationCatalog>;
+  proposalModelIds: readonly string[];
   modelDefault: () => Promise<ProtectedAutomationModelDefault | undefined>;
   defaultContextAccess: "isolated" | "member";
   authority: Authority;
@@ -80,10 +93,7 @@ export function createProtectedAutomationsChatBindings(input: {
           input.authority,
         );
   return {
-    listProposalModelIds: () =>
-      runCurrent(async () =>
-        [...proposalModels(await input.validationCatalog("presentation")).keys()].toSorted(),
-      ),
+    proposalModelIds: input.proposalModelIds,
     async list(params) {
       const limit = params.limit ?? 20;
       const offset = params.offset ?? 0;
@@ -115,7 +125,7 @@ export function createProtectedAutomationsChatBindings(input: {
       return runCurrent(async () => {
         const preferred = draft.model === undefined ? await input.modelDefault() : undefined;
         const catalog = await input.validationCatalog();
-        const choices = proposalModels(catalog);
+        const choices = proposalModels(catalog.models);
         const eligibleDefault =
           preferred &&
           catalog.models.find(

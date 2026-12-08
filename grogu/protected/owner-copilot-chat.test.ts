@@ -1337,6 +1337,8 @@ test("native idle cache uses only exact saved chat history and falls back before
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {
   const copilotModel = "gpt-6-luna";
   const delegationPat = "github_pat_syntheticDedicated";
+  let catalogLookups = 0;
+  let expectPreparedProposalModels = false;
   const timingRecords: Record<string, unknown>[] = [];
   const authoringRecords: Record<string, unknown>[] = [];
   const proposalFailures: Record<string, unknown>[] = [];
@@ -1356,6 +1358,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     namedExports: {
       ...copilotApi,
       async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
+        catalogLookups++;
         return {
           apiKey: githubToken,
           source: "fixture",
@@ -1790,6 +1793,14 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   requestDepth <= 16,
                   `${tool.name} reaches JSON depth ${requestDepth}; the native worker allows 16`,
                 );
+              }
+              if (expectPreparedProposalModels) {
+                const proposal = frame.tools.find(({ name }) => name === "automations_propose");
+                assert.partialDeepStrictEqual(proposal?.parameters, {
+                  properties: {
+                    draft: { properties: { model: { enum: [copilotModel, model.id] } } },
+                  },
+                });
               }
               const setup = [
                 editSavedSetup,
@@ -2509,6 +2520,14 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   let timedChatId: string | undefined;
   for (const text of ["First synthetic question.", "What was the first question?"]) {
     const first = !timedChatId;
+    if (!first) {
+      const { models } = await ok(
+        await call("admin", "/automations/catalog", {}, PROTECTED_AUTOMATION_MODELS_CAPABILITY),
+      );
+      assert.ok(models.some(({ id }: { id: string }) => id === copilotModel));
+      expectPreparedProposalModels = true;
+    }
+    const lookupsBeforeSend = catalogLookups;
     const response = await call(
       "admin",
       first ? "/first-turns" : `/chats/${timedChatId}/turns`,
@@ -2524,14 +2543,16 @@ test("native turns preserve chat history and read owner connectors as ordinary t
         },
       },
       first
-        ? "activity-details-v1,activity-timing-v1,first-turn-v1"
-        : "activity-details-v1,activity-timing-v1",
+        ? `activity-details-v1,activity-timing-v1,first-turn-v1,${PROTECTED_AUTOMATION_MODELS_CAPABILITY}`
+        : `activity-details-v1,activity-timing-v1,${PROTECTED_AUTOMATION_MODELS_CAPABILITY}`,
     );
     assert.equal(response.status, 200);
     const events = (await response.text())
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+    expectPreparedProposalModels = false;
+    assert.equal(catalogLookups, lookupsBeforeSend, "Send must not discover scheduled models.");
     if (first) {
       timedChatId = events.find(({ type }) => type === "start")?.chatId;
       assert.ok(timedChatId);

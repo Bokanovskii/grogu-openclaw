@@ -39,15 +39,18 @@ write `60,000 miles · 4 seats`. If that row has no `remaining_seats`, write
 published. Never infer a count from availability, search filters, or another
 row. If the price is missing, say that it is not shown.
 
-Show the shortlist as a table in the reply, with separate Miles per person and
-Seats columns. Before you finish, make sure that each row has a price (or
-“not shown”) and a count (or “seat count not published”).
+If there are no matches, say so without making an empty file. If there are
+matches, complete both steps in order:
 
-When there are matches, save the shortlist as one standalone HTML result file
-with `file`, for example `award-flights.html`. Attach it to the current chat.
-Use the Award flights table in `template.html`. For an award-only search, keep
-the page title and that table. Name the attached file in the reply. If there
-are no matches, say so without making an empty file.
+1. Before writing the final reply, call `file` with `action: "create"` and
+   `attachToChat: true` to save one standalone HTML file, such as
+   `award-flights.html`. Fill the Award flights table in `template.html`.
+   For an award-only search, keep the page title and that table.
+2. After the file tool confirms the write, name the attached file and show the
+   same shortlist in the reply. Use separate Miles per person and Seats
+   columns. Each row must have a price or “not shown” and a count or “seat
+   count not published”. If the write fails, state that the file was not saved
+   and still show the table.
 
 Put [Seats.aero](https://seats.aero/) next to each flight, deal, upgrade, or
 transfer result that comes from Seats.aero. In a table, add the link
@@ -59,10 +62,11 @@ program before transferring points or booking.
 
 # Travel dashboard
 
-When the member asks for a dashboard, trip website, or file, save one standalone
-HTML file with `file` (for example `lisbon-trip.html`). Attach it to this chat and
-name it by filename in your reply. Otherwise, plan in Markdown. Do not replace
-an earlier file unless the member asks.
+For trip plans that do not include award results, use Markdown unless the
+member asks for a dashboard, trip website, or file. For those deliverables,
+save one standalone HTML file with `file` (for example `lisbon-trip.html`).
+Attach it to this chat and name it in your reply. Do not replace an earlier
+file unless the member asks.
 
 Fill the bundled `template.html` with real plan data:
 

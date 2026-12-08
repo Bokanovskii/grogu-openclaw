@@ -19,12 +19,29 @@ import {
   type ProtectedProducedFile,
   type ProtectedReportChatReference,
   type ProtectedStoredDataEntry,
+  type ProtectedStoredDataRetirement,
 } from "./protected-feedback.js";
+
+export const protectedFeedbackRunStorageColumns = [
+  "id",
+  "profile_id",
+  sql<number>`length(CAST(files_json AS BLOB)) + length(CAST(member_label AS BLOB)) + coalesce(length(CAST(error_diagnostic AS BLOB)), 0) + coalesce(length(CAST(diagnostics_json AS BLOB)), 0) + 36`.as(
+    "bytes",
+  ),
+] as const;
+
+export function protectedFeedbackRunStorageEntry(
+  row: { id: string; profile_id: string; bytes: number },
+  overheadBytes: number,
+): ProtectedStoredDataEntry {
+  return { id: `run:${row.id}`, profileId: row.profile_id, bytes: overheadBytes + row.bytes };
+}
 
 export function readProtectedReportChatStoredData(
   db: DatabaseSync,
   overheadBytes: number,
   profileId?: string,
+  chatId?: string,
 ): ProtectedStoredDataEntry[] {
   const schema = getAdmittedSqliteSchemaFacts(db);
   if (!schema) {
@@ -43,6 +60,9 @@ export function readProtectedReportChatStoredData(
     ]);
   if (profileId !== undefined) {
     query = query.where("r.profile_id", "=", profileId);
+  }
+  if (chatId !== undefined) {
+    query = query.where("r.chat_id", "=", chatId);
   }
   return executeSqliteQuerySync(db, query).rows.map((row) => ({
     id: `report-chat:${row.report_id}`,
@@ -129,6 +149,86 @@ export function clearReportChatReferences(
       .updateTable("protected_report_chat_evidence")
       .set({ reference: null })
       .where("report_id", "in", reports),
+  );
+}
+
+export function removeProtectedChatFeedbackEvidence(
+  database: OpenClawStateDatabase,
+  input: { profileId: string; chatId: string; overheadBytes: number },
+): ProtectedStoredDataRetirement[] {
+  const schema = getAdmittedSqliteSchemaFacts(database.db);
+  if (!schema) {
+    throw new Error("Protected chat feedback removal requires an admitted database.");
+  }
+  if (!schema.tables.has("protected_feedback_runs")) {
+    return [];
+  }
+  ensureProtectedFeedbackSchema(database);
+  const { profileId, chatId, overheadBytes } = input;
+  return runOpenClawStateWriteTransaction(
+    ({ db }) => {
+      const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
+      const removedReports = readProtectedReportChatStoredData(
+        db,
+        overheadBytes,
+        profileId,
+        chatId,
+      );
+      const removedRuns = executeSqliteQuerySync(
+        db,
+        queries
+          .selectFrom("protected_feedback_runs")
+          .select(protectedFeedbackRunStorageColumns)
+          .where("profile_id", "=", profileId)
+          .where("chat_id", "=", chatId),
+      ).rows.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes));
+      clearReportChatReferences(db, input);
+      executeSqliteQuerySync(
+        db,
+        queries
+          .deleteFrom("protected_response_feedback")
+          .where("profile_id", "=", profileId)
+          .where("chat_id", "=", chatId),
+      );
+      executeSqliteQuerySync(
+        db,
+        queries
+          .updateTable("protected_feedback_reports")
+          .set({ evidence_state: "deleted" })
+          .where("profile_id", "=", profileId)
+          .where("chat_id", "=", chatId)
+          .where("evidence_state", "=", "available"),
+      );
+      const retainedRuns = executeSqliteQuerySync(
+        db,
+        queries
+          .updateTable("protected_feedback_runs")
+          .set(clearedProtectedRunEvidence)
+          .where("profile_id", "=", profileId)
+          .where("chat_id", "=", chatId)
+          .returning(protectedFeedbackRunStorageColumns),
+      ).rows.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes));
+      const retained = new Map(
+        [
+          ...readProtectedReportChatStoredData(db, overheadBytes, profileId, chatId),
+          ...retainedRuns,
+        ].map((entry) => [entry.id, entry]),
+      );
+      // A pending writer can recreate a rating slot; only credit retained evidence.
+      const changes: ProtectedStoredDataRetirement[] = [];
+      for (const removed of [...removedReports, ...removedRuns]) {
+        const current = retained.get(removed.id);
+        if (!current || current.bytes > removed.bytes) {
+          throw new Error("Protected chat feedback cleanup disagrees with measured storage.");
+        }
+        if (current.bytes < removed.bytes) {
+          changes.push({ removed, retained: current });
+        }
+      }
+      return changes;
+    },
+    { path: database.path },
+    { operationLabel: "protected.feedback.chat.deleted" },
   );
 }
 

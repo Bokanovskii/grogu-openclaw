@@ -12117,7 +12117,13 @@ export function createProtectedHttp(options: {
               await files((owned) => removeChatFilesDirectory(owned, selectedId));
               await revalidate();
               // Keep the entry discoverable until all dependent cleanup succeeds, so retries can finish.
-              await removeProtectedChatFeedback(options.stateDir, profile.id, selectedId);
+              const feedbackChanges = await removeProtectedChatFeedback(
+                options.stateDir,
+                profile.id,
+                selectedId,
+                storageEntryOverheadBytes,
+              );
+              admitStorage?.retiredStoredData(feedbackChanges);
               retireSharing(
                 await sharing("protectedSharing.delete", {
                   ownerProfileId: profile.id,

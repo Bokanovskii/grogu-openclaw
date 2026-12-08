@@ -9,7 +9,6 @@ import {
   protectedStorageValueContext,
   sealSqliteStorageText,
 } from "../storage/sqlite-encryption.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
@@ -607,48 +606,6 @@ export function setProtectedFeedbackReportStatus(
   return updated
     ? readProtectedFeedbackReport(database, input.id, input.ownerProfileId)
     : undefined;
-}
-
-export function removeProtectedChatFeedbackEvidence(
-  database: OpenClawStateDatabase,
-  input: { profileId: string; chatId: string },
-): void {
-  if (!tableExists(database.db, "protected_feedback_runs")) {
-    return;
-  }
-  ensureProtectedFeedbackSchema(database);
-  runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
-      clearReportChatReferences(db, input);
-      executeSqliteQuerySync(
-        db,
-        queries
-          .deleteFrom("protected_response_feedback")
-          .where("profile_id", "=", input.profileId)
-          .where("chat_id", "=", input.chatId),
-      );
-      executeSqliteQuerySync(
-        db,
-        queries
-          .updateTable("protected_feedback_reports")
-          .set({ evidence_state: "deleted" })
-          .where("profile_id", "=", input.profileId)
-          .where("chat_id", "=", input.chatId)
-          .where("evidence_state", "=", "available"),
-      );
-      executeSqliteQuerySync(
-        db,
-        queries
-          .updateTable("protected_feedback_runs")
-          .set(clearedProtectedRunEvidence)
-          .where("profile_id", "=", input.profileId)
-          .where("chat_id", "=", input.chatId),
-      );
-    },
-    { path: database.path },
-    { operationLabel: "protected.feedback.chat.deleted" },
-  );
 }
 
 export function removeProtectedMemberFeedbackRows(

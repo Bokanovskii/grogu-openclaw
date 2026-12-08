@@ -31,14 +31,16 @@ import {
   addProtectedSubject,
 } from "./protected-admission.js";
 import { readProtectedDelegatedModelUsage } from "./protected-delegated-model-usage.js";
-import { expireProtectedReportEvidence } from "./protected-feedback-chat.js";
+import {
+  expireProtectedReportEvidence,
+  removeProtectedChatFeedbackEvidence,
+} from "./protected-feedback-chat.js";
 import {
   findProtectedFeedbackSubmission,
   findProtectedFeedbackForResponse,
   listProtectedFeedbackReports,
   protectedFeedbackRows,
   readProtectedFeedbackReport,
-  removeProtectedChatFeedbackEvidence,
   setProtectedFeedbackReportStatus,
   setProtectedResponseRating,
   submitProtectedFeedbackReport,

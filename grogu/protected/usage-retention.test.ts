@@ -254,9 +254,33 @@ void test("report records outlive their evidence without restoring revoked chat 
     return { id: report.report.id, chatId };
   };
   const expired = await create(atDeadline);
-  const revoked = await create(now);
+  const revoked = await create(now, now);
   const late = await create(now - 1, atDeadline - 1);
-  await removeProtectedChatFeedback(stateDir, profileId, revoked.chatId);
+  const overhead = 128;
+  const inventory = () => readProtectedFeedbackStorageUsage(stateDir, overhead, () => {});
+  const before = await inventory();
+  const receipts = await removeProtectedChatFeedback(stateDir, profileId, revoked.chatId, overhead);
+  const after = new Map((await inventory()).map((entry) => [entry.id, entry]));
+  assert.deepEqual(
+    receipts.toSorted((a, b) => a.removed.id.localeCompare(b.removed.id)),
+    before
+      .flatMap((removed) => {
+        const retained = after.get(removed.id);
+        return retained && removed.bytes !== retained.bytes ? [{ removed, retained }] : [];
+      })
+      .toSorted((a, b) => a.removed.id.localeCompare(b.removed.id)),
+  );
+  assert.deepEqual(receipts.map(({ removed }) => removed.id.split(":")[0]).toSorted(), [
+    "report-chat",
+    "run",
+  ]);
+  const rating = before.find((entry) => entry.id.startsWith(`feedback:${revoked.chatId}:`));
+  assert.ok(rating);
+  assert.equal(after.has(rating.id), false);
+  assert.deepEqual(
+    await removeProtectedChatFeedback(stateDir, profileId, revoked.chatId, overhead),
+    [],
+  );
   await expireProtectedReportEvidence(stateDir, now);
   const first = await readProtectedFeedbackReport(stateDir, expired.id);
   const second = await readProtectedFeedbackReport(stateDir, revoked.id);

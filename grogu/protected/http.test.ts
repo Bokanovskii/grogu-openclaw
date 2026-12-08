@@ -756,7 +756,7 @@ void test(
         const loaded = JSON.stringify(requests[firstTravel + 1]?.messages);
         assert.match(
           discovery,
-          /Travel dashboard: Plan a trip step by step and show it as a live HTML travel dashboard/u,
+          /Travel dashboard: Plan a trip step by step and save it as an HTML travel dashboard/u,
         );
         assert.doesNotMatch(discovery, /Work like a careful travel planner/u);
         assert.match(loaded, /Work like a careful travel planner/u);

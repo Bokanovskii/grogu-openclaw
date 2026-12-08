@@ -405,6 +405,11 @@ test("Main journal import must resolve stored notification targets before publis
         .join(""),
     ),
   ]);
+  const modelFallback = {
+    reason: "sparky_unavailable",
+    requestedModel: { provider: "sparky", id: "primary-fixture" },
+    effectiveModel: { provider: "github-copilot", id: "fixture" },
+  } as const;
   const saved = await custody.publish(
     {
       leaseId: custody.opening.leaseId,
@@ -432,13 +437,12 @@ test("Main journal import must resolve stored notification targets before publis
       ownerTestSessionHash,
       userText: "Disposable.",
       answer: "Synthetic reply.",
-      reply: { answeringModel: { provider: "github-copilot", id: "fixture" } },
+      reply: { answeringModel: modelFallback.effectiveModel, modelFallback },
     },
   );
-  assert.deepEqual((await reopened.read(authority, chatId)).messages.at(-1)?.answeringModel, {
-    provider: "github-copilot",
-    id: "fixture",
-  });
+  const currentReply = (await chats.reopen().read(authority, chatId)).messages.at(-1);
+  assert.deepEqual(currentReply?.answeringModel, modelFallback.effectiveModel);
+  assert.deepEqual(currentReply?.modelFallback, modelFallback);
   const afterSend = await reopened.readEntry(authority, chatId);
   assert.ok(afterSend.lifecycleRevision);
   const sharePin = await reopened.withRefreshedSharePin(

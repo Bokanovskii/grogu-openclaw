@@ -166,6 +166,32 @@ export const ProtectedWidgetSchema = node({
   // The earlier widget of the same artifact in this chat (same title), when there is one.
   replaces: Type.Optional(id),
 });
+const protectedChatModelRef = node({
+  provider: Type.String({ minLength: 1 }),
+  id: Type.String({ minLength: 1 }),
+});
+export const ProtectedChatModelFallbackSettingsSchema = node({
+  enabled: Type.Boolean(),
+  replacementModel: Type.Union([
+    node({
+      provider: Type.Literal("github-copilot"),
+      id: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$" }),
+    }),
+    Type.Null(),
+  ]),
+});
+export const ProtectedChatModelFallbackStatusSchema = node({
+  ...ProtectedChatModelFallbackSettingsSchema.properties,
+  sparkyHealth: Type.Union([Type.Literal("unknown"), Type.Literal("up"), Type.Literal("down")]),
+});
+export type ProtectedChatModelFallbackStatus = Static<
+  typeof ProtectedChatModelFallbackStatusSchema
+>;
+const protectedChatModelFallback = node({
+  requestedModel: protectedChatModelRef,
+  effectiveModel: protectedChatModelRef,
+  reason: Type.Literal("sparky_unavailable"),
+});
 export const ProtectedTurnEventSchema = Type.Union([
   ProtectedFileEventSchema,
   node({
@@ -197,6 +223,7 @@ export const ProtectedTurnEventSchema = Type.Union([
     chatVersion: Type.String(),
     answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
     fallbackReason: Type.Optional(ProtectedModelFallbackReasonSchema),
+    modelFallback: Type.Optional(protectedChatModelFallback),
     diagnostics: Type.Optional(ProtectedTurnDiagnosticsSchema),
   }),
   ...ProtectedTurnErrorEventSchema.anyOf,
@@ -204,6 +231,7 @@ export const ProtectedTurnEventSchema = Type.Union([
 export const ProtectedMessageSchema = node({
   answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
   fallbackReason: Type.Optional(ProtectedModelFallbackReasonSchema),
+  modelFallback: Type.Optional(protectedChatModelFallback),
   requestedModel: Type.Optional(ProtectedAnsweringModelSchema),
   id,
   role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),

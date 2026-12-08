@@ -22,15 +22,10 @@ export function readProtectedModelHealth(
           .where("r.created_at", "<=", input.until)
           .where("r.status", "!=", "stopped")
           .where(isNotProtectedOwnerPrivateChat(db, "r.profile_id", "r.chat_id"))
-          .where("q.provider", "is not", null)
+          .where("q.provider", "!=", "sparky")
           .where("q.model", "is not", null)
           .groupBy(["r.id", "q.provider", "q.model"])
           .select(["q.provider", "q.model", "r.created_at"])
-          .select((eb) =>
-            eb.fn
-              .max(eb.case().when("q.outcome", "=", "provider_unavailable").then(1).else(0).end())
-              .as("unavailable"),
-          )
           .select((eb) =>
             eb.fn
               .max(
@@ -71,19 +66,9 @@ export function readProtectedModelHealth(
       .select(["provider", "model as id"])
       .groupBy(["provider", "model"])
       .having((eb) =>
-        eb.or([
-          eb.and([
-            eb(eb.fn.countAll(), ">=", 3),
-            eb(eb.fn.sum("failed"), ">", sql<number>`count(*) / 2.0`),
-          ]),
-          eb.and([
-            eb("provider", "=", "sparky"),
-            eb(
-              eb.fn.max(eb.case().when("unavailable", "=", 1).then(eb.ref("created_at")).end()),
-              "=",
-              eb.fn.max("created_at"),
-            ),
-          ]),
+        eb.and([
+          eb(eb.fn.countAll(), ">=", 3),
+          eb(eb.fn.sum("failed"), ">", sql<number>`count(*) / 2.0`),
         ]),
       ),
   ).rows;

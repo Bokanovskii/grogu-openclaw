@@ -430,6 +430,15 @@ export async function runNativeProtectedTurn(options: {
   const reasoning: string[] = [];
   let selection: Selection = turn.input;
   let reason: string | undefined;
+  let modelFallback: ProtectedMessage["modelFallback"];
+  const selectChatFallback = (fallback: Selection) => {
+    modelFallback = {
+      requestedModel: { provider: turn.input.provider, id: turn.input.model },
+      effectiveModel: { provider: fallback.provider, id: fallback.model },
+      reason: "sparky_unavailable",
+    };
+    turn.nativeFallbackSelected?.(modelFallback);
+  };
   const authority = {
     signal: turn.signal,
     assertCurrent() {
@@ -1182,6 +1191,7 @@ export async function runNativeProtectedTurn(options: {
                 accountGrantId: turn.input.accountGrantId,
               },
             }),
+            ...(modelFallback && { modelFallback }),
             ...(activity.length && { activity }),
             ...(activityOrderForJournal.length === activity.length &&
               activity.length && {
@@ -1201,19 +1211,28 @@ export async function runNativeProtectedTurn(options: {
     return { session, input, binding, sessionId };
   };
   await turn.revalidate();
+  const cachedFallback = turn.useCachedNativeFallback?.()
+    ? await turn.prepareNativeFallback?.(turn.signal)
+    : undefined;
+  if (cachedFallback) {
+    selectChatFallback(cachedFallback);
+    selection = cachedFallback;
+  }
   turn.modelSelected?.(selection.provider, selection.model);
   turn.markStep("runnerStarting");
-  const primary = await open(selection, undefined, true).catch((error: unknown) => {
-    retirePrevious();
-    if (error instanceof NativeGithubToolsUnavailable) {
-      throw new ProtectedError(
-        502,
-        "provider_unavailable",
-        "GitHub tools could not start. Retry deliberately.",
-      );
-    }
-    throw error;
-  });
+  const primary = await open(selection, cachedFallback?.assertCurrent, !cachedFallback).catch(
+    (error: unknown) => {
+      retirePrevious();
+      if (error instanceof NativeGithubToolsUnavailable) {
+        throw new ProtectedError(
+          502,
+          "provider_unavailable",
+          "GitHub tools could not start. Retry deliberately.",
+        );
+      }
+      throw error;
+    },
+  );
   let result: Awaited<ReturnType<NativeSession["send"]>>;
   let parkPrimary = false;
   let keptResident = false;
@@ -1232,17 +1251,16 @@ export async function runNativeProtectedTurn(options: {
     let fallback = turn.input.fallback;
     result = await primary.session.send(
       primary.input,
-      fallback || turn.prepareNativeFallback
+      !cachedFallback && (fallback || turn.prepareNativeFallback)
         ? {
+            interceptSparkyOutage: turn.prepareNativeFallback !== undefined,
             async prepare(failure) {
               recordFailure(failure);
-              if (
-                !fallback &&
-                (failure.reason === "rate_limit" ||
-                  failure.status === 503 ||
-                  failure.status === 530)
-              ) {
-                fallback = await turn.prepareNativeFallback?.(turn.signal);
+              if (!fallback) {
+                fallback = await turn.prepareNativeFallback?.(turn.signal, failure);
+                if (fallback) {
+                  selectChatFallback(fallback);
+                }
               }
               if (!fallback) {
                 return;
@@ -1257,7 +1275,7 @@ export async function runNativeProtectedTurn(options: {
                 throw new Error("Native fallback started without an admitted model.");
               }
               selection = fallback;
-              reason = event.reason;
+              reason = modelFallback ? undefined : event.reason;
               recorded = false;
               metered = false;
               firstModelOutputMs = null;
@@ -1274,6 +1292,7 @@ export async function runNativeProtectedTurn(options: {
     parkPrimary =
       result.type === "complete" &&
       !reason &&
+      !modelFallback &&
       Boolean(primary.session.holdResident || (!recorder && primary.session.park));
   } catch (error) {
     if (started > 0) {
@@ -1421,10 +1440,12 @@ export async function runNativeProtectedTurn(options: {
           ...(turn.input.accountGrantId && { accountGrantId: turn.input.accountGrantId }),
         },
       }),
+      ...(modelFallback && { protectedModelFallback: modelFallback }),
     } satisfies SessionTranscriptAssistantMessage & {
       protectedAnsweringModel: unknown;
       protectedFallbackReason?: string;
       protectedRequestedModel?: unknown;
+      protectedModelFallback?: ProtectedMessage["modelFallback"];
     };
     const guards = {
       expectedLifecycleRevision: turn.target.lifecycleRevision,

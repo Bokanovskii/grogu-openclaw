@@ -302,6 +302,7 @@ export async function createSharingFixture(
       await app.shutdown();
       activeHttpOptions = { ...httpOptions, ...overrides };
       app = createProtectedHttp(activeHttpOptions);
+      await app.startChatModelFallback();
       await app.startAutomations(() => {});
     },
   };

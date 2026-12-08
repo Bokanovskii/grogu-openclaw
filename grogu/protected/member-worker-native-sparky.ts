@@ -27,11 +27,10 @@ type RequestAuthority = {
   revalidate(): Promise<void>;
 };
 
-export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
-  const { model, resolveCredential } = route;
+function sparkyDestination(route: NativeSparkyRoute, path: string) {
   const destination = new URL(route.baseUrl);
   if (
-    !/^[A-Za-z0-9._-]{1,128}$/u.test(model) ||
+    !/^[A-Za-z0-9._-]{1,128}$/u.test(route.model) ||
     destination.protocol !== "https:" ||
     destination.username ||
     destination.password ||
@@ -40,8 +39,41 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
   ) {
     throw new Error("Native Sparky inference requires a fixed model and HTTPS provider.");
   }
+  destination.pathname = `${destination.pathname.replace(/\/$/u, "")}/${path}`;
+  return destination;
+}
 
-  destination.pathname = `${destination.pathname.replace(/\/$/u, "")}/chat/completions`;
+export function prepareNativeSparkyProbe(route: NativeSparkyRoute) {
+  const destination = sparkyDestination(route, "models");
+  return async (lifetime: AbortSignal) => {
+    const credential = await route.resolveCredential();
+    if (!credential) {
+      return 401;
+    }
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(5000)]);
+    try {
+      const response = await fetch(destination, {
+        headers: { authorization: `Bearer ${credential}`, accept: "application/json" },
+        redirect: "error",
+        signal,
+      });
+      await response.body?.cancel();
+      return response.ok && !response.headers.get("content-type")?.includes("application/json")
+        ? 502
+        : response.status;
+    } catch (error) {
+      lifetime.throwIfAborted();
+      if (signal.aborted || error instanceof TypeError) {
+        return 502;
+      }
+      throw error;
+    }
+  };
+}
+
+export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
+  const { model, resolveCredential } = route;
+  const destination = sparkyDestination(route, "chat/completions");
 
   return async function request(body: string, authority: RequestAuthority, signal: AbortSignal) {
     let input: unknown;

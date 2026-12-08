@@ -244,7 +244,12 @@ export type ProtectedTurn = {
   >;
   traceNativeSdk?: true;
   assertNativePrimaryAccount?: () => void;
-  prepareNativeFallback?: (signal: AbortSignal) => Promise<TurnInput["fallback"]>;
+  prepareNativeFallback?: (
+    signal: AbortSignal,
+    failure?: Pick<ProtectedProviderFailure, "reason"> & { status: number | null },
+  ) => Promise<TurnInput["fallback"]>;
+  useCachedNativeFallback?: () => boolean;
+  nativeFallbackSelected?: (marker: NonNullable<ProtectedMessage["modelFallback"]>) => void;
   /** Owner connector reads for native chats; never set for isolated automations. */
   nativeConnectors?: MainConnectorBindings;
   prepareMainJournal?: {

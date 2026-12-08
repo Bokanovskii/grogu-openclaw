@@ -20,22 +20,34 @@ The owner can see when each person last made an admitted app request. Automatic
 app refreshes also count as activity. The timestamp remains with the admission
 record and contains no message or file content.
 
-## Server model accounts and automation fallback
+## Chat fallback and server model accounts
 
 `GET /api/protected/v1/model-health` returns `{models: [{provider, id}]}` for
 signed-in members. It lists only server models offered in chat. A model is
 flagged after at least three recorded turns in 15 minutes with a majority
-affected by provider availability or rate limits. A confirmed Sparky refusal
-also flags that model until a newer turn supersedes it or the sample expires.
-A failed model still counts when another model answers. Results are cached on
-the host for 30 seconds; the endpoint
-does not probe providers or disclose usage counts or member IDs. Owner-private
-chats do not contribute to this member-visible signal.
+affected by provider availability or rate limits. Sparky uses the same cached
+health as chat fallback. Neither endpoint probes providers on demand or reveals
+counts or member IDs. Owner-private chats do not contribute to member-visible
+health.
 
-In a native owner chat, including Main, a Sparky rate limit or provider outage can
-switch the turn to GPT-6 Luna on the owner's connected Copilot account. The
-worker closes the original attempt before switching and does not replay a turn
-that has already streamed output or started tool work.
+`GET /api/protected/v1/model-fallback` gives signed-in members the owner setting
+(`enabled`, `replacementModel`) and `sparkyHealth` (`unknown`, `up`, or `down`).
+The human owner can change the setting with `PUT` on the same resource. The
+replacement is a `{provider: "github-copilot", id}` from the restricted shared
+Copilot inference account, not the owner's personal account. The setting is
+off until explicitly enabled; it replaces the implicit owner-only Luna retry.
+The owner can fetch supported replacements with `GET /model-fallback?catalog=1`,
+which returns `{models: [{provider, id, label}]}`.
+
+Members' regular chats, including Main, use the replacement automatically when Sparky is
+selected and its cached health is down. A server or connection failure can also
+switch the current turn, but only after the original attempt has settled and
+before any output or tool work. Auth errors and rate limits are not outages.
+Background authenticated probes and real turn outcomes update health; recovery
+requires two successful observations. Automation, Research, and service-token
+model selection do not change. The final `done` event and the saved assistant message include
+`modelFallback` with `requestedModel`, `effectiveModel`, and
+`reason: "sparky_unavailable"` when the replacement answered.
 
 GitHub Copilot accounts can use encrypted server storage with explicit member consent.
 The permission belongs to one member and provider, not to an automation.

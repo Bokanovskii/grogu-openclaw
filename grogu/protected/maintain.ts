@@ -681,11 +681,14 @@ async function main() {
           evidenceRunId,
         ).catch(() => {
           throw new MaintenanceRefused(
-            "The running Alcove service could not read retained tool evidence.",
+            "The running Alcove service could not read retained turn evidence.",
           );
         });
-        if (evidence) {
-          printed.toolEvidence = evidence;
+        if (evidence?.toolEvidence) {
+          printed.toolEvidence = evidence.toolEvidence;
+        }
+        if (evidence?.sdkErrorDiagnostic) {
+          printed.sdkErrorDiagnostic = evidence.sdkErrorDiagnostic;
         }
         process.stdout.write(`${JSON.stringify(printed)}\n`);
       } else if (records.length > 0) {

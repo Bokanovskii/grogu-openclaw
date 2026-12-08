@@ -3,10 +3,11 @@ import { chmod, lstat, unlink } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal, waitForAbortSignal } from "../../src/infra/abort-signal.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
-import { uuidPattern } from "../../src/state/protected-feedback.js";
+import { sdkErrorDiagnosticPrefix, uuidPattern } from "../../src/state/protected-feedback.js";
 import { isProtectedToolEvidence } from "../../src/state/protected-tool-telemetry.js";
 import {
   kindDisclosureHeader,
@@ -417,10 +418,24 @@ export async function callProtectedTurnToolEvidence(socketPath: string, runId: s
     throw new Error("Invalid retained tool evidence run UUID.");
   }
   const result = await callControl(socketPath, action);
-  if (result !== null && !isProtectedToolEvidence(result)) {
-    throw new Error("Invalid retained tool evidence response.");
+  if (result === null) {
+    return null;
   }
-  return result;
+  if (!isRecord(result)) {
+    throw new Error("Invalid retained turn evidence response.");
+  }
+  const { toolEvidence, sdkErrorDiagnostic } = result;
+  if (
+    (toolEvidence !== undefined && !isProtectedToolEvidence(toolEvidence)) ||
+    (sdkErrorDiagnostic !== undefined &&
+      (typeof sdkErrorDiagnostic !== "string" ||
+        !sdkErrorDiagnostic.startsWith(sdkErrorDiagnosticPrefix) ||
+        Buffer.byteLength(sdkErrorDiagnostic) > 1024)) ||
+    (toolEvidence === undefined && sdkErrorDiagnostic === undefined)
+  ) {
+    throw new Error("Invalid retained turn evidence response.");
+  }
+  return { toolEvidence, sdkErrorDiagnostic };
 }
 
 export class DeploymentControlHttpError extends Error {

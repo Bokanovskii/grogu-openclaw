@@ -53,7 +53,7 @@ import {
 } from "./protected-feedback-telemetry.js";
 import {
   readProtectedChatTurnDiagnostics,
-  readRetainedProtectedToolEvidence,
+  readRetainedProtectedTurnEvidence,
   recordProtectedTurnTelemetry,
   readProtectedStoredTurnDiagnostics,
   replaceProtectedStoredTurnDiagnostics,
@@ -450,7 +450,7 @@ export const userProfileOperations = {
     { open },
   ) => readProtectedStoredTurnDiagnostics(open(), input),
   "protectedFeedback.turnToolEvidence": (runId: string, { open }) =>
-    readRetainedProtectedToolEvidence(open().db, runId) ?? null,
+    readRetainedProtectedTurnEvidence(open().db, runId) ?? null,
   "protectedFeedback.replaceStoredTurnDiagnostics": (
     input: Parameters<typeof replaceProtectedStoredTurnDiagnostics>[1],
     { open },

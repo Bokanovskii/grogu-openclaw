@@ -427,6 +427,9 @@ test("Main journal resume refusal names the SDK reopen failure and retires the w
                 type: "journalOpenFailed",
                 phase: "resume",
                 reason: "provider_registry",
+                sdkCode: "authentication",
+                rpcCode: -32603,
+                httpStatus: 401,
               }
             : null,
         };
@@ -460,6 +463,14 @@ test("Main journal resume refusal names the SDK reopen failure and retires the w
     {
       code: "main_journal_resume_failed",
       message: /requested provider was not registered/u,
+      sdkFailure: {
+        type: "journalOpenFailed",
+        phase: "resume",
+        reason: "provider_registry",
+        sdkCode: "authentication",
+        rpcCode: -32603,
+        httpStatus: 401,
+      },
     },
   );
   assert.equal(calls.at(-1)?.op, "workspace.close");

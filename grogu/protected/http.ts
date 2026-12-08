@@ -1416,10 +1416,6 @@ export function createProtectedHttp(options: {
     replacementModel: { provider: "github-copilot", id: "gpt-6-luna" },
   };
   let fallbackReplacementLabel: string | undefined;
-  let fallbackDiagnostic:
-    | { chatId: string; profileId: string; grantId: string; expiresAt: number }
-    | undefined;
-  let fallbackDiagnosticRevision = 0;
   let sparkyProbeTimer: ReturnType<typeof setTimeout> | undefined;
   const fallbackStatus = (): ProtectedChatModelFallbackStatus => ({
     ...fallbackSettings,
@@ -4199,21 +4195,12 @@ export function createProtectedHttp(options: {
           let fallbackReason: ProtectedMessage["fallbackReason"];
           let modelFallback: ProtectedMessage["modelFallback"];
           let sparkyObservation: boolean | undefined;
-          const ordinaryChatFallback =
+          const canUseChatFallback =
+            context.humanChat &&
             input.provider === "sparky" &&
             !context.automationId &&
             !researchPass &&
             !sessionEntry.protectedAutomationRunId;
-          const fallbackFault =
-            ordinaryChatFallback &&
-            context.ownerCopilot === "test-grant" &&
-            fallbackDiagnostic?.chatId === id &&
-            fallbackDiagnostic.profileId === profile.id &&
-            fallbackDiagnostic.expiresAt > Date.now() &&
-            fallbackSettings.replacementModel?.id === PROTECTED_MODEL_ACCOUNT_TEST_MODEL
-              ? fallbackDiagnostic
-              : undefined;
-          const canUseChatFallback = ordinaryChatFallback && (context.humanChat || fallbackFault);
           let replacementPreparationFailed = false;
           const prepareChatFallback: NonNullable<ProtectedTurn["prepareNativeFallback"]> = async (
             fallbackSignal,
@@ -4226,20 +4213,19 @@ export function createProtectedHttp(options: {
               !replacement ||
               (failure
                 ? failure.status !== 429 && !isSparkyOutage(failure)
-                : !fallbackFault && sparkyHealth.status() !== "down")
+                : sparkyHealth.status() !== "down")
             ) {
               return undefined;
             }
             const started = performance.now();
-            const phase = fallbackFault ? "diagnostic" : failure ? "retry" : "cached";
+            const phase = failure ? "retry" : "cached";
             const report = (decision: string, code?: string) =>
               process.stderr.write(
                 `${JSON.stringify({
                   event: "protected.chat-model-fallback",
                   phase,
-                  reason: fallbackFault ? "simulated_outage" : (failure?.reason ?? "cached_outage"),
+                  reason: failure?.reason ?? "cached_outage",
                   httpStatus: failure?.status ?? null,
-                  ...(fallbackFault && { chatId: id, runId: run.id }),
                   models: [
                     `${input.provider}/${input.model}`,
                     `${replacement.provider}/${replacement.id}`,
@@ -4261,16 +4247,6 @@ export function createProtectedHttp(options: {
                     "The chat fallback setting changed.",
                   );
                 }
-                if (
-                  fallbackFault &&
-                  (fallbackDiagnostic !== fallbackFault || fallbackFault.expiresAt <= Date.now())
-                ) {
-                  throw new ProtectedError(
-                    409,
-                    "model_fallback_diagnostic_expired",
-                    "The chat fallback diagnostic was cleared or expired.",
-                  );
-                }
               };
               const fallbackAuthority = {
                 profileId: profile.id,
@@ -4280,21 +4256,7 @@ export function createProtectedHttp(options: {
                   assertCurrent();
                 },
               };
-              const account = fallbackFault
-                ? await modelAccounts.prepare(fallbackAuthority, {
-                    accountGrantId: fallbackFault.grantId,
-                    modelId: PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
-                  })
-                : await prepareChatReplacementAccount(fallbackAuthority);
-              if (account.grant) {
-                if (!delegatedUsageReady) {
-                  await seedDelegatedUsage();
-                }
-                delegatedLimits.assertAvailable(
-                  { ...account.grant, profileId: profile.id },
-                  account.limits,
-                );
-              }
+              const account = await prepareChatReplacementAccount(fallbackAuthority);
               const candidate = (
                 await fetchServerCopilotModels(fallbackSignal, account, {
                   backgroundRefresh: turnCatalogRefresh,
@@ -4310,14 +4272,11 @@ export function createProtectedHttp(options: {
               await account.revalidateOwnSelection();
               account.assertCurrent();
               const fallback = withThinking(candidate.model);
-              if (!fallbackFault) {
-                fallbackReplacementLabel = fallback.label;
-              }
+              fallbackReplacementLabel = fallback.label;
               fallbackServerAccount = account;
               const prepared = {
                 provider: fallback.provider,
                 model: fallback.id,
-                ...(account.grant && { accountGrantId: account.grant.id }),
                 credential: account.credential,
                 assertCurrent: account.assertCurrent,
                 copilotModel: candidate,
@@ -4331,7 +4290,7 @@ export function createProtectedHttp(options: {
               fallbackSignal.throwIfAborted();
               report("unavailable", publicError(error).code);
               replacementPreparationFailed = settings === fallbackSettings;
-              if (fallbackFault || !(error instanceof ProtectedError)) {
+              if (!(error instanceof ProtectedError)) {
                 throw error;
               }
               return undefined;
@@ -4617,13 +4576,12 @@ export function createProtectedHttp(options: {
                       fallbackSettings.enabled && {
                         prepareNativeFallback: prepareChatFallback,
                         useCachedNativeFallback: () =>
-                          fallbackSettings.enabled &&
-                          (fallbackFault !== undefined || sparkyHealth.status() === "down"),
+                          fallbackSettings.enabled && sparkyHealth.status() === "down",
                         nativeFallbackSelected: (marker) => {
                           modelFallback = marker;
                         },
                       }),
-                    ...(serverAccount?.grant || fallbackServerAccount?.grant || fallbackFault
+                    ...(serverAccount?.grant || fallbackServerAccount?.grant
                       ? {
                           hasCappedDelegatedModel: () =>
                             hasDelegatedLimits(serverAccount?.limits) ||
@@ -5116,9 +5074,7 @@ export function createProtectedHttp(options: {
               : workerStartFailure
                 ? new ProtectedError(503, "script_worker_failed", workspaceStartMessage)
                 : (resumeIssue ??
-                  (!fallbackFault &&
-                  phase !== "persistence" &&
-                  (modelFallback || replacementPreparationFailed)
+                  (phase !== "persistence" && (modelFallback || replacementPreparationFailed)
                     ? new ProtectedError(
                         502,
                         "model_fallback_unavailable",
@@ -9718,86 +9674,6 @@ export function createProtectedHttp(options: {
           travelOAuthActions.delete(action);
         }
       }
-      if (pathname === "/model-fallback/diagnostic" && method === "PUT") {
-        if (!isOwner || identity.kind !== "human") {
-          throw new ProtectedError(403, "owner_required", "Owner access is required.");
-        }
-        const input = await body(request);
-        if (!isRecord(input)) {
-          return invalid();
-        }
-        const { chatId, grantId } = input;
-        if (chatId === null) {
-          await revalidate();
-          fallbackDiagnosticRevision++;
-          fallbackDiagnostic = undefined;
-          return noContent();
-        }
-        if (
-          typeof chatId !== "string" ||
-          !uuidPattern.test(chatId) ||
-          typeof grantId !== "string" ||
-          !uuidPattern.test(grantId)
-        ) {
-          return invalid();
-        }
-        await revalidate();
-        const revision = ++fallbackDiagnosticRevision;
-        const recipient = await readCopilotTestAdmission(options.copilotTestSubject);
-        const settings = fallbackSettings;
-        if (
-          !recipient?.subject.startsWith("service-token:") ||
-          !settings.enabled ||
-          settings.replacementModel?.id !== PROTECTED_MODEL_ACCOUNT_TEST_MODEL ||
-          chatId === protectedConversationId(recipient.profileId, "main")
-        ) {
-          throw new ProtectedError(
-            422,
-            "model_fallback_diagnostic_unavailable",
-            "Enable Luna fallback and choose an existing test chat outside Main.",
-          );
-        }
-        const recipientAuthority = {
-          profileId: recipient.profileId,
-          assertCurrent() {
-            assertCurrent();
-            assertCopilotTestAdmission(recipient);
-          },
-          async revalidate() {
-            await revalidate();
-            await revalidateCopilotTestAdmission(recipient);
-          },
-        };
-        const account = await modelAccounts.prepare(recipientAuthority, {
-          accountGrantId: grantId,
-          modelId: PROTECTED_MODEL_ACCOUNT_TEST_MODEL,
-        });
-        const entry = await chats.readEntry(recipientAuthority, chatId);
-        if (
-          entry.archivedAt !== undefined ||
-          entry.protectedSideForkedAt ||
-          entry.protectedAutomationRunId ||
-          entry.protectedAuthoringKind
-        ) {
-          return notFound();
-        }
-        await account.revalidate();
-        account.assertCurrent();
-        if (revision !== fallbackDiagnosticRevision || settings !== fallbackSettings) {
-          throw new ProtectedError(
-            409,
-            "model_fallback_changed",
-            "The chat fallback diagnostic or setting changed.",
-          );
-        }
-        fallbackDiagnostic = {
-          chatId,
-          profileId: recipient.profileId,
-          grantId,
-          expiresAt: Date.now() + 10 * 60_000,
-        };
-        return noContent();
-      }
       if (pathname === "/model-fallback" && (method === "GET" || method === "PUT")) {
         const canManage = isOwner && identity.kind === "human" && !identity.ownerTestLane;
         if (method === "GET" && new URL(request.url).searchParams.get("catalog") === "1") {
@@ -9873,7 +9749,6 @@ export function createProtectedHttp(options: {
           }
           fallbackSettings = settings;
           fallbackReplacementLabel = label;
-          fallbackDiagnostic = undefined;
           assertCurrent();
         } else {
           await revalidate();
@@ -13399,7 +13274,7 @@ export function createProtectedHttp(options: {
           first,
           profile,
           ...(isOwner && identity.kind === "human" ? { interactiveOwner: true as const } : {}),
-          ...(identity.kind === "human" && !identity.ownerTestLane && { humanChat: true as const }),
+          ...(identity.kind === "human" && { humanChat: true as const }),
           ...(usesNativeChatWarm && { allowNativeHot: true as const }),
           ...(traceNativeSdk && { traceNativeSdk }),
           ...(isOwner &&

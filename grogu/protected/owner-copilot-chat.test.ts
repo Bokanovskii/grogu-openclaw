@@ -333,6 +333,42 @@ test("only the owner can persist the platform chat fallback; members can use it 
     requestedModel: { provider: "sparky", id: "synthetic" },
     effectiveModel: { ...settings.replacementModel, label: "Luna" },
   };
+  const ownerTest = { "x-test-login": "owner-test" };
+  assert.equal(
+    (await call("admin", "/model-fallback", { ...update, headers: ownerTest })).status,
+    403,
+  );
+  await createProtectedModelAccounts(stateDir, () => {}).connect(
+    { profileId: id("admin"), assertCurrent() {}, async revalidate() {} },
+    { accessToken: "gho_syntheticoauth" },
+  );
+  refusal = rateLimit;
+  const ownerStart = openedModels.length;
+  const ownerTurn = await call(
+    "admin",
+    "/first-turns",
+    {
+      method: "POST",
+      headers: ownerTest,
+      body: {
+        provider: "sparky",
+        model: "synthetic",
+        setup: "automation",
+        text: "Synthetic owner-test rate limit.",
+        requestId: randomUUID(),
+      },
+    },
+    "first-turn-v1,automations-chat-v1",
+  );
+  const ownerEvents = (await ownerTurn.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(ownerEvents.at(-1)?.type, "done", JSON.stringify(ownerEvents));
+  assert.deepEqual(ownerEvents.at(-1)?.modelFallback, marker);
+  assert.equal(ownerEvents.at(-1)?.diagnostics?.attempts[0]?.issue?.reason, "rate_limit");
+  assert.equal(ownerEvents.at(-1)?.diagnostics?.attempts[0]?.issue?.httpStatus, 429);
+  assert.deepEqual(openedModels.slice(ownerStart), [sparkySdkModel, luna]);
   for (const [expected, failure, health] of [
     [[sparkySdkModel], undefined, "unknown"],
     [[sparkySdkModel, luna], rateLimit, "unknown"],
@@ -441,89 +477,6 @@ test("only the owner can persist the platform chat fallback; members can use it 
   const developmentEvents = await developmentTurn.text();
   assert.match(developmentEvents, /"code":"provider_credential_required"/u);
   assert.equal(openedModels.length, openedBeforeDevelopment);
-
-  await fixture.restart({ copilotTestSubject: subjects.development });
-  const { chat: disposable } = await ok(
-    await call("development", "/chats", { method: "POST", body: {} }),
-  );
-  const { grant } = await ok(
-    await call(
-      "admin",
-      "/model-accounts/grants",
-      {
-        method: "POST",
-        body: {
-          recipientPersonId: fixture.id("development"),
-          provider: "github-copilot",
-          modelId: luna,
-        },
-      },
-      PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
-    ),
-  );
-  const diagnostic = "/model-fallback/diagnostic";
-  const ownerTest = { "x-test-login": "owner-test" };
-  const arm = {
-    method: "PUT",
-    headers: ownerTest,
-    body: { chatId: disposable.id, grantId: grant.id },
-  };
-  assert.equal(
-    (await call("recipient", diagnostic, { method: "PUT", body: arm.body })).status,
-    403,
-  );
-  assert.equal(
-    (await call("development", diagnostic, { method: "PUT", body: arm.body })).status,
-    403,
-  );
-  assert.equal(
-    (await call("admin", "/model-fallback", { ...update, headers: ownerTest })).status,
-    403,
-  );
-  assert.equal(
-    (await call("admin", diagnostic, { ...arm, body: { ...arm.body, chatId: chat.id } })).status,
-    404,
-  );
-  assert.equal((await call("admin", diagnostic, arm)).status, 204);
-  const diagnosticTurn = async () =>
-    call("development", `/chats/${disposable.id}/turns`, {
-      method: "POST",
-      body: {
-        provider: "sparky",
-        model: "synthetic",
-        text: "Diagnostic.",
-        requestId: randomUUID(),
-      },
-    });
-  const simulated = await diagnosticTurn();
-  const simulatedEvents = (await simulated.text())
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  assert.equal(simulatedEvents.at(-1)?.type, "done", JSON.stringify(simulatedEvents));
-  assert.deepEqual(simulatedEvents.at(-1)?.modelFallback, marker);
-  const { chat: saved } = await ok(await call("development", `/chats/${disposable.id}`));
-  assert.equal(saved.messages.at(-1)?.text, `${luna} reply.`);
-  assert.deepEqual(saved.messages.at(-1)?.modelFallback, marker);
-  assert.deepEqual(openedModels.slice(openedBeforeDevelopment), [luna]);
-  assert.equal((await ok(await call("recipient", "/model-fallback"))).sparkyHealth, "unknown");
-
-  assert.equal(
-    (
-      await call(
-        "admin",
-        `/model-accounts/grants/${grant.id}`,
-        { method: "DELETE" },
-        PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
-      )
-    ).status,
-    204,
-  );
-  assert.match(await (await diagnosticTurn()).text(), /"code":"model_account_grant_revoked"/u);
-  assert.deepEqual(openedModels.slice(openedBeforeDevelopment), [luna]);
-  assert.equal((await call("admin", diagnostic, { ...arm, body: { chatId: null } })).status, 204);
-  assert.match(await (await diagnosticTurn()).text(), /"code":"provider_credential_required"/u);
-  assert.deepEqual(openedModels.slice(openedBeforeDevelopment), [luna]);
 });
 
 test("native idle cache uses only exact saved chat history and falls back before sending", async (t) => {

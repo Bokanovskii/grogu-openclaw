@@ -1,0 +1,444 @@
+#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { parseArgs } from "node:util";
+
+const origin = "https://chat.bokanovski.com";
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+const toolCases = [
+  [
+    "web-search",
+    "Search the public web for the title of RFC 2606. Give its title and an inline link to rfc-editor.org.",
+    /reserved top level dns names/iu,
+    [/^web search$/iu],
+  ],
+  [
+    "workspace",
+    "In /work create alcove-matrix.txt containing ALPHA. Use the edit tool to change ALPHA to BRAVO, grep the file for BRAVO, and use bash to report its line count. Reply BRAVO 1.",
+    /\bBRAVO\s+1\b/u,
+    [/^(?:create|file)$/iu, /^edit$/iu, /^grep$/iu, /^bash$/iu],
+  ],
+  [
+    "browser",
+    "Use Playwright to open https://example.com and inspect its snapshot. Reply with the visible page heading.",
+    /example domain/iu,
+    [/^open_alcove_browser\b/u, /^browser_navigate\b/u, /^browser_snapshot\b/u],
+  ],
+];
+const uncovered = {
+  main: "Main is persistent and cannot be deleted as a disposable fixture.",
+  "side-chat": "A separately owned fork fixture is not implemented in this runner.",
+  automation: "Manual automation setup and cleanup are not implemented in this runner.",
+  "research-lookup-link-unlink": "No isolated Research topic fixture is implemented.",
+  "session-history-search": "No separately owned searchable fixture is implemented.",
+  "travel-html": "No exact award and HTML artifact comparison is implemented.",
+  "steer-and-queue": "No deterministic in-flight fixture is implemented.",
+  compaction: "No bounded fixture establishes a real compaction boundary.",
+  "model-down-switch": "Do not interrupt a production model to provoke this path.",
+  gmail: "The ordinary service-token member has no owner connector grant.",
+  messages: "The ordinary service-token member has no owner connector grant.",
+  "personal-connections": "Owner-only automation is outside the isolated test member.",
+  "exact-tool-ledger": "The ordinary member cannot use the owner-only telemetry reader.",
+};
+
+class MatrixError extends Error {}
+function requireFact(condition, reason) {
+  if (!condition) {
+    throw new MatrixError(reason);
+  }
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      host: { type: "string" },
+      until: { type: "string" },
+      witness: { type: "string" },
+      model: { type: "string" },
+      tools: { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(
+      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--model PROVIDER/ID] [--tools]",
+    );
+    return;
+  }
+  const deadline = Date.parse(values.until ?? "");
+  requireFact(
+    values.host &&
+      /^[a-f0-9]{40}$/u.test(values.host) &&
+      values.witness &&
+      deadline > Date.now() + 60_000 &&
+      deadline <= Date.now() + 15 * 60_000,
+    "Supply the qualified host SHA, a live window up to 15 minutes, and a new private witness path.",
+  );
+  function verifyHost() {
+    const manifest = execFileSync(
+      "ssh",
+      [
+        "-o",
+        "BatchMode=yes",
+        "grogubot",
+        "cd /tmp && sudo -n -H -u groguProtected cat /Users/groguProtected/service/grogu-release.json",
+      ],
+      { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    requireFact(
+      JSON.parse(manifest).sourceCommit === values.host,
+      "Live host does not match the qualified revision.",
+    );
+  }
+  verifyHost();
+  const { client_id, client_secret } = JSON.parse(
+    readFileSync(join(homedir(), ".config", "grogu-protected", "test-service-token.json"), "utf8"),
+  );
+  requireFact(
+    typeof client_id === "string" &&
+      client_id &&
+      typeof client_secret === "string" &&
+      client_secret,
+    "Configure the existing service-token credential file.",
+  );
+  const headers = {
+    Origin: origin,
+    "CF-Access-Client-Id": client_id,
+    "CF-Access-Client-Secret": client_secret,
+    "X-Grogu-Test-Client-Id": client_id,
+    "X-Grogu-Test-Client-Secret": client_secret,
+    "X-Alcove-Capabilities":
+      "profile-v1,model-accounts-server-v1,model-account-delegation-v1,automations-models-v1,activity-details-v1,reasoning-summary-v1,side-chats-v1,files-v1,artifacts-retention-v1,chat-attachments-v1",
+  };
+  const health = await fetch(`${origin}/healthz`, {
+    redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
+    headers: { "CF-Access-Client-Id": client_id, "CF-Access-Client-Secret": client_secret },
+  });
+  await health.body?.cancel();
+  requireFact(health.ok, "The qualified host is not ready.");
+  const witness = { host: values.host, startedAt: new Date().toISOString(), uncovered, cases: [] };
+  const fd = openSync(values.witness, "wx", 0o600);
+  closeSync(fd);
+  const save = () => writeFileSync(values.witness, `${JSON.stringify(witness, null, 2)}\n`);
+  save();
+  async function request(path, method, body, version, cutoff = deadline) {
+    const remaining = Math.min(deadline, cutoff) - Date.now();
+    requireFact(remaining > 1000, "The Release window ended; reconcile the private witness.");
+    return fetch(`${origin}/api/protected/v1/${path}`, {
+      method: method ?? "GET",
+      redirect: "manual",
+      signal: AbortSignal.timeout(
+        Math.min(method === "POST" && path.endsWith("/turns") ? 90_000 : 15_000, remaining - 500),
+      ),
+      headers: {
+        ...headers,
+        ...(body && { "Content-Type": "application/json" }),
+        ...(version && { "If-Match": version }),
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+  }
+  async function json(path, method, body, cutoff) {
+    const response = await request(path, method, body, undefined, cutoff);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new MatrixError(`${method ?? "GET"} returned HTTP ${response.status}.`);
+    }
+    return response.json();
+  }
+  const me = await json("me");
+  requireFact(uuid.test(me.user?.id ?? ""), "No admitted test profile.");
+  headers["X-Grogu-Profile"] = me.user.id;
+  const catalog = await json("automations/catalog");
+  const models = [
+    ...new Map(
+      [...me.models, ...catalog.models].map((model) => [`${model.provider}/${model.id}`, model]),
+    ).values(),
+  ];
+  witness.catalog = models.map(({ provider, id }) => `${provider}/${id}`);
+  const selected = models.filter(
+    (model) => !values.model || values.model === `${model.provider}/${model.id}`,
+  );
+  save();
+  requireFact(
+    selected.length > 0 && selected.length <= 40,
+    "Model selection is empty or exceeds the serial run bound.",
+  );
+  async function turn(chatId, model, prompt, record) {
+    requireFact(deadline - Date.now() > 210_000, "Insufficient window for a turn and cleanup.");
+    const started = performance.now();
+    record.requestId = randomUUID();
+    save();
+    const response = await request(`chats/${chatId}/turns`, "POST", {
+      requestId: record.requestId,
+      text: prompt,
+      provider: model.provider,
+      model: model.id,
+      ...(model.provider === "github-copilot" && { account: "server" }),
+      ...(model.accountGrantId && { accountGrantId: model.accountGrantId }),
+    });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw new MatrixError(`Turn admission returned HTTP ${response.status}.`);
+    }
+    record.activities = [];
+    let carry = "";
+    let answer = "";
+    for await (const text of response.body.pipeThrough(new TextDecoderStream())) {
+      carry += text;
+      requireFact(carry.length <= 1024 * 1024, "Turn stream exceeded the frame limit.");
+      const frames = carry.split("\n");
+      carry = frames.pop();
+      for (const frame of frames.filter(Boolean)) {
+        const event = JSON.parse(frame);
+        if (event.type === "start" && uuid.test(event.runId ?? "")) {
+          record.runId = event.runId;
+          save();
+        } else if (event.type === "delta" && typeof event.text === "string" && event.text) {
+          record.firstTokenMs ??= Math.round(performance.now() - started);
+          answer += event.text;
+          requireFact(answer.length <= 1024 * 1024, "Reply exceeded the matrix limit.");
+        } else if (event.type === "activity") {
+          const name = (event.tool ?? event.label ?? "").split(" · ")[0];
+          if (/^[a-zA-Z][a-zA-Z0-9_ .-]{0,62}$/u.test(name) && record.activities.length < 128) {
+            record.activities.push({ name, status: event.status });
+          }
+        } else if (event.type === "done" || event.type === "error") {
+          record.terminal = event.type;
+          if (event.type === "error" && /^[a-z0-9_]{1,64}$/u.test(event.code ?? "")) {
+            record.errorCode = event.code;
+          }
+          record.attempts = (event.diagnostics?.attempts ?? []).map(
+            ({ provider, model: attemptedModel, reason }) => ({
+              provider,
+              model: attemptedModel,
+              reason,
+            }),
+          );
+        }
+      }
+    }
+    const { chat } = await json(`chats/${chatId}`);
+    const saved = chat.messages.findLast((message) => message.role === "assistant");
+    const actual = saved?.answeringModel;
+    record.actualModel = actual ? `${actual.provider}/${actual.id}` : null;
+    record.modelFallback = Boolean(saved?.modelFallback);
+    save();
+    requireFact(
+      record.runId && record.terminal === "done" && saved?.status === "complete" && answer.trim(),
+      "No completed streamed and persisted reply.",
+    );
+    requireFact(
+      record.actualModel === `${model.provider}/${model.id}` && !record.modelFallback,
+      "The saved answering model did not match the requested model.",
+    );
+    return { answer, saved: saved.text };
+  }
+  async function fixture(name, model, exercise) {
+    requireFact(
+      deadline - Date.now() > 240_000,
+      "Insufficient Release window for another fixture and cleanup.",
+    );
+    verifyHost();
+    const record = { name, model: `${model.provider}/${model.id}`, turns: [] };
+    witness.cases.push(record);
+    const title = `Alcove release QA ${randomUUID()}`;
+    record.title = title;
+    save();
+    let chat;
+    const prompts = [];
+    try {
+      const start = performance.now();
+      ({ chat } = await json("chats", "POST", { title }));
+      record.openMs = Math.round(performance.now() - start);
+      requireFact(
+        uuid.test(chat.id ?? "") && chat.title === title && !chat.main && !chat.side,
+        "The disposable chat identity could not be confirmed.",
+      );
+      record.chatId = chat.id;
+      save();
+      await exercise(async (prompt) => {
+        prompts.push(prompt);
+        const step = {};
+        record.turns.push(step);
+        return turn(chat.id, model, prompt, step);
+      }, record);
+      record.status = "passed";
+    } catch (error) {
+      record.status = "failed";
+      record.reason =
+        error instanceof MatrixError ? error.message : "Unexpected matrix or transport error.";
+    } finally {
+      save();
+      requireFact(
+        record.chatId,
+        "Fixture creation did not settle; reconcile the recorded title before retrying.",
+      );
+      const path = `chats/${record.chatId}`;
+      const latest = record.turns.at(-1);
+      let currentRead = await json(path);
+      if (latest?.requestId && (currentRead.activeRun || !latest.terminal)) {
+        const recoverUntil = Math.min(Date.now() + 25_000, deadline - 80_000);
+        let receipt;
+        while (Date.now() < recoverUntil - 1000) {
+          const probe = await request(
+            `${path}/turns/${latest.requestId}`,
+            "GET",
+            undefined,
+            undefined,
+            recoverUntil,
+          );
+          if (probe.ok) {
+            receipt = await probe.json();
+            break;
+          }
+          await probe.body?.cancel();
+          requireFact(probe.status === 409, "The exact turn receipt could not be read.");
+          await setTimeout(500);
+        }
+        requireFact(receipt, "The exact turn admission did not settle; cleanup withheld.");
+        if (receipt.state === "running") {
+          requireFact(
+            uuid.test(receipt.runId ?? "") &&
+              (!latest.runId || latest.runId === receipt.runId) &&
+              (!currentRead.activeRun || currentRead.activeRun.id === receipt.runId),
+            "The active run does not match this fixture; cleanup withheld.",
+          );
+          latest.runId = receipt.runId;
+          save();
+          const stop = await request(`${path}/runs/${receipt.runId}/stop`, "POST");
+          latest.stopStatus = stop.status;
+          await stop.body?.cancel();
+          save();
+          requireFact(stop.ok || stop.status === 404, "The exact fixture run did not stop.");
+          const settleUntil = Math.min(Date.now() + 25_000, deadline - 50_000);
+          let settled = false;
+          while (Date.now() < settleUntil - 1000) {
+            currentRead = await json(path, "GET", undefined, settleUntil);
+            if (!currentRead.activeRun) {
+              settled = true;
+              break;
+            }
+            requireFact(
+              currentRead.activeRun.id === receipt.runId,
+              "A different run owns this chat.",
+            );
+            await setTimeout(500);
+          }
+          requireFact(settled, "The exact fixture run did not settle; cleanup withheld.");
+        } else {
+          currentRead = await json(path);
+        }
+      }
+      requireFact(
+        !currentRead.activeRun,
+        "The exact fixture run has not settled; cleanup withheld.",
+      );
+      const { chat: current } = currentRead;
+      requireFact(
+        current.title === title && !current.main && !current.side && current.version,
+        "Fixture changed; cleanup withheld.",
+      );
+      const userTurns = current.messages.filter((message) => message.role === "user");
+      requireFact(
+        userTurns.length <= prompts.length &&
+          userTurns.every((message, index) => message.text === prompts[index]),
+        "Fixture contains a turn this runner did not own; cleanup withheld.",
+      );
+      const preview = await json(`chats/${record.chatId}/delete-preview`);
+      requireFact(
+        preview.version &&
+          preview.chats?.length === 1 &&
+          preview.chats[0].id === record.chatId &&
+          preview.sharedArtifacts === 0,
+        "The cleanup preview contains other chats or shared files; cleanup withheld.",
+      );
+      const cleanup = await request(
+        `chats/${record.chatId}`,
+        "DELETE",
+        { artifactRetention: "delete-exclusive", expectedPreviewVersion: preview.version },
+        current.version,
+      );
+      await cleanup.body?.cancel();
+      const absent = await request(`chats/${record.chatId}`);
+      await absent.body?.cancel();
+      record.deleteStatus = cleanup.status;
+      record.readbackStatus = absent.status;
+      record.deleted = [200, 204].includes(cleanup.status) && absent.status === 404;
+      save();
+      requireFact(record.deleted, "Fixture did not settle at HTTP 404; stop the matrix.");
+    }
+  }
+  for (const model of selected) {
+    await fixture("new-and-resumed", model, async (send) => {
+      const nonce = `QA-${randomUUID()}`;
+      const first = await send(
+        `Reply with exactly ${nonce}. Remember this code for the next turn.`,
+      );
+      requireFact(
+        first.answer.trim() === nonce && first.saved.trim() === nonce,
+        "First reply did not match the exact challenge.",
+      );
+      const next = await send(
+        "From the previous turn, repeat the exact QA code with no other text.",
+      );
+      requireFact(
+        next.answer.trim() === nonce && next.saved.trim() === nonce,
+        "Resumed reply did not recover the exact challenge.",
+      );
+    });
+  }
+  if (values.tools) {
+    const toolModel =
+      selected.find((model) => model.provider === "github-copilot" && model.id === "gpt-6-luna") ??
+      (values.model ? selected[0] : undefined);
+    requireFact(
+      toolModel,
+      "Choose an admitted tool model with --model when GPT-6 Luna is unavailable.",
+    );
+    for (const [name, prompt, expected, tools] of toolCases) {
+      await fixture(name, toolModel, async (send, record) => {
+        const reply = await send(prompt);
+        requireFact(
+          expected.test(reply.answer) && expected.test(reply.saved),
+          "Tool result did not match the expected answer.",
+        );
+        requireFact(
+          tools.every((tool) =>
+            record.turns[0].activities.some((row) => row.status === "done" && tool.test(row.name)),
+          ),
+          "The expected successful tool activity did not appear in the stream.",
+        );
+      });
+    }
+  }
+  witness.finishedAt = new Date().toISOString();
+  save();
+  console.log(
+    JSON.stringify({
+      host: witness.host,
+      passed: witness.cases.filter((row) => row.status === "passed").length,
+      failed: witness.cases
+        .filter((row) => row.status === "failed")
+        .map(({ name, model, reason }) => ({ name, model, reason })),
+      uncovered: Object.keys(uncovered),
+    }),
+  );
+  process.exitCode = Number(witness.cases.some((row) => row.status === "failed"));
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(
+    error instanceof MatrixError
+      ? error.message
+      : "Matrix stopped on an unexpected transport or fixture error. Inspect the private witness.",
+  );
+  process.exitCode = 1;
+}

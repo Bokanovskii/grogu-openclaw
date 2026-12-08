@@ -5767,7 +5767,9 @@ until the user selects an agent still present in the catalog. The selection
 does not change the protected OpenClaw agent identity or grant permissions
 beyond the protected runtime's existing policy.
 
-Travel planning uses the Travel plugin and skill in the current chat. Older saved replies and their files stay in chat history.
+Travel planning uses the Travel skill in the current chat. When the owner connects
+Seats.aero, the native SDK discovers and calls its MCP tools in owner chats.
+Older saved replies and their files stay in chat history.
 
 ### Private browser
 

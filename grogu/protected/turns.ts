@@ -98,7 +98,6 @@ import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import { hostResultPostMessageSchema } from "../plugins/research-topics/member-publication.schema.js";
 import { nonblank } from "../plugins/research-topics/schema-fields.js";
-import { travelPluginId } from "../plugins/travel/index.js";
 import { protectedScriptGuidance, type ProtectedAgentDefinition } from "./agents.js";
 import { ALCOVE_BROWSER_PLUGIN_ID, ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import {
@@ -172,7 +171,6 @@ import {
   type Widget,
   withActivityFile,
 } from "./tool-events.js";
-import type { createProtectedTravelTools } from "./travel-tools.js";
 import { createTurnProgress } from "./turn-progress.js";
 import {
   protectedTurnRuntimeInput,
@@ -230,8 +228,8 @@ export type ProtectedTurn = {
   id: string;
   runId: string;
   profileId: string;
-  /** Set by authenticated member-chat admission, never by model arguments. */
-  travelEligible?: true;
+  /** Set by authenticated owner-chat admission, never by model arguments. */
+  seatsAeroEligible?: true;
   countOwnerRoute?: (rule: OwnerRouteRule) => void;
   ownerEmbeddedRule?: OwnerRouteRule;
   nativeHistory?: readonly ProtectedMessage[];
@@ -1465,7 +1463,6 @@ export function createCanonicalProtectedTurns(options: {
   browser?: ProtectedBrowserBroker;
   scripts?: ProtectedScriptBroker;
   copilotTestWebSearch?: boolean;
-  bindTravel?: ReturnType<typeof createProtectedTravelTools>;
   nativeDispatcher?: "public";
 }) {
   // The runner still owns session ordering and cancellation. An open remote
@@ -1617,7 +1614,6 @@ export function createCanonicalProtectedTurns(options: {
       const observeTool = createToolTimer(turn.toolTiming);
       // Start arguments reach only the start event; the result row keeps the same reviewed input.
       const toolInputs = new Map<string, ProtectedActivityDetail>();
-      const toolLabels = new Map<string, Pick<ProtectedActivity, "label" | "tool">>();
       const publishProgress = turn.progress;
       const progress = publishProgress
         ? createTurnProgress((event) => {
@@ -1647,19 +1643,12 @@ export function createCanonicalProtectedTurns(options: {
             data.name,
             data.toolCallId,
             data.phase === "start" ? "running" : failed ? "failed" : "done",
-            data.args,
           );
           if (activity && durationMs !== undefined) {
             activity.durationMs = durationMs;
             turn.activityTimed(activity.id, durationMs);
           }
           if (activity) {
-            if (data.phase === "start" && activity.tool && toolLabels.size < 256) {
-              toolLabels.set(activity.id, { label: activity.label, tool: activity.tool });
-            } else if (data.phase === "result") {
-              Object.assign(activity, toolLabels.get(activity.id));
-              toolLabels.delete(activity.id);
-            }
             const tool = activityToolName(data.name);
             if (tool) {
               activity.tool = tool;
@@ -1866,7 +1855,6 @@ export function createCanonicalProtectedTurns(options: {
               )
             : undefined;
         const attachmentTools = attachmentBindings ? [ATTACHMENT_TOOL_NAME] : [];
-        const travel = options.bindTravel?.(turn);
         const executionTools = [
           ...turnAgentTools(turn, turn.agent),
           ...(automationTools?.names ?? []),
@@ -1875,7 +1863,6 @@ export function createCanonicalProtectedTurns(options: {
           ...(browserSession ? ALCOVE_BROWSER_TOOL_NAMES : []),
           ...(scriptSession ? SCRIPT_TOOL_NAMES : []),
           ...attachmentTools,
-          ...(travel ? [travel.name] : []),
           ...(mainConnectors?.names ?? []),
         ];
         const homeLocation =
@@ -1922,7 +1909,6 @@ export function createCanonicalProtectedTurns(options: {
           ...(researchTopics ? { "research-topics": researchTopics } : {}),
           ...(browserSession ? { [ALCOVE_BROWSER_PLUGIN_ID]: browserSession.bindings } : {}),
           ...(fileActions ? { [ALCOVE_FILES_PLUGIN_ID]: fileActions } : {}),
-          ...(travel ? { [travelPluginId]: travel } : {}),
           ...(scriptSession ? { [SCRIPT_PLUGIN_ID]: scriptSession.bindings } : {}),
         };
         const pluginGrant = automationTools && {

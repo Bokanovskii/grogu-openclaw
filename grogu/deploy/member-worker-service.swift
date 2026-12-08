@@ -427,6 +427,7 @@ struct ControlRequest {
             "turn": ["turnId", "model", "prompt", "tools"],
             "imageChunk": ["turnId", "mimeType", "data", "last"],
             "sparkyResponse": ["turnId", "requestId", "phase"],
+            "seatsResponse": ["turnId", "requestId", "status"],
             "toolResult": ["turnId", "callId", "text"],
             "historyImport": ["turnId", "text", "message"],
             "historyTruncate": ["turnId", "eventId"],
@@ -470,6 +471,10 @@ struct ControlRequest {
             keys.insert("traceWarmSdk")
             try require(try boolean(traceWarm), "Invalid promoted native SDK timing flag.")
           }
+          if let seats = frame["seatsAero"] {
+            keys.insert("seatsAero")
+            try require(try boolean(seats), "Invalid native Seats.aero turn flag.")
+          }
           if let summary = frame["reasoningSummary"] {
             keys.insert("reasoningSummary")
             try require(summary as? String == "concise", "Invalid native reasoning summary.")
@@ -497,6 +502,22 @@ struct ControlRequest {
             try require(try !chunk(frame["data"]).isEmpty, "Empty native Sparky response chunk.")
           case "end": break
           default: throw WorkerError.refused("Invalid native Sparky response phase.")
+          }
+        }
+        if type == "seatsResponse" {
+          try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["requestId"]),
+            "Invalid native Seats.aero response binding.")
+          _ = try boundedInteger(frame["status"], maximum: 599, minimum: 200)
+          for name in ["contentType", "sessionId", "protocolVersion"] {
+            if let header = frame[name] {
+              keys.insert(name)
+              try require(((header as? String)?.utf8.count ?? 257) <= 256,
+                "Invalid native Seats.aero response header.")
+            }
+          }
+          if frame["data"] != nil {
+            keys.insert("data")
+            try require(try !chunk(frame["data"]).isEmpty, "Empty native Seats.aero response body.")
           }
         }
         try require(Set(frame.keys) == keys, "Unexpected native session frame fields.")
@@ -788,7 +809,7 @@ struct ControlRequest {
           guard admitted, let frame = result["frame"] as? [String: Any],
             let type = frame["type"] as? String,
             ["ready", "delta", "reasoning", "usage", "activity", "tool", "complete",
-              "requestFailed", "sparkyRequest", "sdkTiming", "parked", "parkSkipped",
+              "requestFailed", "sparkyRequest", "seatsRequest", "sdkTiming", "parked", "parkSkipped",
               "resumeMiss", "githubToolsUnavailable", "prepareFailed", "historyImported",
               "historyTruncated", "journalOpenFailed"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }

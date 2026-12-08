@@ -4,7 +4,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { SecretRef } from "../../src/config/types.secrets.js";
 import { registerSecretValueForRedaction } from "../../src/logging/secret-redaction-registry.js";
-import { travelPluginId } from "../plugins/travel/index.js";
 import type { StorageLimits } from "./capacity.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { parseDeploySettings } from "./deployment-settings.js";
@@ -254,7 +253,6 @@ export function protectedOpenClawConfig(
         "alcove-browser",
         "alcove-files",
         "alcove-scripts",
-        travelPluginId,
         "anthropic",
         ...(searchProvider ? [searchProvider] : []),
         "github-copilot",
@@ -272,7 +270,6 @@ export function protectedOpenClawConfig(
           filesPluginPath,
           fileURLToPath(new URL("./script-tools", import.meta.url)),
           researchPluginPath,
-          fileURLToPath(new URL("../plugins/travel", import.meta.url)),
           path.join(serviceRoot, "extensions", "memory-core"),
           ...(enableMainConnectors
             ? [fileURLToPath(new URL("./main-connector-tools", import.meta.url))]
@@ -285,7 +282,6 @@ export function protectedOpenClawConfig(
         "alcove-browser": { enabled: true },
         "alcove-files": { enabled: true },
         "alcove-scripts": { enabled: true },
-        [travelPluginId]: { enabled: true },
         anthropic: { enabled: true },
         ...(searchProvider ? { [searchProvider]: { enabled: true } } : {}),
         "github-copilot": { enabled: true },

@@ -1470,6 +1470,143 @@ for (const provider of ["github-copilot", "sparky"]) {
     checkNativeToolCatalog(t, provider));
 }
 
+test("native SDK discovers and invokes a live Seats.aero MCP tool through the private endpoint", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "native-seats-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const signal = AbortSignal.timeout(20_000);
+  const turn = { id: "owner-turn", seatsAero: true, acceptingTools: true };
+  const availability = "JFK–LHR: 2 fixture award seats";
+  const observed = [];
+  const { openNativeSeatsEndpoint } = await import("./copilot-native-seats.mjs");
+  const endpoint = await openNativeSeatsEndpoint({
+    getTurn: () => turn,
+    signal,
+    publish(frame) {
+      const rpc = frame.body && JSON.parse(frame.body);
+      observed.push(rpc?.method ?? frame.method);
+      const result =
+        rpc?.method === "initialize"
+          ? {
+              protocolVersion: rpc.params.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: "Seats fixture", version: "1.0.0" },
+            }
+          : rpc?.method === "tools/list"
+            ? {
+                tools: [
+                  {
+                    name: "fixture_availability",
+                    description: "Find available fixture seats.",
+                    inputSchema: {
+                      type: "object",
+                      properties: { route: { type: "string" } },
+                      required: ["route"],
+                    },
+                  },
+                ],
+              }
+            : rpc?.method === "tools/call"
+              ? { content: [{ type: "text", text: availability }] }
+              : undefined;
+      endpoint.accept({
+        ...frame,
+        status: result ? 200 : 202,
+        contentType: "application/json",
+        data: result
+          ? Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result })).toString("base64")
+          : undefined,
+      });
+    },
+  });
+  t.after(() => endpoint.close());
+  const catalogs = [];
+  const model = createServer(async (request, response) => {
+    const parts = [];
+    for await (const part of request) {
+      parts.push(part);
+    }
+    const input = JSON.parse(Buffer.concat(parts).toString("utf8"));
+    const tools = input.tools?.map(({ function: tool }) => tool) ?? [];
+    catalogs.push(tools);
+    const seats = tools.find(({ name }) => name.endsWith("fixture_availability"));
+    const userAt = input.messages.findLastIndex(({ role }) => role === "user");
+    const result = input.messages.slice(userAt + 1).find(({ role }) => role === "tool");
+    const delta =
+      seats && !result
+        ? {
+            tool_calls: [
+              {
+                index: 0,
+                id: "call_fixture_availability",
+                type: "function",
+                function: { name: seats.name, arguments: '{"route":"JFK-LHR"}' },
+              },
+            ],
+          }
+        : {
+            role: "assistant",
+            content: result?.content.includes(availability) ? availability : "No Seats tool.",
+          };
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const frame = (part, finish_reason = null) =>
+      `data: ${JSON.stringify({
+        id: "fixture-completion",
+        object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: part, finish_reason }],
+      })}\n\n`;
+    response.end(
+      `${frame(delta)}${frame({}, delta.tool_calls ? "tool_calls" : "stop")}data: [DONE]\n\n`,
+    );
+  });
+  model.listen(0, "127.0.0.1");
+  await once(model, "listening", { signal });
+  t.after(() => {
+    model.closeAllConnections();
+    return new Promise((resolve) => {
+      model.close(resolve);
+    });
+  });
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const session = await createNativeCopilotSession({
+    directory: root,
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model: "sparky/fixture",
+    sparky: {
+      model: "fixture",
+      baseUrl: `http://127.0.0.1:${model.address().port}/v1`,
+      key: "fixture",
+    },
+    retainedState: { directory: root, journal: true },
+    signal,
+  });
+  try {
+    assert.equal(await session.configureSeatsAero(endpoint.config), undefined);
+    assert.match(
+      await session.send({ prompt: "Find award seats.", signal }),
+      /2 fixture award seats/u,
+    );
+    const discovered = catalogs[0].find(({ name }) => name.endsWith("fixture_availability"));
+    assert.deepEqual(discovered?.parameters.required, ["route"]);
+    assert.equal(observed.filter((method) => method === "tools/call").length, 1);
+    turn.acceptingTools = false;
+    const refused = await fetch(endpoint.config.url, {
+      method: "POST",
+      headers: endpoint.config.headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    });
+    assert.equal(refused.status, 403);
+    await session.configureSeatsAero(undefined);
+    turn.seatsAero = false;
+    assert.match(
+      await session.send({ prompt: "Find award seats again.", signal }),
+      /No Seats tool/u,
+    );
+    assert.ok(!catalogs.at(-1).some(({ name }) => name.endsWith("fixture_availability")));
+  } finally {
+    await session.close();
+  }
+});
+
 test("native web and Playwright activity crosses the socket without host wrappers", async (t) => {
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   let emit;

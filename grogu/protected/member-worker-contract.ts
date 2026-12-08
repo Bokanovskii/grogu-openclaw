@@ -130,6 +130,7 @@ export type NativeSessionFrame =
       imageCount?: number;
       clientTurnId?: string;
       promptContext?: string;
+      seatsAero?: true;
       tools: readonly { name: string; description: string; parameters: object }[];
     }
   | { type: "imageChunk"; turnId: string; mimeType: string; data: string; last: boolean }
@@ -148,6 +149,16 @@ export type NativeSessionFrame =
       | { phase: "end" }
     ))
   | { type: "toolResult"; turnId: string; callId: string; text: string }
+  | {
+      type: "seatsResponse";
+      turnId: string;
+      requestId: string;
+      status: number;
+      contentType?: string;
+      sessionId?: string;
+      protocolVersion?: string;
+      data?: string;
+    }
   | {
       type: "historyImport";
       turnId: string;
@@ -373,6 +384,18 @@ const nativeEvent = Type.Union([
       requestId: nativeId,
       data: Type.String({ minLength: 1, maxLength: 4 * Math.ceil(MEMBER_WORKER_CHUNK_BYTES / 3) }),
       last: Type.Boolean(),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      type: Type.Literal("seatsRequest"),
+      turnId: nativeId,
+      requestId: nativeId,
+      method: Type.Union([Type.Literal("POST"), Type.Literal("DELETE")]),
+      sessionId: Type.Optional(Type.String({ maxLength: 256 })),
+      protocolVersion: Type.Optional(Type.String({ maxLength: 256 })),
+      body: Type.Optional(Type.String({ maxLength: 16 * 1024 })),
     },
     { additionalProperties: false },
   ),

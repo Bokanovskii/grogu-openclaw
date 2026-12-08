@@ -68,7 +68,6 @@ import { createSharingFixture, subjects } from "./sharing-fixture.test-support.j
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
-import { createProtectedTravelTools } from "./travel-tools.js";
 import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
 import { listProtectedUsage } from "./usage-store.js";
@@ -1184,7 +1183,6 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                 "file",
                 "script_execute",
                 "temporary_file_write",
-                "travel_awards",
                 "skills_read",
               ]) {
                 assert.ok(
@@ -1271,7 +1269,6 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               }
               prompts.push(frame.prompt);
               assert.ok(!frame.tools.some(({ name }) => name === "web_search" || name === "exec"));
-              assert.equal(frame.tools.filter(({ name }) => name === "travel_awards").length, 1);
               pending.set(request.jobId, {
                 turnId: frame.turnId,
                 step: 0,
@@ -1649,7 +1646,6 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     resolveSparkyKey: async () => "synthetic-only",
     scripts,
     memberMemory,
-    bindTravel: createProtectedTravelTools(stateDir),
     sharedTurnRuntime: {
       ...sharedRuntime,
       async acquire(...args: Parameters<typeof sharedRuntime.acquire>) {

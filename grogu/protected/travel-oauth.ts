@@ -21,9 +21,9 @@ import {
 } from "../../src/infra/http-response-body.js";
 import { startOAuthLoopbackCallbackServer } from "../../src/infra/oauth-loopback-callback.js";
 import { renderOAuthPage } from "../../src/shared/oauth-page.js";
-import { seatsAeroEndpoint } from "../plugins/travel/seats-aero.js";
 import { ProtectedError } from "./errors.js";
 
+export const seatsAeroEndpoint = "https://seats.aero/mcp";
 const serverName = "alcove-travel-seats-aero";
 const resourceMetadataUrl = new URL("/.well-known/oauth-protected-resource/mcp", seatsAeroEndpoint);
 const travelScopes = ["seats.reference.read", "seats.awards.read", "seats.awards.live"];
@@ -47,6 +47,23 @@ type Pending = {
 
 export function resolveTravelOAuthIdentity() {
   return operatorMcpOAuthIdentity(serverName, seatsAeroEndpoint);
+}
+
+export async function readTravelOAuthStatus(): Promise<TravelOAuthStatus> {
+  const identity = resolveTravelOAuthIdentity();
+  const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
+  const status = await readMcpOAuthCredentialsStatus(identity, store);
+  if (
+    status.state === "requires-authorization" ||
+    store.credentialState === "cleared" ||
+    (status.state === "authorized" &&
+      status.expiresAt !== undefined &&
+      status.expiresAt <= Date.now() &&
+      !store.tokens?.refresh_token)
+  ) {
+    return "reauthorize";
+  }
+  return status.state === "authorized" ? "connected" : "disconnected";
 }
 
 function failed() {
@@ -176,20 +193,9 @@ function createTravelOAuth(listenerSignal: AbortSignal, redirectUrl: string, loo
     async status(authority: ProtectedTravelOAuthAuthority): Promise<{ state: TravelOAuthStatus }> {
       const op = operation(authority);
       await op.revalidate();
-      const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
-      const status = await readMcpOAuthCredentialsStatus(identity, store);
+      const state = await readTravelOAuthStatus();
       op.assertCurrent();
-      if (
-        status.state === "requires-authorization" ||
-        store.credentialState === "cleared" ||
-        (status.state === "authorized" &&
-          status.expiresAt !== undefined &&
-          status.expiresAt <= Date.now() &&
-          !store.tokens?.refresh_token)
-      ) {
-        return { state: "reauthorize" };
-      }
-      return { state: status.state === "authorized" ? "connected" : "disconnected" };
+      return { state };
     },
 
     async start(authority: ProtectedTravelOAuthAuthority) {

@@ -273,6 +273,7 @@ def validate_request(value):
                 "turn": {"turnId", "model", "prompt", "tools"},
                 "imageChunk": {"turnId", "mimeType", "data", "last"},
                 "sparkyResponse": {"turnId", "requestId", "phase"},
+                "seatsResponse": {"turnId", "requestId", "status"},
                 "toolResult": {"turnId", "callId", "text"},
                 "historyImport": {"turnId", "text", "message"},
                 "historyTruncate": {"turnId", "eventId"},
@@ -280,7 +281,7 @@ def validate_request(value):
                 "close": set(),
             }.get(frame["type"])
             optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "contextTier",
-                         "imageCount", "traceWarmSdk", "clientTurnId", "promptContext"}
+                         "imageCount", "traceWarmSdk", "clientTurnId", "promptContext", "seatsAero"}
                         if frame["type"] == "turn" else set())
             if frame["type"] == "open":
                 optional = {"prepareSdk", "historyOnly"}
@@ -308,10 +309,19 @@ def validate_request(value):
                 elif phase != "end":
                     raise Refused("invalid-request")
                 handle(frame.get("requestId"))
+            if frame["type"] == "seatsResponse":
+                optional = {"contentType", "sessionId", "protocolVersion", "data"}
+                integer(frame.get("status"), 200, 599)
+                handle(frame.get("requestId"))
+                for key in ("contentType", "sessionId", "protocolVersion"):
+                    if key in frame and (not isinstance(frame[key], str) or len(frame[key]) > 256):
+                        raise Refused("invalid-request")
+                if "data" in frame and not decode_chunk(frame["data"]):
+                    raise Refused("invalid-request")
             required = {"type"} | (fields or set())
             if fields is None or not required <= set(frame) <= required | optional:
                 raise Refused("invalid-request")
-            if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "park",
+            if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "seatsResponse", "park",
                                  "historyImport", "historyTruncate"):
                 handle(frame["turnId"])
             if frame["type"] == "historyTruncate":
@@ -345,6 +355,8 @@ def validate_request(value):
             if "streamReasoning" in frame and frame["streamReasoning"] is not True:
                 raise Refused("invalid-request")
             if "traceWarmSdk" in frame and frame["traceWarmSdk"] is not True:
+                raise Refused("invalid-request")
+            if "seatsAero" in frame and frame["seatsAero"] is not True:
                 raise Refused("invalid-request")
             if frame["type"] == "imageChunk" and (
                     frame["mimeType"] not in ("image/png", "image/jpeg", "image/webp", "image/gif")

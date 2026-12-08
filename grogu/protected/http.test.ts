@@ -7956,28 +7956,10 @@ async function exerciseCanonicalTurns(
               ],
               [{}, "tool_calls"],
             ]
-          : !setupDraftTurn && !hasToolResponse
-            ? [
-                [
-                  {
-                    role: "assistant",
-                    tool_calls: [
-                      {
-                        index: 0,
-                        id: "call_travel_discovery",
-                        type: "function",
-                        function: { name: "travel_awards", arguments: '{"action":"discover"}' },
-                      },
-                    ],
-                  },
-                  null,
-                ],
-                [{}, "tool_calls"],
-              ]
-            : [
-                [{ role: "assistant", content: "Finished the tool check." }, null],
-                [{}, "stop"],
-              ]
+          : [
+              [{ role: "assistant", content: "Finished the tool check." }, null],
+              [{}, "stop"],
+            ]
         : undefined;
       const frames =
         automationChatTurn && !hasToolResponse
@@ -8348,11 +8330,7 @@ async function exerciseCanonicalTurns(
         ),
       ],
       resolveSparkyKey: async () => "synthetic-request-only-key",
-      ...(scenario === "automation-setup-tools" || scenario === "server-accounts"
-        ? {
-            bindTravel: (await import("./travel-tools.js")).createProtectedTravelTools(stateDir),
-          }
-        : {}),
+      ...(scenario === "automation-setup-tools" || scenario === "server-accounts" ? {} : {}),
     }),
   };
   const generatedFileName = `artifact-${randomUUID()}-overview.html`;
@@ -8445,15 +8423,6 @@ async function exerciseCanonicalTurns(
     const ordinaryTurn = await send(chat.id, "Answer in my ordinary chat.");
     assert.ok(ordinaryTurn.tools.includes("research_topics"));
     assert.ok(ordinaryTurn.tools.includes("automations_start"));
-    assert.ok(ordinaryTurn.tools.includes("travel_awards"));
-    assert.match(ordinaryTurn.stream, /"label":"Seats\.aero · Discover tools"/u);
-    const savedChat = await call(`/chats/${chat.id}`, { headers });
-    assert.equal(savedChat.status, 200);
-    assert.match(await savedChat.text(), /"label":"Seats\.aero · Discover tools"/u);
-    assert.match(
-      JSON.stringify(ordinaryTurn.requests.at(-1)?.body.messages),
-      /The Seats\.aero Pro connection is unavailable/u,
-    );
     assert.ok(!ordinaryTurn.tools.includes("automation_draft_read"));
     assert.ok(!ordinaryTurn.tools.includes("automation_complete"));
 
@@ -8473,7 +8442,6 @@ async function exerciseCanonicalTurns(
     assert.ok(result.tools.includes("automations_propose_patch"));
     assert.ok(!result.tools.includes("automations_start"));
     assert.ok(!result.tools.includes("automation_complete"));
-    assert.ok(!result.tools.includes("travel_awards"));
     assert.match(
       JSON.stringify(result.requests[0]?.body.messages),
       /Seats\.aero is not available while editing a draft/u,
@@ -9039,21 +9007,12 @@ async function exerciseCanonicalTurns(
       process.stderr.write(
         "Server-account fixture: scheduled wake with real provider/broker timers.\n",
       );
-      const scheduledRequestStart = seen.length;
       const scheduled = waitForRun(automation.id, "succeeded");
       t.mock.timers.tick(60_000);
       const scheduledNow = Date.now();
       t.mock.timers.reset();
       t.mock.timers.enable({ apis: ["Date"], now: scheduledNow });
       const run = await scheduled;
-      assert.ok(
-        seen
-          .slice(scheduledRequestStart)
-          .some(({ body }) =>
-            body.tools?.some(({ function: tool }) => tool.name === "travel_awards"),
-          ),
-        "the admitted scheduled run can discover Seats.aero through its embedded route",
-      );
       assert.equal(
         (
           await memberCall(`/automations/${automation.id}`, {

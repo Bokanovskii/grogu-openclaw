@@ -1,8 +1,8 @@
 # Travel
 
 Alcove lists the Travel skill in its chat catalog. The agent reads the full
-skill for travel requests. It discovers the Seats.aero tools only when it
-needs award flight or points information.
+skill for travel requests. In a native owner chat, the Copilot SDK exposes the
+tools that it discovers from the connected Seats.aero MCP server.
 
 ## Seats.aero permission
 
@@ -19,52 +19,30 @@ to each result. Stay within the provider's technical limits. Contact Seats.aero
 before Alcove goes public or paid, or before usage grows materially. All other
 Seats.aero terms still apply.
 
-The host owns the credential. The guest receives neither the OAuth access token
-nor the refresh token. The broker uses the live MCP catalog and only exposes
-tools the provider marks read-only and does not mark destructive. It caches
-the catalog briefly within the turn. If a tool or schema changes, the broker
-returns the updated catalog without retrying a provider call. Admitted
-automation runs use the same connector and quotas. Editing an automation
-draft does not run the connector. Alcove chat links and shared automation
-results require an admitted member; they are not public web links. Each member
-can export only their own chats.
-The authorization does not permit sharing those exports outside the group.
+Only the owner can use the connection. It is not offered in other members'
+chats or in scheduled runs and drafts. The host stores and refreshes the OAuth
+grant and sends the access token only to Seats.aero. The SDK uses a private relay
+in its job to reach the host. The relay does not give Seats.aero credentials to
+the worker or model. Alcove requests award and reference scopes, not account or
+alert management.
 
 ## Connect the owner's account
 
-1. In Alcove Settings, open **Personal Connections** and select **Connect
-   Seats.aero**. Keep the same Alcove session open until you finish.
-2. Approve the sign-in with the owner's Seats.aero Pro account.
-   Alcove requests only currently advertised reference and award scopes, never
-   account or alert management.
-3. Seats.aero sends the browser back to Alcove over HTTPS. Alcove finishes the
-   sign-in and reopens **Personal Connections**. Do not copy or share the
-   callback URL.
-
-Settings shows whether the service is connected or needs a new sign-in.
-If it needs one, select **Reconnect** and repeat these steps. The running
-listener exchanges the code, stores the grant in its encrypted host state,
-and refreshes expiring tokens. No CLI, service restart, or Partner API key
-is needed.
+Follow [Connect Seats.aero on the protected Mac](../../protected/README.md#connect-seatsaero-on-the-protected-mac).
+Sign in with the owner's Seats.aero Pro account. Do not copy or share the
+callback URL. Settings shows whether the connection needs a new sign-in.
 
 ## Limits and release proof
 
-Alcove reserves each discovery or search before it contacts Seats.aero. For each
-UTC day, Alcove allows 10 attempts per member and 50 across the private group.
-MCP does not identify which tools spend the live-search allowance. To stay
-within it even when tools are renamed, all tool calls (not discovery) share
-the stricter limits of two per member and five across the group. A failed or
-cancelled attempt that already reserved a slot can count against the limit.
-The host retains daily counts by member and tool for 30 days. It does not
-record search inputs, result data, or credentials in these counts.
+Seats.aero counts authenticated calls against the Pro account's daily quota.
+Alcove does not impose a separate quota. For each tool call, the host logs the
+tool name, request ID, duration, and HTTP status. It does not log inputs,
+results, or credentials.
 
-On the owner test lane, use a new chat on the protected embedded route.
-Ask an unrelated question and make sure that no Seats.aero tool runs.
-Ask for a business-class award flight on a supported route 70 to 90 days away.
-Make sure that the chat reads Travel, discovers award tools, and credits
-Seats.aero next to each result. An empty award search is not a failure if the
-provider accepts those dates. Ask for transfer partners, then try a request
-to list or create account alerts. The tool must not expose or invoke alerts.
-Repeat the search in another admitted test account and inspect the host's
-daily counts by member and tool. Verify the same flow on the native Copilot
-route after it registers the host binding.
+Before you enable the new host, install the matching Swift worker service and
+guest image. The guest image must include the matching runtime and relay pins.
+
+Test the connection in a disposable owner chat on the native SDK route. Ask for
+cached award availability on a supported route. Match the chat request ID to the
+host log and make sure that the reply contains availability from Seats.aero.
+Delete the chat and make sure that a read returns HTTP 404.

@@ -130,7 +130,7 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   assert.ok(owner);
   ownership.release = owner.release;
   await prepareProtectedSharedState(stateDir, owner.assertCurrent);
-  const { createProtectedTravelTools } = await import("./travel-tools.js");
+  const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
   const { createProtectedHttp } = await import("./http.js");
   const { resolveTravelOAuthIdentity, runProtectedTravelLoopbackLogin } =
     await import("./travel-oauth.js");
@@ -295,19 +295,41 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     async (url: string | URL, init?: RequestInit) => {
       assert.equal(String(url), resource);
       assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${bearer}`);
+      if (mockFetch.mock.callCount() === 0) {
+        throw new TypeError("fixture transport failure");
+      }
       return new Response(null, { status: 401 });
     },
   );
-  const invocation = { signal: new AbortController().signal, assertCurrent: owner.assertCurrent };
-  const travel = createProtectedTravelTools(stateDir)({
-    ...invocation,
+  const { signal } = new AbortController();
+  const authority = {
+    assertCurrent: owner.assertCurrent,
     revalidate: async () => owner.assertCurrent(),
-    profileId: headers["x-grogu-profile"],
-    travelEligible: true,
-    sources: async () => assert.fail("A rejected call has no sources."),
-  });
-  assert.ok(travel);
-  assert.match(await travel.execute({ action: "discover" }, invocation), /reconnect in Settings/u);
+  };
+  const reported: { tool: string; httpStatus: number | null; relayStatus?: number }[] = [];
+  const callSeats = () =>
+    relaySeatsAeroMcp(
+      {
+        method: "POST",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "search_availability", arguments: {} },
+        }),
+      },
+      authority,
+      signal,
+      ({ tool, httpStatus, relayStatus }) =>
+        reported.push({ tool, httpStatus, ...(relayStatus !== undefined && { relayStatus }) }),
+    );
+  assert.equal((await callSeats()).status, 502);
+  assert.deepEqual(await (await fetchApp(route, { headers })).json(), { state: "connected" });
+  assert.equal((await callSeats()).status, 401);
+  assert.deepEqual(reported, [
+    { tool: "search_availability", httpStatus: null, relayStatus: 502 },
+    { tool: "search_availability", httpStatus: 401 },
+  ]);
   assert.deepEqual(await (await fetchApp(route, { headers })).json(), { state: "reauthorize" });
   const reconnectResponse = await start();
   assert.equal(reconnectResponse.status, 200, await reconnectResponse.clone().text());

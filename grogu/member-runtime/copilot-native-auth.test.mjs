@@ -37,10 +37,22 @@ test("native SDK timing releases only fixed phases and removes its raw export", 
     traceId: "private-id",
     attributes: { token: "fake-credential", prompt: "private-text" },
   };
+  const requestPreparation = [
+    "attempt_cache_control",
+    "attempt_incremental_input",
+    "attempt_message_assembly",
+    "attempt_request_capture",
+  ].map((phase) => `session.timing.${phase}`);
   await writeFile(
     timing.telemetry.filePath,
     [
       span,
+      ...requestPreparation.map((name, index) => ({
+        ...span,
+        name,
+        startTime: timestamp(start + index + 1),
+        endTime: timestamp(start + index + 2),
+      })),
       { ...span, name: "session.timing.account_specific_phase" },
       { ...span, endTime: timestamp(start - 1) },
     ]
@@ -49,13 +61,19 @@ test("native SDK timing releases only fixed phases and removes its raw export", 
   );
   const report = await timing.report(sendMs);
   assert.equal(report.status, "recorded");
-  assert.equal(report.spans.length, 1);
   const [{ startMs }] = report.spans;
   assert.ok(Number.isInteger(startMs) && startMs >= sendMs);
   assert.deepEqual(report, {
     status: "recorded",
     sendMs,
-    spans: [{ phase: "session.timing.github_mcp_authentication", startMs, durationMs: 23 }],
+    spans: [
+      { phase: "session.timing.github_mcp_authentication", startMs, durationMs: 23 },
+      ...requestPreparation.map((phase, index) => ({
+        phase,
+        startMs: startMs + index + 1,
+        durationMs: 1,
+      })),
+    ],
   });
   await writeFile(timing.telemetry.filePath, "malformed private-text");
   assert.deepEqual(await timing.report(sendMs), { status: "unavailable" });

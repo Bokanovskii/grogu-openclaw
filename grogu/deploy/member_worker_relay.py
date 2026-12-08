@@ -242,7 +242,7 @@ class Relay:
                     raise Refused("conflict")
                 if len(workspace.used_jobs) >= 256:
                     raise Refused("capacity")
-                if self.job_conflicts(workspace, request, parent):
+                if warm is None and self.job_conflicts(workspace, request, parent):
                     raise Refused("capacity")
                 sdk_state = None
                 sdk_cache = request.get("sdkCache")
@@ -289,6 +289,7 @@ class Relay:
             job = other.job
             if (other is not workspace and other.member_key == workspace.member_key
                     and job is not None and not job.status()["settled"]
+                    and other.identity not in self.warm
                     and not (self.sdk_idle is not None and job.native_session
                              and job.sdk_park_resident and job.sdk_parked)
                     and not ((independent_inference(request) or op == "workspace.execute")
@@ -315,9 +316,10 @@ class Relay:
                 return False
             if job.native_channel is None or not job.native_channel.admitted:
                 return False
+            # A spare cannot send before claim, so apply the active job rules here.
+            if self.job_conflicts(workspace, job.request):
+                return False
             if resident:
-                if self.job_conflicts(workspace, job.request):
-                    return False
                 job.sdk_park_turn = None
                 job.sdk_park_resident = False
                 job.sdk_parked = False
@@ -536,11 +538,6 @@ class Relay:
         if parent is not None and (parent in self.paired.values()
                                    or not self.live_parent(parent, request["memberKey"])):
             raise Refused("not-ready")
-        if not warm:
-            for candidate, item in self.warm.items():
-                if item.member_key == request["memberKey"]:
-                    self.preempt_warm(candidate, item)
-                    break
         if self.memory_admission is not None:
             try:
                 admitted = self.memory_admission.admit(self.workspaces.values(), self.opening,

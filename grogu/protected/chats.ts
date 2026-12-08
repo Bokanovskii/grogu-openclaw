@@ -2471,7 +2471,9 @@ export function createProtectedChats(options: {
             }
             try {
               previous = await custody.publish(manifest, readFile, async (records) => {
-                const projected = await projectSdkJournal(chatId, records);
+                const projected = await projectSdkJournal(chatId, records, undefined, {
+                  firstMessageId: expected.messageId,
+                });
                 const [user] = projected.messages;
                 const event = user && projected.userEventByMessageId.get(user.id);
                 if (
@@ -2494,6 +2496,9 @@ export function createProtectedChats(options: {
                       role: "user",
                       native: true,
                       nativeFirstMessage: true,
+                      ...(projected.firstMessageCheckpointErrorId && {
+                        firstMessageCheckpointErrorId: projected.firstMessageCheckpointErrorId,
+                      }),
                       ...(expected.attachments && { attachments: expected.attachments }),
                       ...(expected.ownerTestSessionHash && {
                         ownerTestSessionHash: expected.ownerTestSessionHash,

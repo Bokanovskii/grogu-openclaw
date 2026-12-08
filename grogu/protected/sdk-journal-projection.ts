@@ -18,6 +18,7 @@ export type SdkJournalProjection = {
   messageTimes: ReadonlyMap<string, number>;
   userEventByMessageId: ReadonlyMap<string, string>;
   images: ReadonlyMap<string, SdkJournalImage>;
+  firstMessageCheckpointErrorId?: string;
   lastMessageId?: string;
   replyUserByMessageId: ReadonlyMap<string, string>;
   replyEventByMessageId: ReadonlyMap<string, string>;
@@ -278,6 +279,7 @@ function publicImportedMessage(
     modelOnly: _modelOnly,
     native: _native,
     nativeFirstMessage: _nativeFirstMessage,
+    firstMessageCheckpointErrorId: _firstMessageCheckpointErrorId,
     ...message
   }: SdkJournalImportedMessage,
   text: string,
@@ -349,6 +351,7 @@ export async function projectSdkJournal(
   chatId: string,
   events: AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
   imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
+  checkpoint?: { firstMessageId: string },
 ): Promise<SdkJournalProjection> {
   const messages: ProtectedMessage[] = [];
   const messageTimes = new Map<string, number>();
@@ -369,6 +372,8 @@ export async function projectSdkJournal(
   const imageRecords = new Map<string, SdkJournalRecordRange>();
   let currentUserId: string | undefined;
   let nativeFirstMessage = false;
+  let checkpointMessageId = checkpoint?.firstMessageId;
+  let firstMessageCheckpointErrorId: string | undefined;
   let lastMessageId: string | undefined;
   let activeTurn: { userId: string; turnId: string } | undefined;
   const markOutcome = (
@@ -511,6 +516,7 @@ export async function projectSdkJournal(
       );
       lastMessageId = id;
     } else if (event.type === "assistant.turn_start" && typeof data.turnId === "string") {
+      checkpointMessageId = undefined;
       activeTurn = currentUserId ? { userId: currentUserId, turnId: data.turnId } : undefined;
     } else if (event.type === "abort" && activeTurn) {
       markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
@@ -574,6 +580,22 @@ export async function projectSdkJournal(
       typeof data.originatingMessageId === "string" &&
       userEventByMessageId.has(data.originatingMessageId)
     ) {
+      if (data.errorType === "max_tool_turns") {
+        const userEvent = userEventByMessageId.get(data.originatingMessageId)!;
+        if (imported?.get(userEvent)?.firstMessageCheckpointErrorId === event.id) {
+          continue;
+        }
+        // The SDK records a limit error when saving the first message with a zero-turn budget.
+        if (
+          data.originatingMessageId === checkpointMessageId &&
+          currentUserId === checkpointMessageId &&
+          messages.length === 1
+        ) {
+          firstMessageCheckpointErrorId = event.id;
+          checkpointMessageId = undefined;
+          continue;
+        }
+      }
       markOutcome(data.originatingMessageId, event.id, "failed", event.timestamp);
     }
   }
@@ -604,6 +626,7 @@ export async function projectSdkJournal(
     messageTimes,
     userEventByMessageId,
     images,
+    ...(firstMessageCheckpointErrorId && { firstMessageCheckpointErrorId }),
     lastMessageId,
     replyUserByMessageId,
     replyEventByMessageId,

@@ -95,9 +95,11 @@ async function serverAccountFixture(
   >,
 ) {
   t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
-  const account = { revoked: false };
+  const account = { revoked: false, token: "gho_synthetic" };
   let catalogReads = 0;
   let catalogWarm: () => Promise<void> = async () => {};
+  let beforeCatalogRead: (() => Promise<void>) | undefined;
+  let afterCatalogWarm: (() => void) | undefined;
   t.mock.module(new URL("./model-accounts.ts", import.meta.url).href, {
     namedExports: {
       ...modelAccountStorage,
@@ -109,9 +111,10 @@ async function serverAccountFixture(
           ...accounts,
           async prepare(authority: Parameters<typeof accounts.prepare>[0]) {
             await authority.revalidate();
+            const token = account.token;
             const assertCurrent = () => {
               authority.assertCurrent();
-              if (account.revoked) {
+              if (account.revoked || account.token !== token) {
                 throw new ProtectedError(
                   401,
                   "model_account_reconnect_required",
@@ -128,7 +131,7 @@ async function serverAccountFixture(
               requestProfileId: authority.profileId,
               authProfileId: "synthetic-server-account",
               grant: undefined,
-              credential: { accessToken: "gho_synthetic" },
+              credential: { accessToken: token },
               assertCurrent,
               revalidateOwnSelection: revalidate,
               revalidate,
@@ -152,6 +155,7 @@ async function serverAccountFixture(
           }),
           async fetchCopilotModelCatalog() {
             catalogReads++;
+            await beforeCatalogRead?.();
             return [modelId, secondModelId].map((id) => ({
               id,
               name: id,
@@ -171,6 +175,7 @@ async function serverAccountFixture(
         return Object.assign(lookup, {
           async warm(...args: Parameters<typeof warm>) {
             await Promise.all([warm(...args), catalogWarm()]);
+            afterCatalogWarm?.();
           },
         });
       },
@@ -218,6 +223,7 @@ async function serverAccountFixture(
           label: "Synthetic",
           thinking: { levels: ["medium"], default: "medium" },
         },
+        { provider: "github-copilot", id: modelId, label: modelId },
       ],
       ...turns,
       async steer() {
@@ -282,6 +288,14 @@ async function serverAccountFixture(
     catalogReads: () => catalogReads,
     onCatalogWarm: (warm: () => Promise<void>) => {
       catalogWarm = warm;
+    },
+    holdCatalogWarm: (beforeRead: () => Promise<void>, afterWarm: () => void) => {
+      beforeCatalogRead = beforeRead;
+      afterCatalogWarm = afterWarm;
+      return () => {
+        beforeCatalogRead = undefined;
+        afterCatalogWarm = undefined;
+      };
     },
     capabilities,
     memberRequest,
@@ -840,6 +854,61 @@ void test("server-account first turns preserve warm routing and account lifetime
       assert.equal(fixture.catalogReads(), readsBeforeDenial + 1);
     },
   );
+  await t.test("startup prepares the catalog and spare before a saved chat opens", async () => {
+    await broker.shutdown();
+    broker = createProtectedScriptBroker(brokerOptions);
+    warmWorkspace = undefined;
+    ready = createDeferred<void>();
+    const catalogStarted = createDeferred<void>();
+    const releaseCatalog = createDeferred<void>();
+    const catalogSettled = createDeferred<void>();
+    const resetCatalog = fixture.holdCatalogWarm(() => {
+      catalogStarted.resolve();
+      return releaseCatalog.promise;
+    }, catalogSettled.resolve);
+    const reads = fixture.catalogReads();
+    const token = fixture.account.token;
+    fixture.account.token = "gho_replacement";
+    try {
+      const startup = fixture.startAutomations();
+      await withinTest(catalogStarted.promise, t.signal);
+      // Scheduler startup must resolve even when the public provider is stalled.
+      await withinTest(startup, AbortSignal.any([t.signal, AbortSignal.timeout(5_000)]));
+      assert.equal(fixture.catalogReads(), reads + 1);
+      releaseCatalog.resolve();
+      await withinTest(catalogSettled.promise, t.signal);
+      await withinTest(ready.promise, t.signal);
+      const offered = warmWorkspace;
+      assert.ok(offered);
+      const created = await fixture.memberRequest("/chats", {
+        method: "POST",
+        body: JSON.stringify({ title: "After listener startup" }),
+      });
+      assert.equal(created.status, 200, created.ok ? "" : await created.text());
+      const { chat } = await created.json();
+      await fixture.readChat(chat.id);
+      const sent = await fixture.memberRequest(`/chats/${chat.id}/turns`, {
+        method: "POST",
+        body: JSON.stringify({
+          provider: "github-copilot",
+          model: secondModelId,
+          account: "server",
+          text: "Send on the startup spare.",
+        }),
+      });
+      const stream = await sent.text();
+      assert.equal(sent.status, 200, stream);
+      assert.match(stream, /"type":"done"/u);
+      assert.doesNotMatch(stream, /"type":"error"/u);
+      assert.equal(fixture.catalogReads(), reads + 1, "Send must reuse the confirmed replacement.");
+      assert.equal(sends.at(-1), offered);
+    } finally {
+      releaseCatalog.resolve();
+      resetCatalog();
+      await broker.shutdown();
+      fixture.account.token = token;
+    }
+  });
   nativeDraftProof = false;
 
   // The client goes away after the provider request starts; the admitted run still settles.

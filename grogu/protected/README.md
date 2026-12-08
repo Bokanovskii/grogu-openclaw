@@ -161,10 +161,18 @@ precedence. Neither read waits for the spare. Both Send routes can claim a
 compatible spare even if the client did not advertise `chat-warm-v1`. If no
 compatible spare is ready, the cold path still works.
 
+At listener startup, the host can start an empty Copilot spare for an approved
+member's own server account before that member opens a chat. The member's
+current account and credential must match at Send. Main journal restores,
+delegated accounts, and traced turns do not claim this startup spare.
+
 An interactive turn with a server Copilot account reuses a confirmed host
-catalog for that member and credential. Catalog age starts a background refresh
-instead of delaying Send. A first lookup still needs provider confirmation
-when no snapshot exists. Account and grant checks still apply to every turn.
+catalog for that member and credential. The host confirms saved public accounts
+at startup and warms the catalog on member focus and account connection,
+independent of worker capacity or the saved chat model. Catalog age starts a
+background refresh instead of delaying Send. If no confirmed snapshot is
+available, Send still checks with the provider. Account and grant checks still
+apply to every turn.
 
 The private turn timing report uses a bounded trace window with content capture
 disabled. The worker does not stop the SDK or wait for a trace flush. A

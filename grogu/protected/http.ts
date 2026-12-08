@@ -574,6 +574,7 @@ const firstTurnCapability = "first-turn-v1";
 const chatWarmPath = "/chat-warm";
 const chatWarmBinding = (sessionHash: string, accountId: string | null, grantId?: string) =>
   JSON.stringify([sessionHash, accountId, grantId]);
+const ownCopilotSpareBinding = (accountId: string) => JSON.stringify([accountId]);
 const ownerUsageCapability = "owner-usage-v2";
 const ownerUsageCoverageCapability = "owner-usage-coverage-v1";
 
@@ -2516,6 +2517,32 @@ export function createProtectedHttp(options: {
         );
       });
     },
+  };
+  const warmCopilotAccount = (
+    account: Awaited<ReturnType<typeof modelAccounts.prepare>>,
+    revalidate = account.revalidateOwnSelection,
+  ) =>
+    fetchProtectedCopilotModels.warm(account.credential, {
+      profileId: account.requestProfileId,
+      signal: shutdown.signal,
+      assertCurrent: account.assertCurrent,
+      revalidate,
+      invalidate: account.invalidate,
+    });
+  const prepareOwnCopilotWarmAccount = async (
+    authority: Parameters<typeof modelAccounts.prepare>[0],
+  ) => {
+    if (!modelAccounts.available()) {
+      return undefined;
+    }
+    try {
+      return await modelAccounts.prepare(authority);
+    } catch (error) {
+      if (error instanceof ProtectedError && error.code === "model_account_reconnect_required") {
+        return undefined;
+      }
+      throw error;
+    }
   };
   const withProtectedFiles = <T>(
     profileId: string,
@@ -4558,6 +4585,13 @@ export function createProtectedHttp(options: {
                           serverAccount?.authProfileId ?? null,
                           serverAccount?.grant?.id,
                         ),
+                        ...(serverAccount &&
+                          !serverAccount.grant &&
+                          !isExactProtectedMainChat(sessionEntry, profile.id) && {
+                            nativeHotStartupBinding: ownCopilotSpareBinding(
+                              serverAccount.authProfileId,
+                            ),
+                          }),
                         recordWarmWorkerFailure: timing.warmWorkerFailure,
                       }),
                     ...((context.interactiveOwner || context.automationOwner) &&
@@ -10810,6 +10844,7 @@ export function createProtectedHttp(options: {
         return { id: profile.id, displayName: name.slice(0, 40), setupRequired: !name, icon };
       };
       if (pathname === "/me" && method === "GET") {
+        warmOwnCopilotCatalog();
         primeChatDefault(protectedConversationId(profile.id, "main"));
         let personalConnectionsSettings: ProtectedPersonalConnectionsSettings | undefined;
         let settingsMainExists = false;
@@ -13001,6 +13036,7 @@ export function createProtectedHttp(options: {
             ...(expiresAt === undefined ? {} : { expiresAt }),
             ...(login ? { login } : {}),
           });
+          await warmOwnCopilotCatalog();
           return profileJson({ account });
         }
         if (!relay || !modelAccounts.available()) {
@@ -13025,6 +13061,7 @@ export function createProtectedHttp(options: {
             return profileJson(result);
           }
           const account = await modelAccounts.connect(accountAuthority, result.credential);
+          await warmOwnCopilotCatalog();
           return profileJson({ status: "authorized", account });
         }
         if (accountConnection?.[1] && method === "DELETE") {
@@ -13189,6 +13226,7 @@ export function createProtectedHttp(options: {
         const main = entry && isExactProtectedMainChat(entry, profile.id);
         const journalGeneration = main ? entry.protectedSdkJournal?.generation : undefined;
         if (main && (!journalGeneration || traceNativeSdk)) {
+          warmOwnCopilotCatalog();
           return noContent();
         }
         await prepareChatWarm(
@@ -13198,6 +13236,25 @@ export function createProtectedHttp(options: {
           journalGeneration,
         );
         return noContent();
+      }
+      function warmOwnCopilotCatalog() {
+        if (identity.kind !== "human" || !modelAccounts.available()) {
+          return;
+        }
+        return track(
+          (async () => {
+            const account = await prepareOwnCopilotWarmAccount({
+              profileId: profile.id,
+              assertCurrent: assertGrant,
+              revalidate: checkGrant,
+            });
+            if (account) {
+              await warmCopilotAccount(account);
+            }
+          })(),
+        ).catch((error: unknown) => {
+          console.warn("[protected-copilot-catalog-warm]", publicError(error).code);
+        });
       }
       async function prepareChatWarm(
         input: { provider: "github-copilot" | "sparky"; accountGrantId?: string },
@@ -13249,38 +13306,26 @@ export function createProtectedHttp(options: {
           );
         }
         await (prime ? checkGrant() : revalidate());
-        if (
-          !runs.has(id) &&
-          !mutations.has(id) &&
-          (!prime || options.turns.canPrimeNativeChatWarm?.(profile.id))
-        ) {
-          const assertWarmCurrent =
-            account?.assertCurrent ?? githubTools?.assertCurrent ?? assertGrant;
-          assertWarmCurrent();
-          const revalidateWarm = async () => {
-            if (account?.grant) {
-              await account.revalidate();
-              delegatedLimits.assertAvailable(
-                { ...account.grant, profileId: profile.id },
-                account.limits,
-              );
-            } else {
-              await checkGrant();
-              await account?.revalidateOwnSelection();
-              githubTools?.assertCurrent();
-            }
-          };
-          if (account) {
-            turnCatalogRefresh.track(
-              fetchProtectedCopilotModels.warm(account.credential, {
-                profileId: account.requestProfileId,
-                signal: shutdown.signal,
-                assertCurrent: assertWarmCurrent,
-                revalidate: revalidateWarm,
-                invalidate: account.invalidate,
-              }),
+        const assertWarmCurrent =
+          account?.assertCurrent ?? githubTools?.assertCurrent ?? assertGrant;
+        const revalidateWarm = async () => {
+          if (account?.grant) {
+            await account.revalidate();
+            delegatedLimits.assertAvailable(
+              { ...account.grant, profileId: profile.id },
+              account.limits,
             );
+          } else {
+            await checkGrant();
+            await account?.revalidateOwnSelection();
+            githubTools?.assertCurrent();
           }
+        };
+        if (account && !prime) {
+          turnCatalogRefresh.track(warmCopilotAccount(account, revalidateWarm));
+        }
+        if (!runs.has(id) && !mutations.has(id)) {
+          assertWarmCurrent();
           warm(
             {
               memberId: profile.id,
@@ -14057,6 +14102,7 @@ export function createProtectedHttp(options: {
           delete usage.contextSize;
         }
         const active = runs.get(id);
+        warmOwnCopilotCatalog();
         if (
           entry.archivedAt === undefined &&
           !isProtectedMainChat(entry) &&
@@ -15571,6 +15617,44 @@ export function createProtectedHttp(options: {
         await automationStorageRecovery.reconcile();
         automationStorageRecovery.assertSettled();
         recordStep?.("storageRecoveryMs");
+        // Start provider work during local recovery without making it a listener dependency.
+        void track(
+          runTasksWithConcurrency({
+            tasks: Array.from(members.values(), (member) => async () => {
+              const authority = automationAuthority(member);
+              const account = await prepareOwnCopilotWarmAccount({
+                ...authority.authority,
+                revalidate: authority.revalidate,
+              });
+              if (!account) {
+                return;
+              }
+              const model = configuredTurnModel({ provider: "github-copilot", model: undefined });
+              const github = nativeSessionCredential(account.credential.accessToken);
+              if (model && github) {
+                options.turns.requestNativeChatWarm?.(
+                  {
+                    memberId: member.profileId,
+                    sessionId: protectedConversationId(member.profileId, "main"),
+                    assertCurrent: account.assertCurrent,
+                    revalidate: account.revalidateOwnSelection,
+                  },
+                  ownCopilotSpareBinding(account.authProfileId),
+                  model.id,
+                  github,
+                  undefined,
+                  "github-copilot",
+                  undefined,
+                  true,
+                );
+              }
+              await warmCopilotAccount(account);
+            }),
+            limit: 4,
+            onTaskError: (error) =>
+              console.warn("[protected-copilot-startup-warm]", publicError(error).code),
+          }),
+        );
         const profiles = new Set(
           admissions.flatMap((member) => (member.profileId ? [member.profileId] : [])),
         );

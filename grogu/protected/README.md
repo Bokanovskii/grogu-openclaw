@@ -2780,6 +2780,10 @@ server rejects an older cursor, reload the list from the first page. Reading
 an empty ledger does not create a database, schedule work, or call a model. These
 topic reads do not enable managed Research or Close.
 
+Topics with a short label include `shortTitle` in list and detail responses.
+Topic-linked automation alerts carry it as `topicShortTitle` alongside the
+full `topicTitle` for clients that request automation inbox details.
+
 A client that also sends `research-topic-detail-v1` sees
 `capabilities.conversations.topicDetail: true` when topic storage is available,
 so it can offer topic and outcome detail only on servers that serve it.

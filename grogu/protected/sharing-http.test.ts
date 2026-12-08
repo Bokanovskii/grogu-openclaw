@@ -1453,10 +1453,26 @@ void test("protected Research pages encrypted member lanes with quota and retire
       action: "add",
       id: "synthetic-goal",
       title: "Synthetic goal",
+      shortTitle: "Fixture goal",
       brief:
         "Initial evidence\n\n## Fetch and continue\nRead the source.\nCheck the date.\n\n## Notes\nKeep this separate.",
     });
     await request({ action: "add", id: "zz-goal", title: "Second member goal" });
+    await assert.rejects(
+      request({
+        action: "update",
+        id: "zz-goal",
+        expectedRevision: 1,
+        changes: { shortTitle: "X".repeat(41) },
+      }),
+      /shortTitle/u,
+    );
+    await request({
+      action: "update",
+      id: "zz-goal",
+      expectedRevision: 1,
+      changes: { shortTitle: "X".repeat(40) },
+    });
     const activityTime = Date.now();
     await request(
       {
@@ -1502,6 +1518,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.equal(first.topics[0].id, "synthetic-goal");
     assert.equal(first.topics[0].revision, "1");
     assert.equal(first.topics[0].lane, "isolated");
+    assert.equal(Object.hasOwn(first.topics[0], "shortTitle"), false);
     assert.equal(first.topics[0].lastFindingAtMs, activityTime);
     assert.equal(first.topics[0].lastCheckedAtMs, activityTime + 2);
     assert.equal(Object.hasOwn(first.topics[0], "brief"), false);
@@ -1511,6 +1528,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.ok(second.topics[0]);
     assert.equal(second.topics[0].id, "synthetic-goal");
     assert.equal(second.topics[0].lane, "member");
+    assert.equal(second.topics[0].shortTitle, "Fixture goal");
     assert.equal(second.topics[0].lastFindingAtMs, null);
     assert.equal(second.topics[0].lastCheckedAtMs, activityTime + 3);
     assert.equal(typeof second.topics[0].createdAtMs, "number");
@@ -1519,6 +1537,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.ok(Value.Check(ProtectedResearchTopicsResponseSchema, third));
     assert.ok(third.topics[0]);
     assert.equal(third.topics[0].id, "zz-goal");
+    assert.equal(third.topics[0].shortTitle, "X".repeat(40));
     assert.equal(third.topics[0].lane, "member");
     assert.equal(third.nextCursor, undefined);
     const conversationCapabilities = async (capabilities: string) =>
@@ -1538,6 +1557,7 @@ void test("protected Research pages encrypted member lanes with quota and retire
     assert.ok(Value.Check(ProtectedResearchTopicDetailResponseSchema, opened));
     assert.equal(opened.topic.lane, "member");
     assert.equal(opened.topic.title, "Synthetic goal");
+    assert.equal(opened.topic.shortTitle, "Fixture goal");
     assert.match(opened.topic.brief, /^Initial evidence/u);
     assert.equal(opened.topic.revision, "1");
     assert.equal(opened.topic.linkedConversationCount, 0);

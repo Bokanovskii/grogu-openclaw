@@ -42,6 +42,7 @@ const scheduling = {
 };
 const topicFields = {
   title: Type.Optional(nonblank(240)),
+  shortTitle: Type.Optional(nonblank(40)),
   brief: Type.Optional(text(65_536)),
   why: Type.Optional(text(1_000)),
   // parseRequest enforces notesLimit; a schema maxLength would make the core validator reject the
@@ -329,6 +330,7 @@ export type CompletionReceipt = Pick<SessionRef, "sessionKey" | "sessionId"> & {
 export type Topic = {
   id: string;
   title: string;
+  shortTitle: string | null;
   brief: string;
   why: string;
   notes: string;
@@ -543,7 +545,10 @@ export type LedgerOperations = {
     };
     output: {
       topics: (TopicActivityKey &
-        Pick<Topic, "title" | "revision" | "status" | "workState" | "updatedAtMs"> & {
+        Pick<
+          Topic,
+          "title" | "shortTitle" | "revision" | "status" | "workState" | "updatedAtMs"
+        > & {
           automationEndId?: string;
         })[];
       nextCursor: string | null;
@@ -806,7 +811,7 @@ export function requireTopicEnd(fields: Parameters<typeof hasTopicEnd>[0]) {
 const toolIntroduction =
   "Internal shared Research Topics owner; no routine ledger narration to the user. ";
 const sharedEditingDescription =
-  "add needs a new stable slug id and title. update patches supplied fields inside changes and requires expectedRevision. " +
+  "add needs a new stable slug id and title. Set a concise shortTitle of at most 40 characters for new topics. update patches supplied fields inside changes and requires expectedRevision. " +
   "notes is a short lookup summary (max 2,000 characters); each write replaces it, so never append history; details and history go in brief. On conflict reread " +
   "and reconcile, never blindly replay. ";
 

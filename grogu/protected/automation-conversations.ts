@@ -5,7 +5,11 @@ import type {
   ProtectedAutomationCreationReceipt,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
-import type { CompletionReceipt, ResearchPublication } from "../plugins/research-topics/schema.js";
+import type {
+  CompletionReceipt,
+  ResearchPublication,
+  TopicRecord,
+} from "../plugins/research-topics/schema.js";
 import type { StorageAdmission } from "./capacity.js";
 import type {
   createProtectedChatDisclosures,
@@ -444,7 +448,7 @@ export function createProtectedAutomationConversations(input: {
     deliverResearch(
       authority: ConversationAdmission,
       publication: ResearchPublication,
-      topicTitle?: string,
+      topic?: Pick<TopicRecord, "title" | "shortTitle">,
     ): Promise<CompletionReceipt> {
       return serial(authority, async () => {
         if (!publication.resultId) {
@@ -474,7 +478,8 @@ export function createProtectedAutomationConversations(input: {
                     runId: publication.runId,
                     ...source,
                     ...(publication.topicId !== null ? { topicId: publication.topicId } : {}),
-                    ...(topicTitle ? { topicTitle } : {}),
+                    ...(topic && { topicTitle: topic.title }),
+                    ...(topic?.shortTitle && { topicShortTitle: topic.shortTitle }),
                   },
                 }
               : {}),

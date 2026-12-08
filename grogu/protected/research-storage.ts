@@ -214,10 +214,18 @@ export async function readProtectedResearchTopics(
   authority.assertCurrent();
   const candidates = pages
     .flatMap((page, index) =>
-      page.topics.flatMap(({ status, ...topic }) =>
+      page.topics.flatMap(({ status, shortTitle, ...topic }) =>
         status === "expired"
           ? []
-          : [{ ...topic, status, lane: lanes[index]!, revision: String(topic.revision) }],
+          : [
+              {
+                ...topic,
+                ...(shortTitle && { shortTitle }),
+                status,
+                lane: lanes[index]!,
+                revision: String(topic.revision),
+              },
+            ],
       ),
     )
     .toSorted(
@@ -330,6 +338,7 @@ export async function readProtectedResearchTopic(
   const topic: ProtectedResearchTopicDetail = {
     id: record.id,
     title: record.title,
+    ...(record.shortTitle && { shortTitle: record.shortTitle }),
     lane: input.lane,
     revision: String(record.revision),
     status: record.status,
@@ -881,7 +890,7 @@ export function createProtectedResearchStorage(input: {
         deliver(
           publication: ResearchPublication,
           assertCurrent: () => void,
-          topicTitle?: string,
+          topic?: Pick<TopicRecord, "title" | "shortTitle">,
         ): Promise<CompletionReceipt>;
       },
       bindUncommitted = true,
@@ -969,7 +978,7 @@ export function createProtectedResearchStorage(input: {
                     throw new Error("Research delivery has no matching committed native result.");
                   }
                   try {
-                    let topicTitle: string | undefined;
+                    let topic: Pick<TopicRecord, "title" | "shortTitle"> | undefined;
                     if (current.topicId !== null) {
                       const selected = await scope.execute({
                         type: "memberTopic",
@@ -978,21 +987,21 @@ export function createProtectedResearchStorage(input: {
                       if (!selected.topic || selected.closure) {
                         return;
                       }
-                      const topic = await scope.execute({
+                      const currentTopic = await scope.execute({
                         type: "publication",
                         input: { id: current.topicId, expectedRevision: selected.topic.revision },
                       });
                       if (
-                        topic.status === "expired" ||
-                        (topic.status === "active" &&
-                          topic.expiresAtMs !== null &&
-                          topic.expiresAtMs <= Date.now()) ||
-                        topic.createdAtMs !== current.topicCreatedAtMs ||
+                        currentTopic.status === "expired" ||
+                        (currentTopic.status === "active" &&
+                          currentTopic.expiresAtMs !== null &&
+                          currentTopic.expiresAtMs <= Date.now()) ||
+                        currentTopic.createdAtMs !== current.topicCreatedAtMs ||
                         (current.completionId !== null &&
-                          (topic.status !== "completion_pending" ||
-                            topic.completionId !== current.completionId)) ||
+                          (currentTopic.status !== "completion_pending" ||
+                            currentTopic.completionId !== current.completionId)) ||
                         (current.kind === "session" &&
-                          !topic.sessionRefs.some(
+                          !currentTopic.sessionRefs.some(
                             (ref) =>
                               ref.sessionKey === current.sessionKey &&
                               ref.sessionId === current.sessionId,
@@ -1004,14 +1013,14 @@ export function createProtectedResearchStorage(input: {
                           "Research delivery belongs to a retired topic or destination.",
                         );
                       }
-                      topicTitle = topic.title;
+                      topic = { title: currentTopic.title, shortTitle: currentTopic.shortTitle };
                     }
                     await authority.revalidate();
                     assertAdmission();
                     const receipt = await publicationBoundary.deliver(
                       current,
                       assertAdmission,
-                      topicTitle,
+                      topic,
                     );
                     await authority.revalidate();
                     assertAdmission();

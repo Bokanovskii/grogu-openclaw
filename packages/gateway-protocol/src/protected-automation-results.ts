@@ -1,5 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import { researchTopicShortTitle } from "./protected-fields.js";
 import { ProtectedTurnDiagnosticsSchema } from "./protected-turn-diagnostics.js";
 
 const id = Type.String({ minLength: 1 });
@@ -166,6 +167,7 @@ export const ProtectedAutomationInboxEntrySchema = Type.Object(
     readAtMs: Type.Optional(Type.Union([timestamp, Type.Null()])),
     automationName: Type.Optional(Type.String()),
     topicTitle: Type.Optional(Type.String()),
+    topicShortTitle: Type.Optional(researchTopicShortTitle),
     text: Type.Optional(Type.String()),
     // Present only after a confirmed native Main append, for automation-conversations-v1.
     main: Type.Optional(

@@ -267,10 +267,10 @@ function readPersonalTopics(sourceLedger: string): PersonalTopic[] {
   const db = openNodeSqliteDatabase(resolveImmutableSqliteFileUri(source), { readOnly: true });
   try {
     const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-    if (version < 2 || version > 5) {
+    if (version < 2 || version > 6) {
       refuse(
         "source_unsupported",
-        "Use a personal Research ledger snapshot at schema version 2 through 5.",
+        "Use a personal Research ledger snapshot at schema version 2 through 6.",
       );
     }
     const query = getNodeSqliteKysely<LedgerDatabase>(db);
@@ -310,6 +310,7 @@ function addRequest(topic: PersonalTopic): Request {
     action: "add",
     id: topic.id,
     title: topic.title,
+    ...(topic.shortTitle ? { shortTitle: topic.shortTitle } : {}),
     brief: topic.brief,
     why: topic.why,
     notes: topic.notes,

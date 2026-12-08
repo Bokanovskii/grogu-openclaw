@@ -2544,6 +2544,11 @@ Personal ledgers migrate to schema version 5. Older builds cannot read the new
 personal schema or the new encrypted row shape. Repair proceeds forward; do not
 roll back to those builds after a write.
 
+The maintainer also approved an optional short title of up to 40 characters
+for topics (row 154). Version 6 adds one nullable field to the same topic row.
+Older encrypted rows load with no short title. The full title stays canonical,
+and retention does not change. After a write, use version 6 or later to recover.
+
 ## Protected Copilot model grants
 
 Protected schema v32 removes the personal account ID from each Copilot model

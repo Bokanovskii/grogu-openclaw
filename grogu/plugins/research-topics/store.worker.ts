@@ -199,6 +199,7 @@ class Ledger {
     const query = listing.select([
       "id",
       "title",
+      "shortTitle",
       "revision",
       "status",
       "workState",
@@ -529,6 +530,7 @@ class Ledger {
         const row: Topic = {
           id: request.id,
           title: request.title,
+          shortTitle: request.shortTitle?.trim() ?? null,
           brief: request.brief ?? "",
           why: request.why ?? "",
           notes: request.notes ?? "",
@@ -580,6 +582,9 @@ class Ledger {
         r.active(topic);
         const { aliases, tags, sourceIds, sessionRefs, observation, newInformation, ...changes } =
           request.changes;
+        if (changes.shortTitle !== undefined) {
+          changes.shortTitle = changes.shortTitle.trim();
+        }
         if (newInformation && !observation) {
           throw new Error(
             "Describe the new information in observation before extending inactivity.",

@@ -691,10 +691,10 @@ export function createProtectedAutomationConversations(input: {
           resultId: request.resultId,
           ...(request.topicId ? { topicId: request.topicId } : {}),
         };
-        await append(authority, chatId, {
-          operationId: `protected-reply-binding:${request.requestId}`,
-          text: "",
-          binding: { requestId: request.requestId, request, context },
+        const binding = { requestId: request.requestId, request, context };
+        await input.withStorage(authority, "turn", async (storage) => {
+          storage?.charge(Buffer.byteLength(JSON.stringify(binding)));
+          await input.chats.recordConversationBinding(authority, chatId, binding);
         });
         return { chatId, context, created };
       };

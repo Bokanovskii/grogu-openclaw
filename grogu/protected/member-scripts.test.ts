@@ -771,31 +771,18 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   broker.requestHot(scope, "other-binding", opening.model, github);
   await setImmediate();
   assert.equal(calls.filter(({ op }) => op === "readiness.native").length, 2);
-  assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
-    outcome: "pending",
-  });
-  const coldBeforeWarmSettles = await broker.openNativeCopilot(scope, opening);
-  await coldBeforeWarmSettles.close();
+  const workspaceClaim = broker.takeReadyHot(scope, "binding", opening.model, github);
   holdWarmOpen = false;
-  closeUnavailable = true;
   finishWarmOpen.resolve();
-  await setImmediate();
-  assert.match(String(errors.pop()), /Warm close reply unavailable/u);
+  const workspaceSpare = await workspaceClaim;
+  assert.equal(workspaceSpare.outcome, "ready", "Send waits for the in-flight workspace open.");
   assert.equal(
-    (await broker.takeReadyHot(scope, "binding", opening.model, github)).outcome,
-    "no-lease",
-    "Do not prepare a replacement while the old workspace is still owned.",
+    calls.filter(({ op }) => op === "workspace.open").length,
+    2,
+    "The two members open one workspace each.",
   );
-  closeUnavailable = false;
-  t.mock.timers.tick(1_000);
+  await workspaceSpare.session.close();
   await setImmediate();
-  const replacement = await broker.takeReadyHot(scope, "binding", opening.model, github);
-  assert.equal(
-    replacement.outcome,
-    "ready",
-    "A pending miss refills after the retired open settles.",
-  );
-  await replacement.session.close();
   assert.deepEqual(await broker.takeReadyHot(scope, "other-binding", opening.model, github), {
     outcome: "no-lease",
     reason: "host-busy",
@@ -882,7 +869,7 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
 
   holdWarmPreparation = true;
   const beforePending = calls.length;
-  broker.requestHot(scope, "binding", opening.model, github);
+  broker.requestHot(scope, "binding", opening.model, github, undefined, undefined, undefined, true);
   await warmPreparing.promise;
   const cancelled = new AbortController();
   const cancelledClaim = broker.takeReadyHot(
@@ -894,10 +881,11 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   cancelled.abort();
   await assert.rejects(cancelledClaim, { name: "AbortError" });
   const pendingClaim = broker.takeReadyHot(scope, "binding", opening.model, github);
+  broker.requestHot(scope, "new-hint", opening.model, github);
   holdWarmPreparation = false;
   finishWarmPreparation.resolve();
   const preparedClaim = await pendingClaim;
-  assert.equal(preparedClaim.outcome, "ready");
+  assert.equal(preparedClaim.outcome, "ready", "A warm hint must not displace an awaiting Send.");
   assert.equal(await preparedClaim.session.claim(scope), true);
   assert.equal(
     calls.slice(beforePending).filter(({ op }) => op === "workspace.open").length,

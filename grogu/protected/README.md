@@ -174,21 +174,19 @@ When Main is the target, the same member slot restores its exact committed SDK
 journal and prepares that session. Only Send can claim it and publish a reply.
 Send uses the restored lease only for the same journal generation and worker.
 If the journal changed, Send opens the current generation instead.
-An acknowledged hint is not proof that the spare is ready. Send claims only
-a ready spare. Send gives ordinary preparation up to 100 ms to finish once
-its workspace is ready. For Main, this wait begins only once SDK open has been
-dispatched, after journal restoration. Send does not wait for speculative
-workspace admission or a retry. On a pending
-miss, Send starts the normal cold path and the spare retires after its dispatched
-exchange settles. Ordinary claims request a background replacement, including
+An acknowledged hint is not proof that the spare is ready. When Send finds a
+matching preparation in progress, it waits for it instead of opening a second
+workspace. Send can cancel its wait without canceling the preparation. If
+preparation fails, Send can still open a session through the normal cold path.
+Other warm hints cannot replace a spare while Send waits for it.
+Ordinary claims request a background replacement, including
 after a confirmed guest refusal once the refused workspace settles. Main waits for a new
 hint so it does not prepare the journal generation that Send just consumed. Unused spares
 follow the worker's ten-minute
 native idle lifecycle; automations and Research do not create or claim them.
 If a foreground open is in progress, the broker keeps the latest warm hint
 per member briefly and tries it once foreground opens settle. This does not
-block Send or skip the usual authority and resource checks. A pending miss
-also requests a replacement after its retired preparation settles for ordinary chats.
+block Send or skip the usual authority and resource checks.
 An uncertain claim stops the turn rather than
 trying a second session.
 After a workspace-open refusal for capacity or readiness, the broker retries

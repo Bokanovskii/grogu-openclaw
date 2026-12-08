@@ -298,6 +298,8 @@ export async function createSharingFixture(
         | "ownerCopilotAllChats"
         | "ownerCopilotScheduled"
         | "copilotTestSubject"
+        | "ownerTestStorageSubject"
+        | "readPersonalConnectionsStatus"
         | "ownerGmail"
         | "localForegroundCalendarList"
         | "localForegroundRecentMessages"

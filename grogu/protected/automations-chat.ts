@@ -4,6 +4,7 @@ import type { ProtectedAutomationRecord } from "../../packages/gateway-protocol/
 import {
   isAutomationsChatProposalPatch,
   type AutomationsChatBindings,
+  type AutomationProposalValidationErrors,
 } from "./automations-chat/contract.js";
 import {
   listProtectedAutomationRecords,
@@ -18,6 +19,15 @@ import {
 import { isManagedResearchAutomation } from "./managed-research.js";
 
 type Authority = Parameters<typeof listProtectedAutomationRecords>[1];
+
+function invalidProposal(errors: AutomationProposalValidationErrors) {
+  return {
+    status: "invalid" as const,
+    writeApplied: false as const,
+    errors,
+    message: "Correct the listed fields and call automations_propose again. Nothing was saved.",
+  };
+}
 
 export function createProtectedAutomationsChatBindings(input: {
   stateDir: string;
@@ -82,7 +92,7 @@ export function createProtectedAutomationsChatBindings(input: {
           { defaultContextAccess: input.defaultContextAccess },
         );
         if (!validation.valid) {
-          return { status: "invalid", writeApplied: false, errors: validation.errors };
+          return invalidProposal(validation.errors);
         }
         await input.publishProposal({
           id: randomUUID(),
@@ -95,17 +105,13 @@ export function createProtectedAutomationsChatBindings(input: {
     async proposePatch({ automationId, expectedVersion, patch }) {
       return runCurrent(async () => {
         if (!isAutomationsChatProposalPatch(patch)) {
-          return {
-            status: "invalid",
-            writeApplied: false,
-            errors: [
-              {
-                field: "patch",
-                code: "invalid_value",
-                message: "Enter a valid set of proposed changes.",
-              },
-            ],
-          };
+          return invalidProposal([
+            {
+              field: "patch",
+              code: "invalid_value",
+              message: "Enter a valid set of proposed changes.",
+            },
+          ]);
         }
         const current = await readOwned(automationId);
         if (!current) {
@@ -130,7 +136,7 @@ export function createProtectedAutomationsChatBindings(input: {
           },
         );
         if (!validation.valid) {
-          return { status: "invalid", writeApplied: false, errors: validation.errors };
+          return invalidProposal(validation.errors);
         }
         await input.publishProposal({
           id: randomUUID(),

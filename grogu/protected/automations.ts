@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import {
   isValidProtectedAutomationPacing,
@@ -57,6 +58,54 @@ const tooLongMessages: Record<string, string> = {
   whenToNotify: "The notification rule exceeds the byte limit.",
   doneWhen: "The completion rule exceeds the character limit.",
 };
+const diagnosticFields = new Set([
+  ...Object.keys(ProtectedAutomationDraftSchema.properties),
+  "draft",
+  "patch",
+  "model.provider",
+  "model.id",
+  "model.accountGrantId",
+  "fallbackModel.provider",
+  "fallbackModel.id",
+  "fallbackModel.accountGrantId",
+  "fallbackModel.thinking",
+  "fallbackModel.contextSize",
+  "schedule.kind",
+  "schedule.everyMs",
+  "schedule.expr",
+  "schedule.tz",
+  "pacing.minMs",
+  "pacing.maxMs",
+]);
+const diagnosticCodes = new Set([
+  "catalog_unavailable",
+  "invalid_value",
+  "requires_member_context",
+  "too_large",
+  "too_long",
+  "unsupported_agent",
+  "unsupported_context_size",
+  "unsupported_model",
+  "unsupported_schedule",
+  "unsupported_thinking",
+]);
+
+export function projectAutomationValidationFields(value: unknown) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .slice(0, 16)
+    .flatMap((issue: unknown) =>
+      isRecord(issue) &&
+      typeof issue.field === "string" &&
+      (diagnosticFields.has(issue.field) || /^researchTopicIds\.[0-9]{1,2}$/u.test(issue.field)) &&
+      typeof issue.code === "string" &&
+      diagnosticCodes.has(issue.code)
+        ? [{ field: issue.field, code: issue.code }]
+        : [],
+    );
+}
 
 function isProtectedAutomationDraft(value: unknown): value is ProtectedAutomationDraft {
   return Value.Check(ProtectedAutomationDraftSchema, value);
@@ -448,12 +497,14 @@ function resolveSchedule(
 ): { schedule: ProtectedAutomationDraft["schedule"] } | { error: ReturnType<typeof error> } {
   if (schedule.kind === "every") {
     const every = catalog.schedule.everyMs;
-    return catalog.schedule.kinds.includes("every") &&
-      every !== undefined &&
-      schedule.everyMs >= every.minimum &&
-      schedule.everyMs <= every.maximum
+    if (!catalog.schedule.kinds.includes("every") || !every) {
+      return { error: error("schedule", "unsupported_schedule", "Choose a supported schedule.") };
+    }
+    return schedule.everyMs >= every.minimum && schedule.everyMs <= every.maximum
       ? { schedule }
-      : { error: error("schedule", "unsupported_schedule", "Choose a supported schedule.") };
+      : {
+          error: error("schedule.everyMs", "unsupported_schedule", "Choose a supported interval."),
+        };
   }
 
   const cron = catalog.schedule.cron;
@@ -466,7 +517,7 @@ function resolveSchedule(
     const minute = Number(match[1]);
     const hour = Number(match[2]);
     if (minute > 59 || hour > 23) {
-      return { error: error("schedule", "invalid_value", "Enter a valid local time.") };
+      return { error: error("schedule.expr", "invalid_value", "Enter a valid local time.") };
     }
     // Older clients require fixed times without leading zeros.
     expr = `${minute} ${hour} * * ${match[3]}`;
@@ -474,13 +525,22 @@ function resolveSchedule(
     expr = canonicalIntradayCron(schedule.expr);
   }
   if (!cron.timeZones.includes(schedule.tz)) {
-    return { error: error("schedule", "unsupported_schedule", "Choose a supported time zone.") };
+    const exampleZone = cron.timeZones[0];
+    return {
+      error: error(
+        "schedule.tz",
+        "unsupported_schedule",
+        exampleZone
+          ? `Use a supported IANA time zone such as ${exampleZone}.`
+          : "Choose a supported time zone.",
+      ),
+    };
   }
   if (expr === undefined) {
     expr = schedule.expr.trim().replace(/\s+/gu, " ");
     const invalidCron = {
       error: error(
-        "schedule",
+        "schedule.expr",
         "invalid_value",
         "Enter five valid cron fields with a future check.",
       ),

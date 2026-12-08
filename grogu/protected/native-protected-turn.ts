@@ -36,6 +36,7 @@ import {
   protectedUserModelText,
   renderMainAutomationPostContext,
 } from "./automation-notification-text.js";
+import { projectAutomationValidationFields } from "./automations.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { nativePublicationBuffers } from "./member-script-buffers.js";
 import type { ProtectedScriptBroker, ProtectedScriptSession } from "./member-scripts.js";
@@ -697,7 +698,12 @@ export async function runNativeProtectedTurn(options: {
       }
       return { type: "reply" as const, text };
     };
-    const automationOutcome = (status: string, code?: string, message?: string) => {
+    const automationOutcome = (
+      status: string,
+      code?: string,
+      message?: string,
+      validationErrors?: unknown,
+    ) => {
       const text = JSON.stringify({ status, ...(code && { code }), ...(message && { message }) });
       if (trace) {
         trace.result = JSON.stringify({ status, ...(code && { code }) });
@@ -720,11 +726,13 @@ export async function runNativeProtectedTurn(options: {
                       ? ["invalid_draft", "The automation proposal had invalid settings."]
                       : ["tool_failed", "The automation proposal could not be prepared."];
         if (proposal) {
+          const fields = projectAutomationValidationFields(validationErrors);
           console.info(
             "[protected-automation-proposal-failure]",
             JSON.stringify({
               requestId: turn.input.requestId ?? turn.runId,
               reason: failureReason,
+              ...(fields.length > 0 && { fields }),
             }),
           );
         }
@@ -906,7 +914,12 @@ export async function runNativeProtectedTurn(options: {
           : isRecord(error)
             ? error.code
             : undefined;
-      automationOutcome(status, typeof code === "string" ? code : undefined);
+      automationOutcome(
+        status,
+        typeof code === "string" ? code : undefined,
+        undefined,
+        status === "invalid" ? result.details.errors : undefined,
+      );
     }
     if (trace && research) {
       const details = isRecord(result.details) ? result.details : undefined;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Value } from "typebox/value";
+import type { ProtectedAutomationProposal } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import {
   isWithinProtectedAutomationQuietHours,
   ProtectedAutomationCatalogSchema,
@@ -9,9 +10,12 @@ import {
 } from "../../packages/gateway-protocol/src/protected.js";
 import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-scheduler-clock.js";
 import { createProtectedAutomationScheduler } from "./automation-scheduler.js";
+import { createProtectedAutomationsChatBindings } from "./automations-chat.js";
+import { isAutomationsChatProposeParameters } from "./automations-chat/contract.js";
 import {
   createProtectedAutomationCatalog,
   applyProtectedAutomationPatch,
+  projectAutomationValidationFields,
   validateProtectedAutomationDraft,
 } from "./automations.js";
 
@@ -172,9 +176,93 @@ void test("rejects ambiguous, unsupported, or invalid calendar schedules", () =>
     const result = validateProtectedAutomationDraft({ ...baseDraft, schedule }, catalog);
     assert.equal(result.valid, false, JSON.stringify(schedule));
     if (!result.valid) {
-      assert.ok(result.errors.some((entry) => entry.field === "schedule"));
+      assert.ok(
+        result.errors.some(
+          (entry) =>
+            entry.field === (schedule.tz === "America/New_York" ? "schedule.tz" : "schedule.expr"),
+        ),
+      );
     }
   }
+});
+
+void test("a chat proposal can repair a rejected calendar time zone and publish a review card", async () => {
+  const luna: ProtectedModel = {
+    provider: "github-copilot",
+    id: "gpt-6-luna",
+    label: "Luna",
+    thinking: { levels: ["medium"], default: "medium" },
+  };
+  const catalog = createProtectedAutomationCatalog({
+    agents,
+    models: [model, luna],
+    personalModelsAvailable: true,
+    calendarDraftValidationAvailable: true,
+  });
+  assert.ok(catalog);
+  const proposals: ProtectedAutomationProposal[] = [];
+  const tool = createProtectedAutomationsChatBindings({
+    stateDir: "unused",
+    validationCatalog: async () => catalog,
+    defaultContextAccess: "isolated",
+    authority: { profileId: "fixture-owner", assertCurrent: () => {} },
+    revalidate: async () => {},
+    present: () => assert.fail("Draft validation does not load a saved automation."),
+    publishProposal: async (proposal) => {
+      proposals.push(proposal);
+    },
+  });
+  const fixture = {
+    draft: {
+      name: "Museum hours",
+      instructions: "Check the Seattle Art Museum's official opening hours.",
+      whenToNotify: "Notify only when the hours change.",
+      model: { provider: luna.provider, id: luna.id },
+      thinking: "medium",
+      fallbackModel: { ...baseDraft.model, thinking: "ultra" },
+      schedule: { kind: "cron", expr: "0 9 * * 1", tz: "US/Pacific" },
+    },
+  };
+  const propose = (args: unknown) => {
+    assert.ok(isAutomationsChatProposeParameters(args) && args.draft && !args.edit);
+    return tool.proposeCreate({ draft: args.draft });
+  };
+  assert.equal(
+    isAutomationsChatProposeParameters({
+      draft: {
+        ...fixture.draft,
+        quietHours: { start: "22:00", end: "07:00", tz: "America/Los_Angeles" },
+      },
+    }),
+    false,
+  );
+  const invalid = await propose(fixture);
+  assert.equal(invalid.status, "invalid");
+  assert.match(invalid.message, /call automations_propose again/u);
+  assert.deepEqual(invalid.errors, [
+    {
+      field: "schedule.tz",
+      code: "unsupported_schedule",
+      message: "Use a supported IANA time zone such as America/Los_Angeles.",
+    },
+  ]);
+  assert.deepEqual(
+    projectAutomationValidationFields([
+      ...invalid.errors,
+      { field: "private-value", code: "invalid_value" },
+    ]),
+    [{ field: "schedule.tz", code: "unsupported_schedule" }],
+  );
+  assert.equal(proposals.length, 0);
+  fixture.draft.schedule.tz = "America/Los_Angeles";
+  const corrected = await propose(fixture);
+  assert.equal(corrected.status, "proposed");
+  assert.equal(corrected.writeApplied, false);
+  assert.equal(proposals.length, 1);
+  assert.equal(proposals[0]?.kind, "create");
+  assert.deepEqual(proposals[0]?.draft.schedule, fixture.draft.schedule);
+  assert.deepEqual(proposals[0]?.draft.fallbackModel, fixture.draft.fallbackModel);
+  assert.equal(proposals[0]?.draft.agentId, "grogu");
 });
 
 void test("five-field cron validation returns schedules the protected scheduler can run", async (t) => {
@@ -247,7 +335,7 @@ void test("cron validation rejects malformed syntax, unsupported zones and pacin
     "@hourly",
   ]) {
     const result = validate(expr);
-    assert.ok(!result.valid && result.errors.some(({ field }) => field === "schedule"), expr);
+    assert.ok(!result.valid && result.errors.some(({ field }) => field === "schedule.expr"), expr);
   }
   assert.equal(validate("7 * * * *", "America/New_York").valid, false);
   assert.equal(validate("05 07 * * 1-5").valid, true);

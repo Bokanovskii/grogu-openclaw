@@ -27,6 +27,7 @@ import { appendExactAssistantMessageToSessionTranscript } from "../../src/config
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
+import { sdkErrorDiagnosticPrefix } from "../../src/state/protected-feedback.js";
 import { isProtectedConnectorCountTool } from "../../src/state/protected-tool-telemetry.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import {
@@ -59,6 +60,7 @@ import {
 } from "./member-worker-contract.js";
 import {
   NativeGithubToolsUnavailable,
+  NativeJournalOpenFailure,
   NativeSdkCacheMiss,
   NativeWorkerRequestFailure,
   type NativeSession,
@@ -294,6 +296,40 @@ export function nativeSendErrorDiagnostic(
       .join(": "),
     1024,
   );
+}
+
+function nativeSdkErrorDiagnostic(
+  detail: {
+    phase: ReturnType<typeof providerTurnIssue>["phase"];
+    code?: string;
+    rpcCode?: number;
+    httpStatus?: number;
+    message?: string;
+  },
+  accessToken?: string,
+  toolSeen = false,
+) {
+  const clean = (value: string | undefined, bytes: number) => {
+    if (!value) {
+      return undefined;
+    }
+    const text = accessToken ? value.replaceAll(accessToken, "[redacted]") : value;
+    return truncateUtf8Prefix(
+      redactSensitiveText(text, { mode: "tools" }).replace(/\p{Cc}/gu, " "),
+      bytes,
+    );
+  };
+  const { code, message, ...metadata } = detail;
+  const withhold =
+    toolSeen ||
+    /\b(?:tools?|arguments?|payload|function[_ -]?call|mcp)\b/iu.test(
+      `${code ?? ""} ${message ?? ""}`.replaceAll("_", " "),
+    );
+  return `${sdkErrorDiagnosticPrefix}${JSON.stringify({
+    ...metadata,
+    code: code && /^[a-z0-9_.-]{1,96}$/iu.test(code) ? clean(code, 96) : undefined,
+    message: message && withhold ? "Tool-related SDK message withheld." : clean(message, 300),
+  })}`;
 }
 
 function retainedNativeSdkFailure(
@@ -689,18 +725,22 @@ export async function runNativeProtectedTurn(options: {
     );
   };
   const recordFailure = (failure: NativeWorkerRequestFailure["failure"]) => {
-    const { reason: failureReason, status, diagnostic } = failure;
-    if (diagnostic) {
-      const details = [
-        diagnostic.name,
-        status === null ? "" : `HTTP ${status}`,
-        diagnostic.code,
-        diagnostic.message,
-      ].filter(Boolean);
-      const safe = redactSensitiveText(details.join(": "), { mode: "tools" });
-      turn.nativeErrorDiagnostic?.(truncateUtf8Prefix(safe, 1024));
-    }
+    const { reason: failureReason, status } = failure;
     const issue = providerTurnIssue(failure);
+    if (!turn.signal.aborted) {
+      turn.nativeErrorDiagnostic?.(
+        nativeSdkErrorDiagnostic(
+          {
+            phase: issue.phase,
+            code: failure.diagnostic?.code,
+            httpStatus: status ?? undefined,
+            message: failure.diagnostic?.message,
+          },
+          selection.credential?.accessToken,
+          Boolean(lastNativeTool),
+        ),
+      );
+    }
     record(
       selection.provider === "sparky" && (status === 429 || status === 503 || status === 530)
         ? "provider_unavailable"
@@ -1921,6 +1961,18 @@ export async function runNativeProtectedTurn(options: {
         error instanceof ProtectedError &&
         (error.code === "main_journal_open_failed" || error.code === "main_journal_resume_failed")
       ) {
+        if (error instanceof NativeJournalOpenFailure) {
+          const { sdkCode, rpcCode, httpStatus } = error.sdkFailure;
+          turn.nativeErrorDiagnostic?.(
+            nativeSdkErrorDiagnostic({
+              phase: "sdk_session",
+              code: sdkCode,
+              rpcCode,
+              httpStatus,
+              message: error.sdkSummary,
+            }),
+          );
+        }
         turn.nativeTurnFailure?.(
           turnErrorIssue(error, "sdk_session", error),
           undefined,

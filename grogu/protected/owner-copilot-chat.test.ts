@@ -96,7 +96,7 @@ test("only the owner can persist the platform chat fallback; members can use it 
     namedExports: {
       ...copilotApi,
       async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
-        assert.equal(githubToken, "github_pat_syntheticDedicated");
+        assert.ok(["github_pat_syntheticDedicated", "gho_syntheticoauth"].includes(githubToken));
         return {
           apiKey: githubToken,
           source: "fixture",
@@ -163,6 +163,14 @@ test("only the owner can persist the platform chat fallback; members can use it 
         signal.addEventListener("abort", () => resolve(null), { once: true }),
       );
     },
+    readPersonalConnectionsStatus: async (profileId) =>
+      profileId === id("admin")
+        ? [
+            { id: "owner-calendar", kind: "calendar", state: "connected" },
+            { id: "owner-messages", kind: "seaglass", state: "connected" },
+            { id: "owner-gmail", kind: "gmail", state: "connected" },
+          ]
+        : [],
   });
   assert.equal(heartbeatSignal?.aborted, false);
   assert.deepEqual(await ok(await call("recipient", "/model-fallback")), {
@@ -369,10 +377,49 @@ test("only the owner can persist the platform chat fallback; members can use it 
     { accessToken: "gho_syntheticoauth" },
   );
   const accounts = async (headers?: Record<string, string>) =>
-    (await ok(await call("admin", "/model-accounts", { headers }, "model-accounts-server-v1")))
-      .accounts[0].status;
+    (await ok(await call("admin", "/model-accounts", { headers }, ""))).accounts[0].status;
   assert.equal(await accounts(), "ready");
   assert.equal(await accounts(ownerTest), "ready");
+  // Automation model catalogs also list the owner's account models on the test profile.
+  const automationModels = async (headers?: Record<string, string>) =>
+    (
+      await ok(await call("admin", "/automations/catalog", { headers }, "automations-models-v1"))
+    ).models
+      .filter((model: { provider: string }) => model.provider === "github-copilot")
+      .map((model: { id: string }) => model.id);
+  assert.deepEqual(await automationModels(ownerTest), await automationModels());
+  assert.ok((await automationModels(ownerTest)).includes(luna));
+  // Every owner sign-in reports the same status on the test profile.
+  const connections = async (headers?: Record<string, string>) =>
+    (
+      await ok(
+        await call(
+          "admin",
+          "/personal-connections/status",
+          { headers },
+          "personal-connections-status-v2",
+        ),
+      )
+    ).connections;
+  assert.deepEqual(await connections(ownerTest), await connections());
+  assert.deepEqual(
+    (await connections(ownerTest)).map(({ kind }: { kind: string }) => kind).toSorted(),
+    ["calendar", "gmail", "seaglass"],
+  );
+  assert.deepEqual(
+    await ok(await call("admin", "/personal-connections/seats-aero", { headers: ownerTest })),
+    await ok(await call("admin", "/personal-connections/seats-aero")),
+  );
+  assert.equal(
+    (
+      await call("admin", "/personal-connections/seats-aero", {
+        method: "POST",
+        body: {},
+        headers: ownerTest,
+      })
+    ).status,
+    404,
+  );
   refusal = rateLimit;
   const ownerStart = openedModels.length;
   const ownerTurn = await call(
@@ -1749,6 +1796,32 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   };
   const connectors = { syntheticForegroundRecentMessages, syntheticForegroundCalendarList };
   await fixture.restart(connectors);
+  // The owner test profile reads the owner's connectors; only its chat storage is separate.
+  const ownerTestRead = await ok(
+    await call(
+      "admin",
+      "/personal-connections/recent-messages",
+      {
+        method: "POST",
+        body: { sinceTs: 1_789_996_400, beforeTs: 1_790_000_000, limit: 1 },
+        headers: { "x-test-login": "owner-test", "x-grogu-profile": fixture.id("development") },
+      },
+      "foreground-recent-messages-v1",
+    ),
+    201,
+  );
+  await ok(
+    await call(
+      "admin",
+      `/personal-connections/recent-messages/${ownerTestRead.id}`,
+      {
+        method: "DELETE",
+        headers: { "x-test-login": "owner-test", "x-grogu-profile": fixture.id("development") },
+      },
+      "foreground-recent-messages-v1",
+    ),
+    204,
+  );
   process.env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
   const workspaceDir = path.join(stateDir, "workspace");
   const agentDir = path.join(stateDir, "agents", "protected", "agent");
@@ -4236,7 +4309,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   const automationCapabilities = `automation-conversations-v1, automations-context-v1, automation-runs-v1, automation-results-v1, ${PROTECTED_AUTOMATION_MODELS_CAPABILITY}, ${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY}`;
   const automationCall = (route: string, init?: Parameters<typeof call>[2]) =>
     call("admin", route, init, automationCapabilities);
-  await fixture.restart();
+  await fixture.restart({ ownerTestStorageSubject: subjects.development });
   const { automation } = await ok(
     await automationCall("/automations", {
       method: "POST",
@@ -4281,6 +4354,57 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
     }
     return assert.fail("The scheduler stopped before result delivery.");
   }
+  // Owner test profile automations use the owner's model account at run time; their runs stay
+  // in the test client's storage.
+  const ownerTestCall = (route: string, init?: Parameters<typeof call>[2]) =>
+    call(
+      "admin",
+      route,
+      {
+        ...init,
+        headers: {
+          "x-test-login": "owner-test",
+          "x-grogu-profile": fixture.id("development"),
+        },
+      },
+      automationCapabilities,
+    );
+  const ownerTestModels = (await ok(await ownerTestCall("/automations/catalog"))).models;
+  assert.ok(
+    ownerTestModels.some(
+      (model: { provider: string; id: string }) =>
+        model.provider === "github-copilot" && model.id === luna,
+    ),
+  );
+  const { automation: ownerTestAutomation } = await ok(
+    await ownerTestCall("/automations", {
+      method: "POST",
+      body: {
+        name: "Owner test profile pilot",
+        instructions: "Report the synthetic lighthouse result.",
+        whenToNotify: "Report a confirmed result.",
+        doneWhen: "The synthetic result is confirmed.",
+        agentId: "grogu",
+        model: { provider: "github-copilot", id: luna },
+        contextAccess: "isolated",
+        schedule: { kind: "every", everyMs: 60_000 },
+        pacing: { minMs: 60_000, maxMs: 180_000 },
+      },
+    }),
+    201,
+  );
+  const ownerTestRun = waitForRun("manual", ownerTestCall, ownerTestAutomation.id);
+  await ok(
+    await ownerTestCall(`/automations/${ownerTestAutomation.id}/run`, { method: "POST" }),
+    202,
+  );
+  assert.ok((await ownerTestRun).runChatId);
+  assert.equal(
+    (await ok(await automationCall("/automations"))).automations.some(
+      ({ id }: { id: string }) => id === ownerTestAutomation.id,
+    ),
+    false,
+  );
   const manual = waitForRun("manual");
   await ok(await automationCall(`/automations/${automation.id}/run`, { method: "POST" }), 202);
   const { runChatId } = await manual;

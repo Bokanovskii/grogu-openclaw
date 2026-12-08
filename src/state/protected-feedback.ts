@@ -294,10 +294,12 @@ export const protectedFeedbackRetentionMs = protectedFeedbackRetentionDays * pro
 export const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
-export function readRetainedProtectedToolEvidence(db: DatabaseSync, runId: string) {
+export const sdkErrorDiagnosticPrefix = "native-sdk:";
+
+export function readRetainedProtectedTurnEvidence(db: DatabaseSync, runId: string) {
   const schema = getAdmittedSqliteSchemaFacts(db);
   if (!schema) {
-    throw new Error("Protected tool evidence requires an admitted database.");
+    throw new Error("Protected turn evidence requires an admitted database.");
   }
   if (!schema.tables.has("protected_feedback_runs")) {
     return undefined;
@@ -306,10 +308,17 @@ export function readRetainedProtectedToolEvidence(db: DatabaseSync, runId: strin
     db,
     getNodeSqliteKysely<FeedbackDatabase>(db)
       .selectFrom("protected_feedback_runs")
-      .select("tool_calls_json")
+      .select(["tool_calls_json", "error_diagnostic", "status", "chat_id"])
       .where("id", "=", runId),
   ).rows[0];
-  return parseProtectedToolEvidence(row?.tool_calls_json ?? null);
+  const toolEvidence = parseProtectedToolEvidence(row?.tool_calls_json ?? null);
+  const sdkErrorDiagnostic =
+    row?.status === "failed" &&
+    row.chat_id &&
+    row.error_diagnostic?.startsWith(sdkErrorDiagnosticPrefix)
+      ? row.error_diagnostic
+      : undefined;
+  return toolEvidence || sdkErrorDiagnostic ? { toolEvidence, sdkErrorDiagnostic } : undefined;
 }
 const nonNegativeInteger = (value: number | null) =>
   value === null || (Number.isSafeInteger(value) && value >= 0);

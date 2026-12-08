@@ -488,6 +488,10 @@ async function startProtectedRuntimeWithEntries({
     ownerCopilotAllChats: settings.ownerCopilotAllChats,
     ownerCopilotScheduled: settings.ownerCopilotScheduled,
     copilotTestSubject,
+    ownerTestStorageSubject:
+      settings.ownerTestDigest && settings.ownerSubject && settings.testClientId
+        ? protectedTestClientSubject(settings.testClientId)
+        : undefined,
     reportReader:
       settings.reportReaderDigest && settings.ownerSubject && settings.testClientId
         ? (await import("./report-reader.js")).createProtectedReportReader({

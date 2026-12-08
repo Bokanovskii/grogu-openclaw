@@ -177,6 +177,20 @@ export class NativeWorkerRequestFailure extends Error {
   }
 }
 
+export class NativeJournalOpenFailure extends ProtectedError {
+  constructor(
+    readonly sdkFailure: Extract<NativeSessionEvent, { type: "journalOpenFailed" }>,
+    readonly sdkSummary: string,
+  ) {
+    const resuming = sdkFailure.phase === "resume";
+    super(
+      503,
+      resuming ? "main_journal_resume_failed" : "main_journal_open_failed",
+      `The SDK could not ${resuming ? "reopen" : "create"} Main history. ${sdkSummary} No model request was sent.`,
+    );
+  }
+}
+
 const unexpected = () => new MemberWorkerFailure("invalid-request");
 
 export async function openMemberWorkerNativeSession(options: {
@@ -545,11 +559,7 @@ export async function openMemberWorkerNativeSession(options: {
           httpStatus: event.httpStatus,
         })}\n`,
       );
-      throw new ProtectedError(
-        503,
-        event.phase === "resume" ? "main_journal_resume_failed" : "main_journal_open_failed",
-        `The SDK could not ${event.phase === "resume" ? "reopen" : "create"} Main history. ${message} No model request was sent.`,
-      );
+      throw new NativeJournalOpenFailure(event, message);
     }
     if (event.type === "resumeMiss" && journal?.restore) {
       throw new ProtectedError(

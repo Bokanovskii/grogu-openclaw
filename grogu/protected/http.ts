@@ -872,6 +872,8 @@ export function createProtectedHttp(options: {
   ownerCopilotAllChats?: boolean;
   ownerCopilotScheduled?: boolean;
   copilotTestSubject?: string;
+  /** The test client whose automations run with the owner's sign-ins (owner test profile). */
+  ownerTestStorageSubject?: string;
   reportReader?: ReturnType<typeof import("./report-reader.js").createProtectedReportReader>;
   onRemoveSubject?: (subject: string) => void;
   onPolicyChanged?: () => void;
@@ -2984,6 +2986,8 @@ export function createProtectedHttp(options: {
     profile: { id: string; displayName?: string | null };
     /** The owner test profile's acting member; `profile` remains its storage root. */
     principal?: { id: string };
+    /** An owner test profile automation's sign-in owner; defaults to `principal`, then `profile`. */
+    signInPrincipal?: { id: string };
     ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
     countOwnerRoute?: true;
     interactiveOwner?: true;
@@ -3047,6 +3051,8 @@ export function createProtectedHttp(options: {
       completeAutomation,
       textLimit = PROTECTED_TURN_TEXT_LIMIT,
     } = context;
+    // Model accounts and connections follow the acting owner; chat and run storage stay on `profile`.
+    const signInProfileId = (context.principal ?? context.signInPrincipal)?.id ?? profile.id;
     const researchPass = context.researchLane !== undefined;
     if (
       researchPass &&
@@ -3091,12 +3097,7 @@ export function createProtectedHttp(options: {
     context.replySource.validTurn = true;
     const replyContextText = data.replyTo ? quotedReplyPost(data.replyTo) : undefined;
     const fixedModel = configuredTurnModel(data);
-    if (
-      data.account &&
-      (!hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY) ||
-        data.provider !== "github-copilot" ||
-        data.credential)
-    ) {
+    if (data.account && (data.provider !== "github-copilot" || data.credential)) {
       return invalid();
     }
     if (
@@ -3113,9 +3114,7 @@ export function createProtectedHttp(options: {
       (context.ownerCopilot === "test-grant" || context.ownerCopilot === "scheduled-test-grant") &&
       data.accountGrantId !== undefined;
     if (data.accountGrantId || context.fallbackModel?.accountGrantId) {
-      const developmentRecipient = await isDevelopmentModelRecipient(
-        context.principal?.id ?? profile.id,
-      );
+      const developmentRecipient = await isDevelopmentModelRecipient(signInProfileId);
       if (
         (developmentRecipient || testCopilot) &&
         (!testCopilot ||
@@ -3172,7 +3171,7 @@ export function createProtectedHttp(options: {
     }
     // Admission checks the request separately; an admitted run and its title outlive it.
     const accountAuthority = {
-      profileId: context.principal?.id ?? authority.profileId,
+      profileId: signInProfileId,
       assertCurrent: assertGrant,
       revalidate: () => checkGrant(assertGrant),
     };
@@ -3190,7 +3189,7 @@ export function createProtectedHttp(options: {
         await seedDelegatedUsage();
       }
       delegatedLimits.assertAvailable(
-        { ...serverAccount.grant, profileId: profile.id },
+        { ...serverAccount.grant, profileId: signInProfileId },
         serverAccount.limits,
       );
     }
@@ -3752,7 +3751,7 @@ export function createProtectedHttp(options: {
             async validationCatalog() {
               const catalog = await memberAutomationCatalog(
                 request,
-                { ...runAuthority, revalidate: checkRun },
+                { ...runAuthority, profileId: signInProfileId, revalidate: checkRun },
                 confinedAutomationModels,
                 { signal },
               );
@@ -4665,8 +4664,8 @@ export function createProtectedHttp(options: {
                     ...((context.interactiveOwner || context.automationOwner) &&
                       context.automationContextAccess !== "isolated" && {
                         nativeConnectors: bindNativeOwnerConnectors({
-                          profileId: context.principal?.id ?? profile.id,
-                          ...(context.principal && { testProfile: true as const }),
+                          profileId: signInProfileId,
+                          ...(signInProfileId !== profile.id && { testProfile: true as const }),
                           sessionHash: run.sessionHash ?? `run:${run.id}`,
                           runId: run.id,
                           expiresAt: Date.now() + protectedConnectorGrantTimeoutMs,
@@ -4680,7 +4679,7 @@ export function createProtectedHttp(options: {
                     prepareNativeGithubTools: () =>
                       prepareNativeGithubTools({
                         ...runAuthority,
-                        profileId: context.principal?.id ?? profile.id,
+                        profileId: signInProfileId,
                         revalidate: checkRun,
                       }),
                     ...(canUseChatFallback &&
@@ -4704,7 +4703,7 @@ export function createProtectedHttp(options: {
                                 : fallbackServerAccount;
                             if (account?.grant?.id === grantId) {
                               delegatedLimits.assertAvailable(
-                                { ...account.grant, profileId: profile.id },
+                                { ...account.grant, profileId: signInProfileId },
                                 account.limits,
                                 estimatedInput + journalContextTokens,
                               );
@@ -4875,7 +4874,7 @@ export function createProtectedHttp(options: {
                       delegatedUsage.push(
                         delegatedLimits.record(
                           {
-                            profileId: profile.id,
+                            profileId: signInProfileId,
                             provider: record.provider,
                             modelId: record.model,
                           },
@@ -6254,14 +6253,24 @@ export function createProtectedHttp(options: {
           ? ("scheduled" as const)
           : undefined
       : undefined;
+    // Owner test profile automations store runs here but use the owner's sign-ins. A delegated
+    // grant model stays with its recipient, the test client.
+    const signInPrincipal =
+      member.issuer === options.accessIssuer &&
+      member.subject === options.ownerTestStorageSubject &&
+      !definition.model.accountGrantId
+        ? await readCopilotTestAdmission(options.ownerSubject)
+        : undefined;
     const turn = await startProtectedTurn({
       request,
       id: chatId,
       ...authority,
       timing: createProtectedTurnTiming(performance.now()),
       ownerCopilot: scheduledCopilot,
+      ...(signInPrincipal && { signInPrincipal: { id: signInPrincipal.profileId } }),
       automationOwner:
-        member.issuer === options.accessIssuer && member.subject === options.ownerSubject
+        member.issuer === options.accessIssuer &&
+        (member.subject === options.ownerSubject || signInPrincipal)
           ? true
           : undefined,
       countOwnerRoute:
@@ -8810,14 +8819,14 @@ export function createProtectedHttp(options: {
           pathname === "/automations/catalog"
             ? await prepareAutomationModelCatalog(
                 request,
-                { profileId: profile.id, assertCurrent: assertGrant, revalidate },
+                { profileId: principal.id, assertCurrent: assertGrant, revalidate },
                 confinedAutomationModels,
                 proposalModelKey,
                 request.signal,
               )
             : await memberAutomationCatalog(
                 request,
-                { profileId: profile.id, assertCurrent, revalidate },
+                { profileId: principal.id, assertCurrent, revalidate },
                 confinedAutomationModels,
               );
       }
@@ -9802,7 +9811,8 @@ export function createProtectedHttp(options: {
         if (
           !isOwner ||
           identity.kind !== "human" ||
-          identity.ownerTestLane ||
+          // The owner test profile can read the owner's Seats.aero status but not sign in.
+          (identity.ownerTestLane && (method !== "GET" || seatsAeroCallback)) ||
           (method !== "POST" && method !== "GET")
         ) {
           return notFound();
@@ -10062,14 +10072,14 @@ export function createProtectedHttp(options: {
         isOwner &&
         identity.kind === "human" &&
         hasClientCapability(request.headers, PROTECTED_FOREGROUND_GMAIL_SEARCH_CAPABILITY)
-          ? ownerGmail?.canSearch(profile.id)
+          ? ownerGmail?.canSearch(principal.id)
             ? ownerGmail.search
-            : fixtureGmail?.available(profile.id)
+            : fixtureGmail?.available(principal.id)
               ? fixtureGmail
               : undefined
           : undefined;
       const admittedOwnerGmail =
-        isOwner && identity.kind === "human" && ownerGmail?.available(profile.id)
+        isOwner && identity.kind === "human" && ownerGmail?.available(principal.id)
           ? ownerGmail
           : undefined;
       const negotiatedOwnerGmail =
@@ -10091,6 +10101,7 @@ export function createProtectedHttp(options: {
         };
         return {
           ...session,
+          profileId: principal.id,
           signal,
           assertCurrent: assertGmailCurrent,
           revalidate: () => checkGrant(assertGmailCurrent),
@@ -10126,7 +10137,12 @@ export function createProtectedHttp(options: {
         });
       }
       if (path === PROTECTED_OWNER_GMAIL_CONNECTION_PATH) {
-        if (!negotiatedOwnerGmail || (method !== "POST" && method !== "DELETE")) {
+        // The owner test profile reads the owner's Gmail but cannot change its sign-in.
+        if (
+          !negotiatedOwnerGmail ||
+          identity.ownerTestLane ||
+          (method !== "POST" && method !== "DELETE")
+        ) {
           return notFound();
         }
         requireProfile("Reload before changing the Gmail connection.");
@@ -10153,12 +10169,12 @@ export function createProtectedHttp(options: {
           assertCurrent();
           if (
             retiringProfiles.has(profile.id) ||
-            (ownerGmail && !ownerGmail.canSearch(profile.id))
+            (ownerGmail && !ownerGmail.canSearch(principal.id))
           ) {
             unauthorized();
           }
         };
-        const login = { profileId: profile.id, sessionHash: identity.sessionId };
+        const login = { profileId: principal.id, sessionHash: identity.sessionId };
         try {
           const input = await body(request, false, 2048);
           await checkGrant(assertGmailGrant);
@@ -10187,7 +10203,7 @@ export function createProtectedHttp(options: {
         isOwner &&
         identity.kind === "human" &&
         hasClientCapability(request.headers, PROTECTED_FOREGROUND_CALENDAR_LIST_CAPABILITY) &&
-        foregroundCalendar?.available(profile.id, identity.sessionId)
+        foregroundCalendar?.available(principal.id, identity.sessionId)
           ? foregroundCalendar
           : undefined;
       const negotiatedRecentMessages = () =>
@@ -10195,7 +10211,7 @@ export function createProtectedHttp(options: {
         identity.kind === "human" &&
         !localForegroundMessagesReader?.mainOnly &&
         hasClientCapability(request.headers, PROTECTED_FOREGROUND_RECENT_MESSAGES_CAPABILITY) &&
-        foregroundMessages?.available(profile.id, identity.sessionId)
+        foregroundMessages?.available(principal.id, identity.sessionId)
           ? foregroundMessages
           : undefined;
       // Main-only Messages observes the host registration, not a browser read grant.
@@ -10203,12 +10219,12 @@ export function createProtectedHttp(options: {
         isOwner && identity.kind === "human"
           ? [
               ...(foregroundCalendar?.status &&
-              foregroundCalendar.available(profile.id, identity.sessionId)
+              foregroundCalendar.available(principal.id, identity.sessionId)
                 ? [foregroundCalendar.status]
                 : []),
               ...(foregroundMessages?.status &&
               foregroundMessages.available(
-                profile.id,
+                principal.id,
                 localForegroundMessagesReader?.mainOnly
                   ? localForegroundMessagesReader.operator.sessionId
                   : identity.sessionId,
@@ -10225,7 +10241,7 @@ export function createProtectedHttp(options: {
           request.headers,
           PROTECTED_FOREGROUND_MESSAGES_CONVERSATION_CAPABILITY,
         ) &&
-        foregroundConversation?.available(profile.id, identity.sessionId)
+        foregroundConversation?.available(principal.id, identity.sessionId)
           ? foregroundConversation
           : undefined;
       if (
@@ -10284,13 +10300,13 @@ export function createProtectedHttp(options: {
             await revalidateEligibleRead();
             assertReadGrant();
             request.signal.throwIfAborted();
-            return json(choices.choices(profile.id, identity.sessionId));
+            return json(choices.choices(principal.id, identity.sessionId));
           }
           if (method === "POST" && !suffix) {
             const input = await body(request, false, 1024);
             const controller = new AbortController();
             const authority = {
-              profileId: profile.id,
+              profileId: principal.id,
               signal: AbortSignal.any([controller.signal, shutdown.signal]),
               assertCurrent: assertReadGrant,
               revalidate: () => checkGrant(assertReadGrant),
@@ -10900,7 +10916,7 @@ export function createProtectedHttp(options: {
           request.headers,
           PROTECTED_PERSONAL_CONNECTION_READ_APPROVAL_CAPABILITY,
         ) &&
-        options.canApprovePrivatePersonalRead?.(profile.id);
+        options.canApprovePrivatePersonalRead?.(principal.id);
       // Setup completes only through a saved canonical name, never a rendered fallback.
       const accountUser = (displayName: string | null, icon: unknown) => {
         const name = displayName?.trim() ?? "";
@@ -11423,7 +11439,7 @@ export function createProtectedHttp(options: {
         await revalidate();
         let rows: readonly ObservedPersonalConnection[];
         try {
-          const independent = await readPersonalConnectionsStatus?.(profile.id, request.signal);
+          const independent = await readPersonalConnectionsStatus?.(principal.id, request.signal);
           const observed = hasObservedForegroundStatus
             ? await Promise.all(
                 observedForegroundConnections.map((status) => status.observe(request.signal)),
@@ -11751,7 +11767,7 @@ export function createProtectedHttp(options: {
           if (input.automation) {
             const { thinking, ...wanted } = input.automation;
             const catalog = await memberAutomationCatalog(request, {
-              profileId: profile.id,
+              profileId: principal.id,
               assertCurrent,
               revalidate,
             });
@@ -12955,7 +12971,7 @@ export function createProtectedHttp(options: {
           const input = await body(request);
           if (
             !isProtectedModelAccountGrantRequest(input) ||
-            input.recipientPersonId === profile.id
+            input.recipientPersonId === principal.id
           ) {
             return invalid();
           }
@@ -13035,7 +13051,7 @@ export function createProtectedHttp(options: {
             },
           };
           const grantInput = {
-            profileId: profile.id,
+            profileId: principal.id,
             recipientProfileId: input.recipientPersonId,
             modelId: input.modelId,
             regrantId: input.regrantId,
@@ -13071,9 +13087,6 @@ export function createProtectedHttp(options: {
         accountConnection
       ) {
         requireProfile();
-        if (!hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY)) {
-          return notFound();
-        }
         const accountAuthority = { profileId: principal.id, assertCurrent, revalidate };
         if (pathname === "/model-accounts" && method === "GET") {
           return profileJson({ accounts: [await modelAccounts.status(accountAuthority)] });
@@ -13143,9 +13156,7 @@ export function createProtectedHttp(options: {
       if (pathname === "/providers/github-copilot/models" && method === "POST") {
         requireProfile();
         const data = await body(request);
-        const server =
-          isProtectedServerModelCatalogRequest(data) &&
-          hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY);
+        const server = isProtectedServerModelCatalogRequest(data);
         if (
           server &&
           data.accountGrantId &&
@@ -13267,9 +13278,7 @@ export function createProtectedHttp(options: {
         }
         if (
           input.provider !== "sparky" &&
-          (input.provider !== "github-copilot" ||
-            !modelAccounts.available() ||
-            !hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY))
+          (input.provider !== "github-copilot" || !modelAccounts.available())
         ) {
           return noContent();
         }
@@ -13313,7 +13322,7 @@ export function createProtectedHttp(options: {
         const warm = track(
           prepareAutomationModelCatalog(
             request,
-            { profileId: profile.id, assertCurrent: assertGrant, revalidate: checkGrant },
+            { profileId: principal.id, assertCurrent: assertGrant, revalidate: checkGrant },
             confinedAutomationModels,
             proposalModelKey,
             shutdown.signal,
@@ -13383,7 +13392,7 @@ export function createProtectedHttp(options: {
             await seedDelegatedUsage();
           }
           delegatedLimits.assertAvailable(
-            { ...account.grant, profileId: profile.id },
+            { ...account.grant, profileId: principal.id },
             account.limits,
           );
         }
@@ -13404,7 +13413,7 @@ export function createProtectedHttp(options: {
           if (account?.grant) {
             await account.revalidate();
             delegatedLimits.assertAvailable(
-              { ...account.grant, profileId: profile.id },
+              { ...account.grant, profileId: principal.id },
               account.limits,
             );
           } else {

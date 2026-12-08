@@ -2758,7 +2758,15 @@ void test("a done-when watch pauses itself once and still delivers its result", 
   );
   assert.match(
     JSON.stringify(runRequests[0]?.messages),
-    /Cite the exact pages you read with \[source title\]\(https:\/\/full-page-url\)/u,
+    /Link to exact pages read with \[source title\]\(https:\/\/full-page-url\)/u,
+  );
+  assert.match(
+    JSON.stringify(runRequests[0]?.messages),
+    /A news report is only that headline and story items\. Each item says what happened and carries its own source link/u,
+  );
+  assert.match(
+    JSON.stringify(runRequests[0]?.messages),
+    /Put baseline, first-run, comparison or missing-interest notes outside the markers/u,
   );
   const receipts = new Map(
     (runRequests.at(-1)?.messages ?? []).flatMap((message) => {

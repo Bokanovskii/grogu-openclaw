@@ -3605,9 +3605,8 @@ register or require separate budgets for public search and fetch. Existing
 topic links and explicitly configured source budgets are unchanged.
 
 `GET /api/protected/v1/me` lists Sparky and the default GitHub Copilot model
-with their supported reasoning levels. OpenAI and Anthropic connections and
-model routing are disabled. Existing credentials and saved selections are not
-deleted. Select Sparky or GitHub Copilot to resume an affected chat or automation.
+with their supported reasoning levels. The protected service supports only
+Sparky and GitHub Copilot for chat and automation turns.
 A signed-in profile can send its Copilot access token to
 `POST /api/protected/v1/providers/github-copilot/models` to list the chat models
 available to that account. Clients can request the optional account-reported

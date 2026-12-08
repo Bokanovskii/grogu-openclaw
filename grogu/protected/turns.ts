@@ -1264,6 +1264,10 @@ async function runOwnerCopilotChat(
   return undefined;
 }
 
+function isProtectedTurnProvider(provider: string): provider is "sparky" | "github-copilot" {
+  return provider === "sparky" || provider === "github-copilot";
+}
+
 export function createCanonicalProtectedTurns(options: {
   config: OpenClawConfig;
   workspaceDir: string;
@@ -1352,13 +1356,16 @@ export function createCanonicalProtectedTurns(options: {
     })),
     async run(turn: ProtectedTurn): Promise<void> {
       let { provider, model } = turn.input;
+      if (
+        !isProtectedTurnProvider(provider) ||
+        (turn.input.fallback && !isProtectedTurnProvider(turn.input.fallback.provider))
+      ) {
+        throw new ProtectedError(422, "model_unavailable", "Choose Sparky or GitHub Copilot.");
+      }
       const { config } = options;
       let embeddedRule = turn.ownerEmbeddedRule;
       const native =
-        options.nativeDispatcher &&
-        options.scripts &&
-        turn.nativeHistory &&
-        (provider === "sparky" || provider === "github-copilot")
+        options.nativeDispatcher && options.scripts && turn.nativeHistory
           ? { scripts: options.scripts, history: turn.nativeHistory }
           : undefined;
       if (!native && (turn.prepareMainJournal || turn.mainAutomationPosts?.posts.length)) {

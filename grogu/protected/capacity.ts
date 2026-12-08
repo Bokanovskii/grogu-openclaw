@@ -76,6 +76,7 @@ export type StorageAdmission = {
   release(): void;
   charge(bytes: number): void;
   chargeChatCreation(): void;
+  chargeEmptyChatTranscript(bytes: number): void;
   recordCreatedChat(id: string, sessionKey: string): void;
   rollbackFirstTurn(): void;
   chargeAutomationCreate(storedBytes: number): void;
@@ -447,6 +448,7 @@ export function createStorageAdmission(
     assertCurrent: () => void,
     operation:
       | "create"
+      | "create-empty"
       | "first-turn"
       | "turn"
       | "automation"
@@ -477,7 +479,7 @@ export function createStorageAdmission(
         currentLedger.active.delete(currentReservation);
         if (currentLedger.active.size === 0 && ledger === currentLedger) {
           ledger = undefined;
-          // Turn charges bound growth without needing to wait for an exact refresh.
+          // Metered charges bound growth without needing to wait for an exact refresh.
           if (
             options.idleMeasurement &&
             currentLedger.reusable &&
@@ -532,22 +534,24 @@ export function createStorageAdmission(
       };
       // Require space for the whole reservation before using the prepared upper bound.
       const prepared = idle?.account;
+      const createsChat = operation === "create" || operation === "create-empty";
       const reusableAdmission =
         operation === "turn" ||
         operation === "first-turn" ||
+        operation === "create-empty" ||
         operation === "stored-data" ||
         deletesMemory;
       const canUsePrepared = idle?.measured || reusableAdmission;
       idle = undefined;
       const initial =
-        (operation === "create" || operation === "first-turn" ? chatBytes : 0) +
+        (createsChat || operation === "first-turn" ? chatBytes : 0) +
         (operation === "turn" || operation === "first-turn" ? 16 * 1024 : 0);
       if (!ledger) {
         if (!prepared) {
           await measure(mutations ? "untracked-mutation" : unpreparedReason);
         } else if (
           !canUsePrepared ||
-          !(reusableAdmission || operation === "create" || operation === "automation")
+          !(reusableAdmission || createsChat || operation === "automation")
         ) {
           await measure("exact-required");
         } else if (performance.now() - prepared.measuredAt >= idleMeasurementLifetimeMs) {
@@ -608,6 +612,7 @@ export function createStorageAdmission(
       accountMemory(account, profileId);
       const reservation: Reservation = { profileId };
       let stagedFirstTurnFileBytes = operation === "first-turn" ? 0 : undefined;
+      let emptyChatTranscriptBytes = 0;
       const createdChatFiles = new Map<string, { chatId: string; bytes: number }>();
       currentLedger = account;
       currentReservation = reservation;
@@ -702,14 +707,21 @@ export function createStorageAdmission(
         chargeChatCreation() {
           charge(chatBytes);
         },
+        chargeEmptyChatTranscript(bytes) {
+          if (operation !== "create-empty") {
+            throw new Error("Only empty chat creation can reserve its transcript header");
+          }
+          charge(bytes);
+          emptyChatTranscriptBytes += bytes;
+        },
         recordCreatedChat(id: string, sessionKey: string) {
-          if (operation !== "create" && stagedFirstTurnFileBytes === undefined) {
+          if (!createsChat && stagedFirstTurnFileBytes === undefined) {
             throw new Error("Only chat creation can record a new chat");
           }
           account.baseline.set(entryKey({ profileId, id, sessionKey }), {
             profileId,
             id,
-            bytes: chatBytes + (stagedFirstTurnFileBytes ?? 0),
+            bytes: chatBytes + emptyChatTranscriptBytes + (stagedFirstTurnFileBytes ?? 0),
           });
           stagedFirstTurnFileBytes = undefined;
         },

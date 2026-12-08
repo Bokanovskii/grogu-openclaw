@@ -205,7 +205,7 @@ test("only the owner can persist the platform chat fallback; members can use it 
                     : { type: "complete", turnId: frame.turnId, text: `${frame.model} reply.` },
               };
             }
-            assert.ok(frame === null || frame.type === "close", frame?.type);
+            assert.ok(frame === null || frame.type === "close", frame?.type ?? "missing frame");
             return { ...base, admitted: true, frame: null };
           }
           default:
@@ -228,6 +228,9 @@ test("only the owner can persist the platform chat fallback; members can use it 
         sparkyBaseUrl: "https://sparky.example/v1",
         resolveSparkyKey: async () => "synthetic-only",
       });
+    },
+    async steer() {
+      assert.fail("This fixture does not steer turns.");
     },
   });
   const { chat } = await ok(await call("recipient", "/chats", { method: "POST", body: {} }));
@@ -285,6 +288,89 @@ test("only the owner can persist the platform chat fallback; members can use it 
   const developmentEvents = await developmentTurn.text();
   assert.match(developmentEvents, /"code":"provider_credential_required"/u);
   assert.equal(openedModels.length, openedBeforeDevelopment);
+
+  await fixture.restart({ copilotTestSubject: subjects.development });
+  const { chat: disposable } = await ok(
+    await call("development", "/chats", { method: "POST", body: {} }),
+  );
+  const { grant } = await ok(
+    await call(
+      "admin",
+      "/model-accounts/grants",
+      {
+        method: "POST",
+        body: {
+          recipientPersonId: fixture.id("development"),
+          provider: "github-copilot",
+          modelId: luna,
+        },
+      },
+      PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+    ),
+  );
+  const diagnostic = "/model-fallback/diagnostic";
+  const ownerTest = { "x-test-login": "owner-test" };
+  const arm = {
+    method: "PUT",
+    headers: ownerTest,
+    body: { chatId: disposable.id, grantId: grant.id },
+  };
+  assert.equal(
+    (await call("recipient", diagnostic, { method: "PUT", body: arm.body })).status,
+    403,
+  );
+  assert.equal(
+    (await call("development", diagnostic, { method: "PUT", body: arm.body })).status,
+    403,
+  );
+  assert.equal(
+    (await call("admin", "/model-fallback", { ...update, headers: ownerTest })).status,
+    403,
+  );
+  assert.equal(
+    (await call("admin", diagnostic, { ...arm, body: { ...arm.body, chatId: chat.id } })).status,
+    404,
+  );
+  assert.equal((await call("admin", diagnostic, arm)).status, 204);
+  const diagnosticTurn = async () =>
+    call("development", `/chats/${disposable.id}/turns`, {
+      method: "POST",
+      body: {
+        provider: "sparky",
+        model: "synthetic",
+        text: "Diagnostic.",
+        requestId: randomUUID(),
+      },
+    });
+  const simulated = await diagnosticTurn();
+  const simulatedEvents = (await simulated.text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(simulatedEvents.at(-1)?.type, "done", JSON.stringify(simulatedEvents));
+  assert.deepEqual(simulatedEvents.at(-1)?.modelFallback, marker);
+  const { chat: saved } = await ok(await call("development", `/chats/${disposable.id}`));
+  assert.equal(saved.messages.at(-1)?.text, `${luna} reply.`);
+  assert.deepEqual(saved.messages.at(-1)?.modelFallback, marker);
+  assert.deepEqual(openedModels.slice(openedBeforeDevelopment), [luna]);
+  assert.equal((await ok(await call("recipient", "/model-fallback"))).sparkyHealth, "unknown");
+
+  assert.equal(
+    (
+      await call(
+        "admin",
+        `/model-accounts/grants/${grant.id}`,
+        { method: "DELETE" },
+        PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+      )
+    ).status,
+    204,
+  );
+  assert.match(await (await diagnosticTurn()).text(), /"code":"model_account_grant_revoked"/u);
+  assert.deepEqual(openedModels.slice(openedBeforeDevelopment), [luna]);
+  assert.equal((await call("admin", diagnostic, { ...arm, body: { chatId: null } })).status, 204);
+  assert.match(await (await diagnosticTurn()).text(), /"code":"provider_credential_required"/u);
+  assert.deepEqual(openedModels.slice(openedBeforeDevelopment), [luna]);
 });
 
 test("native idle cache uses only exact saved chat history and falls back before sending", async (t) => {

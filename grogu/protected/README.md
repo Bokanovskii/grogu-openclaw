@@ -49,6 +49,17 @@ model selection do not change. The final `done` event and the saved assistant me
 `modelFallback` with `requestedModel`, `effectiveModel`, and
 `reason: "sparky_unavailable"` when the replacement answered.
 
+For deployment verification, the signed-in owner or owner-test lane can use
+`PUT /api/protected/v1/model-fallback/diagnostic` with `{chatId, grantId}`. Use an
+existing disposable non-Main chat on the configured hidden test profile and
+that profile's active Luna grant. Platform fallback must already be enabled
+with Luna selected. The diagnostic applies only to that chat, rechecks the
+grant and its limits, and does not change global Sparky health. A
+`protected.chat-model-fallback` event with phase `diagnostic` identifies the
+chat and run. Clear with `{"chatId":null}` before deleting the disposable chat.
+It clears on listener restart or a fallback setting update and expires after
+ten minutes.
+
 GitHub Copilot accounts can use encrypted server storage with explicit member consent.
 The permission belongs to one member and provider, not to an automation.
 Host administrators can access server-held credentials.

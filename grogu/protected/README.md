@@ -1676,14 +1676,15 @@ the end-to-end proof: qualify checkpoint, continuation, and native fork frames
 on the matching media before stopping the listener for import.
 
 During the journal cutover, stop the protected listener and run the installed
-maintenance command as `groguProtected`. Supply the approved member, chat ID,
-and exact legacy chat version. The command checks saved references and
+maintenance command as `groguProtected`. Supply the approved, bound member's
+profile ID, chat ID, and exact legacy chat version. The configured service test
+profile can be imported without an email. The command checks saved references and
 attachments before committing, then returns the before and after message counts
 and the committed generation. Keep member details and output out of shared logs.
 
 ```sh
 sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run chat-journal-import --json <<'JSON'
-{"email":"member@example.test","chatId":"7754ea74-fecd-408f-b889-9ca105aef568","version":"1800000000000"}
+{"profileId":"fda4a369-4ebe-4899-a381-031407ac9faa","chatId":"7754ea74-fecd-408f-b889-9ca105aef568","version":"1800000000000"}
 JSON
 ```
 

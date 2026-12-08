@@ -376,11 +376,15 @@ async function main() {
       } catch {
         throw new MaintenanceRefused("Supply one valid JSON object on stdin.");
       }
-      const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
-      if (settings.stateDir !== stateDir) {
-        throw new MaintenanceRefused("Alcove config state directory mismatch.");
-      }
-      const result = await withConsoleLogsRoutedToStderr(() => operation(settings, input));
+      const run = async () => {
+        const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
+        if (settings.stateDir !== stateDir) {
+          throw new MaintenanceRefused("Alcove config state directory mismatch.");
+        }
+        return withConsoleLogsRoutedToStderr(() => operation(settings, input));
+      };
+      // Fence test-client rotation through publication; the state owner refuses contention immediately.
+      const result = await (action === "chat-journal-import" ? withSettingsLock(run) : run());
       process.stdout.write(`${JSON.stringify(result)}\n`);
     } catch (error) {
       const failure = publicError(error);

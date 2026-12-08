@@ -17,6 +17,7 @@ import { createStorageAdmission } from "./capacity.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { createProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
+import { protectedTestClientSubject } from "./identity.js";
 import { configureProtectedRuntimeWorkers } from "./runtime-workers.js";
 import { protectedMaxFileBytes, subjectPattern, type parseRuntimeSettings } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
@@ -46,7 +47,7 @@ export function maintenanceEmail(input: string) {
  */
 export async function withOfflineProtectedMember<T>(
   settings: ReturnType<typeof parseRuntimeSettings>,
-  selector: string | { configuredOwner: true },
+  selector: string | { configuredOwner: true } | { profileId: string },
   purpose: string,
   use: (member: {
     profileId: string;
@@ -80,10 +81,18 @@ export async function withOfflineProtectedMember<T>(
     const workerContext = captureProtectedStateWorkerContext(stateDir);
     context = workerContext;
     await prepareProtectedSharedState(stateDir, owner.assertCurrent);
+    const profileId =
+      typeof selector !== "string" && "profileId" in selector ? selector.profileId : undefined;
+    const testSubject =
+      profileId !== undefined && settings.testClientId
+        ? protectedTestClientSubject(settings.testClientId)
+        : undefined;
     const candidates = (await listProtectedAdmissions(stateDir)).filter((entry) =>
       typeof selector === "string"
         ? entry.email !== null && normalizeProtectedEmail(entry.email) === selector
-        : Boolean(settings.ownerSubject) && entry.subject === settings.ownerSubject,
+        : profileId !== undefined
+          ? entry.profileId === profileId
+          : Boolean(settings.ownerSubject) && entry.subject === settings.ownerSubject,
     );
     owner.assertCurrent();
     const [candidate] = candidates;
@@ -94,11 +103,11 @@ export async function withOfflineProtectedMember<T>(
       candidate.issuer !== settings.accessIssuer ||
       !candidate.profileId ||
       !candidate.subject ||
-      !subjectPattern.test(candidate.subject)
+      (!subjectPattern.test(candidate.subject) && candidate.subject !== testSubject)
     ) {
       refuseMaintenance(
         "member_unavailable",
-        "Exactly one active, bound human member must match the maintenance target.",
+        "Exactly one active, bound member must match the maintenance target.",
       );
     }
     const member = { ...candidate, profileId: candidate.profileId, subject: candidate.subject };

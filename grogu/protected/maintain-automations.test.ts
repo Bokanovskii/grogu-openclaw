@@ -28,6 +28,7 @@ import { createProtectedAutomationStorageRecoveryOwner } from "./automation-stor
 import { readProtectedAutomationStorageUsage } from "./automations-store.js";
 import { createStorageAdmission } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
+import { protectedTestClientSubject } from "./identity.js";
 import { maintainProtectedAutomations } from "./maintain-automations.js";
 import { withOfflineProtectedMember } from "./maintain-member.js";
 import { withThinking } from "./models.js";
@@ -39,7 +40,7 @@ import {
 } from "./storage-key.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
 
-async function createOfflineMaintenanceFixture(t: TestContext) {
+async function createOfflineMaintenanceFixture(t: TestContext, testClientId?: string) {
   const home = path.resolve(".artifacts", `automation-maintenance-${randomUUID()}`);
   const stateDir = path.join(home, "state");
   for (const directory of [home, stateDir, path.join(home, "config"), path.join(home, "secrets")]) {
@@ -76,6 +77,7 @@ async function createOfflineMaintenanceFixture(t: TestContext) {
     port: 19789,
     stateDir,
     allowedSubjects: [],
+    ...(testClientId && { testClientId }),
     sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile: delegationFile,
     storageLimits: {
@@ -89,18 +91,19 @@ async function createOfflineMaintenanceFixture(t: TestContext) {
   });
   const setupOwner = await acquireProtectedStateOwner(stateDir);
   assert.ok(setupOwner);
-  const addMember = async (email: string, bound = true) => {
-    const subject = randomUUID();
+  const addMember = async (email: string | null, bound = true, subject: string = randomUUID()) => {
     const identity = { issuer: settings.accessIssuer, subject };
     assert.equal(await addProtectedSubject(stateDir, identity), "added");
-    assert.ok(
-      await bindProtectedAdmission(
-        stateDir,
-        { ...identity, email },
-        setupOwner.assertCurrent,
-        () => {},
-      ),
-    );
+    if (email !== null) {
+      assert.ok(
+        await bindProtectedAdmission(
+          stateDir,
+          { ...identity, email },
+          setupOwner.assertCurrent,
+          () => {},
+        ),
+      );
+    }
     const profile = await ensureCanonicalUserProfileForVerifiedIdentity(identity, {
       env: environment,
     });
@@ -111,10 +114,14 @@ async function createOfflineMaintenanceFixture(t: TestContext) {
   };
   let member;
   let other;
+  let testMember;
   try {
     await provisionProtectedStorageKeyAndMigrate(setupOwner.assertCurrent);
     member = await addMember("member@example.test");
     other = await addMember("other@example.test");
+    if (testClientId) {
+      testMember = await addMember(null, true, protectedTestClientSubject(testClientId));
+    }
     await addMember("unbound@example.test", false);
     const removed = await addMember("removed@example.test");
     const admission = (await listProtectedAdmissions(stateDir)).find(
@@ -144,26 +151,40 @@ async function createOfflineMaintenanceFixture(t: TestContext) {
     await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(environment));
     await closeOpenClawAgentDatabasesAsync(stateDir);
   };
-  return { environment, stateDir, settings, member, other, resetWorkers };
+  return { environment, stateDir, settings, member, other, testMember, resetWorkers };
 }
 
-test("offline chat journal import fences the version and reaches the worker", async (t) => {
-  const { settings, resetWorkers } = await createOfflineMaintenanceFixture(t);
+test("offline chat journal import admits the configured email-null profile and fences the version", async (t) => {
+  const { stateDir, settings, testMember, resetWorkers } = await createOfflineMaintenanceFixture(
+    t,
+    `${"a".repeat(32)}.access`,
+  );
+  assert.ok(testMember);
+  const { profileId } = testMember;
+  const admission = (await listProtectedAdmissions(stateDir)).find(
+    (entry) => entry.profileId === profileId,
+  );
+  assert.equal(admission?.email, null);
   await rm(settings.ownerCopilotDelegationCredentialFile);
-  const email = "member@example.test";
-  const catalog = createProtectedAgentCatalog();
-  await resetWorkers();
-  const { chatId, version } = await withOfflineProtectedMember(
-    settings,
-    email,
-    "seeding a journal import fixture",
-    async ({ authority, openStorage }) => {
-      const { chats } = await openStorage(catalog);
+  const owner = await acquireProtectedStateOwner(stateDir);
+  assert.ok(owner);
+  const { chatId, version } = await (async () => {
+    try {
+      const chats = createProtectedChats({
+        stateDir,
+        usersRoot: await root(path.join(stateDir, "users")),
+        maxChatsPerUser: 100,
+        maxFileBytes: protectedMaxFileBytes,
+        agentCatalog: createProtectedAgentCatalog(),
+      });
+      const authority = { profileId, assertCurrent: owner.assertCurrent };
       const chat = await chats.create(authority, "Journal import fixture");
       const entry = await chats.readEntry(authority, chat.id);
       return { chatId: chat.id, version: String(entry.updatedAt) };
-    },
-  );
+    } finally {
+      owner.release();
+    }
+  })();
   const workerReached = new Error("Fixture worker refused admission");
   const openNativeCopilot = t.mock.fn(async () => {
     throw workerReached;
@@ -178,20 +199,28 @@ test("offline chat journal import fences the version and reaches the worker", as
     },
   });
   const { maintainProtectedChatJournal } = await import("./maintain-chat-journal.js");
-  const runImport = async (expectedVersion: string) => {
+  const runImport = async (expectedVersion: string, configuration = settings) => {
     await resetWorkers();
-    return maintainProtectedChatJournal(settings, { email, chatId, version: expectedVersion });
+    return maintainProtectedChatJournal(configuration, {
+      profileId,
+      chatId,
+      version: expectedVersion,
+    });
   };
+  await assert.rejects(
+    runImport(version, { ...settings, testClientId: `${"b".repeat(32)}.access` }),
+    { code: "member_unavailable" },
+  );
   await assert.rejects(runImport("0"), { code: "version_mismatch" });
   assert.equal(openNativeCopilot.mock.callCount(), 0);
   await assert.rejects(runImport(version), (error) => error === workerReached);
   assert.equal(openNativeCopilot.mock.callCount(), 1);
   await withOfflineProtectedMember(
     settings,
-    email,
+    { profileId },
     "checking the failed import",
     async ({ authority, openStorage }) => {
-      const { chats } = await openStorage(catalog);
+      const { chats } = await openStorage(createProtectedAgentCatalog());
       const entry = await chats.readEntry(authority, chatId);
       assert.equal(String(entry.updatedAt), version);
       assert.equal(entry.protectedSdkJournal, undefined);

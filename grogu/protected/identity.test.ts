@@ -153,6 +153,9 @@ void test("the owner test grant requires live Access and both admissions, with a
   assert.equal(ownerTest.subject, ownerBrowser.subject);
   assert.equal(ownerTest.kind, ownerBrowser.kind);
   assert.equal(ownerTest.ownerTestLane, true);
+  assert.equal(ownerTest.storageSubject, development.subject);
+  assert.equal(ownerBrowser.storageSubject, undefined);
+  assert.equal(development.storageSubject, undefined);
   assert.equal(ownerBrowser.ownerTestLane, undefined);
   assert.equal(development.ownerTestLane, undefined);
   assert.notEqual(ownerTest.sessionId, ownerBrowser.sessionId);

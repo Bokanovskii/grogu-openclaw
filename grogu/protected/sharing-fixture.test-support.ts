@@ -101,7 +101,10 @@ export async function createSharingFixture(
         subject,
         kind: subject === subjects.development ? "development" : "human",
         ...(subject === subjects.admin &&
-          request.headers.get("x-test-login") === "owner-test" && { ownerTestLane: true as const }),
+          request.headers.get("x-test-login") === "owner-test" && {
+            ownerTestLane: true as const,
+            storageSubject: subjects.development,
+          }),
         sessionId: request.headers.get("x-test-login") ?? `session-${subject}`,
         expiresAt,
         assertCurrent() {},

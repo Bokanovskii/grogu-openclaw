@@ -14,6 +14,8 @@ export type VerifiedProtectedIdentity = {
   subject: string;
   kind: "human" | "development";
   ownerTestLane?: true;
+  /** Subject whose profile stores this session's chats, Main, files and automations. */
+  storageSubject?: string;
   displayName?: string;
   email?: string;
   /** Expiry of the stored session record; assertCurrent enforces the assertion's own expiry. */
@@ -360,7 +362,8 @@ export function createCloudflareAccessVerifier(options: {
         issuer: issuer.origin,
         subject,
         kind: testClient && !ownerTestGrant ? ("development" as const) : ("human" as const),
-        ...(ownerTestGrant ? { ownerTestLane: true as const } : {}),
+        // The owner test lane acts as the owner but stores its work in the test client's profile.
+        ...(ownerTestGrant ? { ownerTestLane: true as const, storageSubject: testSubject } : {}),
         ...(mode === "setup" ? { email: lastRemoteRevalidationEmail } : {}),
         // A test client session follows its credential generation, not each short-lived assertion.
         // Its record never expires, so logout lasts until the credential rotates.
@@ -368,7 +371,10 @@ export function createCloudflareAccessVerifier(options: {
         sessionId: testClient
           ? createHash("sha256")
               .update(
-                ownerTestGrant ? "grogu-protected-owner-test\0" : "grogu-protected-test-client\0",
+                // A distinct domain from the pre-split lane, whose sessions bound the owner profile.
+                ownerTestGrant
+                  ? "grogu-protected-owner-test-profile\0"
+                  : "grogu-protected-test-client\0",
               )
               .update(testClient)
               .update("\0")
@@ -432,15 +438,18 @@ export function createCloudflareAccessVerifier(options: {
   });
 }
 
+/** Resolves the storage profile by default; `principal` resolves the acting member's profile. */
 export async function resolveProtectedProfile(
   identity: VerifiedProtectedIdentity,
   options: { env: NodeJS.ProcessEnv; assertCurrent: () => void },
+  role: "storage" | "principal" = "storage",
 ) {
   identity.assertCurrent();
   const profile = await ensureCanonicalUserProfileForVerifiedIdentity(
     {
       issuer: identity.issuer,
-      subject: identity.subject,
+      subject:
+        role === "storage" ? (identity.storageSubject ?? identity.subject) : identity.subject,
       displayName: identity.displayName,
     },
     options,

@@ -341,7 +341,11 @@ test("only the owner can persist the platform chat fallback; members can use it 
     requestedModel: { provider: "sparky", id: "synthetic" },
     effectiveModel: { ...settings.replacementModel, label: "Luna" },
   };
-  const ownerTest = { "x-test-login": "owner-test" };
+  const ownerTest = { "x-test-login": "owner-test", "x-grogu-profile": id("development") };
+  const chatIds = async (member: "admin" | "development") =>
+    (await ok(await call(member, "/chats"))).chats.map((entry: { id: string }) => entry.id);
+  const ownerChatsBefore = await chatIds("admin");
+  const testChatsBefore = await chatIds("development");
   assert.equal(
     (await call("admin", "/model-fallback", { ...update, headers: ownerTest })).status,
     403,
@@ -377,6 +381,9 @@ test("only the owner can persist the platform chat fallback; members can use it 
   assert.equal(ownerEvents.at(-1)?.diagnostics?.attempts[0]?.issue?.reason, "rate_limit");
   assert.equal(ownerEvents.at(-1)?.diagnostics?.attempts[0]?.issue?.httpStatus, 429);
   assert.deepEqual(openedModels.slice(ownerStart), [sparkySdkModel, luna]);
+  // The owner test profile uses the owner's model accounts but stores its chat separately.
+  assert.deepEqual(await chatIds("admin"), ownerChatsBefore);
+  assert.equal((await chatIds("development")).length, testChatsBefore.length + 1);
   for (const [expected, failure, health] of [
     [[sparkySdkModel], undefined, "unknown"],
     [[sparkySdkModel, luna], rateLimit, "unknown"],

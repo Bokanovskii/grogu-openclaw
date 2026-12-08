@@ -6531,11 +6531,17 @@ survives the restart. `GET /healthz` reports listener readiness without user dat
 
 The owner test grant is off until issued. It is a production owner credential:
 the approved Access test client and the separate grant must both be present, and
-the owner and test-client admissions must both remain active. Requests take the
-normal owner paths, with the owner's chats, models, tools, connectors and admin
-rights. This is a separate sign-in: existing connector permissions or approvals
+the owner and test-client admissions must both remain active. Requests act as the
+owner, with the owner's models, model accounts, tools, connectors, research topics
+and admin rights, but they use the test client's profile as storage. Its chats,
+Main, files, memory and automations never appear in the owner's Alcove, and
+`GET /me` returns that storage profile, so clients send it as `X-Grogu-Profile`.
+Research topic tools and `GET /research/topics` read and update the owner's real
+topics. Test chats are never linked to those topics or used as their delivery
+destination; completion, updates and Main notices from a test chat are refused.
+This is a separate sign-in: existing connector permissions or approvals
 that are tied to a particular browser session do not transfer. The grant does not
-replace those checks. Use a dedicated journey chat; changes affect production.
+replace those checks. Use a dedicated journey chat; topic changes affect production.
 
 During approved maintenance, stop the protected listener. From the MacBook
 checkout, issue (or rotate) the one grant directly into the MacBook Keychain:
@@ -6559,8 +6565,11 @@ PROVIDER --model MODEL` (prompt on stdin, response stream on stdout). Add
 `--server-account` to use the owner's saved model account, or `--capabilities`
 to set the journey's normal Alcove capability headers. Keep
 chat output private. The listener logs a `protected-request` event tagged
-`testLane: "owner"` for each request authenticated this way; the marker contains
-no credentials, request path, or content.
+`testLane: "owner"` and `testProfile: true` for each request authenticated this
+way, a `protected-turn-started` event for each test-profile turn, and a
+`native-connector-read` (or `native-connector-read-failed`) event with
+`testProfile: true` for each connector call. The markers contain no credentials,
+request path, or content.
 
 ## Single-use access invites
 

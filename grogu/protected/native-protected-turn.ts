@@ -432,9 +432,14 @@ export async function runNativeProtectedTurn(options: {
   let reason: string | undefined;
   let modelFallback: ProtectedMessage["modelFallback"];
   const selectChatFallback = (fallback: Selection) => {
+    const label = fallback.copilotModel?.model.label;
     modelFallback = {
       requestedModel: { provider: turn.input.provider, id: turn.input.model },
-      effectiveModel: { provider: fallback.provider, id: fallback.model },
+      effectiveModel: {
+        provider: fallback.provider,
+        id: fallback.model,
+        ...(label && { label }),
+      },
       reason: "sparky_unavailable",
     };
     turn.nativeFallbackSelected?.(modelFallback);

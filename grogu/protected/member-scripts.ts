@@ -152,13 +152,15 @@ type PrepareNativeJournal = (
     lease?: import("./sdk-journal-snapshot.js").SdkJournalLease;
   }
 >;
-type WarmNativeJournal = {
-  generation: string;
-  withRestore(
-    open: (prepareJournal: PrepareNativeJournal) => Promise<NativeSession>,
-    signal: AbortSignal,
-  ): Promise<NativeSession>;
-};
+type WarmNativeJournal =
+  | { generation: null }
+  | {
+      generation: string;
+      withRestore(
+        open: (prepareJournal: PrepareNativeJournal) => Promise<NativeSession>,
+        signal: AbortSignal,
+      ): Promise<NativeSession>;
+    };
 type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "start-failed";
 const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
@@ -1594,7 +1596,8 @@ export function createProtectedScriptBroker(options: {
       if (prime && !broker.canPrimeHot(target)) {
         return;
       }
-      const key = hotLeaseKey(binding, model, github, traceSdk, journal?.generation);
+      const journalGeneration = journal?.generation ?? undefined;
+      const key = hotLeaseKey(binding, model, github, traceSdk, journalGeneration);
       const missKey = JSON.stringify([target, key]);
       const noteMiss = (reason: HotMissReason, workerFailure?: ProtectedWorkerStartFailure) => {
         if (!closed) {
@@ -1627,7 +1630,7 @@ export function createProtectedScriptBroker(options: {
             model,
             github,
             traceSdk,
-            journal?.generation,
+            journalGeneration,
           ));
       if (compatible) {
         if (existing.accountCurrent()) {
@@ -1681,7 +1684,12 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       if (warming.has(target)) {
-        if (compatible || journal || existing?.journalGeneration !== undefined || existing?.prime) {
+        if (
+          compatible ||
+          journalGeneration !== undefined ||
+          existing?.journalGeneration !== undefined ||
+          existing?.prime
+        ) {
           existing?.retire();
           defer();
         } else {
@@ -1701,7 +1709,7 @@ export function createProtectedScriptBroker(options: {
         key,
         waitingClaims: 0,
         prime,
-        ...(journal && { journalGeneration: journal.generation }),
+        ...(journalGeneration !== undefined && { journalGeneration }),
         accountCurrent() {
           if (invocation.shutdownSignal?.aborted) {
             return false;
@@ -1752,7 +1760,11 @@ export function createProtectedScriptBroker(options: {
           prepareJournal,
         );
       const prepareSpare = () =>
-        journal ? journal.withRestore(openSpare, lifetime.signal) : openSpare();
+        !journal
+          ? openSpare()
+          : journal.generation === null
+            ? openSpare(async () => ({ leaseId: randomUUID() }))
+            : journal.withRestore(openSpare, lifetime.signal);
       const capacityBeforeAttempt = capacityEpochFor(target, "capacity");
       const usableBeforeAttempt = capacityEpochFor(target, "not-ready");
       const preparation = prepareSpare()
@@ -2015,6 +2027,7 @@ export function createProtectedScriptBroker(options: {
         }
         let journal: (NativeJournalOptions & { sdkSessionId?: string }) | undefined;
         let restoredJournal: NativeSession["restoredJournal"];
+        let freshJournal: NativeSession["freshJournal"];
         if (prepareJournal && native.bootGeneration) {
           const bootGeneration = native.bootGeneration;
           const jobId = randomUUID();
@@ -2027,14 +2040,13 @@ export function createProtectedScriptBroker(options: {
             const { lease, ...journalOptions } = await prepareJournal(worker, fence);
             journal = { ...journalOptions, jobId };
             if (warm) {
-              if (!journal.restore || !journal.sdkSessionId || !lease) {
+              if (journal.restore && journal.sdkSessionId && lease) {
+                restoredJournal = { worker, readWorkerFence: fence, restoredLease: lease };
+              } else if (!journal.restore && !journal.sdkSessionId && !lease) {
+                freshJournal = { worker, readWorkerFence: fence, preparedLeaseId: journal.leaseId };
+              } else {
                 throw new MemberWorkerFailure("not-ready", "readiness.nativeJournal");
               }
-              restoredJournal = {
-                worker,
-                readWorkerFence: fence,
-                restoredLease: lease,
-              };
             }
           } catch (error) {
             try {
@@ -2099,6 +2111,7 @@ export function createProtectedScriptBroker(options: {
         return {
           ...session,
           ...(restoredJournal && { restoredJournal }),
+          ...(freshJournal && { freshJournal }),
           ...(holdResident && {
             async holdResident() {
               const held = await holdResident();

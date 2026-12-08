@@ -1222,7 +1222,11 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 Main, ordinary, side, and automation chats use the native SDK journal. Install
 matching worker media before starting the runtime. Remove `nativeDispatcher: false`
 from older settings. A missing journal or unavailable worker fails closed rather
-than replaying the turn on a legacy runner. Reading a chat does not open an SDK worker.
+than replaying the turn on a legacy runner. Reading a chat does not wait for an SDK worker.
+The interactive spare starts with an empty journal mount. Its first claim binds
+that journal to the new chat; an existing chat instead claims a worker prepared
+with its exact committed generation. Automation runs do not claim interactive
+workers.
 
 The SDK restores the committed history and builds the model request. The host
 keeps account credentials and admits attachments against the current member and

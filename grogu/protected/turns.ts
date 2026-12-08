@@ -105,7 +105,7 @@ export type ProtectedTurn = {
     prepare(
       fence: Pick<
         Parameters<PrepareMainSdkTurn>[0],
-        "worker" | "readWorkerFence" | "restoredLease"
+        "worker" | "readWorkerFence" | "restoredLease" | "preparedLeaseId"
       >,
       resumedFirstGeneration?: string,
     ): ReturnType<PrepareMainSdkTurn>;

@@ -817,6 +817,7 @@ export function createProtectedChats(options: {
       readWorkerFence(): SdkJournalWorkerFence;
       files: Pick<AuthorizedUserFiles, "assertCurrent" | "read" | "create" | "remove">;
       retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
+      preparedLeaseId?: string;
       firstEntry?: SessionEntry;
       truncateTail?: { generation: string; userMessageId: string; replyMessageId: string };
     },
@@ -856,7 +857,7 @@ export function createProtectedChats(options: {
     }
     const current = {
       ...worker,
-      leaseId: restoredLease?.leaseId ?? randomUUID(),
+      leaseId: restoredLease?.leaseId ?? input.preparedLeaseId ?? randomUUID(),
       profileId: authority.profileId,
       chatId,
       lifecycleRevision: entry.lifecycleRevision,
@@ -2359,6 +2360,7 @@ export function createProtectedChats(options: {
       worker: SdkJournalWorkerFence;
       readWorkerFence(): SdkJournalWorkerFence;
       restoredLease?: SdkJournalLease;
+      preparedLeaseId?: string;
       files: AuthorizedUserFiles;
       retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
     }) {
@@ -2373,6 +2375,7 @@ export function createProtectedChats(options: {
       const checkpointsFirstMessage = previous === undefined;
       if (
         (previous?.generation ?? null) !== input.expectedGeneration ||
+        (input.preparedLeaseId !== undefined && (previous || input.restoredLease)) ||
         (!previous && !firstEntry && !entry.protectedSdkJournalPending) ||
         (firstEntry && (previous || input.restoredLease))
       ) {

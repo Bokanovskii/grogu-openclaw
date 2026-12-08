@@ -122,6 +122,11 @@ type Fallback = {
 };
 export type NativeSession = {
   readonly sessionId: string;
+  readonly freshJournal?: {
+    worker: { bootGeneration: string; workspaceId: string; jobId: string };
+    readWorkerFence(): { bootGeneration: string; workspaceId: string; jobId: string };
+    preparedLeaseId: string;
+  };
   readonly restoredJournal?: {
     worker: { bootGeneration: string; workspaceId: string; jobId: string };
     readWorkerFence(): { bootGeneration: string; workspaceId: string; jobId: string };

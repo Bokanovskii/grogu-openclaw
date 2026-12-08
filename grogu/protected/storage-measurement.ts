@@ -23,9 +23,9 @@ export function protectedStorageMeasurement(
 ) {
   return {
     ...options,
-    automationUsage: (profileId: string, assertCurrent: () => void) =>
+    automationUsage: (profileId: string | null, assertCurrent: () => void) =>
       readProtectedAutomationStorageUsage(options.stateDir, profileId, assertCurrent),
-    storedDataUsage: async (_profileId: string, assertCurrent: () => void) => [
+    storedDataUsage: async (_profileId: string | null, assertCurrent: () => void) => [
       ...(await readProtectedResearchStorageUsage(options.stateDir, assertCurrent)),
       ...(await readProtectedFeedbackStorageUsage(
         options.stateDir,

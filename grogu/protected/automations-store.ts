@@ -184,7 +184,7 @@ export async function readProtectedAutomationRecord(
 
 export async function readProtectedAutomationStorageUsage(
   stateDir: string,
-  profileId: string,
+  profileId: string | null,
   assertAuthorityCurrent: () => void,
 ) {
   const workerContext = context(stateDir);
@@ -192,8 +192,10 @@ export async function readProtectedAutomationStorageUsage(
     workerContext,
     (scope) => scope.execute({ type: "protectedAutomations.storageUsage", input: { profileId } }),
     {
-      assertCurrent: () =>
-        assertCurrent(workerContext, { profileId, assertCurrent: assertAuthorityCurrent }),
+      assertCurrent: () => {
+        workerContext.admission.assertCurrent();
+        assertAuthorityCurrent();
+      },
     },
   );
 }

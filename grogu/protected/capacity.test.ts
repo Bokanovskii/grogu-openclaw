@@ -12,7 +12,10 @@ import { createSessionEntryWithTranscript } from "../../src/config/sessions/sess
 import { hasTranscriptArchiveInDatabase } from "../../src/config/sessions/session-accessor.sqlite-archive-read.js";
 import { readSessionEntryReadOnlyInWorker } from "../../src/config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../../src/config/sessions/types.js";
-import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
+import {
+  createAuthorizedUserFiles,
+  type AuthorizedUserFiles,
+} from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../src/state/openclaw-agent-db-readonly.js";
 import { withOpenClawStateDatabaseReadOnly } from "../../src/state/openclaw-state-db-readonly.js";
@@ -25,6 +28,8 @@ import {
 } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
 import { createMemberMemoryFiles } from "./memory-files.js";
+import type { StoredSdkJournal } from "./sdk-journal-snapshot.js";
+import { publishSdkJournalSnapshot } from "./sdk-journal-storage.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 
 void test("retained member memory counts against global and owner storage without chats", async (t) => {
@@ -342,7 +347,7 @@ void test("storage admission reports how long it queued and measured", async (t)
   }
 });
 
-void test("idle measurement removes the scan from a later turn but never bypasses disk or dirty data", async (t) => {
+void test("idle measurement removes the scan from later admissions without bypassing disk or quota", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-idle-capacity-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const profiles = ["first", "second"];
@@ -355,7 +360,6 @@ void test("idle measurement removes the scan from a later turn but never bypasse
   }));
   const limits = { userBytes: 16 * 1024 * 1024, globalBytes: 32 * 1024 * 1024, freeFloorBytes: 1 };
   let background = Promise.resolve();
-  let bytes = 1024;
   let reads = 0;
   const stored = { profileId: "first", id: "retired", bytes: 9 * 1024 * 1024 };
   let remainingStoredBytes = stored.bytes;
@@ -368,7 +372,7 @@ void test("idle measurement removes the scan from a later turn but never bypasse
       capacityEntries: async () => entries,
       transcriptBytes: async () => {
         reads++;
-        return bytes;
+        return 1024;
       },
     },
     async storedDataUsage() {
@@ -388,59 +392,48 @@ void test("idle measurement removes the scan from a later turn but never bypasse
   first.release();
   await background;
   assert.equal(reads, 2 * entries.length);
+  const nearQuotaTurn = await turn();
+  try {
+    assert.equal(nearQuotaTurn.scanMs, 0);
+    assert.equal(reads, 2 * entries.length);
+    assert.throws(() => nearQuotaTurn.charge(7 * 1024 * 1024), { code: "quota_exceeded" });
+  } finally {
+    nearQuotaTurn.release();
+    await background;
+  }
+  const readsAfterNearQuotaTurn = reads;
   remainingStoredBytes = 1024;
   const retirement = { removed: stored, retained: { ...stored, bytes: remainingStoredBytes } };
   admit.retiredStoredData([retirement, retirement]);
   const next = await turn();
   assert.equal(next.scanMs, 0);
   assert.equal(next.scanReason, undefined);
-  assert.equal(reads, 2 * entries.length);
+  assert.equal(reads, readsAfterNearQuotaTurn);
   t.diagnostic(
     `16-chat fixture: cold scan ${first.scanMs.toFixed(2)} ms; prepared scan ${next.scanMs.toFixed(2)} ms; prepared queue ${next.queueMs.toFixed(2)} ms`,
   );
   next.release();
   await background;
-  const authoring = admit.beginUntrackedMutation();
-  const rename = admit.beginUntrackedMutation();
-  const before = reads;
-  authoring("first");
-  await background;
-  assert.equal(reads, before);
-  rename("second");
-  await background;
-  assert.equal(reads, before + entries.length);
-  const authoringTurn = await turn();
-  assert.equal(authoringTurn.scanMs, 0);
-  authoringTurn.release();
-  await background;
-  const finishUntracked = admit.beginUntrackedMutation();
-  try {
-    const duringMutation = await turn();
-    assert.equal(duringMutation.scanReason, "untracked-mutation");
-    duringMutation.release();
-  } finally {
-    finishUntracked("first");
-    await background;
-  }
   admit.retiredStoredData([]);
   const automation = await admit("first", () => {}, "automation");
   assert.equal(automation.scanMs, 0);
+  automation.chargeAutomationCreate(128);
+  automation.settleAutomationCreate(128, true, "new-automation");
+  const readsBeforeAutomationSettlement = reads;
   automation.release();
+  const afterAutomation = await turn();
+  assert.equal(afterAutomation.scanMs, 0);
+  assert.equal(reads, readsBeforeAutomationSettlement);
+  afterAutomation.release();
   await background;
   const nearLimit = await admit("first", () => {}, "automation", 1024);
-  assert.ok(nearLimit.scanMs > 0);
-  assert.equal(nearLimit.scanReason, "headroom");
+  assert.equal(nearLimit.scanReason, undefined);
   assert.throws(() => nearLimit.chargeAutomationCreate(1), { code: "quota_exceeded" });
   nearLimit.release();
   await background;
   limits.freeFloorBytes = Number.MAX_SAFE_INTEGER;
   await assert.rejects(turn(), { code: "storage_full" });
   limits.freeFloorBytes = 1;
-  const finish = admit.beginUntrackedMutation();
-  bytes = limits.userBytes;
-  finish();
-  await assert.rejects(turn(), { code: "quota_exceeded" });
-  await background;
 });
 
 void test("a saved empty chat can send while its background storage refresh is held", async (t) => {
@@ -515,7 +508,7 @@ void test("a saved empty chat can send while its background storage refresh is h
   }
 });
 
-void test("opening Alcove refreshes an expiring idle measurement before the next turn", async (t) => {
+void test("startup and Alcove open prepare storage before the first and later resumed turns", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-idle-refresh-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   let background = Promise.resolve();
@@ -538,8 +531,15 @@ void test("opening Alcove refreshes an expiring idle measurement before the next
     },
     idleMeasurement: { assertCurrent: () => {}, track: (work) => (background = work) },
   });
-  (await admit("member", () => {}, "turn")).release();
-  await background;
+  await admit.initializeMeasurement();
+  const first = await admit("member", () => {}, "turn");
+  try {
+    assert.equal(first.scanReason, undefined);
+    assert.equal(reads, 1, "the turn used the startup measurement");
+  } finally {
+    first.release();
+    await background;
+  }
   const prepared = reads;
   admit.prepareIdleMeasurement("member");
   await background;
@@ -550,9 +550,9 @@ void test("opening Alcove refreshes an expiring idle measurement before the next
   await background;
   await background;
   assert.equal(reads, prepared + 1, "a burst of reads during a refresh scans once");
-  now += 4 * 60_000;
+  now += 6 * 60_000;
   const turn = await admit("member", () => {}, "turn");
-  assert.equal(reads, prepared + 1, "the turn reused the refreshed measurement");
+  assert.equal(reads, prepared + 1, "age alone did not trigger a Send-time scan");
   turn.release();
   await background;
 });
@@ -560,6 +560,14 @@ void test("opening Alcove refreshes an expiring idle measurement before the next
 void test("a metered storage write and follow-up can run while an idle refresh is blocked", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-idle-followup-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const usersRoot = await root(stateDir);
+  const files = await createAuthorizedUserFiles({
+    usersRoot,
+    profileId: "member",
+    assertCurrent() {},
+    maxBytes: 1024,
+  });
+  t.after(() => files.dispose());
   const refreshStarted = Promise.withResolvers<void>();
   const refreshCanFinish = Promise.withResolvers<void>();
   let background = Promise.resolve();
@@ -569,7 +577,7 @@ void test("a metered storage write and follow-up can run while an idle refresh i
   const MiB = 1024 * 1024;
   const admit = createStorageAdmission({
     stateDir,
-    usersRoot: await root(stateDir),
+    usersRoot,
     maxFileBytes: 1024,
     limits: { userBytes: 16 * MiB, globalBytes: 32 * MiB, freeFloorBytes: 1 },
     chats: { capacityEntries: async () => [], transcriptBytes: async () => 0 },
@@ -593,7 +601,7 @@ void test("a metered storage write and follow-up can run while an idle refresh i
   await refreshStarted.promise;
   let next: ReturnType<typeof admit> | undefined;
   try {
-    const metered = await admit("member", () => {}, "stored-data");
+    const metered = await admit("member", () => {}, "artifact");
     try {
       assert.equal(metered.scanMs, 0);
       const reservation = metered.reserveStoredData(MiB / 4);
@@ -602,6 +610,9 @@ void test("a metered storage write and follow-up can run while an idle refresh i
         created: true,
         entries: [{ profileId: "member", id: "receipt", bytes: receiptBytes }],
       });
+      const journal = metered.files(files);
+      await journal.create("chats/chat/journal/retired/chunk", "old journal bytes");
+      await journal.remove("chats/chat/journal/retired");
     } finally {
       metered.release();
     }
@@ -631,6 +642,107 @@ void test("a metered storage write and follow-up can run while an idle refresh i
   } finally {
     refreshCanFinish.resolve();
     (await next)?.release();
+    await background;
+  }
+});
+
+void test("Main replaces journal generations without accumulating quota while refresh is held", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-journal-quota-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const usersRoot = await root(stateDir);
+  const assertCurrent = () => {};
+  const profileId = "member";
+  const chatId = randomUUID();
+  const sdkSessionId = randomUUID();
+  const files = await createAuthorizedUserFiles({
+    usersRoot,
+    profileId,
+    assertCurrent,
+    maxBytes: null,
+  });
+  t.after(() => files.dispose());
+  const journal = {
+    "events.jsonl": Buffer.alloc(100_000, 0x61),
+    "workspace.yaml": Buffer.from("fixture: true\n"),
+  };
+  let current: StoredSdkJournal | null = null;
+  const publish = async (target: AuthorizedUserFiles, badChecksum = false) => {
+    const leaseId = randomUUID();
+    return publishSdkJournalSnapshot({
+      files: target,
+      lease: {
+        leaseId,
+        profileId,
+        chatId,
+        lifecycleRevision: randomUUID(),
+        bootGeneration: randomUUID(),
+        workspaceId: randomUUID(),
+        jobId: randomUUID(),
+        expected: current,
+      },
+      manifest: {
+        leaseId,
+        sdkSessionId,
+        files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
+          name,
+          bytes: journal[name].length,
+          sha256:
+            badChecksum && name === "events.jsonl"
+              ? "0".repeat(64)
+              : createHash("sha256").update(journal[name]).digest("hex"),
+        })),
+      },
+      source: {
+        assertCurrent,
+        async read(name, offset, limit) {
+          const raw = journal[name];
+          const data = raw.subarray(offset, offset + limit);
+          return { data, totalBytes: raw.length, eof: offset + data.length === raw.length };
+        },
+      },
+      async commit(next, acknowledge) {
+        current = next;
+        acknowledge();
+      },
+      retainForRecovery: (_generation, error) => assert.fail(String(error)),
+    });
+  };
+  await publish(files);
+  let scans = 0;
+  let background = Promise.resolve();
+  const admit = createStorageAdmission({
+    stateDir,
+    usersRoot,
+    maxFileBytes: null,
+    limits: { userBytes: 360_000, globalBytes: 360_000, freeFloorBytes: 1 },
+    chats: {
+      capacityEntries: async () => {
+        scans++;
+        return [{ profileId, id: chatId, sessionKey: "key", updatedAt: 0, transient: false }];
+      },
+      transcriptBytes: async () => 0,
+    },
+    idleMeasurement: { assertCurrent, track: (work) => (background = work) },
+  });
+  await admit.initializeMeasurement();
+  const held = await admit("other", assertCurrent, "turn");
+  try {
+    for (const badChecksum of [false, true, false, false]) {
+      const turn = await admit(profileId, assertCurrent, "turn");
+      try {
+        if (badChecksum) {
+          await assert.rejects(publish(turn.files(files), true), /checksum did not match/u);
+        } else {
+          await publish(turn.files(files));
+        }
+      } finally {
+        turn.release();
+      }
+    }
+    assert.equal((await files.list(`chats/${chatId}/sdk-journal`)).length, 1);
+    assert.equal(scans, 1);
+  } finally {
+    held.release();
     await background;
   }
 });
@@ -707,7 +819,7 @@ void test("cleaned-up uploads do not carry stale shared charges into a new burst
         try {
           const turnBytes = 16 * 1024;
           other.charge(8 * MiB - turnBytes);
-          next.charge(8 * MiB - 4 * turnBytes);
+          next.charge(8 * MiB - 2 * turnBytes);
           assert.throws(() => next.charge(1), { code: "quota_exceeded" });
         } finally {
           next.release();
@@ -730,7 +842,7 @@ void test("a mutation during idle measurement cannot publish the old shared quot
   let background = Promise.resolve();
   let reads = 0;
   let storedBytes = 0;
-  let mutated = false;
+  let mutation: Promise<void> | undefined;
   let hostChecks = 0;
   const admit = createStorageAdmission({
     stateDir,
@@ -741,17 +853,31 @@ void test("a mutation during idle measurement cannot publish the old shared quot
     async storedDataUsage() {
       if (++reads === 2) {
         setImmediate(() => {
-          const finish = admit.beginUntrackedMutation();
-          storedBytes = 16 * 1024 * 1024;
-          mutated = true;
-          finish("other");
+          mutation = (async () => {
+            const storage = await admit("other", () => {}, "artifact");
+            try {
+              const bytes = 15 * 1024 * 1024;
+              const write = storage.reserveStoredData(bytes);
+              storedBytes = bytes;
+              write.settle({
+                created: true,
+                entries: [{ profileId: "other", id: "entry-0", bytes: storedBytes }],
+              });
+            } finally {
+              storage.release();
+            }
+          })();
         });
       }
-      return Array.from({ length: 2048 }, (_, i) => ({
+      const entries = Array.from({ length: 2048 }, (_, i) => ({
         profileId: "other",
-        id: `entry-${i}`,
-        bytes: i === 0 ? storedBytes : 0,
+        id: `entry-${i + 1}`,
+        bytes: 0,
       }));
+      if (storedBytes) {
+        entries.push({ profileId: "other", id: "entry-0", bytes: storedBytes });
+      }
+      return entries;
     },
     idleMeasurement: {
       assertCurrent: () => {
@@ -764,14 +890,18 @@ void test("a mutation during idle measurement cannot publish the old shared quot
   });
   (await admit("member", () => {}, "turn")).release();
   await background;
-  assert.ok(mutated, "idle receipt processing yields to waiting listener work");
+  assert.ok(mutation, "idle receipt processing yields to waiting listener work");
+  await mutation;
   await background; // Replacement scan requested during the old scan.
   assert.equal(reads, 3);
   assert.ok(hostChecks < 100, "idle measurement must not open the host lock per receipt");
-  await assert.rejects(
-    admit("member", () => {}, "create"),
-    { code: "quota_exceeded" },
-  );
+  const next = await admit("member", () => {}, "turn");
+  assert.equal(next.scanMs, 0);
+  try {
+    assert.throws(() => next.reserveStoredData(2 * 1024 * 1024), { code: "quota_exceeded" });
+  } finally {
+    next.release();
+  }
   await background;
 });
 
@@ -825,7 +955,7 @@ void test("deleted chats free quota while another member is still running", asyn
     stateDir,
     usersRoot,
     maxFileBytes: 1024,
-    limits: { userBytes: 65_536, globalBytes: 65_536, freeFloorBytes: 1 },
+    limits: { userBytes: 90_000, globalBytes: 90_000, freeFloorBytes: 1 },
     chats: {
       async capacityEntries() {
         return present
@@ -845,16 +975,20 @@ void test("deleted chats free quota while another member is still running", asyn
       },
     },
   });
-  const first = await admit("first", () => {}, "turn");
+  const other = await admit("second", () => {}, "turn");
   try {
+    const first = await admit("first", () => {}, "turn");
+    try {
+      first.chargeChatTranscript("one", 20_000);
+    } finally {
+      first.release();
+    }
     present = false;
     admit.deletedChat("first", "one");
-    first.charge(20_000);
+    other.charge(55_000);
   } finally {
-    first.release();
+    other.release();
   }
-  const second = await admit("second", () => {}, "create");
-  second.release();
 });
 
 void test("deleting a newly created chat frees its reservation during another turn", async (t) => {
@@ -921,8 +1055,8 @@ void test("deleting a retried first chat refunds only its committed uploads", as
   retry.release();
   await files.remove("chats/new");
   admit.deletedChat("member", "new");
-  // Only the accepted turn's 16 KiB admission remains after deleting the chat and its upload.
-  held.charge(limit - 16 * 1024);
+  // Both turns settled, and the chat and its upload are gone.
+  held.charge(limit);
   assert.throws(() => held.charge(1), { code: "quota_exceeded" });
 });
 
@@ -958,12 +1092,12 @@ void test("deletion during the initial scan does not leave a stale charge", asyn
   (await admission).release();
 });
 
-void test("quota rescans do not double-charge a running turn's persisted transcript", async (t) => {
+void test("a deletion receipt makes room for a new chat without rescanning a running turn", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const usersRoot = await root(stateDir);
-  let present = true;
+  let measurements = 0;
   let transcriptBytes = 0;
   const admit = createStorageAdmission({
     stateDir,
@@ -972,19 +1106,10 @@ void test("quota rescans do not double-charge a running turn's persisted transcr
     limits: { userBytes: 95_000, globalBytes: 95_000, freeFloorBytes: 1 },
     chats: {
       async capacityEntries() {
+        measurements++;
         return [
           { profileId: "first", id: "one", sessionKey: "one", updatedAt: 1, transient: false },
-          ...(present
-            ? [
-                {
-                  profileId: "second",
-                  id: "two",
-                  sessionKey: "two",
-                  updatedAt: 1,
-                  transient: false,
-                },
-              ]
-            : []),
+          { profileId: "second", id: "two", sessionKey: "two", updatedAt: 1, transient: false },
         ];
       },
       async transcriptBytes(id) {
@@ -996,52 +1121,13 @@ void test("quota rescans do not double-charge a running turn's persisted transcr
   try {
     first.charge(10_000);
     transcriptBytes = 10_000;
-    present = false;
+    admit.deletedChat("second", "two");
     const second = await admit("second", () => {}, "create");
     second.release();
+    assert.equal(measurements, 1);
   } finally {
     first.release();
   }
-});
-
-void test("quota rescan restarts when the last running turn finishes during the scan", async (t) => {
-  const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
-  await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
-  const usersRoot = await root(stateDir);
-  let scanStarted!: () => void;
-  const started = new Promise<void>((resolve) => {
-    scanStarted = resolve;
-  });
-  let finishScan!: () => void;
-  const blocked = new Promise<void>((resolve) => {
-    finishScan = resolve;
-  });
-  let scans = 0;
-  const admit = createStorageAdmission({
-    stateDir,
-    usersRoot,
-    maxFileBytes: 1024,
-    limits: { userBytes: 32_768, globalBytes: 32_768, freeFloorBytes: 1 },
-    chats: {
-      async capacityEntries() {
-        if (++scans === 2) {
-          scanStarted();
-          await blocked;
-        }
-        return [];
-      },
-      async transcriptBytes() {
-        return 0;
-      },
-    },
-  });
-  const first = await admit("first", () => {}, "turn");
-  const next = admit("second", () => {}, "create");
-  await started;
-  first.release();
-  finishScan();
-  (await next).release();
 });
 
 void test("failed file writes do not consume another member's quota", async (t) => {
@@ -1178,62 +1264,6 @@ void test("file replacements charge only the retained bytes against shared quota
   }
 });
 
-void test("a scan during an untracked write cannot credit bytes it did not measure", async (t) => {
-  const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
-  await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
-  const usersRoot = await root(stateDir);
-  const files = await createAuthorizedUserFiles({
-    usersRoot,
-    profileId: "first",
-    maxBytes: 25_000,
-    assertCurrent() {},
-  });
-  t.after(() => files.dispose());
-  const name = "chats/one/file.bin";
-  await files.create(name, "x");
-  const scanReadFiles = Promise.withResolvers<void>();
-  const finishScan = Promise.withResolvers<void>();
-  const admit = createStorageAdmission({
-    stateDir,
-    usersRoot,
-    maxFileBytes: 25_000,
-    limits: { userBytes: 130_000, globalBytes: 130_000, freeFloorBytes: 1 },
-    chats: {
-      capacityEntries: async () => [
-        { profileId: "first", id: "one", sessionKey: "key", updatedAt: 1, transient: false },
-      ],
-      transcriptBytes: async () => 0,
-    },
-    async storedDataUsage() {
-      scanReadFiles.resolve();
-      await finishScan.promise;
-      return [];
-    },
-  });
-  const finishMutation = admit.beginUntrackedMutation();
-  const measuring = admit("first", () => {}, "turn");
-  try {
-    await scanReadFiles.promise;
-    await files.write(name, "x".repeat(20_000));
-  } finally {
-    finishMutation();
-    finishScan.resolve();
-  }
-  const first = await measuring;
-  try {
-    const second = await admit("second", () => {}, "turn");
-    try {
-      await first.files(files).write(name, "x");
-      assert.throws(() => second.reserveStoredData(60_000), { code: "quota_exceeded" });
-    } finally {
-      second.release();
-    }
-  } finally {
-    first.release();
-  }
-});
-
 void test("nested file creation reserves the directories counted by storage scans", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
@@ -1276,7 +1306,7 @@ void test("nested file creation reserves the directories counted by storage scan
   }
 });
 
-void test("a quota rescan during a replacement does not block an admitted turn", async (t) => {
+void test("a pending file replacement does not block an admitted turn", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));
@@ -1409,7 +1439,7 @@ void test("a failed file operation still charges data committed before the error
   }
 });
 
-void test("quota rescans keep in-flight file writes reserved", async (t) => {
+void test("in-flight file writes remain reserved after the turn releases", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));

@@ -72,6 +72,7 @@ void test("protected chunks publish without remote access work and stop at local
     maxChatsPerUser: 10,
     maxFileBytes: 64_000,
     storageLimits: { globalBytes: 16_000_000, userBytes: 8_000_000, freeFloorBytes: 1 },
+    assertStorageHostCurrent() {},
     verifyIdentity: async (request) => {
       const subject = request.headers.get("cookie")!;
       return {
@@ -130,6 +131,7 @@ void test("protected chunks publish without remote access work and stop at local
       process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = priorKeyFile;
     }
   });
+  await app.initializeStorageMeasurement();
   const call = (subject: string, route: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
     headers.set("origin", origin);
@@ -298,6 +300,7 @@ void test("protected chunks publish without remote access work and stop at local
   assert.equal(timing.outcome, "complete");
   assert.ok(Number.isInteger(timing.turnOrdinal) && Number(timing.turnOrdinal) >= 1);
   assert.equal(timing.activeTurns, 1);
+  assert.equal(timing.storageScanMs, 0, "the saved chat's first Send uses startup accounting");
   for (const note of ["storageQueueMs", "storageScanMs", ...processLoadNotes]) {
     assert.ok(Number.isInteger(timing[note]) && Number(timing[note]) >= 0);
   }
@@ -370,6 +373,35 @@ void test("protected chunks publish without remote access work and stop at local
       remoteFixtureMs: 100,
     }),
   );
+  await t.test("reopened saved chats and Main also send without a storage scan", async () => {
+    const main = await call("smooth", "/conversations/main", {
+      headers: {
+        "x-grogu-profile": smooth.profileId,
+        "x-alcove-capabilities": "automation-conversations-v1",
+      },
+    });
+    assert.equal(main.status, 200, await main.clone().text());
+    const { chatId } = await main.json();
+    for (const route of [smooth.route, `/chats/${chatId}`]) {
+      assert.equal((await call("smooth", route)).status, 200, route);
+      // Unmatched writes used to drop the ledger before the handler returned 404.
+      assert.equal((await call("smooth", `${route}/unknown`, { method: "POST" })).status, 404);
+      const before = timingLogs.length;
+      const reply = await start("smooth", smooth.profileId, route);
+      assert.equal(reply.status, 200, await reply.clone().text());
+      assert.match(await reply.text(), /"type":"done"/u);
+      assert.equal(timingLogs.length, before + 1);
+      const admission: unknown = JSON.parse(timingLogs[before]!);
+      assert.ok(isRecord(admission));
+      assert.equal(admission.storageScanMs, 0, route);
+      assert.ok(isRecord(admission.marks));
+      assert.equal(
+        Object.keys(admission.marks).some((mark) => mark.startsWith("storageScan")),
+        false,
+        route,
+      );
+    }
+  });
   await t.test("provider-load progress reaches only clients that negotiate it", async () => {
     const member = await setup("load-progress");
     const offered: boolean[] = [];

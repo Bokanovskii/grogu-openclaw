@@ -1299,6 +1299,7 @@ export function createProtectedMemberArtifacts(options: {
         ...(source?.chatId === chatId ? { source: { chatId } } : {}),
       };
     },
+    recover: (scope: Scope) => exclusive(scope, () => recover(scope)),
     migrate: (scope: Scope) => exclusive(scope, () => migrate(scope)),
     restoreLegacyLayout: (scope: Scope, dryRun: boolean) =>
       exclusive(scope, () => restoreLegacyLayout(scope, dryRun)),

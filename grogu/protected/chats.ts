@@ -59,6 +59,7 @@ import {
   buildForkedChildTranscriptEvents,
   resolveParentForkSourceTranscript,
 } from "../../src/config/sessions/session-accessor.sqlite-parent-fork.js";
+import { canonicalizeTranscriptEventMedia } from "../../src/config/sessions/session-accessor.sqlite-transcript-store.js";
 import { isIndexedSessionEntry } from "../../src/config/sessions/session-entry-codec.js";
 import { sessionCreatorProfileId } from "../../src/config/sessions/session-entry-provenance.js";
 import {
@@ -3965,6 +3966,7 @@ export function createProtectedChats(options: {
       authority: ProtectedChatAuthority,
       parentId: string,
       input: { requestId: string; title?: string; selectedAgentId?: string },
+      reserveTranscript?: (bytes: number) => void,
     ): Promise<{ chat: ProtectedChatSummary; created: boolean }> {
       authority.assertCurrent();
       const requested = await readEntry(authority, parentId);
@@ -4052,9 +4054,18 @@ export function createProtectedChats(options: {
           scope(authority, id),
           ({ existingEntry }) => {
             authority.assertCurrent();
-            return existingEntry
-              ? { ok: false, error: "Chat identity collision" }
-              : { ok: true, entry, transcriptEvents: forkEvents };
+            if (existingEntry) {
+              return { ok: false, error: "Chat identity collision" };
+            }
+            reserveTranscript?.(
+              forkEvents.reduce<number>(
+                (bytes, event) =>
+                  bytes +
+                  Buffer.byteLength(JSON.stringify(canonicalizeTranscriptEventMedia(event))),
+                0,
+              ),
+            );
+            return { ok: true, entry, transcriptEvents: forkEvents };
           },
           { requireWriteSuccess: true, commitGuard: authority.assertCurrent },
         );
@@ -4277,6 +4288,7 @@ export function createProtectedChats(options: {
       removeChatFiles: () => Promise<void>,
       sideChatIds: readonly string[] = [],
       sideChatVersions?: readonly { id: string; version: string }[],
+      onDeleted?: (id: string) => void,
     ) {
       const target = scope(authority, id);
       const ids = [id, ...sideChatIds];
@@ -4345,6 +4357,7 @@ export function createProtectedChats(options: {
               requireWriteSuccess: true,
             });
             if (result.deletedEntry) {
+              onDeleted?.(selected.id);
               sdkProjection.clear({ profileId: authority.profileId, chatId: selected.id });
               await options.retireIdleNativeChat?.(authority.profileId, selected.id);
             }

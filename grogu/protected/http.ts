@@ -439,7 +439,7 @@ import {
   managedResearchMemberPatchKeys,
   managedResearchRequestId,
 } from "./managed-research.js";
-import { createProtectedMemberArtifacts } from "./member-artifacts.js";
+import { createProtectedMemberArtifacts, runProtectedArtifacts } from "./member-artifacts.js";
 import type { createProtectedMemberMemory } from "./member-memory.js";
 import {
   MemberWorkerFailure,
@@ -2262,7 +2262,7 @@ export function createProtectedHttp(options: {
         throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
       }
     },
-    async withStorage(authority, kind, operation, createdChatId) {
+    async withStorage(authority, kind, operation, chatId) {
       if (!admitStorage) {
         throw new ProtectedError(503, "unavailable", "Conversation storage is unavailable.");
       }
@@ -2288,14 +2288,14 @@ export function createProtectedHttp(options: {
           await grant.storageLimit(authority.assertCurrent),
         );
         const admittedStorage = storage;
-        const result = await withTranscriptWriteBudget(storage.charge, () =>
-          operation(admittedStorage),
+        const result = await withTranscriptWriteBudget(
+          kind === "turn"
+            ? (bytes) => admittedStorage.chargeChatTranscript(chatId, bytes)
+            : storage.charge,
+          () => operation(admittedStorage),
         );
-        if (kind === "create" && createdChatId) {
-          storage.recordCreatedChat(
-            createdChatId,
-            chats.scope(authority, createdChatId).sessionKey,
-          );
+        if (kind === "create") {
+          storage.recordCreatedChat(chatId, chats.scope(authority, chatId).sessionKey);
         }
         return result;
       } finally {
@@ -3455,13 +3455,8 @@ export function createProtectedHttp(options: {
                 {
                   unprepared: "storageScanUnprepared",
                   nonreusable: "storageScanNonreusable",
-                  "untracked-mutation": "storageScanUntrackedMutation",
                   "artifact-recovery": "storageScanArtifactRecovery",
                   "accounting-change": "storageScanAccountingChange",
-                  expired: "storageScanExpired",
-                  headroom: "storageScanHeadroom",
-                  "exact-required": "storageScanExactRequired",
-                  "ledger-released": "storageScanLedgerReleased",
                 } as const
               )[storage.scanReason],
             );
@@ -3576,8 +3571,14 @@ export function createProtectedHttp(options: {
                 },
               );
             firstAbsent = false;
+            const firstTurnStorage = storage;
             const saved = await timing.admissionStep("firstMessageCommit", () =>
-              storage ? withTranscriptWriteBudget(storage.charge, save) : save(),
+              firstTurnStorage
+                ? withTranscriptWriteBudget(
+                    (bytes) => firstTurnStorage.chargeChatTranscript(id, bytes),
+                    save,
+                  )
+                : save(),
             );
             firstRecorder = saved.recorder;
             currentEntry = saved.entry;
@@ -3874,7 +3875,9 @@ export function createProtectedHttp(options: {
           timestamp: Date.now(),
           parentLifecycleRevision,
         });
-      await (storage ? withTranscriptWriteBudget(storage.charge, save) : save());
+      await (storage
+        ? withTranscriptWriteBudget((bytes) => storage.chargeChatTranscript(id, bytes), save)
+        : save());
       await checkRun();
     };
     let chatPublicationRequested = false;
@@ -4947,7 +4950,12 @@ export function createProtectedHttp(options: {
                   requests: modelRequests,
                   activityDurations: activityDurations(timedActivity),
                 });
-              await (storage ? withTranscriptWriteBudget(storage.charge, saveUsage) : saveUsage());
+              await (storage
+                ? withTranscriptWriteBudget(
+                    (bytes) => storage.chargeChatTranscript(id, bytes),
+                    saveUsage,
+                  )
+                : saveUsage());
               ({ chat, usage } = await chats.readWithUsage(runAuthority, id));
               await checkRun();
             }
@@ -4982,7 +4990,10 @@ export function createProtectedHttp(options: {
                   lifecycleRevision: parentLifecycleRevision,
                 });
               await (storage
-                ? withTranscriptWriteBudget(storage.charge, saveBudget)
+                ? withTranscriptWriteBudget(
+                    (bytes) => storage.chargeChatTranscript(id, bytes),
+                    saveBudget,
+                  )
                 : saveBudget());
               ({ chat, usage } = await chats.readWithUsage(runAuthority, id));
               timing.at("budgetSaved");
@@ -7790,8 +7801,6 @@ export function createProtectedHttp(options: {
         ? receiveGmailSearch()
         : undefined;
     let gmailSearchStarted = false;
-    let finishMutation: ((profileId?: string) => void) | undefined;
-    let mutationProfile: string | undefined;
     try {
       if (path === "/healthz" && request.method === "GET") {
         const ready =
@@ -8115,33 +8124,6 @@ export function createProtectedHttp(options: {
         automationMatch && method === "DELETE"
           ? new URL(request.url).searchParams.getAll("deleteRunChats")
           : undefined;
-      if (
-        admitStorage &&
-        assertStorageHostCurrent &&
-        !["GET", "HEAD", "OPTIONS"].includes(method)
-      ) {
-        // These routes do not grow storage without a reservation.
-        const meteredOrReadOnly =
-          (connection !== null && (method === "POST" || method === "DELETE")) ||
-          Boolean(calendarRoute || gmailRoute || messagesRoute || conversationRoute) ||
-          deletesMemory ||
-          (method === "POST" &&
-            (pathname === "/chats" ||
-              pathname === "/first-turns" ||
-              pathname === chatWarmPath ||
-              pathname === "/automations" ||
-              pathname === "/automations/drafts/validate" ||
-              pathname === "/providers/github-copilot/models" ||
-              /^\/(?:chats\/[^/]+\/(?:turns|runs\/[^/]+\/private-connection-read(?:\/approval)?)|automations\/[^/]+\/run)$/u.test(
-                pathname,
-              ))) ||
-          (method === "PATCH" && automationMatch !== null) ||
-          (automationDeleteOptions !== undefined && !automationDeleteOptions.includes("true"));
-        if (!meteredOrReadOnly) {
-          finishMutation = admitStorage.beginUntrackedMutation();
-          mutationProfile = profile.id;
-        }
-      }
       const checkGrant = async (assert = assertGrant) => {
         assert();
         await identity.revalidate();
@@ -11935,10 +11917,8 @@ export function createProtectedHttp(options: {
           },
           sideChatIds,
           artifactDeletion?.chats.filter((chat) => chat.id !== chatId),
+          (id) => admitStorage?.deletedChat(profile.id, id),
         );
-        for (const selectedId of artifactDeletion?.chats.map((chat) => chat.id) ?? [chatId]) {
-          admitStorage?.deletedChat(profile.id, selectedId);
-        }
         await revalidate();
         return retirement;
       };
@@ -11963,9 +11943,10 @@ export function createProtectedHttp(options: {
           "stored-data",
           await storageLimit(assertCurrent),
         );
-        const reservation = storage?.reserveStoredData(plan?.bytes ?? storageEntryOverheadBytes);
+        let reservation: ReturnType<StorageAdmission["reserveStoredData"]> | undefined;
         let settled = false;
         try {
+          reservation = storage?.reserveStoredData(plan?.bytes ?? storageEntryOverheadBytes);
           const result = await write();
           reservation?.settle(result ?? { created: false, entries: [] });
           settled = true;
@@ -14962,16 +14943,21 @@ export function createProtectedHttp(options: {
           storage = await admitStorage?.(
             profile.id,
             assertCurrent,
-            "create",
+            "create-fork",
             await storageLimit(assertCurrent),
           );
-          const { chat, created } = await chats.createSide(authority, id, {
-            requestId: data.requestId,
-            ...(data.title === undefined ? {} : { title: text(data.title, 160) }),
-            ...(data.selectedAgentId === undefined
-              ? {}
-              : { selectedAgentId: data.selectedAgentId }),
-          });
+          const { chat, created } = await chats.createSide(
+            authority,
+            id,
+            {
+              requestId: data.requestId,
+              ...(data.title === undefined ? {} : { title: text(data.title, 160) }),
+              ...(data.selectedAgentId === undefined
+                ? {}
+                : { selectedAgentId: data.selectedAgentId }),
+            },
+            storage?.chargeForkTranscript,
+          );
           if (created) {
             storage?.recordCreatedChat(chat.id, chats.scope(authority, chat.id).sessionKey);
           }
@@ -15023,7 +15009,10 @@ export function createProtectedHttp(options: {
               );
               try {
                 return await (storage
-                  ? withTranscriptWriteBudget(storage.charge, append)
+                  ? withTranscriptWriteBudget(
+                      (bytes) => storage.chargeChatTranscript(parentId, bytes),
+                      append,
+                    )
                   : append());
               } finally {
                 storage?.release();
@@ -15233,8 +15222,6 @@ export function createProtectedHttp(options: {
       }
       return notFound();
     } catch (error) {
-      // Do not start a host-wide scan for an invalid route. A partial write still invalidated idle.
-      mutationProfile = undefined;
       const issue = publicError(error);
       finishReport(issue.code, issue.status);
       if (path === `${base}/chats` && request.method === "GET" && issue.status === 503) {
@@ -15273,7 +15260,6 @@ export function createProtectedHttp(options: {
       if (!gmailSearchStarted) {
         gmailSearchDiagnostic?.finish("refused");
       }
-      finishMutation?.(mutationProfile);
     }
   };
   const fetchProtected = (
@@ -15450,6 +15436,39 @@ export function createProtectedHttp(options: {
   }
   return {
     seedDelegatedUsage,
+    async initializeStorageMeasurement() {
+      if (!admitStorage) {
+        return;
+      }
+      if (!assertStorageHostCurrent) {
+        throw new Error("Startup storage recovery requires the current listener owner.");
+      }
+      const assertCurrent = () => {
+        shutdown.signal.throwIfAborted();
+        assertStorageHostCurrent();
+      };
+      const interrupted = await runProtectedArtifacts(
+        options.stateDir,
+        "protectedArtifacts.profiles",
+        { pendingOnly: true },
+        assertCurrent,
+      );
+      for (const profileId of interrupted) {
+        await withProtectedFiles(
+          profileId,
+          (files) =>
+            memberArtifacts.recover({
+              profileId,
+              files,
+              assertCurrent,
+              revalidate: async () => assertCurrent(),
+            }),
+          assertCurrent,
+          shutdown.signal,
+        );
+      }
+      await admitStorage.initializeMeasurement();
+    },
     async expireFeedbackEvidence(now: number) {
       const retired = await expireProtectedReportEvidence(
         options.stateDir,

@@ -50,7 +50,7 @@ export function createProtectedAutomationConversations(input: {
     authority: ConversationAdmission,
     kind: "create" | "turn" | "journal",
     operation: (storage?: StorageAdmission) => Promise<T>,
-    createdChatId?: string,
+    chatId: string,
   ): Promise<T>;
   appendJournal?(
     authority: ConversationAdmission,
@@ -196,23 +196,28 @@ export function createProtectedAutomationConversations(input: {
         "Open Main to upgrade its history before delivery.",
       );
     }
-    return input.withStorage(authority, journal ? "journal" : "turn", async (storage) => {
-      const admission = { ...authority, assertCurrent };
-      const prepared = typeof message === "function" ? await message(admission) : message;
-      assertCurrent();
-      if (journal) {
-        if (!storage || !input.appendJournal) {
-          throw new ProtectedError(503, "unavailable", "Main journal storage is unavailable.");
+    return input.withStorage(
+      authority,
+      journal ? "journal" : "turn",
+      async (storage) => {
+        const admission = { ...authority, assertCurrent };
+        const prepared = typeof message === "function" ? await message(admission) : message;
+        assertCurrent();
+        if (journal) {
+          if (!storage || !input.appendJournal) {
+            throw new ProtectedError(503, "unavailable", "Main journal storage is unavailable.");
+          }
+          return input.appendJournal(admission, chatId, prepared, storage);
         }
-        return input.appendJournal(admission, chatId, prepared, storage);
-      }
-      return input.chats.appendConversationMessage(
-        admission,
-        chatId,
-        prepared,
-        authority.chatWrite,
-      );
-    });
+        return input.chats.appendConversationMessage(
+          admission,
+          chatId,
+          prepared,
+          authority.chatWrite,
+        );
+      },
+      chatId,
+    );
   };
   const assertResearchPublication = async (
     authority: ConversationAdmission,

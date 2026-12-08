@@ -12,6 +12,7 @@ import {
 } from "./maintain-member.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createMemberWorkerControl } from "./member-worker-control.js";
+import { measureNativeSparkyCompactionRequest } from "./member-worker-native-sparky.js";
 import { protectedOpenClawConfig, sparky, type parseRuntimeSettings } from "./settings.js";
 import { listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
 
@@ -20,9 +21,16 @@ const requestSchema = Type.Object(
     email: Type.String({ minLength: 1, maxLength: 254 }),
     chatId: Type.String({ pattern: uuidPattern.source }),
     version: Type.String({ pattern: "^[0-9]{1,16}$" }),
+    preflight: Type.Optional(Type.Literal(true)),
   },
   { additionalProperties: false },
 );
+
+class CompactionPreflightComplete extends Error {
+  constructor(readonly facts: ReturnType<typeof measureNativeSparkyCompactionRequest>) {
+    super("The local SDK compaction request was measured.");
+  }
+}
 
 export async function maintainProtectedChatJournal(
   settings: ReturnType<typeof parseRuntimeSettings>,
@@ -65,7 +73,25 @@ export async function maintainProtectedChatJournal(
       settings.stateDir,
       fileURLToPath(new URL("../..", import.meta.url)),
     );
-    const baseUrl = config.models?.providers?.sparky?.baseUrl;
+    const provider = config.models?.providers?.sparky;
+    const model = provider?.models.find(({ id }) => id === sparky.id);
+    const baseUrl = provider?.baseUrl;
+    let inspectCompactionRequest: ((body: string) => Promise<never>) | undefined;
+    if (input.preflight) {
+      const contextWindow = model?.contextWindow;
+      const maxTokens = model?.maxTokens;
+      if (!baseUrl || !contextWindow || !maxTokens) {
+        refuseMaintenance(
+          "unavailable",
+          "The configured Sparky compaction limits are unavailable.",
+        );
+      }
+      inspectCompactionRequest = async (body) => {
+        throw new CompactionPreflightComplete(
+          measureNativeSparkyCompactionRequest(body, { id: sparky.id, contextWindow, maxTokens }),
+        );
+      };
+    }
     const scripts = createProtectedScriptBroker({
       enabled: settings.memberScripts === true,
       control: createMemberWorkerControl(),
@@ -102,12 +128,16 @@ export async function maintainProtectedChatJournal(
             version: input.version,
             notificationTargets: [],
             linkedMessageTargets: [...linkedMessageTargets],
+            ...(inspectCompactionRequest && { verifyOnly: true, inspectCompactionRequest }),
             ...(baseUrl && {
               compactionRoute: {
                 baseUrl,
                 model: sparky.id,
-                resolveCredential: () =>
-                  resolveSecretRefString(
+                resolveCredential: () => {
+                  if (input.preflight) {
+                    throw new Error("A compaction preflight cannot resolve a provider credential.");
+                  }
+                  return resolveSecretRefString(
                     { source: "file", provider: "maintenance-sparky", id: "value" },
                     {
                       config: {
@@ -123,7 +153,8 @@ export async function maintainProtectedChatJournal(
                         },
                       },
                     },
-                  ),
+                  );
+                },
               },
             }),
             report(progress) {
@@ -134,10 +165,19 @@ export async function maintainProtectedChatJournal(
         }),
       );
       await member.revalidate();
+      if (input.preflight) {
+        throw new Error("The SDK compaction preflight did not capture a provider request.");
+      }
       if (legacyCount === undefined || importedCount !== legacyCount) {
         throw new Error("The committed journal did not report matching message counts.");
       }
       return { chatId: input.chatId, legacyCount, importedCount, generation: journal.generation };
+    } catch (error) {
+      if (input.preflight && error instanceof CompactionPreflightComplete) {
+        await member.revalidate();
+        return { ...error.facts, preflight: true as const };
+      }
+      throw error;
     } finally {
       try {
         await scripts.shutdown();

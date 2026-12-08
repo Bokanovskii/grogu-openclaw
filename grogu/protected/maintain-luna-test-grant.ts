@@ -8,7 +8,7 @@ import { protectedTestClientSubject } from "./identity.js";
 import { refuseMaintenance as refuse, withOfflineProtectedMember } from "./maintain-member.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import { createProtectedCopilotModelLookup } from "./models.js";
-import type { parseRuntimeSettings } from "./settings.js";
+import { readOwnerCopilotDelegationCredential, type parseRuntimeSettings } from "./settings.js";
 
 export async function maintainLunaTestGrant(
   settings: ReturnType<typeof parseRuntimeSettings>,
@@ -30,7 +30,11 @@ export async function maintainLunaTestGrant(
     settings,
     { configuredOwner: true },
     "Luna test grant maintenance",
-    async ({ authority, openStorage, assertCurrent, ownerCopilotDelegation }) => {
+    async ({ authority, openStorage, assertCurrent }) => {
+      const ownerCopilotDelegation = await readOwnerCopilotDelegationCredential(
+        settings.ownerCopilotDelegationCredentialFile,
+      );
+      assertCurrent();
       const admission = (await listProtectedAdmissions(stateDir)).find(
         (entry) =>
           entry.issuer === settings.accessIssuer &&

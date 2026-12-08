@@ -149,6 +149,7 @@ async function createOfflineMaintenanceFixture(t: TestContext) {
 
 test("offline chat journal import fences the version and reaches the worker", async (t) => {
   const { settings, resetWorkers } = await createOfflineMaintenanceFixture(t);
+  await rm(settings.ownerCopilotDelegationCredentialFile);
   const email = "member@example.test";
   const catalog = createProtectedAgentCatalog();
   await resetWorkers();

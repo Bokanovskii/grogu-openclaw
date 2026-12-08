@@ -1716,6 +1716,15 @@ compaction. This does not run any historical tools. Other imports do not call a
 model. Do not restart the listener on mixed routing: reconcile any uncertain
 commit and complete the versioned import and runtime cutover first.
 
+Before importing either compacted candidate, run the same command with
+`"preflight":true` in the JSON input. It imports into disposable worker scratch
+and measures the exact SDK request at the local relay, then retires the worker
+without resolving a provider credential, sending the request, or committing a
+journal. It prints only byte and token-budget facts. `fits:true` requires the
+serialized body to fit the relay limit and a conservative text token ceiling
+plus output headroom to fit Sparky's configured context window. This is not an
+exact tokenizer count; a refusal or `fits:false` does not qualify the import.
+
 ### Maintain one member's automations
 
 The trusted local operator can inspect, create, and patch automations with

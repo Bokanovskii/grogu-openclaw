@@ -18,6 +18,7 @@ import {
   type MemberWorkerControl,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
+import { measureNativeSparkyCompactionRequest } from "./member-worker-native-sparky.js";
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import scriptPlugin from "./script-tools/index.js";
 import { projectToolResult } from "./tool-events.js";
@@ -151,6 +152,7 @@ test("native journal custody refuses an unsupported or replaced worker before op
       if (request.op === "readiness.nativeJournal") {
         return journalReadiness;
       }
+      return undefined;
     });
     const { scope } = invocation();
     await assert.rejects(
@@ -174,6 +176,98 @@ test("native journal custody refuses an unsupported or replaced worker before op
     assert.equal(calls.at(-1)?.op, "readiness.nativeJournal");
     assert.ok(calls.every(({ op }) => op.startsWith("readiness")));
   }
+});
+
+test("journal compaction preflight measures the bounded request and retires without egress", async (t) => {
+  const bootGeneration = randomUUID();
+  const model = { id: "fixture", contextWindow: 16_384, maxTokens: 8192 };
+  const payload = {
+    model: model.id,
+    messages: [{ role: "user", content: "Synthetic private text \u00e9." }],
+    max_tokens: 1024,
+    stream: false,
+  };
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    assert.fail("The compaction preflight must not contact a provider."),
+  );
+  const requestBody = JSON.stringify(payload, null, 2);
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness.native" || request.op === "readiness.nativeJournal") {
+      return { ready: true, bootGeneration };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op !== "native.exchange") {
+      return;
+    }
+    if (request.frame === null) {
+      return { admitted: true, frame: null };
+    }
+    if (request.frame.type === "open") {
+      return { admitted: true, frame: { type: "ready", retainedState: true } };
+    }
+    assert.equal(request.frame.type, "historyCompact");
+    return {
+      admitted: true,
+      frame: {
+        type: "sparkyRequest",
+        turnId: request.frame.turnId,
+        requestId: randomUUID(),
+        data: Buffer.from(requestBody).toString("base64"),
+        last: true,
+      },
+    };
+  });
+  t.after(() => broker.shutdown());
+  const session = await broker.openNativeCopilot(
+    invocation().scope,
+    {
+      type: "open",
+      sessionId: randomUUID(),
+      model: `sparky/${model.id}`,
+      github: null,
+      sparky: { model: model.id },
+      historyOnly: true,
+      historyCompaction: true,
+    },
+    {
+      baseUrl: "https://provider.test/v1",
+      model: model.id,
+      resolveCredential: async () => assert.fail("The preflight must not resolve a credential."),
+    },
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ leaseId: randomUUID() }),
+  );
+  const captured = new Error("Capture complete.");
+  await assert.rejects(
+    session.compactHistory!(async (body) => {
+      const facts = measureNativeSparkyCompactionRequest(body, model);
+      assert.equal(facts.requestBytes, Buffer.byteLength(JSON.stringify(payload)));
+      assert.equal(facts.fits, true);
+      assert.equal(
+        measureNativeSparkyCompactionRequest(body, { ...model, contextWindow: 8192 }).fits,
+        false,
+      );
+      for (const unqualified of [{ chat_template: "synthetic override" }, { stream: "false" }]) {
+        assert.throws(
+          () =>
+            measureNativeSparkyCompactionRequest(
+              JSON.stringify({ ...payload, ...unqualified }),
+              model,
+            ),
+          { code: "journal_compaction_shape" },
+        );
+      }
+      throw captured;
+    }),
+    (error) => error === captured,
+  );
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(calls.at(-1)?.op, "workspace.close");
+  assert.ok(!calls.some(({ op }) => op === "native.journal.read"));
 });
 
 test("native Main Send claims the restored journal and completes only after publication", async (t) => {
@@ -3576,6 +3670,7 @@ test("script staging recovers from a confirmed workspace capacity refusal", asyn
       opened = true;
       return { error: "capacity" };
     }
+    return undefined;
   });
   t.after(() => f.broker.shutdown());
   await f.broker.start();

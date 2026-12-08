@@ -88,6 +88,7 @@ type TurnInput = {
   onToolExposure?(
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
   ): void;
+  onSparkyRequestTools?(names: string[] | null): void;
   onEvent(event: Output): void | Promise<void>;
   commitJournal?(sealed: SealedSdkJournal, text: string): Promise<void>;
   onTool(
@@ -999,6 +1000,7 @@ export async function openMemberWorkerNativeSession(options: {
                   signal,
                   turnId,
                   event.requestId,
+                  input.onSparkyRequestTools,
                 );
               }
               break;

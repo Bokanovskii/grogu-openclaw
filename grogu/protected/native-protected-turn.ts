@@ -1260,6 +1260,7 @@ export async function runNativeProtectedTurn(options: {
             travelLoaderOffered =
               dispatchCatalog?.tools?.some(({ name }) => name === "load_plugin") ?? null;
           },
+          onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
           onToolEvidenceTruncated: turn.toolCalls?.truncate,
           onFrame(type, tool) {
             lastNativeEvent = type;

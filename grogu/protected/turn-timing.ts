@@ -11,7 +11,11 @@ import {
   type ProtectedToolCall,
   type ProtectedToolEvidence,
 } from "../../src/state/protected-tool-telemetry.js";
-import type { NativeSdkTiming, NativeToolExposure } from "./member-worker-contract.js";
+import {
+  maxNativeSparkyRequestToolLists,
+  type NativeSdkTiming,
+  type NativeToolExposure,
+} from "./member-worker-contract.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
 type Phase =
@@ -204,6 +208,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
   let toolMs = 0;
   let nativeSdk: NativeSdkTiming | undefined;
   let sdkToolExposure: (NativeToolExposure[number] & { sha256?: string })[] | undefined;
+  let sparkyRequestTools: { requests: (string[] | null)[]; truncated: boolean } | undefined;
   const toolMsByKind: Partial<Record<ProtectedActivity["kind"], number>> = {};
   const loadAtStart = load.mark();
   const scripts = createScriptTurnEvidence();
@@ -305,10 +310,9 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       nativeSdk = report;
     },
     nativeToolExposure(snapshots: NativeToolExposure) {
-      sdkToolExposure = snapshots.map(({ phase, tools, promptProfile }) => {
-        const profile = promptProfile === undefined ? {} : { promptProfile };
+      sdkToolExposure = snapshots.map(({ tools, ...sample }) => {
         if (tools === null) {
-          return { phase, tools, ...profile };
+          return { ...sample, tools };
         }
         const flagOrder = (flag: boolean | null) => (flag === null ? -1 : Number(flag));
         const ordered = tools.toSorted((a, b) =>
@@ -319,8 +323,16 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
               : 1,
         );
         const sha256 = createHash("sha256").update(JSON.stringify(ordered)).digest("hex");
-        return { phase, tools: ordered, sha256, ...profile };
+        return { ...sample, tools: ordered, sha256 };
       });
+    },
+    nativeSparkyRequestTools(names: string[] | null) {
+      sparkyRequestTools ??= { requests: [], truncated: false };
+      if (sparkyRequestTools.requests.length >= maxNativeSparkyRequestToolLists) {
+        sparkyRequestTools.truncated = true;
+      } else {
+        sparkyRequestTools.requests.push(names);
+      }
     },
     /** One finished tool call. Parallel calls overlap, so their durations add up past wall time. */
     tool: (kind: ProtectedActivity["kind"], durationMs: number) => {
@@ -370,6 +382,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       issue?: Pick<ProtectedTurnIssue, "phase" | "reason">,
       workerFailure?: ProtectedWorkerStartFailure,
       requestId?: string,
+      evidenceRunId?: string,
     ) {
       const result = {
         ...phases,
@@ -398,6 +411,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           accessValidationMs: Math.round(accessValidationMs),
           outcome,
           ...(requestId && { requestId }),
+          ...(requestId && evidenceRunId && requestId !== evidenceRunId && { evidenceRunId }),
           ...(issue && { failurePhase: issue.phase, failureReason: issue.reason }),
           ...(workerFailure && { workerFailure }),
           ...notes,
@@ -414,6 +428,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ...(scriptReport ? { scripts: scriptReport } : {}),
           ...(nativeSdk ? { nativeSdk } : {}),
           ...(sdkToolExposure ? { sdkToolExposure } : {}),
+          ...(sparkyRequestTools ? { sparkyRequestTools } : {}),
         }),
       );
       return result satisfies ProtectedTurnTiming;

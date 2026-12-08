@@ -2944,9 +2944,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         ),
         "The SDK must keep Gmail discoverable without preloading the schema.",
       );
-      const profile = response.sdkToolExposure.find(
+      const firstResponse = response.sdkToolExposure.find(
         ({ phase }) => phase === "first-response",
-      )?.promptProfile;
+      );
+      assert.deepEqual(firstResponse?.activatedTools, ["host_fixture_tool"]);
+      const profile = firstResponse?.promptProfile;
       assert.ok(profile?.systemTokens > 0);
       assert.equal(profile.customInstructionTokens, 0);
       const grep = profile.tools.find(({ name }) => name === "grep");

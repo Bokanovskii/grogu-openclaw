@@ -4982,6 +4982,7 @@ export function createProtectedHttp(options: {
                     noteTiming: timing.note,
                     noteNativeSdkTiming: timing.nativeSdk,
                     noteNativeToolExposure: timing.nativeToolExposure,
+                    noteNativeSparkyRequestTools: timing.nativeSparkyRequestTools,
                     toolTiming: timing.tool,
                     toolCalls: timing.toolCalls,
                     scriptEvidence: timing.scripts,
@@ -5496,6 +5497,7 @@ export function createProtectedHttp(options: {
               outcome === "complete" ? undefined : diagnostics?.issue,
               workerStartFailure,
               run.requestId && uuidPattern.test(run.requestId) ? run.requestId : undefined,
+              uuidPattern.test(run.id) ? run.id : undefined,
             );
             const telemetryRequests = modelRequests.map((record) => ({
               requestId: record.requestId,

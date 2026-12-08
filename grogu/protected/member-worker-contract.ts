@@ -259,6 +259,38 @@ export type NativeBrowserFailure = Static<typeof NativeBrowserFailureSchema>;
 const profileCount = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const optionalProfileCount = Type.Union([profileCount, Type.Null()]);
 const nativeToolName = Type.String({ pattern: "^[A-Za-z0-9_./:-]{1,128}$" });
+const nativeToolNames = Type.Array(nativeToolName, { maxItems: 96 });
+export const isNativeToolNames = (value: unknown): value is string[] =>
+  Value.Check(nativeToolNames, value);
+const nativeRegisteredTools = Type.Union([
+  Type.Null(),
+  Type.Array(
+    Type.Object(
+      {
+        name: nativeToolName,
+        deferLoading: Type.Union([Type.Boolean(), Type.Null()]),
+      },
+      { additionalProperties: false },
+    ),
+    { maxItems: 96 },
+  ),
+]);
+export const isNativeRegisteredTools = (
+  value: unknown,
+): value is Static<typeof nativeRegisteredTools> => Value.Check(nativeRegisteredTools, value);
+export const maxNativeSparkyRequestToolLists = 16;
+const nativeSparkyRequestTools = Type.Object(
+  {
+    requests: Type.Array(Type.Union([nativeToolNames, Type.Null()]), {
+      maxItems: maxNativeSparkyRequestToolLists,
+    }),
+    truncated: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+export const isNativeSparkyRequestTools = (
+  value: unknown,
+): value is Static<typeof nativeSparkyRequestTools> => Value.Check(nativeSparkyRequestTools, value);
 const nativePromptProfile = Type.Object(
   {
     inputBytes: Type.Object(
@@ -302,19 +334,8 @@ const nativeToolExposure = Type.Array(
         Type.Literal("tool-search"),
         Type.Literal("playwright"),
       ]),
-      tools: Type.Union([
-        Type.Null(),
-        Type.Array(
-          Type.Object(
-            {
-              name: nativeToolName,
-              deferLoading: Type.Union([Type.Boolean(), Type.Null()]),
-            },
-            { additionalProperties: false },
-          ),
-          { maxItems: 96 },
-        ),
-      ]),
+      tools: nativeRegisteredTools,
+      activatedTools: Type.Optional(nativeToolNames),
       promptProfile: Type.Optional(nativePromptProfile),
     },
     { additionalProperties: false },

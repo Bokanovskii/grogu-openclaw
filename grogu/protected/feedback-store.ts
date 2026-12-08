@@ -112,10 +112,14 @@ export function listProtectedFeedbackReports(
   });
 }
 
-export function expireProtectedReportEvidence(stateDir: string, now: number) {
+export function expireProtectedReportEvidence(
+  stateDir: string,
+  now: number,
+  overheadBytes: number,
+) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
     type: "protectedFeedback.expireEvidence",
-    input: { now },
+    input: { now, overheadBytes },
   });
 }
 

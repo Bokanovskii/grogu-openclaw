@@ -436,8 +436,10 @@ export const userProfileOperations = {
     listProtectedUsage(open(), input),
   "protectedUsage.history": (input: { profileId: string; now: number }, { open }) =>
     listProtectedUsageHistory(open(), input),
-  "protectedFeedback.expireEvidence": (input: { now: number }, { open }) =>
-    expireProtectedReportEvidence(open(), input.now),
+  "protectedFeedback.expireEvidence": (
+    input: Parameters<typeof expireProtectedReportEvidence>[1],
+    { open },
+  ) => expireProtectedReportEvidence(open(), input),
   "protectedFeedback.recordTurn": (
     input: Parameters<typeof recordProtectedTurnTelemetry>[1],
     { open },

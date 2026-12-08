@@ -206,6 +206,30 @@ export const memberToolSchema = Type.Intersect(
 );
 
 export type Request = Static<typeof requestSchema>;
+const shortTitleGuidance =
+  "Use a plain Research title of 2–5 words, such as Fed December decision. Put longer descriptions in brief.";
+
+export function requireShortResearchTitle(request: Request): void {
+  const title =
+    request.action === "add"
+      ? request.title
+      : request.action === "update" || request.action === "merge"
+        ? request.changes.title
+        : undefined;
+  if (title === undefined) {
+    return;
+  }
+  const words = title.trim().split(/\s+/u);
+  if (
+    /[\r\n\u2028\u2029]/u.test(title) ||
+    words.length < 2 ||
+    words.length > 5 ||
+    words.some((word) => !/[\p{L}\p{N}]/u.test(word))
+  ) {
+    throw new Error(shortTitleGuidance);
+  }
+}
+
 export const researchCheckRefusals = {
   revision: "Research ledger revision changed. Reread and reconcile before editing.",
   operation:
@@ -818,6 +842,7 @@ export const toolDescription =
 
 export const memberToolDescription =
   toolIntroduction +
+  `${shortTitleGuidance} ` +
   "Encrypted MEMBER lookup supports exact id and text through a transient in-memory index. Use list/get/due; category filters lookup/due by exact tag. " +
   "Get the full brief before adding a distinct goal or updating a matching goal. If duplicate goals already exist, use the best match, leave the others unchanged, and do not report skipped consolidation. " +
   sharedEditingDescription +
@@ -839,6 +864,7 @@ export const memberToolDescription =
 
 export const memberProducerToolDescription =
   "Bounded intake into this member's encrypted Research lane. Use list or lookup to find goals, then get, add, or update with new evidence, sources, and uncertainty. " +
+  `${shortTitleGuidance} ` +
   "Preserve existing conversation links; this run is not a member conversation and cannot supply new sessionRefs. " +
   "Use the goal's actual deadline or a concrete completionRule. The member ledger supplies a 14-day inactivity rule when a new goal has neither. Do not invent a deadline. " +
   "Use observation to record what this run checked, what it found, and when Research might usefully check again. The host records the automation identity and time. " +

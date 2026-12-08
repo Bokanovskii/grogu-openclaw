@@ -167,7 +167,21 @@ describe("encrypted MEMBER research owner", () => {
       title: "Course registration watch",
       expiresAtMs: Date.now() + 86_400_000,
     };
+    await expect(
+      tool.execute("long-title", {
+        ...target,
+        title: "Find all available dates for the local course",
+      }),
+    ).rejects.toThrow(/2–5 words/u);
     await tool.execute("add-target", target);
+    await expect(
+      tool.execute("long-rename", {
+        action: "update",
+        id: target.id,
+        expectedRevision: 1,
+        changes: { title: "Find all available dates for the local course" },
+      }),
+    ).rejects.toThrow(/2–5 words/u);
     await tool.execute("add-duplicate", duplicate);
     const merge = {
       action: "merge",

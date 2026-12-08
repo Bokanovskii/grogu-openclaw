@@ -167,10 +167,14 @@ export function createProtectedCopilotModelLookup(
   loadApi: () => Promise<CopilotApi> = () => import("../../extensions/github-copilot/api.js"),
 ) {
   const routes = new LruCache<{ baseUrl: string; until: number }>(64);
-  // A member's next turn usually follows within a minute. Reusing the confirmed account and its
-  // catalog for that long removes both checks from the turn's critical path; inference still
-  // authenticates every request, and any denial evicts the entry.
-  const recent = new LruCache<{ baseUrl: string; catalog: CatalogModel[]; until: number }>(64);
+  // Catalog age schedules refresh for turns. Credential expiry and provider denials still
+  // invalidate the snapshot; the catalog does not authorize inference.
+  const recent = new LruCache<{
+    baseUrl: string;
+    catalog: CatalogModel[];
+    until: number;
+    credentialExpiresAt: number;
+  }>(64);
   const warming = new Map<string, { current: boolean }>();
   async function fetchProtectedCopilotModels(
     credential: { accessToken: string; expiresAt?: number },
@@ -186,6 +190,10 @@ export function createProtectedCopilotModelLookup(
       includeContextSizes?: boolean;
       freshPublicAccountEndpoint?: string;
       note?: (name: "copilotAccountMs" | "copilotCatalogMs", ms: number) => void;
+      backgroundRefresh?: {
+        signal: AbortSignal;
+        track: (refresh: Promise<void>) => void;
+      };
     },
     warm?: { current: boolean },
   ): Promise<ProtectedCopilotModel[]> {
@@ -383,23 +391,34 @@ export function createProtectedCopilotModelLookup(
       let auth: { baseUrl: string };
       let catalog: CatalogModel[];
       let qualifiedRuntimeAuth: QualifiedCopilotRuntimeAuth | undefined;
-      if (!warm && reused && reused.until > Date.now()) {
+      const now = Date.now();
+      if (
+        !warm &&
+        reused &&
+        reused.credentialExpiresAt > now &&
+        (reused.until > now || options?.backgroundRefresh)
+      ) {
         ({ catalog } = reused);
         auth = { baseUrl: reused.baseUrl };
+        const refresh = options?.backgroundRefresh;
+        if (refresh && reused.until <= now + warmRefreshAheadMs) {
+          refresh.track(warmCatalog(credential, { ...authority, signal: refresh.signal }));
+        }
       } else {
         ({ auth, catalog, qualifiedRuntimeAuth } = await confirmAccount());
         assertCredential();
         if (key && mayPublish(key)) {
           if (isPublicCopilotAccountEndpoint(auth.baseUrl)) {
-            const now = Date.now();
+            const confirmedAt = Date.now();
             routes.set(key, {
               baseUrl: auth.baseUrl,
-              until: Math.min(now + 5 * 60_000, credential.expiresAt ?? Infinity),
+              until: Math.min(confirmedAt + 5 * 60_000, credential.expiresAt ?? Infinity),
             });
             recent.set(key, {
               baseUrl: auth.baseUrl,
               catalog,
-              until: Math.min(now + recentAccountMs, credential.expiresAt ?? Infinity),
+              until: Math.min(confirmedAt + recentAccountMs, credential.expiresAt ?? Infinity),
+              credentialExpiresAt: credential.expiresAt ?? Infinity,
             });
           } else {
             routes.delete(key);
@@ -440,7 +459,7 @@ export function createProtectedCopilotModelLookup(
         (error instanceof api.CopilotRuntimeAuthError ||
           error instanceof LiveModelCatalogHttpError) &&
         (error.status === 401 || error.status === 403);
-      if (key && (!warm || denied) && mayPublish(key)) {
+      if (key && denied && mayPublish(key)) {
         routes.delete(key);
         recent.delete(key);
       }
@@ -460,36 +479,48 @@ export function createProtectedCopilotModelLookup(
       probe.abort();
     }
   }
+  async function warmCatalog(
+    credential: Parameters<typeof fetchProtectedCopilotModels>[0],
+    authority: Parameters<typeof fetchProtectedCopilotModels>[1],
+  ): Promise<void> {
+    const { key } = copilotLookupScope(credential.accessToken, authority.profileId, false);
+    const runway = Date.now() + warmRefreshAheadMs;
+    if (
+      !key ||
+      (credential.expiresAt ?? Infinity) <= runway ||
+      (recent.get(key)?.until ?? 0) > runway ||
+      warming.has(key) ||
+      warming.size >= maxConcurrentCatalogWarms
+    ) {
+      return;
+    }
+    const warm = { current: true };
+    warming.set(key, warm);
+    try {
+      await fetchProtectedCopilotModels(
+        credential,
+        {
+          ...authority,
+          signal: AbortSignal.any([authority.signal, AbortSignal.timeout(catalogRetryTimeoutMs)]),
+        },
+        undefined,
+        warm,
+      );
+    } finally {
+      warming.delete(key);
+    }
+  }
   return Object.assign(fetchProtectedCopilotModels, {
-    async warm(
-      credential: Parameters<typeof fetchProtectedCopilotModels>[0],
-      authority: Parameters<typeof fetchProtectedCopilotModels>[1],
-    ): Promise<void> {
-      const { key } = copilotLookupScope(credential.accessToken, authority.profileId, false);
-      const runway = Date.now() + warmRefreshAheadMs;
-      if (
-        !key ||
-        (credential.expiresAt ?? Infinity) <= runway ||
-        (recent.get(key)?.until ?? 0) > runway ||
-        warming.has(key) ||
-        warming.size >= maxConcurrentCatalogWarms
-      ) {
-        return;
-      }
-      const warm = { current: true };
-      warming.set(key, warm);
-      try {
-        await fetchProtectedCopilotModels(
-          credential,
-          {
-            ...authority,
-            signal: AbortSignal.any([authority.signal, AbortSignal.timeout(catalogRetryTimeoutMs)]),
-          },
-          undefined,
-          warm,
-        );
-      } finally {
-        warming.delete(key);
+    warm: warmCatalog,
+    invalidate(accessToken: string, profileId: string) {
+      const { key } = copilotLookupScope(accessToken, profileId, false);
+      if (key) {
+        routes.delete(key);
+        recent.delete(key);
+        const pending = warming.get(key);
+        if (pending) {
+          pending.current = false;
+        }
       }
     },
   });

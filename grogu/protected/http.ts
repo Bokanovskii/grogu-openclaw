@@ -1216,6 +1216,11 @@ export function createProtectedHttp(options: {
       throw error;
     }
   };
+  const evictServerCopilotCatalog = (account: Awaited<ReturnType<typeof modelAccounts.prepare>>) =>
+    fetchProtectedCopilotModels.invalidate(
+      account.credential.accessToken,
+      account.requestProfileId,
+    );
   const memberCopilotCatalog = async (
     request: Request,
     authority: { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> },
@@ -2501,6 +2506,17 @@ export function createProtectedHttp(options: {
     void work.then(settled, settled);
     return work;
   };
+  const turnCatalogRefresh = {
+    signal: shutdown.signal,
+    track(refresh: Promise<void>) {
+      void track(refresh).catch((error: unknown) => {
+        console.warn(
+          "[protected-copilot-catalog-warm]",
+          error instanceof ProtectedError ? error.status : "failed",
+        );
+      });
+    },
+  };
   const withProtectedFiles = <T>(
     profileId: string,
     use: (scope: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) => Promise<T>,
@@ -3237,6 +3253,7 @@ export function createProtectedHttp(options: {
               includeContextSizes:
                 context.automationId !== undefined || data.contextSize !== undefined,
               note: timing.note,
+              ...(context.automationId === undefined && { backgroundRefresh: turnCatalogRefresh }),
             })
           : fetchProtectedCopilotModels(
               credential,
@@ -3318,6 +3335,7 @@ export function createProtectedHttp(options: {
         ? (
             await fetchServerCopilotModels(request.signal, fallbackAccount, {
               includeContextSizes: true,
+              ...(context.automationId === undefined && { backgroundRefresh: turnCatalogRefresh }),
             })
           ).find(({ model: candidateModel }) => candidateModel.id === selection.id)
         : undefined;
@@ -4247,9 +4265,11 @@ export function createProtectedHttp(options: {
                   account.limits,
                 );
               }
-              const candidate = (await fetchServerCopilotModels(fallbackSignal, account)).find(
-                ({ model: candidateModel }) => candidateModel.id === replacement.id,
-              );
+              const candidate = (
+                await fetchServerCopilotModels(fallbackSignal, account, {
+                  backgroundRefresh: turnCatalogRefresh,
+                })
+              ).find(({ model: candidateModel }) => candidateModel.id === replacement.id);
               if (!candidate) {
                 throw new ProtectedError(
                   422,
@@ -4729,6 +4749,9 @@ export function createProtectedHttp(options: {
                     nativeTurnFailure: (issue, diagnostic) => {
                       providerFailure = diagnostic;
                       nativeIssue = issue;
+                      if (diagnostic?.reason === "auth" && activeModelAccount) {
+                        evictServerCopilotCatalog(activeModelAccount);
+                      }
                     },
                     toolFailure: (tool, status) => {
                       const issue = toolTurnIssue(tool, status);
@@ -5010,6 +5033,9 @@ export function createProtectedHttp(options: {
                   (input.fallback && rejectedAccount.model === input.fallback.model)
                     ? fallbackServerAccount
                     : serverAccount;
+                if (rejectedSource) {
+                  evictServerCopilotCatalog(rejectedSource);
+                }
                 await rejectedSource?.invalidate();
                 if (rejectedSource?.grant) {
                   failure = new ProtectedError(
@@ -13245,7 +13271,7 @@ export function createProtectedHttp(options: {
             }
           };
           if (account) {
-            void track(
+            turnCatalogRefresh.track(
               fetchProtectedCopilotModels.warm(account.credential, {
                 profileId: account.requestProfileId,
                 signal: shutdown.signal,
@@ -13253,12 +13279,7 @@ export function createProtectedHttp(options: {
                 revalidate: revalidateWarm,
                 invalidate: account.invalidate,
               }),
-            ).catch((error: unknown) => {
-              console.warn(
-                "[protected-copilot-catalog-warm]",
-                error instanceof ProtectedError ? error.status : "failed",
-              );
-            });
+            );
           }
           warm(
             {

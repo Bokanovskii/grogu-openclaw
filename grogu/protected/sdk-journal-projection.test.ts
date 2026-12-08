@@ -16,6 +16,11 @@ const project = (events: unknown[]) =>
   );
 
 test("the first SDK checkpoint keeps the saved input without a failed reply", async () => {
+  const limit = {
+    type: "session.error",
+    id: "zero-turn-limit",
+    data: { errorType: "max_tool_turns", originatingMessageId: "first" },
+  };
   const records = [
     {
       type: "user.message",
@@ -23,11 +28,7 @@ test("the first SDK checkpoint keeps the saved input without a failed reply", as
       data: { messageId: "first", clientTurnId: "request", content: "Member text" },
     },
     { type: "system.message", id: "sdk-notice", data: { content: "Tool limit reached." } },
-    {
-      type: "session.error",
-      id: "zero-turn-limit",
-      data: { errorType: "max_tool_turns", originatingMessageId: "first" },
-    },
+    limit,
   ].map((event) => ({ event }));
   const checkpoint = await projectSdkJournal(chatId, records, undefined, {
     firstMessageId: "first",
@@ -68,7 +69,7 @@ test("the first SDK checkpoint keeps the saved input without a failed reply", as
   ]);
   const failed = await projectSdkJournal(
     chatId,
-    [...records, { event: { ...records[2].event, id: "real-limit" } }],
+    [...records, { event: { ...limit, id: "real-limit" } }],
     identities,
   );
   assert.deepEqual(failed.messages, [

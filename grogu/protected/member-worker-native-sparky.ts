@@ -101,6 +101,16 @@ export class NativeSparkyIdleTimeout extends Error {
   }
 }
 
+export class NativeSparkyCompactionFailure extends ProtectedError {
+  constructor(status: number) {
+    super(
+      status,
+      "journal_compaction_provider_failed",
+      `Sparky compaction returned HTTP ${status}.`,
+    );
+  }
+}
+
 export type NativeSparkyRoute = {
   baseUrl: string;
   model: string;

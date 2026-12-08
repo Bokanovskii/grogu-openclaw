@@ -309,10 +309,9 @@ def validate_request(value):
                 if compaction and (frame["historyCompaction"] is not True
                         or frame.get("historyOnly") is not True):
                     raise Refused("invalid-request")
+                provider_count = sum(frame.get(name) is not None for name in ("github", "sparky"))
                 if "historyOnly" in frame and (frame["historyOnly"] is not True or "prepareSdk" in frame
-                        or frame.get("github") is not None
-                        or (not isinstance(frame.get("sparky"), dict) if compaction
-                            else frame.get("sparky") is not None)):
+                        or provider_count != int(compaction)):
                     raise Refused("invalid-request")
             if frame["type"] == "park" and frame.get("resident") is True:
                 optional.add("resident")

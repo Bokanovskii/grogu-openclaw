@@ -330,8 +330,10 @@ import {
   removeChatFilesDirectory,
 } from "./chat-files.js";
 import {
+  canFallbackSparkyChat,
   chatModelFallbackPreference,
   createSparkyHealth,
+  defaultChatModelFallback,
   isChatModelFallbackSettings,
   isSparkyOutage,
 } from "./chat-model-fallback.js";
@@ -1493,10 +1495,8 @@ export function createProtectedHttp(options: {
   const mutations = new Set<string>();
   const shutdown = new AbortController();
   const sparkyHealth = createSparkyHealth();
-  let fallbackSettings: Omit<ProtectedChatModelFallbackStatus, "sparkyHealth"> = {
-    enabled: true,
-    replacementModel: { provider: "github-copilot", id: "gpt-6-luna" },
-  };
+  let fallbackSettings: Omit<ProtectedChatModelFallbackStatus, "sparkyHealth"> =
+    defaultChatModelFallback;
   let fallbackReplacementLabel: string | undefined;
   let sparkyProbeTimer: ReturnType<typeof setTimeout> | undefined;
   const fallbackStatus = (): ProtectedChatModelFallbackStatus => ({
@@ -4224,9 +4224,7 @@ export function createProtectedHttp(options: {
             if (
               !settings.enabled ||
               !replacement ||
-              (failure
-                ? failure.status !== 429 && !isSparkyOutage(failure)
-                : sparkyHealth.status() !== "down")
+              (failure ? !canFallbackSparkyChat(failure) : sparkyHealth.status() !== "down")
             ) {
               return undefined;
             }

@@ -458,6 +458,23 @@ for value: Any in [false, 1, NSNull()] {
 expectRefusal {
   _ = try nativeExchange(["type": "close", "prepareSdk": true])
 }
+var historyEditor = preparedOpen
+historyEditor.removeValue(forKey: "prepareSdk")
+historyEditor["historyOnly"] = true
+_ = try nativeExchange(historyEditor)
+let compactionEditor = historyEditor.merging(["historyCompaction": true]) { _, new in new }
+let copilotCredential = ["kind": "delegated-copilot", "token": "github_pat_fixture"]
+let sparkyRoute = ["model": "fixture"]
+_ = try nativeExchange(compactionEditor.merging(["github": copilotCredential]) { _, new in new })
+_ = try nativeExchange(compactionEditor.merging(["sparky": sparkyRoute]) { _, new in new })
+expectRefusal { _ = try nativeExchange(compactionEditor) }
+expectRefusal {
+  _ = try nativeExchange(
+    compactionEditor.merging(["github": copilotCredential, "sparky": sparkyRoute]) { _, new in new })
+}
+expectRefusal {
+  _ = try nativeExchange(historyEditor.merging(["github": copilotCredential]) { _, new in new })
+}
 _ = try nativeExchange(nativeTurn)
 _ = try nativeExchange(nativeTurn.merging(["preloadSkill": "automations"]) { _, new in new })
 for invalid: Any in ["travel", true, NSNull()] {

@@ -898,6 +898,8 @@ export async function runNativeCopilotSocket(
       }
       if (!session) {
         const openReceivedAt = performance.now();
+        const compactionProviderCount =
+          Number(Boolean(frame.github)) + Number(Boolean(frame.sparky));
         if (
           frame.type !== "open" ||
           !isId(frame.sessionId) ||
@@ -905,8 +907,7 @@ export async function runNativeCopilotSocket(
           (frame.historyOnly !== undefined &&
             (frame.historyOnly !== true ||
               !retainedState?.journal ||
-              frame.github !== null ||
-              Boolean(frame.sparky) !== (frame.historyCompaction === true) ||
+              compactionProviderCount !== Number(frame.historyCompaction === true) ||
               frame.prepareSdk !== undefined)) ||
           (frame.historyCompaction !== undefined &&
             (frame.historyOnly !== true || frame.historyCompaction !== true)) ||

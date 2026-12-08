@@ -52,6 +52,7 @@ export async function withOfflineProtectedMember<T>(
   use: (member: {
     profileId: string;
     owner: boolean;
+    human: boolean;
     authority: { profileId: string; assertCurrent(): void; revalidate(): Promise<void> };
     assertCurrent(): void;
     revalidate(): Promise<void>;
@@ -160,6 +161,7 @@ export async function withOfflineProtectedMember<T>(
     return await use({
       profileId: member.profileId,
       owner: isOwner,
+      human: subjectPattern.test(member.subject),
       authority: { profileId: member.profileId, assertCurrent, revalidate },
       assertCurrent,
       revalidate,
@@ -172,6 +174,7 @@ export async function withOfflineProtectedMember<T>(
           maxChatsPerUser: 100,
           maxFileBytes: protectedMaxFileBytes,
           usersRoot: await root(path.join(stateDir, "users")),
+          encryption: storageEncryption,
           chatDisclosures,
         });
         const storage = createStorageAdmission({

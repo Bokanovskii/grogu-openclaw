@@ -1052,6 +1052,8 @@ class FramingTest(unittest.TestCase):
                    "github": None, "sparky": {"model": "fixture"},
                    "historyOnly": True, "historyCompaction": True}
         compact = {"type": "historyCompact", "turnId": TRANSFER_ID}
+        copilot_opening = {**opening, "model": "gpt-6-luna", "sparky": None,
+                           "github": {"kind": "delegated-copilot", "token": "github_pat_fixture"}}
         chunk = {"type": "historyImportChunk", "turnId": TRANSFER_ID,
                  "data": "Zw==", "last": True}
         result = {"type": "historyImport", "turnId": TRANSFER_ID, "text": "fixture",
@@ -1062,9 +1064,10 @@ class FramingTest(unittest.TestCase):
             return request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
                            frame=frame)
 
-        for frame in (opening, compact, chunk, result):
+        for frame in (opening, copilot_opening, compact, chunk, result):
             self.assertEqual(protocol.validate_request(envelope(frame)), envelope(frame))
         for frame in ({**opening, "historyOnly": False}, {**opening, "sparky": None},
+                      {**opening, "github": copilot_opening["github"]},
                       {**compact, "turnId": "unbound"}, {**chunk, "last": 1},
                       {**result, "message": {**result["message"], "success": 1}}):
             with self.assertRaises(protocol.Refused):

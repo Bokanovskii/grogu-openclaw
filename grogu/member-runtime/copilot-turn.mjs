@@ -637,11 +637,10 @@ export async function createNativeCopilotSession({
         : null;
   const token = github?.token;
   if (
-    (historyCompaction === true && (!historyOnly || !sparky)) ||
+    (historyCompaction === true && !historyOnly) ||
     (historyOnly
       ? !retainedState?.journal ||
-        github ||
-        Boolean(sparky) !== Boolean(historyCompaction) ||
+        Number(Boolean(github)) + Number(Boolean(sparky)) !== Number(Boolean(historyCompaction)) ||
         prepareSdk
       : !github && !sparky) ||
     (github &&
@@ -717,9 +716,17 @@ export async function createNativeCopilotSession({
           configDirectory: retainedState.directory,
           enableConfigDiscovery: false,
           model: historyCompaction ? initialModel : "grogu-journal",
-          github: { capi: { enabled: false }, telemetryEnabled: false },
+          github: {
+            ...(allowCopilotInference && { token }),
+            capi: allowCopilotInference
+              ? { enabled: true, enableWebSocketResponses: false }
+              : { enabled: false },
+            telemetryEnabled: false,
+          },
           inference: {
-            defaultProvider: sparkyProvider ? "sparky" : journalProvider.name,
+            ...(!allowCopilotInference && {
+              defaultProvider: sparkyProvider ? "sparky" : journalProvider.name,
+            }),
             providers: sparkyProvider ? [journalProvider, sparkyProvider] : [journalProvider],
             ...(sparky && { models: [{ id: sparky.model, provider: "sparky" }] }),
           },
@@ -849,7 +856,11 @@ export async function createNativeCopilotSession({
           inference: {
             ...config.inference,
             // Omission preserves the previous BYOK default, which is invalid with CAPI.
-            defaultProvider: sparky ? "sparky" : historyOnly ? journalProvider.name : null,
+            defaultProvider: sparky
+              ? "sparky"
+              : historyOnly && !allowCopilotInference
+                ? journalProvider.name
+                : null,
           },
           continuePendingWork: false,
           allowTranscriptRecovery: false,

@@ -1105,6 +1105,15 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   );
   const { call, ok } = fixture;
   const accounts = createProtectedModelAccounts(stateDir, () => {});
+  const setPlatformFallback = (enabled: boolean) =>
+    call("admin", "/model-fallback", {
+      method: "PUT",
+      body: {
+        enabled,
+        replacementModel: enabled ? { provider: "github-copilot", id: copilotModel } : null,
+      },
+    }).then(ok);
+  await setPlatformFallback(false);
   for (const memberName of ["admin", "recipient"] as const) {
     await accounts.connect(
       { profileId: fixture.id(memberName), assertCurrent() {}, async revalidate() {} },
@@ -2424,12 +2433,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     await (await copilotTurn("recipient", member.chat.id)).text(),
     /Synthetic Copilot reply/u,
   );
-  await ok(
-    await call("admin", "/model-fallback", {
-      method: "PUT",
-      body: { enabled: true, replacementModel: { provider: "github-copilot", id: copilotModel } },
-    }),
-  );
+  await setPlatformFallback(true);
   const { chat: fallbackChat } = await ok(
     await call("recipient", "/chats", { method: "POST", body: {} }),
   );
@@ -2790,6 +2794,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       ["github-copilot", "stream_error"],
     ],
   );
+  await setPlatformFallback(false);
 
   await accounts.revoke({
     profileId: fixture.id("recipient"),

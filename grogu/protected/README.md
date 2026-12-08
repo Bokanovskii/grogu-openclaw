@@ -1805,6 +1805,8 @@ still validates each action separately and names missing or invalid fields.
 Time-window queries omit member rows whose chat link was removed.
 New failed or degraded turns can include `diagnostics`: the failure phase and
 reason, a plain error summary, elapsed time, and the model attempts in order.
+An unexpected native send error after output starts is reported as a stream
+failure on both the failed attempt and the terminal diagnostic.
 The turn stream and own automation run history use the same shape. These summaries
 are built from structured events, not tool inputs, tool results, or exception text.
 Chat owners can retrieve the latest 50 retained diagnostics at

@@ -1355,13 +1355,10 @@ export async function runNativeProtectedTurn(options: {
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
         const issue = recordFailure(error.failure);
-        turn.nativeProviderFailure?.(
-          {
-            reason: error.failure.reason,
-            httpStatus: error.failure.status,
-          },
-          issue,
-        );
+        turn.nativeTurnFailure?.(issue, {
+          reason: error.failure.reason,
+          httpStatus: error.failure.status,
+        });
         if (error.failure.reason === "timeout") {
           throw new ProtectedError(504, "provider_timeout", issue.summary);
         }
@@ -1398,14 +1395,15 @@ export async function runNativeProtectedTurn(options: {
         }
         throw new ProtectedError(502, "provider_failed", issue.summary);
       } else {
-        record(
-          "error",
-          turnErrorIssue(
-            publicError(error),
-            emittedAnswer || firstModelOutputMs !== null ? "stream" : "sdk_session",
-            error,
-          ),
+        const issue = turnErrorIssue(
+          publicError(error),
+          emittedAnswer || reasoning.length || firstModelOutputMs !== null
+            ? "stream"
+            : "sdk_session",
+          error,
         );
+        record("error", issue);
+        turn.nativeTurnFailure?.(issue);
         if (!turn.signal.aborted) {
           try {
             turn.nativeErrorDiagnostic?.(

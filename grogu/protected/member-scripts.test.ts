@@ -654,16 +654,19 @@ test("a refused warm SDK exchange replaces its closed worker without another hin
   await recovered.session.close();
 });
 
-test("interactive spare claims skip unadmitted work and refill after a guest claim", async (t) => {
+test("interactive spare claims reuse dispatched preparation and refill after custody settles", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { scope } = invocation();
   const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
   const warmStarted = Promise.withResolvers<void>();
   const finishWarmOpen = Promise.withResolvers<void>();
+  const warmPreparing = Promise.withResolvers<void>();
+  const finishWarmPreparation = Promise.withResolvers<void>();
   const foregroundReadiness = Promise.withResolvers<void>();
   const releaseForegroundReadiness = Promise.withResolvers<void>();
   let holdForegroundReadiness = false;
   let holdWarmOpen = true;
+  let holdWarmPreparation = false;
   let openFailure: "capacity" | "not-ready" | undefined;
   let failStart = false;
   let claimResult: "claimed" | "unready" | "disconnected" = "claimed";
@@ -709,6 +712,10 @@ test("interactive spare claims skip unadmitted work and refill after a guest cla
         return { closing: true, settled: true };
       case "native.exchange":
         if (request.frame?.type === "open") {
+          if (request.frame.prepareSdk && holdWarmPreparation) {
+            warmPreparing.resolve();
+            await finishWarmPreparation.promise;
+          }
           return {
             admitted: true,
             frame: { type: "ready", ...(request.frame.prepareSdk && { prepareSdk: true }) },
@@ -727,6 +734,7 @@ test("interactive spare claims skip unadmitted work and refill after a guest cla
   });
   t.after(async () => {
     finishWarmOpen.resolve();
+    finishWarmPreparation.resolve();
     releaseForegroundReadiness.resolve();
     await broker.shutdown();
   });
@@ -851,6 +859,33 @@ test("interactive spare claims skip unadmitted work and refill after a guest cla
   assert.equal(errors.length, 1);
   failStart = false;
 
+  holdWarmPreparation = true;
+  const beforePending = calls.length;
+  broker.requestHot(scope, "binding", opening.model, github);
+  await warmPreparing.promise;
+  const cancelled = new AbortController();
+  const cancelledClaim = broker.takeReadyHot(
+    { ...scope, signal: cancelled.signal },
+    "binding",
+    opening.model,
+    github,
+  );
+  cancelled.abort();
+  await assert.rejects(cancelledClaim, { name: "AbortError" });
+  const pendingClaim = broker.takeReadyHot(scope, "binding", opening.model, github);
+  holdWarmPreparation = false;
+  finishWarmPreparation.resolve();
+  const preparedClaim = await pendingClaim;
+  assert.equal(preparedClaim.outcome, "ready");
+  assert.equal(await preparedClaim.session.claim(scope), true);
+  assert.equal(
+    calls.slice(beforePending).filter(({ op }) => op === "workspace.open").length,
+    1,
+    "Use the existing workspace rather than opening a cold replacement.",
+  );
+  await preparedClaim.session.close();
+  await setImmediate();
+
   broker.requestHot(scope, "binding", opening.model, github);
   await setImmediate();
   const returning = { ...scope, sessionId: randomUUID() };
@@ -870,7 +905,7 @@ test("interactive spare claims skip unadmitted work and refill after a guest cla
   assert.equal(refilled.outcome, "ready");
   assert.notEqual(refilled.session.sessionId, hot.sessionId);
   await refilled.session.close();
-  const claim = calls.find((request) => request.op === "native.claim");
+  const claim = calls.findLast((request) => request.op === "native.claim");
   assert.ok(claim);
   const frames = calls.filter(
     (request): request is Extract<MemberWorkerRequest, { op: "native.exchange" }> =>
@@ -899,11 +934,19 @@ test("interactive spare claims skip unadmitted work and refill after a guest cla
     await setImmediate();
     if (closeUnavailable) {
       assert.match(String(errors.at(-1)), /Warm close reply unavailable/u);
+      assert.equal(
+        (await broker.takeReadyHot(scope, "binding", opening.model, github)).outcome,
+        "no-lease",
+        "Do not replace a refused workspace before cleanup confirms settlement.",
+      );
       const closeCount = calls.filter(({ op }) => op === "workspace.close").length;
       closeUnavailable = false;
       t.mock.timers.tick(1_000);
       await setImmediate();
       assert.equal(calls.filter(({ op }) => op === "workspace.close").length, closeCount + 1);
+      const afterRefusal = await broker.takeReadyHot(scope, "binding", opening.model, github);
+      assert.equal(afterRefusal.outcome, "ready", "Refill after refused custody settles.");
+      await afterRefusal.session.close();
     }
   }
 });

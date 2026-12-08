@@ -683,6 +683,15 @@ export async function createNativeCopilotSession({
         if (!list.some((model) => model?.id === initialModel)) {
           throw new Error("The admitted model is not in the session catalog.");
         }
+        if (github) {
+          preparationPhase = "github-catalog";
+          // This read materializes the session MCP host; tool initialization alone does not.
+          await session.rpc.mcp.list();
+          sessionSignal.throwIfAborted();
+          preparationPhase = "github-tools";
+          await session.rpc.tools.initializeAndValidate();
+          sessionSignal.throwIfAborted();
+        }
       } finally {
         cancelPreparation[Symbol.dispose]();
       }

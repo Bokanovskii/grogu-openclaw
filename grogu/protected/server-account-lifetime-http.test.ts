@@ -334,6 +334,10 @@ void test("server-account first turns preserve warm routing and account lifetime
   let lastModel: string | undefined;
   let lastContextTier: string | undefined;
   let rejectCopilotAuth = false;
+  let nativeSendFailure: Error | undefined;
+  let failAfterNativeOutput = false;
+  const nativePartialOutput = new Set<string>();
+  let guestSdkFailure = false;
   const parked = new Set<string>();
   const closeDisconnected = new MemberWorkerConnectionLost("Resident close disconnected.");
   let disconnectCloseFor: string | undefined;
@@ -397,6 +401,9 @@ void test("server-account first turns preserve warm routing and account lifetime
           }
           case "native.exchange": {
             const frame = request.frame;
+            if (frame === null && nativePartialOutput.delete(request.jobId) && nativeSendFailure) {
+              throw nativeSendFailure;
+            }
             if (frame?.type === "open") {
               if (holdWarm && lease?.background && frame.prepareSdk === true) {
                 heldWarmWorkspace = request.workspaceId;
@@ -445,6 +452,17 @@ void test("server-account first turns preserve warm routing and account lifetime
               lastEffort = frame.reasoningEffort;
               lastModel = frame.model;
               lastContextTier = frame.contextTier;
+              if (nativeSendFailure) {
+                if (failAfterNativeOutput) {
+                  nativePartialOutput.add(request.jobId);
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: { type: "delta", turnId: frame.turnId, text: "Partial fixture output." },
+                  };
+                }
+                throw nativeSendFailure;
+              }
               return {
                 ...base,
                 admitted: true,
@@ -456,7 +474,20 @@ void test("server-account first turns preserve warm routing and account lifetime
                       status: 401,
                       replaySafe: false,
                     }
-                  : { type: "complete", turnId: frame.turnId, text: "Exact local reply." },
+                  : guestSdkFailure
+                    ? {
+                        type: "requestFailed",
+                        turnId: frame.turnId,
+                        reason: "sdk_error",
+                        status: null,
+                        replaySafe: false,
+                        diagnostic: {
+                          name: "TypeError",
+                          message: "Private guest SDK input.",
+                          code: "ERR_INVALID_STATE",
+                        },
+                      }
+                    : { type: "complete", turnId: frame.turnId, text: "Exact local reply." },
               };
             }
             if (frame?.type === "park") {
@@ -786,7 +817,7 @@ void test("server-account first turns preserve warm routing and account lifetime
   );
   await t.test(
     "opening a persisted chat prepares the spare that ordinary Send claims",
-    async () => {
+    async (subtest) => {
       await broker.shutdown();
       broker = createProtectedScriptBroker(brokerOptions);
       evictResident = false;
@@ -831,7 +862,7 @@ void test("server-account first turns preserve warm routing and account lifetime
       assert.equal(sends.at(-1), offeredWorkspace);
       assert.equal(lastModel, secondModelId);
       const readsBeforeDenial = fixture.catalogReads();
-      const sendAgain = (text: string) =>
+      const sendAgain = (text: string, requestId?: string) =>
         fixture.memberRequest(`/chats/${chat.id}/turns`, {
           method: "POST",
           headers,
@@ -840,6 +871,7 @@ void test("server-account first turns preserve warm routing and account lifetime
             model: secondModelId,
             account: "server",
             text,
+            requestId,
           }),
         });
       rejectCopilotAuth = true;
@@ -852,6 +884,67 @@ void test("server-account first turns preserve warm routing and account lifetime
       const retried = await (await sendAgain("Retry after auth denial.")).text();
       assert.match(retried, /"type":"done"/u);
       assert.equal(fixture.catalogReads(), readsBeforeDenial + 1);
+
+      const records: string[] = [];
+      const observe = console.info;
+      subtest.mock.method(console, "info", (tag: unknown, payload: unknown, ...rest: unknown[]) => {
+        if (tag === "[protected-turn-timing]" && typeof payload === "string") {
+          records.push(payload);
+        } else {
+          observe(tag, payload, ...rest);
+        }
+      });
+      const hostFailure = Object.assign(new TypeError("Private synthetic input."), {
+        code: "ERR_INVALID_STATE",
+        stack:
+          "TypeError: Private synthetic input.\n    at send (/test/native-protected-turn.ts:380:12)",
+      });
+      for (const reason of ["sdk_error", "stream_error"]) {
+        const requestId = randomUUID();
+        nativeSendFailure = hostFailure;
+        failAfterNativeOutput = reason === "stream_error";
+        try {
+          const failedStream = await (await sendAgain("Synthetic SDK failure.", requestId)).text();
+          assert.match(failedStream, new RegExp(`"reason":"${reason}"`, "u"));
+        } finally {
+          nativeSendFailure = undefined;
+          failAfterNativeOutput = false;
+        }
+        const retained = records.find((record) => JSON.parse(record).requestId === requestId);
+        assert.ok(retained);
+        assert.doesNotMatch(retained, /Private synthetic input|\/test\//u);
+        assert.deepEqual(JSON.parse(retained).sdkFailure, {
+          provider: "github-copilot",
+          model: secondModelId,
+          code: "ERR_INVALID_STATE",
+          errorClass: "TypeError",
+          frames: ["native-protected-turn.ts:380:12"],
+          message: "Exception message withheld.",
+        });
+      }
+      const guestRequestId = randomUUID();
+      guestSdkFailure = true;
+      try {
+        assert.match(
+          await (await sendAgain("Synthetic guest SDK failure.", guestRequestId)).text(),
+          /"reason":"sdk_error"/u,
+        );
+      } finally {
+        guestSdkFailure = false;
+      }
+      const guestRetained = records.find(
+        (record) => JSON.parse(record).requestId === guestRequestId,
+      );
+      assert.ok(guestRetained);
+      assert.doesNotMatch(guestRetained, /Private guest SDK input/u);
+      assert.deepEqual(JSON.parse(guestRetained).sdkFailure, {
+        provider: "github-copilot",
+        model: secondModelId,
+        code: "ERR_INVALID_STATE",
+        errorClass: "TypeError",
+        frames: [],
+        message: "Exception message withheld.",
+      });
     },
   );
   await t.test("startup prepares the catalog and spare before a saved chat opens", async () => {

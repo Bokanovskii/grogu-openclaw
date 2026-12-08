@@ -72,7 +72,14 @@ import {
   projectFileOutcome,
   projectScriptActivity,
 } from "./tool-events.js";
-import { providerTurnIssue, turnErrorIssue } from "./turn-diagnostics.js";
+import {
+  providerTurnIssue,
+  retainedSdkFailureSchema,
+  sdkFailureClasses,
+  sdkFailureCodes,
+  sdkFailureMessages,
+  turnErrorIssue,
+} from "./turn-diagnostics.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
@@ -178,11 +185,7 @@ const safeSessionSendValidation = new Set([
   "Task resume requires an admitted parent tool caller.",
 ]);
 
-export function nativeSendErrorDiagnostic(
-  error: unknown,
-  event?: NativeSendEvent,
-  tool?: string,
-): string {
+function describeNativeSendError(error: unknown) {
   const inputError = error instanceof Error && isTrustedToolInputError(error) ? error : undefined;
   const errorClass =
     error instanceof MemberWorkerFailure
@@ -205,16 +208,6 @@ export function nativeSendErrorDiagnostic(
         ? (Object.getOwnPropertyDescriptor(error, "status")?.value ??
           Object.getOwnPropertyDescriptor(error, "statusCode")?.value)
         : undefined;
-  const message =
-    error instanceof MemberWorkerFailure
-      ? `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`
-      : error instanceof ProtectedError
-        ? redactSensitiveText(error.message, { mode: "tools" })
-        : tool === "sessions_send" &&
-            inputError &&
-            safeSessionSendValidation.has(inputError.message)
-          ? inputError.message
-          : "Exception message withheld.";
   let frames: string[] = [];
   if (error instanceof Error) {
     try {
@@ -238,13 +231,38 @@ export function nativeSendErrorDiagnostic(
       // A custom stack accessor must not interfere with failure accounting.
     }
   }
+  return {
+    errorClass,
+    httpStatus:
+      typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599
+        ? status
+        : undefined,
+    frames,
+    inputError,
+  };
+}
+
+export function nativeSendErrorDiagnostic(
+  error: unknown,
+  event?: NativeSendEvent,
+  tool?: string,
+): string {
+  const { errorClass, httpStatus, frames, inputError } = describeNativeSendError(error);
+  const message =
+    error instanceof MemberWorkerFailure
+      ? `Script worker: ${memberWorkerAdmissionCode(error)}${error.operation ? ` (${error.operation})` : ""}.`
+      : error instanceof ProtectedError
+        ? redactSensitiveText(error.message, { mode: "tools" })
+        : tool === "sessions_send" &&
+            inputError &&
+            safeSessionSendValidation.has(inputError.message)
+          ? inputError.message
+          : "Exception message withheld.";
   return truncateUtf8Prefix(
     [
       "Native send",
       errorClass,
-      typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599
-        ? `HTTP ${status}`
-        : "",
+      httpStatus === undefined ? "" : `HTTP ${httpStatus}`,
       event ? `event=${event}` : "",
       tool ? `tool=${tool}` : "",
       frames.length ? `stack=${frames.join(", ")}` : "",
@@ -254,6 +272,39 @@ export function nativeSendErrorDiagnostic(
       .join(": "),
     1024,
   );
+}
+
+function retainedNativeSdkFailure(
+  error: unknown,
+  selection: Pick<Selection, "provider" | "model">,
+  publicCode: string,
+) {
+  const guestFailure = error instanceof NativeWorkerRequestFailure ? error.failure : undefined;
+  const guestDiagnostic = guestFailure?.diagnostic;
+  const hostDiagnostic = guestFailure ? undefined : describeNativeSendError(error);
+  const ownCode =
+    error instanceof Error ? Object.getOwnPropertyDescriptor(error, "code")?.value : undefined;
+  const ownMessage =
+    error instanceof Error ? Object.getOwnPropertyDescriptor(error, "message")?.value : undefined;
+  const status = guestFailure?.status ?? hostDiagnostic?.httpStatus;
+  const detail = {
+    provider: selection.provider,
+    model: selection.model,
+    code:
+      sdkFailureCodes.find((known) => (guestDiagnostic?.code ?? ownCode) === known) ??
+      sdkFailureCodes.find((known) => publicCode === known) ??
+      "sdk_error",
+    errorClass:
+      sdkFailureClasses.find(
+        (known) => (guestDiagnostic?.name ?? hostDiagnostic?.errorClass) === known,
+      ) ?? "NativeWorkerRequestFailure",
+    ...(status !== undefined && status >= 400 && status <= 599 && { httpStatus: status }),
+    frames: hostDiagnostic?.frames ?? [],
+    message:
+      sdkFailureMessages.find((known) => (guestDiagnostic?.message ?? ownMessage) === known) ??
+      "Exception message withheld.",
+  };
+  return Value.Check(retainedSdkFailureSchema, detail) ? detail : undefined;
 }
 
 function digest(value: unknown) {
@@ -1660,6 +1711,17 @@ export async function runNativeProtectedTurn(options: {
           "GitHub tools could not start. Retry deliberately.",
         );
       }
+      if (
+        !turn.signal.aborted &&
+        error instanceof ProtectedError &&
+        (error.code === "main_journal_open_failed" || error.code === "main_journal_resume_failed")
+      ) {
+        turn.nativeTurnFailure?.(
+          turnErrorIssue(error, "sdk_session", error),
+          undefined,
+          retainedNativeSdkFailure(error, selection, error.code),
+        );
+      }
       throw error;
     },
   );
@@ -1730,10 +1792,13 @@ export async function runNativeProtectedTurn(options: {
     if (started > 0) {
       if (error instanceof NativeWorkerRequestFailure) {
         const issue = recordFailure(error.failure);
-        turn.nativeTurnFailure?.(issue, {
-          reason: error.failure.reason,
-          httpStatus: error.failure.status,
-        });
+        turn.nativeTurnFailure?.(
+          issue,
+          { reason: error.failure.reason, httpStatus: error.failure.status },
+          issue.reason === "sdk_error" && !turn.signal.aborted
+            ? retainedNativeSdkFailure(error, selection, "sdk_error")
+            : undefined,
+        );
         if (error.failure.reason === "timeout") {
           throw new ProtectedError(504, "provider_timeout", issue.summary);
         }
@@ -1770,17 +1835,21 @@ export async function runNativeProtectedTurn(options: {
         }
         throw new ProtectedError(502, "provider_failed", issue.summary);
       } else {
+        const publicIssue = publicError(error);
         const issue = turnErrorIssue(
-          publicError(error),
+          publicIssue,
           emittedAnswer || reasoning.length || firstModelOutputMs !== null
             ? "stream"
             : "sdk_session",
           error,
         );
         record("error", issue);
-        turn.nativeTurnFailure?.(issue);
+        let sdkFailure: ReturnType<typeof retainedNativeSdkFailure>;
         if (!turn.signal.aborted) {
           try {
+            if (issue.reason === "sdk_error" || issue.reason === "stream_error") {
+              sdkFailure = retainedNativeSdkFailure(error, selection, publicIssue.code);
+            }
             turn.nativeErrorDiagnostic?.(
               nativeSendErrorDiagnostic(error, lastNativeEvent, lastNativeTool),
             );
@@ -1788,6 +1857,7 @@ export async function runNativeProtectedTurn(options: {
             // Diagnostic inspection cannot replace the original send failure.
           }
         }
+        turn.nativeTurnFailure?.(issue, undefined, sdkFailure);
       }
     }
     throw error;

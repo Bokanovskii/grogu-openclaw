@@ -18,6 +18,7 @@ import {
 } from "./member-worker-contract.js";
 import { createProcessLoad, processLoadNotes, type ProcessLoad } from "./process-load.js";
 import { createScriptTurnEvidence } from "./script-turn-evidence.js";
+import type { RetainedSdkFailure } from "./turn-diagnostics.js";
 type Phase =
   | "admissionMs"
   | "providerRequestStartMs"
@@ -182,7 +183,7 @@ let admittedTurns = 0;
 let sharedLoad: ProcessLoad | undefined;
 const processLoad = () => (sharedLoad ??= createProcessLoad());
 
-/** Only elapsed times, counts and fixed outcome fields leave the protected turn's timing owner. */
+/** Only timings, counts, and bounded diagnostics leave the protected turn's timing owner. */
 export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad = processLoad()) {
   // Emit only the fixed timing record in the admission context, not private runner diagnostics.
   const emit = AsyncLocalStorage.bind((record: string) =>
@@ -384,6 +385,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       workerFailure?: ProtectedWorkerStartFailure,
       requestId?: string,
       evidenceRunId?: string,
+      sdkFailure?: RetainedSdkFailure,
     ) {
       const result = {
         ...phases,
@@ -414,6 +416,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ...(requestId && { requestId }),
           ...(requestId && evidenceRunId && requestId !== evidenceRunId && { evidenceRunId }),
           ...(issue && { failurePhase: issue.phase, failureReason: issue.reason }),
+          ...(outcome === "failed" && sdkFailure && { sdkFailure }),
           ...(workerFailure && { workerFailure }),
           ...(warmWorkerFailure && { warmWorkerFailure }),
           ...notes,

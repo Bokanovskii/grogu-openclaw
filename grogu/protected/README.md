@@ -3737,6 +3737,10 @@ completion. `admissionMs` counts from
 request handling start; `providerRequestStartMs`, `firstProviderOutputMs`,
 `firstClientVisibleOutputMs`, and `completionMs` count from the end of admission.
 If the client supplied a UUID request ID, `requestId` links the record to that request.
+On a native SDK failure, the timing record keeps the selected provider/model,
+recognized error code and class, and known host frames when available. It keeps
+only allowlisted static exception messages; arbitrary SDK text can contain
+private inputs. `turn-timings REQUEST_ID` can read these facts after chat deletion.
 Native SDK turns can include `sdkToolExposure`. The first root SDK turn-start
 event triggers an asynchronous catalog read; sending does not wait for it.
 The guest also takes a snapshot after the first model response. After tool-search

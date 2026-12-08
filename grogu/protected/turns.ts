@@ -161,6 +161,7 @@ import {
   type Widget,
   withActivityFile,
 } from "./tool-events.js";
+import type { RetainedSdkFailure } from "./turn-diagnostics.js";
 import { createTurnProgress } from "./turn-progress.js";
 import {
   protectedTurnRuntimeInput,
@@ -332,7 +333,11 @@ export type ProtectedTurn = {
     issue?: ProtectedTurnIssue,
   ) => void;
   nativeErrorDiagnostic?: (message: string) => void;
-  nativeTurnFailure?: (issue: ProtectedTurnIssue, failure?: ProtectedProviderFailure) => void;
+  nativeTurnFailure?: (
+    issue: ProtectedTurnIssue,
+    failure?: ProtectedProviderFailure,
+    sdkFailure?: RetainedSdkFailure,
+  ) => void;
   toolFailure?: (toolName: string, httpStatus?: number) => void;
   hasCappedDelegatedModel?: () => boolean;
   checkDelegatedModel?: (grantId: string, estimatedInput: number) => void;

@@ -133,7 +133,11 @@ export function validateProtectedAutomationDraft(
   input: unknown,
   catalog: AutomationValidationCatalog,
   retainedAgent?: Pick<ProtectedAgentCatalogDto["agents"][number], "id">,
-  options?: { intraday?: boolean; defaultContextAccess?: "isolated" | "member" },
+  options?: {
+    intraday?: boolean;
+    defaultContextAccess?: "isolated" | "member";
+    retained?: { primaryModel: boolean; fallbackModel: boolean; schedule: boolean };
+  },
 ): ProtectedAutomationDraftValidation {
   if (!catalog.models[0]?.thinking) {
     return {
@@ -228,14 +232,20 @@ export function validateProtectedAutomationDraft(
         ),
       );
     }
-    if (!model) {
+    if (!model && !options?.retained?.primaryModel) {
       errors.push(error("model", "unsupported_model", "Choose a model available to your account."));
     }
-    if (draft.thinking && model && !model.thinking?.levels.includes(draft.thinking)) {
+    if (
+      !options?.retained?.primaryModel &&
+      draft.thinking &&
+      model &&
+      !model.thinking?.levels.includes(draft.thinking)
+    ) {
       errors.push(error("thinking", "unsupported_thinking", "Choose a supported reasoning level."));
     }
     if (
       draft.contextSize !== undefined &&
+      !options?.retained?.primaryModel &&
       model &&
       !model.contextSizes?.options.includes(draft.contextSize)
     ) {
@@ -251,7 +261,9 @@ export function validateProtectedAutomationDraft(
           catalogModel.id === selection.id &&
           catalogModel.accountGrantId === selection.accountGrantId,
       );
-      if (!catalog.capabilities.automations.models) {
+      if (selection.provider === draft.model.provider && selection.id === draft.model.id) {
+        errors.push(error("fallbackModel", "invalid_value", "Choose a different fallback model."));
+      } else if (!options?.retained?.fallbackModel && !catalog.capabilities.automations.models) {
         errors.push(
           error(
             "fallbackModel",
@@ -259,7 +271,7 @@ export function validateProtectedAutomationDraft(
             "Update Alcove before configuring a fallback model.",
           ),
         );
-      } else if (!fallback) {
+      } else if (!options?.retained?.fallbackModel && !fallback) {
         errors.push(
           error(
             "fallbackModel",
@@ -267,9 +279,7 @@ export function validateProtectedAutomationDraft(
             "Choose a fallback model available to your account.",
           ),
         );
-      } else if (selection.provider === draft.model.provider && selection.id === draft.model.id) {
-        errors.push(error("fallbackModel", "invalid_value", "Choose a different fallback model."));
-      } else {
+      } else if (!options?.retained?.fallbackModel && fallback) {
         if (
           selection.thinking !== undefined &&
           !fallback.thinking?.levels.includes(selection.thinking)
@@ -299,6 +309,7 @@ export function validateProtectedAutomationDraft(
   }
   const schedule =
     draft &&
+    !options?.retained?.schedule &&
     resolveSchedule(
       draft.schedule,
       catalog,
@@ -311,7 +322,9 @@ export function validateProtectedAutomationDraft(
     ? {
         ...draft,
         schedule: schedule && "schedule" in schedule ? schedule.schedule : draft.schedule,
-        thinking: draft.thinking ?? model?.thinking?.default,
+        thinking:
+          draft.thinking ??
+          (options?.retained?.primaryModel ? undefined : model?.thinking?.default),
       }
     : undefined;
   if (resolvedDraft) {

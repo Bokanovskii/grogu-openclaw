@@ -583,7 +583,16 @@ export async function saveProtectedAutomationPatch(
       retainedAgent ? current : { ...current, agentId: protectedAutomationAgentId },
       input.patch,
     );
-    const validation = validateProtectedAutomationDraft(candidate, catalog, retainedAgent);
+    const reenable = input.patch.enabled === true;
+    const validation = validateProtectedAutomationDraft(candidate, catalog, retainedAgent, {
+      retained: {
+        primaryModel:
+          !reenable &&
+          !("model" in input.patch || "thinking" in input.patch || "contextSize" in input.patch),
+        fallbackModel: !reenable && !("fallbackModel" in input.patch),
+        schedule: !reenable && !("schedule" in input.patch || "pacing" in input.patch),
+      },
+    });
     if (!validation.valid) {
       return { status: "invalid", validation };
     }

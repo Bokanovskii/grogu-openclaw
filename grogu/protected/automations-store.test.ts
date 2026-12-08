@@ -746,6 +746,51 @@ void test("encrypted automation writes admit and settle actual stored bytes", as
     ],
   });
   assert.ok(catalog);
+  const retainedDefinition = {
+    ...changedDefinition,
+    model: { provider: "github-copilot" as const, id: "gpt-6-luna" },
+    schedule: { kind: "cron" as const, expr: "*/15 * * * *", tz: "America/Los_Angeles" },
+    pacing: undefined,
+  };
+  const retained = await createProtectedAutomationWithAdmission(
+    context,
+    { profileId: profile.id, definition: retainedDefinition, now: 5 },
+    authority,
+  );
+  assert.equal(retained.status, "created");
+  if (retained.status !== "created") {
+    return;
+  }
+  const edit = (patch: Parameters<typeof saveProtectedAutomationPatch>[1]["patch"]) =>
+    saveProtectedAutomationPatch(
+      stateDir,
+      {
+        automationId: retained.automation.id,
+        expectedVersion: "1",
+        patch,
+        catalog,
+        retainedAgent: (id) => ({ id }),
+      },
+      authority,
+      {
+        revalidate: async () => {},
+        admitStorage: async () => ({
+          chargeAutomationPatch() {},
+          settleAutomationPatch() {},
+          assertResult() {},
+          release() {},
+        }),
+      },
+    );
+  assert.equal((await edit({ thinking: "medium" })).status, "invalid");
+  assert.equal((await edit({ schedule: retainedDefinition.schedule })).status, "invalid");
+  const saved = await edit({ instructions: "Keep the existing model and cadence." });
+  assert.equal(saved.status, "updated");
+  if (saved.status === "updated") {
+    assert.equal(saved.automation.instructions, "Keep the existing model and cadence.");
+    assert.deepEqual(saved.automation.model, retainedDefinition.model);
+    assert.deepEqual(saved.automation.schedule, retainedDefinition.schedule);
+  }
   const paused = await saveProtectedAutomationPatch(
     stateDir,
     {

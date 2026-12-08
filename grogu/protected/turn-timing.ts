@@ -305,9 +305,10 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
       nativeSdk = report;
     },
     nativeToolExposure(snapshots: NativeToolExposure) {
-      sdkToolExposure = snapshots.map(({ phase, tools }) => {
+      sdkToolExposure = snapshots.map(({ phase, tools, promptProfile }) => {
+        const profile = promptProfile === undefined ? {} : { promptProfile };
         if (tools === null) {
-          return { phase, tools };
+          return { phase, tools, ...profile };
         }
         const flagOrder = (flag: boolean | null) => (flag === null ? -1 : Number(flag));
         const ordered = tools.toSorted((a, b) =>
@@ -318,7 +319,7 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
               : 1,
         );
         const sha256 = createHash("sha256").update(JSON.stringify(ordered)).digest("hex");
-        return { phase, tools: ordered, sha256 };
+        return { phase, tools: ordered, sha256, ...profile };
       });
     },
     /** One finished tool call. Parallel calls overlap, so their durations add up past wall time. */

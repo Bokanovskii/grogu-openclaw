@@ -49,7 +49,20 @@ const nativeFetchNotFoundGuidance = {
     "This URL returned HTTP 404. Do not cite or recommend that URL. Find a working page for the same item or say that you could not verify a link.",
 };
 const nativeAssistantToolFilter = [
-  "builtin:*",
+  ...[
+    "bash",
+    "read_bash",
+    "stop_bash",
+    "list_bash",
+    "view",
+    "create",
+    "edit",
+    "grep",
+    "glob",
+    "skill",
+    "tool_search_tool",
+    "web_fetch",
+  ].map((name) => `builtin:${name}`),
   "custom:*",
   "web_search",
   `mcp:${nativeGithubServer}-${nativeGithubTool}`,
@@ -135,22 +148,27 @@ const nativeSystemMessage = {
   ...systemMessage,
   sections: {
     ...systemMessage.sections,
+    custom_instructions: { action: "remove" },
     tool_instructions: {
       action: "replace",
       content: [
-        "Use the tools exposed to this session. Use tool search to load a tool that is not already in context.",
+        "Use tool search for tools not already in context.",
         `Available plugins: ${pluginCatalog}. When a request matches a plugin, call load_plugin with its name before answering. Do not claim current availability without a live result.`,
         "A search result that only shows human verification, a sign-in page, or a search error is not evidence. If search is blocked or unavailable, use fetch or Playwright to look up the subject through an independent public source, such as its official website, a publisher, or a public directory. Do not retry or bypass the blocked source. Cite the pages you could actually read.",
         "If web_fetch returns an empty JavaScript shell or no readable page content, it has not read the rendered page. Unless access was denied, use Playwright to open the same URL in this turn and inspect its rendered content before answering. Search snippets alone do not verify that page's details.",
         "If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first.",
-        "For a requested browser action, call the matching Playwright tool. A fetched page or an expected result does not confirm a click.",
-        "If the browser tool is unavailable, denied, or fails, tell the user what did not complete. Do not report an unconfirmed action as complete.",
+        "Use the matching Playwright tool for a browser action. A fetched page does not confirm a click; report what actually completed.",
         "If a site denies access, tell the user plainly that the site blocked access and give any observed HTTP status. Do not retry the blocked site through another tool. Look for the same information from an independent public source, and say if you cannot verify it. If Playwright otherwise cannot read the page, say what failed.",
         "Do not guess current facts from stale or unrelated sources.",
         "Follow each tool's schema and honor any approval or denial.",
       ].join(" "),
     },
   },
+};
+const nativePromptInputBytes = {
+  identity: Buffer.byteLength(alcoveIdentity),
+  toolInstructions: Buffer.byteLength(nativeSystemMessage.sections.tool_instructions.content),
+  pluginCatalog: Buffer.byteLength(pluginCatalog),
 };
 
 export class NativeCopilotRequestFailure extends Error {
@@ -614,11 +632,9 @@ export async function createNativeCopilotSession({
           workingDirectory: directory,
           model: initialModel,
           systemMessage: nativeSystemMessage,
+          enableConfigDiscovery: false,
           ...(retainedState && {
             configDirectory: retainedState.directory,
-          }),
-          ...((retainedState || process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1") && {
-            enableConfigDiscovery: false,
           }),
           github: {
             ...(github ? { token, mcp: { additionalToolsets: [nativeGithubTool] } } : {}),
@@ -964,25 +980,64 @@ export async function createNativeCopilotSession({
       }, 30_000);
       const setupCancellation = addAbortListener(signal, () => setup.reject(signal.reason));
       let exposureBudget = 8;
+      let firstResponseSnapshot;
+      const hasAttribution = typeof session.rpc?.metadata?.getContextAttribution === "function";
       const exposureChanges = new Set();
       const snapshot = async (phase) => {
+        const firstResponse = phase === "first-response";
         if (
           !onToolExposure ||
           typeof session.rpc?.tools?.getCurrentMetadata !== "function" ||
           signal.aborted ||
-          exposureBudget-- <= 0
+          (!firstResponse && exposureBudget-- <= 1)
         ) {
           return;
         }
-        const record = onToolExposure(phase);
+        const record = onToolExposure(
+          phase,
+          firstResponse && hasAttribution ? nativePromptInputBytes : undefined,
+        );
+        let open = true;
         let metadata = null;
-        try {
-          ({ tools: metadata } = await session.rpc.tools.getCurrentMetadata());
-        } catch {
-          // A rejected diagnostic RPC records unavailable metadata, not a model failure.
+        let attribution = null;
+        const publish = () => {
+          if (open && !signal.aborted) {
+            record(metadata, attribution);
+          }
+        };
+        const reads = [
+          (async () => {
+            const catalog = await session.rpc.tools?.getCurrentMetadata?.();
+            metadata = catalog?.tools ?? null;
+            publish();
+          })(),
+        ];
+        if (firstResponse && hasAttribution) {
+          reads.push(
+            Promise.resolve().then(async () => {
+              const context = await session.rpc.metadata?.getContextAttribution?.();
+              attribution = context?.contextAttribution ?? null;
+              publish();
+            }),
+          );
         }
-        if (!signal.aborted) {
-          record(metadata);
+        const settled = Promise.allSettled(reads);
+        if (!firstResponse) {
+          await settled;
+          return;
+        }
+        // Only settlement can wait for diagnostics; the model and its stream never do.
+        let timer;
+        try {
+          await Promise.race([
+            settled,
+            new Promise((resolve) => {
+              timer = setTimeout(resolve, 100);
+            }),
+          ]);
+        } finally {
+          open = false;
+          clearTimeout(timer);
         }
       };
       try {
@@ -1111,7 +1166,7 @@ export async function createNativeCopilotSession({
                       try {
                         await attachSeats(openSeats, toolSignal, timing);
                         connection =
-                          "Seats.aero tools are ready. Use the matching live tool for award availability.";
+                          "Seats.aero is connected. Use tool search to find the matching live award tool.";
                       } catch {
                         timing.status = "connector_failed";
                         await clearSeatsTools();
@@ -1175,7 +1230,6 @@ export async function createNativeCopilotSession({
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
         let observedDispatch = false;
-        let observedFirstModelReply = false;
         const reply = await sendTurn(session, {
           ...turn,
           onEvent(event) {
@@ -1193,10 +1247,7 @@ export async function createNativeCopilotSession({
               } else if (event.type === "tool_search.activated") {
                 exposureChanges.add("tool-search");
               } else if (event.type === "assistant.usage") {
-                if (!observedFirstModelReply) {
-                  observedFirstModelReply = true;
-                  void snapshot("first-response");
-                }
+                firstResponseSnapshot ??= snapshot("first-response");
                 // The SDK publishes refreshed metadata after rebuilding tools for inference.
                 for (const change of exposureChanges) {
                   void snapshot(change);
@@ -1210,6 +1261,7 @@ export async function createNativeCopilotSession({
           signal,
           native: true,
         });
+        await (firstResponseSnapshot ?? (hasAttribution && snapshot("first-response")));
         if (seatsAttached) {
           await clearSeatsTools();
         }
@@ -1218,6 +1270,7 @@ export async function createNativeCopilotSession({
       } catch (error) {
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
+        await (firstResponseSnapshot ?? (hasAttribution && snapshot("first-response")));
         const failure =
           error instanceof NativeCopilotRequestFailure || signal.aborted
             ? error

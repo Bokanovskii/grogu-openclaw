@@ -255,6 +255,43 @@ export const NativeBrowserFailureSchema = Type.Object(
 );
 export type NativeBrowserFailure = Static<typeof NativeBrowserFailureSchema>;
 
+const profileCount = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const optionalProfileCount = Type.Union([profileCount, Type.Null()]);
+const nativeToolName = Type.String({ pattern: "^[A-Za-z0-9_./:-]{1,128}$" });
+const nativePromptProfile = Type.Object(
+  {
+    inputBytes: Type.Object(
+      { identity: profileCount, toolInstructions: profileCount, pluginCatalog: profileCount },
+      { additionalProperties: false },
+    ),
+    totalTokens: optionalProfileCount,
+    systemTokens: optionalProfileCount,
+    customInstructionTokens: optionalProfileCount,
+    systemToolTokens: optionalProfileCount,
+    mcpToolTokens: optionalProfileCount,
+    messageTokens: optionalProfileCount,
+    skillTokens: optionalProfileCount,
+    tools: Type.Union([
+      Type.Null(),
+      Type.Array(
+        Type.Object(
+          {
+            name: nativeToolName,
+            descriptionBytes: optionalProfileCount,
+            schemaBytes: optionalProfileCount,
+            tokens: optionalProfileCount,
+          },
+          { additionalProperties: false },
+        ),
+        { maxItems: 96 },
+      ),
+    ]),
+  },
+  { additionalProperties: false },
+);
+type NativePromptProfile = Static<typeof nativePromptProfile>;
+export const isNativePromptProfile = (value: unknown): value is NativePromptProfile =>
+  Value.Check(nativePromptProfile, value);
 const nativeToolExposure = Type.Array(
   Type.Object(
     {
@@ -269,7 +306,7 @@ const nativeToolExposure = Type.Array(
         Type.Array(
           Type.Object(
             {
-              name: Type.String({ pattern: "^[A-Za-z0-9_./:-]{1,128}$" }),
+              name: nativeToolName,
               deferLoading: Type.Union([Type.Boolean(), Type.Null()]),
             },
             { additionalProperties: false },
@@ -277,6 +314,7 @@ const nativeToolExposure = Type.Array(
           { maxItems: 96 },
         ),
       ]),
+      promptProfile: Type.Optional(nativePromptProfile),
     },
     { additionalProperties: false },
   ),

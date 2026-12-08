@@ -3782,7 +3782,21 @@ descriptions, schemas, arguments, and tool output. A null list means usable
 metadata was not captured before the turn ended. The trace is bounded and can
 omit later snapshots; a guest that exits without a terminal frame cannot
 report them. These snapshots show the SDK catalog, not the exact tools sent to
-the provider. Deploy the accepting host before the guest media, and roll back
+the provider. Native Copilot uses the same builtin allow-list across inference
+sessions, skips SDK instruction-file discovery, and keeps infrequent tool
+schemas behind SDK Tool Search.
+
+The first-response snapshot also carries `promptProfile`, without a trace or
+sampling flag. It counts Alcove's UTF-8 prompt inputs (the plugin catalog is
+included in `toolInstructions`), SDK-attributed context tokens, and each
+catalog tool's description and JSON schema bytes. These are not provider-wire
+bytes or billed tokens. The SDK does not expose byte counts for the assembled
+system message or SDK-rendered skills list. Null fields mean unavailable, not
+zero. A diagnostic lookup can wait up to 100 ms at settlement, never before
+streaming output; if the guest cannot send a terminal frame, there is no report.
+The private `turn-timings` reader exports the validated profile without tool
+descriptions, schemas, or transcript content.
+Deploy the accepting host before the guest media, and roll back
 that media before rolling back the host.
 It also has `accessChecks`, `accessValidationMs`, and the fixed `complete`,
 `failed`, or `interrupted` outcome. Failed turns include a fixed `failurePhase`

@@ -52,10 +52,21 @@ test("script timing distinguishes offered tools from calls refused before execut
 test("native tool exposure records a stable hash and distinguishes unavailable metadata", (t) => {
   const gmail = { name: "gmail_search_threads", deferLoading: null };
   const browse = { name: "browser_navigate", deferLoading: true };
+  const promptProfile = {
+    inputBytes: { identity: 196, toolInstructions: 890, pluginCatalog: 54 },
+    totalTokens: 2720,
+    systemTokens: 1395,
+    customInstructionTokens: 0,
+    systemToolTokens: 1100,
+    mcpToolTokens: 76,
+    messageTokens: 149,
+    skillTokens: null,
+    tools: [{ name: gmail.name, descriptionBytes: 43, schemaBytes: 104, tokens: null }],
+  };
   const record = finishedRecord(t, (timing) => {
     timing.nativeToolExposure([
       { phase: "dispatch", tools: null },
-      { phase: "first-response", tools: [gmail, browse] },
+      { phase: "first-response", tools: [gmail, browse], promptProfile },
       { phase: "playwright", tools: [browse, gmail] },
       { phase: "tool-search", tools: [{ ...browse, deferLoading: false }, gmail] },
     ]);
@@ -64,6 +75,7 @@ test("native tool exposure records a stable hash and distinguishes unavailable m
   const [dispatch, first, playwright, activated] = record.sdkToolExposure;
   assert.deepEqual(dispatch, { phase: "dispatch", tools: null });
   assert.deepEqual(first.tools, [browse, gmail]);
+  assert.deepEqual(first.promptProfile, promptProfile);
   assert.match(first.sha256, /^[a-f0-9]{64}$/u);
   assert.equal(playwright.sha256, first.sha256);
   assert.notEqual(activated.sha256, first.sha256);

@@ -2,7 +2,7 @@
   "mcpServers": {
     "seats-aero": {
       "type": "http",
-      "deferTools": "never",
+      "deferTools": "auto",
       "disableToolCache": true,
       "timeout": 15000
     }

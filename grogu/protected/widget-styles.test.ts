@@ -107,6 +107,45 @@ void test(
       await inner.locator(selector).first().waitFor();
       return inner;
     }
+    await t.test("text cards fit their contents without changing media crops", async () => {
+      const card = await mount(
+        buildWidgetDocument(
+          "Pottery",
+          `<main class="alcove">
+            <article class="alcove-card" style="aspect-ratio: 2; overflow: hidden">
+              <h2>Pottery date night</h2>
+              <p>Give someone an evening at a neighborhood pottery studio. Two people
+                can try the wheel together, even if neither has worked with clay before.</p>
+              <p>Check the studio's calendar for dates and pickup details before booking.</p>
+              <a href="https://studio.example/">See the studio</a>
+            </article>
+            <article style="height:36px;overflow:hidden;border-radius:14px">
+              <h2>Gift pickup</h2><p>Pick up the fired pieces the following week.</p>
+            </article>
+            <div class="alcove-card" style="aspect-ratio:4;overflow:hidden;padding:0">
+              <svg width="360" height="155"><rect width="360" height="155" fill="teal"/></svg>
+            </div>
+            <div class="alcove-card" style="aspect-ratio:4;overflow:hidden;padding:0;position:relative">
+              <svg width="360" height="155" style="position:absolute"><rect width="360" height="155" fill="teal"/></svg>
+              <p style="position:absolute;top:20px;left:20px;color:white">Play with clay</p>
+            </div>
+          </main>`,
+        ),
+        "light",
+        false,
+      );
+      const [ratio, fixed, media, overlay] = await card.locator("main > *").evaluateAll((cards) =>
+        cards.map((element) => ({
+          clippedHeight: element.scrollHeight - element.clientHeight,
+          height: element.clientHeight,
+          radius: getComputedStyle(element).borderRadius,
+        })),
+      );
+      assert.ok(ratio && ratio.clippedHeight <= 1 && ratio.radius === "14px");
+      assert.ok(fixed && fixed.clippedHeight <= 1 && fixed.radius === "14px");
+      assert.ok(media && media.clippedHeight > 0 && media.radius === "14px");
+      assert.ok(overlay && overlay.height === media.height && overlay.clippedHeight > 0);
+    });
     await t.test(
       "a saved artifact reports when its own viewport leaves and returns to the top",
       async () => {

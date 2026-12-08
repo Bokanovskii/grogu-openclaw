@@ -3312,7 +3312,7 @@ void test("protected responses use neutral service wording", async (t) => {
   assert.equal(user.setupRequired, true);
   assert.equal(
     disclosure,
-    "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. When Brave Search is configured, Brave receives the search words.",
+    "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. GitHub Copilot or a public search site receives the words used for web searches.",
   );
   const memoryCapability = await app.fetch(
     new Request(`${origin}/api/protected/v1/me`, {
@@ -6461,7 +6461,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
     ["travel-dashboard"],
   );
   assert.deepEqual(groguV1.examplePrompts, ["What can you help me with?"]);
-  assert.ok(!groguV1.tools.includes("web_search"));
+  assert.ok(groguV1.tools.includes("web_search"));
   assert.ok(groguV1.tools.includes("sessions_search"));
   for (const agent of catalogV1.agents) {
     assert.deepEqual(agent.tools, groguV1.tools, "every agent shares one tool surface");

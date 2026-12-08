@@ -1,18 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rm,
-  symlink,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -32,39 +21,8 @@ import {
   registerSqliteStorageValueEncryption,
   setSqliteStorageValueEncryptionStrict,
 } from "../../src/storage/sqlite-encryption.js";
-import { readOptionalProtectedBraveSearchKey } from "./storage-key.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-
-void test("only a missing Brave key falls back; unsafe and malformed files are refused", async (t) => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "protected-brave-key-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  const previousHome = process.env.HOME;
-  process.env.HOME = home;
-  t.after(() => {
-    if (previousHome === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = previousHome;
-    }
-  });
-  const secrets = path.join(home, "secrets");
-  await mkdir(secrets, { mode: 0o700 });
-  const storageKey = path.join(secrets, "storage-key");
-  const key = path.join(secrets, "brave-search-key");
-  const load = () => readOptionalProtectedBraveSearchKey(storageKey);
-  assert.equal(await load(), undefined);
-  await writeFile(key, "synthetic-search-key\n", { mode: 0o600 });
-  assert.equal(await load(), "synthetic-search-key");
-  await writeFile(key, "synthetic-search-key\n\n");
-  await assert.rejects(load, /containing one API key/u);
-  await writeFile(key, "synthetic-search-key\n");
-  await chmod(key, 0o644);
-  await assert.rejects(load, /service-owned 0600 file/u);
-  await unlink(key);
-  await symlink("missing-credential", key);
-  await assert.rejects(load, /service-owned 0600 file/u);
-});
 
 void test("the predecessor maintenance environment provisions and migrates without replacing a key", async (t) => {
   const home = await mkdtemp(path.join(os.tmpdir(), "protected-storage-key-"));

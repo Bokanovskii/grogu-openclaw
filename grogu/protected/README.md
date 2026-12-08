@@ -3611,18 +3611,10 @@ It is null when paused, when the scheduler is stopped, or while no wakeup is arm
 Omitted patch fields are retained; `doneWhen: null` clears
 that rule and `thinking: null` resets to the catalog default.
 
-Chat agents and Research use `web_fetch` for known URLs. The runtime offers
-`web_search` with Brave Search when the service has a Brave API key. If the
-file is absent, public search is unavailable. The runtime archive still
-includes `extensions/brave` and `extensions/duckduckgo`.
-
-On Grogubot, install the key at `/Users/groguProtected/secrets/brave-search-key`.
-Use a regular file owned by `groguProtected` with mode `0600` and one API key
-line. Do not put the key in the archive or configuration. Restart the protected
-runtime through the release owner to use the key. If the file exists but is
-unsafe or malformed, startup stops. If Brave rejects a search, the runtime
-reports the search failure instead of switching providers. Alcove does not
-inherit search credentials from personal Grogu.
+Native chats and automations use GitHub Copilot SDK web search, with the
+native browser available when SDK search is unavailable. They use `web_fetch`
+for known URLs. The protected service does not need a separate search API key
+and does not inherit search credentials from personal Grogu.
 
 Research uses the same public web tools as other Grogu turns. It does not
 register or require separate budgets for public search and fetch. Existing

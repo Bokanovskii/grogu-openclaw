@@ -58,17 +58,10 @@ void test("the runtime delegation credential comes from a private scoped PAT fil
   });
 });
 
-void test("protected web search is absent by default and configured Brave disables shared caching", () => {
+void test("protected native web search does not enable the host search tool", () => {
   const stateDir = "/private/isolated/state";
   const disabled = protectedOpenClawConfig(stateDir, serviceRoot);
   assert.equal(createWebSearchTool({ config: disabled, sandboxed: true }), null);
-  const config = protectedOpenClawConfig(stateDir, serviceRoot, false, "brave");
-  assert.equal(createWebSearchTool({ config, sandboxed: true })?.name, "web_search");
-  assert.deepEqual(config.tools?.web?.search, {
-    enabled: true,
-    provider: "brave",
-    cacheTtlMinutes: 0,
-  });
 });
 
 void test("member scripts require an explicit boolean startup setting and native readiness", async () => {

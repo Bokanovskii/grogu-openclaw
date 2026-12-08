@@ -206,12 +206,12 @@ export function createProtectedAgentCatalog(extensions: readonly ProtectedAgentE
         tools: [...legacyAdvertisedTools],
       }));
     },
-    listV1(webSearchAvailable = false): ProtectedAgentV1[] {
+    listV1(): ProtectedAgentV1[] {
       return agents.map((agent) => ({
         id: agent.id,
         name: agent.name,
         description: agent.description,
-        tools: agent.tools.filter((name) => name !== "web_search" || webSearchAvailable),
+        tools: [...agent.tools],
         selectable: agent.selectable,
         examplePrompts: [...agent.examplePrompts],
         skills: agent.skills.map(({ id, name, description }) => ({ id, name, description })),

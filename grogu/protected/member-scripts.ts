@@ -162,16 +162,15 @@ const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
 const HOT_LEASE_MS = 600_000;
 const HOT_RETRY_MS = 250;
-const HOT_CLAIM_WAIT_MS = 100;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
+  waitingClaims: number;
   prime?: true;
   journalGeneration?: string;
   refill(): void;
   retire(): void;
   disarm(): void;
-  completingPreparation?: true;
   session?: NativeSession;
 };
 
@@ -1553,6 +1552,10 @@ export function createProtectedScriptBroker(options: {
         deferredHot.delete(target);
         return;
       }
+      if (existing?.waitingClaims) {
+        noteMiss("host-busy");
+        return;
+      }
       const refill = (queuedPrime?: true) =>
         broker.requestHot(
           invocation,
@@ -1597,6 +1600,7 @@ export function createProtectedScriptBroker(options: {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const lease: HotLease = {
         key,
+        waitingClaims: 0,
         prime,
         ...(journal && { journalGeneration: journal.generation }),
         refill: () => refill(lease.prime),
@@ -1626,14 +1630,7 @@ export function createProtectedScriptBroker(options: {
             traceSdk,
           },
           sparky,
-          (step) => {
-            if (
-              step === "nativeSdkOpenDispatched" ||
-              (!journal && step === "nativeWorkspaceReady")
-            ) {
-              lease.completingPreparation = true;
-            }
-          },
+          undefined,
           randomUUID(),
           undefined,
           prepareJournal,
@@ -1649,7 +1646,6 @@ export function createProtectedScriptBroker(options: {
           ) {
             throw error;
           }
-          lease.completingPreparation = undefined;
           await sleepWithAbort(HOT_RETRY_MS, undefined, { ref: false });
           if (closed || foregroundNativeOpens || testAdmission || hotLeases.get(target) !== lease) {
             throw error;
@@ -1699,7 +1695,6 @@ export function createProtectedScriptBroker(options: {
       journalGeneration?: string,
     ): Promise<
       | { outcome: "no-lease"; reason?: HotMissReason }
-      | { outcome: "pending" }
       | { outcome: "binding-mismatch" }
       | { outcome: "ready"; session: NativeSession }
     > {
@@ -1729,17 +1724,17 @@ export function createProtectedScriptBroker(options: {
         return { outcome: "binding-mismatch" };
       }
       const preparation = warming.get(target);
-      if (!lease.session && lease.completingPreparation && preparation) {
-        // Reuse work already underway, not workspace admission, journal restore, or a retry.
-        const deadline = AbortSignal.timeout(HOT_CLAIM_WAIT_MS);
-        const signal = AbortSignal.any([invocation.signal, deadline]);
+      if (!lease.session && preparation) {
+        // Join the existing open rather than racing it with a second workspace.
+        lease.waitingClaims++;
         try {
-          await racePromiseWithAbortSignal(preparation, signal, (aborted) => aborted.reason);
-        } catch (error) {
-          invocation.signal.throwIfAborted();
-          if (error !== deadline.reason) {
-            throw error;
-          }
+          await racePromiseWithAbortSignal(
+            preparation,
+            invocation.signal,
+            (aborted) => aborted.reason,
+          );
+        } finally {
+          lease.waitingClaims--;
         }
         invocation.signal.throwIfAborted();
         invocation.assertCurrent();
@@ -1748,15 +1743,7 @@ export function createProtectedScriptBroker(options: {
         }
       }
       if (!lease.session) {
-        // Let the dispatched exchange settle without making Send wait for its result.
-        lease.retire();
-        if (journalGeneration === undefined && !deferredHot.peek(target)) {
-          deferredHot.set(target, {
-            start: lease.refill,
-            expires: performance.now() + HOT_MISS_MS,
-          });
-        }
-        return { outcome: "pending" };
+        return noLease();
       }
       hotLeases.delete(target);
       lease.disarm();

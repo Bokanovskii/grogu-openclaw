@@ -294,12 +294,9 @@ void test("server-account first turns preserve warm routing and account lifetime
   let nativeDraftProof = true;
   const warmStarted = createDeferred<void>();
   const firstPromptReady = createDeferred<void>();
-  const coldSdkReady = createDeferred<void>();
   const finishWarmPreparation = createDeferred<void>();
-  const discardedWarmClosed = createDeferred<void>();
-  const coldSetupMarks: string[] = [];
-  const coldSetupNotes: Record<string, number> = {};
-  let discardedWorkspace: string | undefined;
+  let heldWarmWorkspace: string | undefined;
+  let coldOpens = 0;
   let ready = createDeferred<void>();
   const claims: string[] = [];
   const automationToolAccess = {
@@ -353,6 +350,8 @@ void test("server-account first turns preserve warm routing and account lifetime
           case "workspace.open":
             if (request.priority === "warm") {
               warmWorkspace = request.workspaceId;
+            } else {
+              coldOpens++;
             }
             return { ...base, opened: true };
           case "workspace.close":
@@ -361,9 +360,6 @@ void test("server-account first turns preserve warm routing and account lifetime
               throw closeDisconnected;
             }
             parked.delete(request.workspaceId);
-            if (request.workspaceId === discardedWorkspace) {
-              discardedWarmClosed.resolve();
-            }
             return { ...base, closing: true, settled: true };
           case "native.start":
             assert.equal(request.traceSdk, undefined);
@@ -379,7 +375,7 @@ void test("server-account first turns preserve warm routing and account lifetime
             const frame = request.frame;
             if (frame?.type === "open") {
               if (holdWarm && lease?.background && frame.prepareSdk === true) {
-                discardedWorkspace = request.workspaceId;
+                heldWarmWorkspace = request.workspaceId;
                 warmStarted.resolve();
                 await finishWarmPreparation.promise;
                 assert.equal(
@@ -388,9 +384,11 @@ void test("server-account first turns preserve warm routing and account lifetime
                   "Send must not abort a dispatched warm exchange.",
                 );
               }
-              if (frame.prepareSdk === true && request.workspaceId !== discardedWorkspace) {
+              if (frame.prepareSdk === true) {
                 warmModels.set(request.workspaceId, frame.model);
-                ready.resolve();
+                if (request.workspaceId !== heldWarmWorkspace) {
+                  ready.resolve();
+                }
               }
               return {
                 ...base,
@@ -487,27 +485,10 @@ void test("server-account first turns preserve warm routing and account lifetime
         return await runNativeProtectedTurn({
           turn: {
             ...turn,
-            noteTiming(note, value) {
-              turn.noteTiming?.(note, value);
-              if (holdWarm && (note.startsWith("nativeSdk") || note.startsWith("nativeWorker"))) {
-                coldSetupNotes[note] = value;
-              }
-            },
             markStep(step) {
               turn.markStep(step);
-              if (
-                holdWarm &&
-                (step === "nativePromptReady" ||
-                  step === "nativeHotMissPending" ||
-                  step === "nativeSdkReady" ||
-                  step.startsWith("nativeSdkOpen"))
-              ) {
-                coldSetupMarks.push(step);
-                if (step === "nativePromptReady") {
-                  firstPromptReady.resolve();
-                } else if (step === "nativeSdkReady") {
-                  coldSdkReady.resolve();
-                }
+              if (holdWarm && step === "nativePromptReady") {
+                firstPromptReady.resolve();
               }
             },
           },
@@ -562,7 +543,7 @@ void test("server-account first turns preserve warm routing and account lifetime
     },
   });
   await t.test(
-    "a first turn bypasses pending preparation and keeps the saved chat resident",
+    "a first turn claims pending preparation and keeps the saved chat resident",
     async () => {
       assert.equal(fixture.capabilities.chatWarm, true);
       for (const run of ["pending", "ready"]) {
@@ -584,6 +565,7 @@ void test("server-account first turns preserve warm routing and account lifetime
         const offeredWorkspace = warmWorkspace;
         const firstModel = run === "ready" ? secondModelId : modelId;
         const sendsBefore = sends.length;
+        const coldOpensBefore = coldOpens;
         const responsePromise = fixture.memberRequest("/first-turns", {
           method: "POST",
           body: JSON.stringify({
@@ -599,34 +581,11 @@ void test("server-account first turns preserve warm routing and account lifetime
         if (holdWarm) {
           try {
             await withinTest(firstPromptReady.promise, t.signal);
-            await withinTest(
-              coldSdkReady.promise,
-              AbortSignal.any([t.signal, AbortSignal.timeout(5_000)]),
-            );
-            assert.deepEqual(coldSetupMarks, [
-              "nativePromptReady",
-              "nativeHotMissPending",
-              "nativeSdkOpenExchangeStarted",
-              "nativeSdkOpenDispatched",
-              "nativeSdkOpenAcknowledged",
-              "nativeSdkOpenReceipt",
-              "nativeSdkReady",
-            ]);
-            assert.deepEqual(coldSetupNotes, {
-              nativeWorkerPrepareMs: 11,
-              nativeWorkerContainerCreateMs: 17,
-              nativeWorkerContainerPidMs: 43,
-              nativeWorkerPeerAdmissionMs: 7,
-              nativeSdkRuntimeStartMs: 28,
-              nativeSdkRuntimeWaitMs: 12,
-              nativeSdkSessionOpenMs: 31,
-              nativeSdkGuestOpenMs: 47,
-            });
+            assert.equal(sends.length, sendsBefore);
           } finally {
             holdWarm = false;
             finishWarmPreparation.resolve();
           }
-          await withinTest(discardedWarmClosed.promise, t.signal);
         }
         const response = await responsePromise;
         const stream = await response.text();
@@ -635,11 +594,10 @@ void test("server-account first turns preserve warm routing and account lifetime
         assert.doesNotMatch(stream, /"type":"error"/u);
         assert.match(stream, /Exact local reply\./u);
         assert.equal(sends.length, sendsBefore + 1, "Send must not replay the prompt.");
-        assert.equal(
-          sends.at(-1) === offeredWorkspace,
-          run === "ready",
-          `Expected ${run} lease routing`,
-        );
+        assert.ok(offeredWorkspace);
+        assert.equal(claims.at(-1), offeredWorkspace);
+        assert.equal(sends.at(-1), offeredWorkspace, `Expected ${run} lease routing`);
+        assert.equal(coldOpens, coldOpensBefore);
         assert.equal(
           starts.get(sends.at(-1)!),
           undefined,
@@ -657,8 +615,6 @@ void test("server-account first turns preserve warm routing and account lifetime
         );
         const workspace = sends.at(-1);
         if (run === "ready") {
-          assert.equal(claims.at(-1), offeredWorkspace);
-          assert.ok(offeredWorkspace);
           assert.equal(warmModels.get(offeredWorkspace), modelId);
           assert.equal(lastModel, secondModelId);
           assert.equal(lastContextTier, "default");

@@ -1856,6 +1856,12 @@ Research also checks the saved automation for a topic linked to its end.
 A committed completion or a missing automation ends the topic. A manual
 pause does not end it.
 
+`run research-titles --json` renames active topics while the listener is
+stopped. Supply `email` and up to 50 `titles` with `lane`, `id`,
+`expectedRevision`, and a two-to-five-word `title`. Run with `dryRun: true`
+first. The repair keeps the original title in the brief and leaves other
+topic fields unchanged.
+
 `run research-import --json` copies the owner's own personal-Gateway Research
 topics into that member's encrypted Research **member** lane, once. It uses the
 same offline lock, member matching, and JSON stdin/stdout/stderr contract as

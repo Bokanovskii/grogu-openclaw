@@ -13,10 +13,12 @@ import {
   hasTopicEnd,
   researchInactivityRule,
   researchInactivityMs,
+  requireShortResearchTitle,
   requireTopicEnd,
   type LedgerDatabase,
   type Request,
   type Topic,
+  type TopicDetailRecord,
 } from "../plugins/research-topics/schema.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
 import {
@@ -57,6 +59,31 @@ const backfillSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+const titleBackfillSchema = Type.Object(
+  {
+    email: Type.String({ minLength: 1, maxLength: 254 }),
+    titles: Type.Array(
+      Type.Object(
+        {
+          id: Type.String({ pattern: "^[a-z0-9][a-z0-9._-]{0,95}$" }),
+          lane: Type.Union([Type.Literal("member"), Type.Literal("isolated")]),
+          expectedRevision: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+          title: Type.String({ minLength: 1, maxLength: 240 }),
+        },
+        { additionalProperties: false },
+      ),
+      { minItems: 1, maxItems: 50 },
+    ),
+    dryRun: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+
+type TopicPatch = {
+  id: string;
+  lane: "member" | "isolated";
+  expectedRevision: number;
+};
 
 export async function backfillProtectedResearchTopicEnds(
   settings: ReturnType<typeof parseRuntimeSettings>,
@@ -68,13 +95,7 @@ export async function backfillProtectedResearchTopicEnds(
   const email = maintenanceEmail(input.email);
   const dryRun = input.dryRun === true;
   const repairedAt = Date.now();
-  const seen = new Set<string>();
   const entries = input.endStates.map(({ id, lane, expectedRevision, ...supplied }) => {
-    const key = `${lane}:${id}`;
-    if (seen.has(key)) {
-      refuse("invalid_input", "Supply one end state per topic and lane.");
-    }
-    seen.add(key);
     const changes =
       supplied.completionRule === researchInactivityRule
         ? { ...supplied, expiresAtMs: repairedAt + researchInactivityMs }
@@ -84,13 +105,77 @@ export async function backfillProtectedResearchTopicEnds(
       lane,
       id,
       expectedRevision,
-      request: parseRequest({ action: "update", id, expectedRevision, changes }),
+      changes,
     };
   });
+  return backfillResearchTopics(
+    settings,
+    email,
+    dryRun,
+    "Research end states",
+    entries,
+    (entry, current) => {
+      if (hasTopicEnd(current)) {
+        refuse("end_state_exists", "This topic already has an end state.");
+      }
+      return parseRequest({
+        action: "update",
+        id: entry.id,
+        expectedRevision: entry.expectedRevision,
+        changes: entry.changes,
+      });
+    },
+  );
+}
+
+export async function backfillProtectedResearchTopicTitles(
+  settings: ReturnType<typeof parseRuntimeSettings>,
+  input: unknown,
+) {
+  if (!Value.Check(titleBackfillSchema, input)) {
+    refuse("invalid_input", "Supply { email, titles, dryRun? } with exact topic revisions.");
+  }
+  return backfillResearchTopics(
+    settings,
+    maintenanceEmail(input.email),
+    input.dryRun === true,
+    "Research topic titles",
+    input.titles,
+    ({ id, expectedRevision, title }, current) => {
+      const original = current.title;
+      if (title === original) {
+        refuse("title_unchanged", "This topic already has the requested title.");
+      }
+      const brief = current.brief.includes(original)
+        ? current.brief
+        : `${current.brief}${current.brief ? "\n\n" : ""}## Original topic title\n\n${original}`;
+      const request = parseRequest({
+        action: "update",
+        id,
+        expectedRevision,
+        changes: { title, brief },
+      });
+      requireShortResearchTitle(request);
+      return request;
+    },
+  );
+}
+
+function backfillResearchTopics<T extends TopicPatch>(
+  settings: ReturnType<typeof parseRuntimeSettings>,
+  email: string,
+  dryRun: boolean,
+  label: string,
+  entries: readonly T[],
+  requestFor: (entry: T, current: TopicDetailRecord) => Request,
+) {
+  if (new Set(entries.map(({ lane, id }) => `${lane}:${id}`)).size !== entries.length) {
+    refuse("invalid_input", "Supply one change per topic and lane.");
+  }
   return withOfflineProtectedMember(
     settings,
     email,
-    "Research end states",
+    label,
     async ({ authority, assertCurrent, revalidate, recovery, openStorage }) => {
       let opened: ReturnType<typeof openStorage> | undefined;
       const research = createProtectedResearchStorage({
@@ -98,7 +183,7 @@ export async function backfillProtectedResearchTopicEnds(
         assertCurrent,
         admit: async (grant, operation) => {
           if (dryRun || operation !== "stored-data") {
-            refuse("unexpected_write", "Research end-state repair only updates admitted topics.");
+            refuse("unexpected_write", "Research repair only updates admitted topics.");
           }
           opened ??= openStorage(createProtectedAgentCatalog([protectedResearchAgent]));
           const { storage, limit } = await opened;
@@ -106,25 +191,25 @@ export async function backfillProtectedResearchTopicEnds(
         },
         retireStoredData: (retired) => {
           if (retired.length) {
-            refuse("unexpected_write", "Research end-state repair cannot retire stored data.");
+            refuse("unexpected_write", "Research repair cannot retire stored data.");
           }
         },
         enrollPublication: recovery.enrollPublication,
         retainUncertainCommit: recovery.retainUncertainRemovalCommit,
       });
       try {
-        for (const { lane, id, expectedRevision } of entries) {
+        const requests: { lane: TopicPatch["lane"]; request: Request }[] = [];
+        for (const entry of entries) {
+          const { lane, id, expectedRevision } = entry;
           await revalidate();
           const current = await research.ledger(authority, lane).readTopicDetail(id, assertCurrent);
           if (current?.status !== "active" || current.revision !== expectedRevision) {
-            refuse("version_mismatch", "Reload the active topic and review its revised end state.");
+            refuse("version_mismatch", "Reload the active topic before applying the repair.");
           }
-          if (hasTopicEnd(current)) {
-            refuse("end_state_exists", "This topic already has an end state.");
-          }
+          requests.push({ lane, request: requestFor(entry, current) });
         }
         if (!dryRun) {
-          for (const { lane, request } of entries) {
+          for (const { lane, request } of requests) {
             await revalidate();
             await research.mutate(authority, lane, (assertAdmission, admission) =>
               research

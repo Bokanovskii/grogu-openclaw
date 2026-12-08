@@ -3077,6 +3077,12 @@ To change topic links from a chat, read the automation, then send its version
 and the full `researchTopicIds` list with `automations_update`. An empty list
 removes all links. When creating a member-context automation, look for an
 existing topic before adding one, and put relevant topic IDs in the draft.
+Member automation runs receive a bounded snapshot of their linked goals
+after the shared instructions. The snapshot includes topic status, deadline,
+recent evidence, and the schedule and last and next run of related automations.
+A run can reuse fresh evidence another watcher recorded. It does not skip a
+needed check just because another run is scheduled. It still records new
+findings.
 
 After both the native result and successful lifecycle outcome commit, the
 automation owner associates staged operations with that saved result. Association

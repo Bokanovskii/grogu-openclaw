@@ -2886,6 +2886,13 @@ void test("member automation checks its followed Research topic on Run now", asy
     if (found.has("member")) {
       try {
         assert.match(turn.input.text, /Followed Research topics .*"id":"producer-goal"/u);
+        assert.match(turn.input.text, /"details":"Synthetic producer brief\."/u);
+        assert.match(turn.input.text, /"learned":"Synthetic prior finding\."/u);
+        assert.match(
+          turn.input.text,
+          /Other automations covering those topic IDs .*"name":"Synthetic sibling watcher"/u,
+        );
+        assert.match(turn.input.text, /"lastRunAtMs":null,"nextRunAtMs":\d+/u);
         assert.match(turn.input.text, /Record each linked check with record_check/u);
         assert.match(turn.input.text, /even if no source worked or nothing changed/u);
         const selected = (await tool.execute("get-linked", { action: "get", id: "producer-goal" }))
@@ -2917,10 +2924,21 @@ void test("member automation checks its followed Research topic on Run now", asy
       turn.input.text,
       /one sessions_send post per destination with the returned deliveryContextId/u,
     );
-    await tool.execute("intake", {
-      action: "add",
+    const createdTopic = (
+      await tool.execute("intake", {
+        action: "add",
+        id: "producer-goal",
+        title: "member source evidence",
+        brief: "Synthetic producer brief.",
+        observation: "Synthetic older finding.",
+      })
+    ).details;
+    assert.ok(isRecord(createdTopic) && typeof createdTopic.revision === "number");
+    await tool.execute("learn", {
+      action: "update",
       id: "producer-goal",
-      title: "member source evidence",
+      expectedRevision: createdTopic.revision,
+      changes: { observation: "Synthetic prior finding." },
     });
     for (const request of [
       { action: "due" },
@@ -3025,6 +3043,29 @@ void test("member automation checks its followed Research topic on Run now", asy
       assert.equal(topic.serviceCount, 0);
       assert.equal(topic.origin, "automation");
       assert.deepEqual(topic.sessionRefs, []);
+      const { automation: sibling } = await ok(
+        await invoke("owner", "/automations", {
+          method: "POST",
+          body: {
+            name: "Synthetic sibling watcher",
+            instructions: "Read the same synthetic goal.",
+            whenToNotify: "Never.",
+            agentId: catalog.defaultAgentId,
+            model: { provider: "sparky", id: "synthetic" },
+            contextAccess: "member",
+            researchTopicIds: ["producer-goal"],
+            schedule: { kind: "every", everyMs: 3_600_000 },
+          },
+        }),
+        201,
+      );
+      await ok(
+        await invoke("owner", `/automations/${sibling.id}`, {
+          method: "PATCH",
+          headers: { "if-match": sibling.version },
+          body: { enabled: true },
+        }),
+      );
       await ok(await invoke("owner", `/automations/${automation.id}/run`, { method: "POST" }), 202);
       await manualCheck.promise;
     }

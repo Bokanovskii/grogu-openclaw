@@ -35,8 +35,9 @@ health.
 The replacement includes its display `label` when available from the catalog.
 The human owner can change the setting with `PUT` on the same resource. The
 replacement is a `{provider: "github-copilot", id}` from the restricted shared
-Copilot inference account, not the owner's personal account. The setting is
-off until explicitly enabled; it replaces the implicit owner-only Luna retry.
+Copilot inference account, not the owner's personal account. When the owner
+has not set a preference, fallback is enabled with GPT-6 Luna. An explicit
+owner setting, including turning fallback off, takes precedence.
 The owner can fetch supported replacements with `GET /model-fallback?catalog=1`,
 which returns `{models: [{provider, id, label}]}`.
 

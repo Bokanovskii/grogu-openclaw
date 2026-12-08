@@ -119,8 +119,7 @@ test("only the owner can persist the platform chat fallback; members can use it 
   const settings = { enabled: true, replacementModel: { provider: "github-copilot", id: luna } };
   const update = { method: "PUT", body: settings };
   assert.deepEqual(await ok(await call("recipient", "/model-fallback")), {
-    enabled: false,
-    replacementModel: null,
+    ...settings,
     sparkyHealth: "unknown",
   });
   assert.equal((await call("recipient", "/model-fallback", update)).status, 403);
@@ -137,6 +136,13 @@ test("only the owner can persist the platform chat fallback; members can use it 
     ).status,
     400,
   );
+  const disabled = { enabled: false, replacementModel: null };
+  await ok(await call("admin", "/model-fallback", { method: "PUT", body: disabled }));
+  await fixture.restart({});
+  assert.deepEqual(await ok(await call("recipient", "/model-fallback")), {
+    ...disabled,
+    sparkyHealth: "unknown",
+  });
   assert.deepEqual(await ok(await call("admin", "/model-fallback", update)), {
     ...settings,
     replacementModel: { ...settings.replacementModel, label: "Luna" },
@@ -146,11 +152,6 @@ test("only the owner can persist the platform chat fallback; members can use it 
     ...settings.replacementModel,
     label: "Luna",
   });
-  await fixture.restart({});
-  const restartedStatus = await ok(await call("recipient", "/model-fallback"));
-  assert.equal(restartedStatus.enabled, true);
-  assert.equal(restartedStatus.replacementModel.id, luna);
-  assert.equal(restartedStatus.sparkyHealth, "unknown");
   const openedModels: string[] = [];
   let sparkyFailing = false;
   const scripts = createProtectedScriptBroker({

@@ -26,7 +26,10 @@ export async function canonicalProtectedTurns(
   notify = false,
   memoryFlushTranscriptBytes?: number,
   includeMainConnectors = false,
-  toolHosts?: Pick<Parameters<typeof createCanonicalProtectedTurns>[0], "browser" | "scripts">,
+  toolHosts?: Pick<
+    Parameters<typeof createCanonicalProtectedTurns>[0],
+    "browser" | "nativeDispatcher" | "scripts"
+  >,
   modelId = "synthetic",
 ) {
   const previousStateDir = process.env.OPENCLAW_STATE_DIR;
@@ -401,7 +404,7 @@ export async function canonicalProtectedTurns(
     mode: "replace",
     providers: {
       sparky: {
-        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        baseUrl: `${toolHosts?.nativeDispatcher ? "https" : "http"}://127.0.0.1:${address.port}/v1`,
         api: "openai-completions",
         models: [
           {

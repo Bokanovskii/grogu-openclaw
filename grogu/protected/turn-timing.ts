@@ -230,12 +230,15 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           evidence: { tool, operation: tool, status: "interrupted", durationMs: 0, inputBytes },
         });
       },
-      finish(id: string, fact: Partial<Omit<ProtectedToolCall, "tool">>) {
+      finish(id: string, { toolFailure, ...fact }: Partial<Omit<ProtectedToolCall, "tool">>) {
         const call = calls.get(id);
         if (call) {
           Object.assign(call.evidence, fact, {
             durationMs: fact.durationMs ?? Math.round(performance.now() - call.started),
           });
+          if (toolFailure) {
+            call.evidence.toolFailure ??= toolFailure;
+          }
           if (call.evidence.failure !== undefined) {
             call.evidence.status = "failed";
           }
@@ -246,7 +249,12 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         fact: Partial<
           Pick<
             ProtectedToolCall,
-            "failure" | "operation" | "httpStatus" | "requestedLimit" | "returnedCount"
+            | "failure"
+            | "operation"
+            | "httpStatus"
+            | "requestedLimit"
+            | "returnedCount"
+            | "toolFailure"
           >
         >,
       ) {

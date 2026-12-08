@@ -1859,6 +1859,9 @@ grant returns these receipts only for the grant owner's own runs. An interrupted
 call has no assumed result. Fetch evidence can include the HTTP status and a
 fixed outcome such as `javascript_shell`, not the result text, requested URL,
 resolved URL, or SDK citations.
+Native failure receipts distinguish SDK failures from host tool failures. They
+retain a fixed error class and reason, not exception text. Validation can also
+identify a declared field without retaining its value.
 Older workers do not provide argument and result sizes for SDK tools. Deploy
 the accepting host before workers that emit new evidence fields.
 `truncated` indicates that the turn exceeded the retained call limit. This

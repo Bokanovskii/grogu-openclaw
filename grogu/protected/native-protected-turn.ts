@@ -11,6 +11,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedFilenameSchema } from "../../packages/gateway-protocol/src/protected-files.js";
+import type { ProtectedToolFailureEvidence } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import {
   chargeTranscriptWrite,
   hasTranscriptWriteBudget,
@@ -245,6 +246,16 @@ function describeNativeSendError(error: unknown) {
     frames,
     inputError,
   };
+}
+
+function declaredToolField(parameters: unknown, field: string | undefined) {
+  return field &&
+    /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(field) &&
+    isRecord(parameters) &&
+    isRecord(parameters.properties) &&
+    Object.hasOwn(parameters.properties, field)
+    ? field
+    : undefined;
 }
 
 export function nativeSendErrorDiagnostic(
@@ -651,7 +662,25 @@ export async function runNativeProtectedTurn(options: {
   const dispatchHost: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
     const evidenceId = `${event.turnId}:${event.callId}`;
     const toolEvidence = turn.toolCalls;
-    const noteFailure = () => toolEvidence?.note(evidenceId, { failure: "tool_error" });
+    let specificToolFailure = false;
+    const noteFailure = (
+      failureReason?: ProtectedToolFailureEvidence["reason"],
+      errorClass: ProtectedToolFailureEvidence["errorClass"] = "Error",
+      field?: ProtectedToolFailureEvidence["field"],
+    ) => {
+      if (failureReason || !specificToolFailure) {
+        toolEvidence?.note(evidenceId, {
+          failure: "tool_error",
+          toolFailure: {
+            stage: "host",
+            errorClass,
+            reason: failureReason ?? "unknown",
+            ...(field && { field }),
+          },
+        });
+        specificToolFailure ||= failureReason !== undefined;
+      }
+    };
     if (event.name === "script_execute") {
       // A launch can replace the broker job even when it returns a refusal.
       currentScriptRows.clear();
@@ -781,7 +810,20 @@ export async function runNativeProtectedTurn(options: {
           ? isAutomationsChatProposeParameters(toolInput)
           : parameters && Value.Check(parameters, toolInput);
       if (!tool || !admittedArguments) {
-        noteFailure();
+        const field =
+          parameters &&
+          Value.Errors(parameters, toolInput)
+            .flatMap((error) => {
+              const property = error.instancePath.split("/")[1];
+              return property
+                ? [property]
+                : error.keyword === "required"
+                  ? error.params.requiredProperties
+                  : [];
+            })
+            .map((property) => declaredToolField(parameters, property))
+            .find(Boolean);
+        noteFailure(tool ? "invalid_arguments" : "unavailable", "ToolInputError", field);
         if (automation) {
           return automationOutcome(
             "invalid",
@@ -867,7 +909,7 @@ export async function runNativeProtectedTurn(options: {
       await turn.revalidate();
       signal.throwIfAborted();
       turn.assertCurrent();
-      noteFailure();
+      noteFailure("exception", describeNativeSendError(error).errorClass);
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
       if (
         readWorkspaceFile &&
@@ -947,7 +989,7 @@ export async function runNativeProtectedTurn(options: {
       });
     }
     if (Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
-      noteFailure();
+      noteFailure("result_too_large", "RangeError");
       if (research) {
         return failResearch(
           "The Research result is too large to return. Read a smaller page. If this was a write, reread before retrying it.",
@@ -1108,6 +1150,14 @@ export async function runNativeProtectedTurn(options: {
               : event.status === "failed"
                 ? ("sdk_error" as const)
                 : undefined;
+        const diagnostic = event.toolFailure;
+        const field =
+          diagnostic?.reason === "invalid_arguments" && diagnostic.field
+            ? declaredToolField(
+                definitions.find(({ name }) => name === event.name)?.parameters,
+                diagnostic.field,
+              )
+            : undefined;
         turn.toolCalls?.finish(evidenceId, {
           status: failure ? "failed" : "done",
           ...(failure && { failure }),
@@ -1116,6 +1166,15 @@ export async function runNativeProtectedTurn(options: {
           ...(httpStatus !== undefined && { httpStatus }),
           ...(event.name === "web_fetch" &&
             event.fetchOutcome && { fetchOutcome: event.fetchOutcome }),
+          ...(failure &&
+            !browserFailure && {
+              toolFailure: {
+                stage: "sdk",
+                errorClass: diagnostic?.errorClass ?? "other",
+                reason: diagnostic?.reason ?? (failure === "http_error" ? "http_error" : "unknown"),
+                ...(field && { field }),
+              },
+            }),
           ...(browserFailure && { browserFailure }),
         });
         if (

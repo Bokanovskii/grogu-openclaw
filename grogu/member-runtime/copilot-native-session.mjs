@@ -416,6 +416,54 @@ function browserFailureText(data) {
     .map((value) => value.slice(0, 8192));
 }
 
+function sdkToolFailure(parameters, data, credentials, httpStatus) {
+  const message = data.error?.message ?? data.result?.content;
+  const diagnostic = providerDiagnostic(
+    typeof message === "string" ? message.slice(0, 8192) : "",
+    credentials,
+    1024,
+  ).message;
+  const errorClass = /^(Error|TypeError|RangeError|TimeoutError|AbortError):\s*/u.exec(
+    diagnostic,
+  )?.[1];
+  // SDK exception strings can contain arguments or tool output. Keep the reason, not the payload.
+  const reason =
+    /(?:invalid (?:tool )?arguments|argument validation failed|does not (?:match|conform to) the schema)/iu.test(
+      diagnostic,
+    )
+      ? "invalid_arguments"
+      : /(?:unknown tool|tool not found|tool is not (?:available|registered|activated|enabled))/iu.test(
+            diagnostic,
+          )
+        ? "unavailable"
+        : /(?:permission denied|not authorized|tool (?:was )?(?:denied|rejected))/iu.test(
+              diagnostic,
+            )
+          ? "permission_denied"
+          : /(?:\btimed out\b|\bTimeoutError\b)/u.test(diagnostic)
+            ? "timeout"
+            : /(?:\baborted\b|\bcancelled\b|\bAbortError\b)/u.test(diagnostic)
+              ? "interrupted"
+              : Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599
+                ? "http_error"
+                : "unknown";
+  const properties = parameters?.properties;
+  const candidate =
+    reason === "invalid_arguments"
+      ? /(?:\b(?:property|field|parameter|argument)\s+["']|\/)([A-Za-z_][A-Za-z0-9_-]{0,63})(?=["'\s/:.]|$)/u.exec(
+          diagnostic,
+        )?.[1]
+      : undefined;
+  const field =
+    candidate &&
+    properties &&
+    typeof properties === "object" &&
+    Object.hasOwn(properties, candidate)
+      ? candidate
+      : undefined;
+  return { errorClass: errorClass ?? "other", reason, ...(field && { field }) };
+}
+
 function browserFailureCode(text) {
   if (text.includes("Navigation is already in progress on the selected tab.")) {
     return "navigation-in-progress";
@@ -484,6 +532,7 @@ function observeTools(
   overflow,
   credentials,
   classifyNativeFetchText,
+  definitions,
 ) {
   const calls = new Map();
   const browserCalls = new Map();
@@ -721,6 +770,15 @@ function observeTools(
         callId,
         name: call.name,
         status: success ? "done" : "failed",
+        ...(!success &&
+          !browserCall && {
+            toolFailure: sdkToolFailure(
+              definitions.find(({ name }) => name === call.name)?.parameters,
+              data,
+              credentials,
+              httpStatus,
+            ),
+          }),
         ...(fetchOutcome && { fetchOutcome }),
         durationMs: Math.round(performance.now() - call.started),
         ...(data.result !== undefined && {
@@ -1376,6 +1434,7 @@ export async function runNativeCopilotSocket(
         },
         [githubToken, sparky?.key, seatsEndpoint?.config.headers.authorization],
         classifyNativeFetchText,
+        frame.tools,
       );
       active = Promise.resolve()
         .then(async () => {

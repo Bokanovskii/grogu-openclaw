@@ -2427,6 +2427,26 @@ test("native web and Playwright activity crosses the socket without host wrapper
           toolTelemetry: { metrics: { httpStatusCode: 404 } },
         },
       });
+      for (const field of ["fixtureInput", "undeclaredField"]) {
+        emit({
+          type: "tool.execution_start",
+          data: {
+            toolCallId: `rejected-${field}`,
+            toolName: "custom_fixture",
+            arguments: { [field]: "synthetic private value" },
+          },
+        });
+        emit({
+          type: "tool.execution_complete",
+          data: {
+            toolCallId: `rejected-${field}`,
+            success: false,
+            result: {
+              content: `TypeError: Invalid tool arguments for field '${field}': synthetic private value`,
+            },
+          },
+        });
+      }
       for (const [index, [name, args]] of [
         ["browser_click", { element: "Log in", target: "e12" }],
         ["browser_navigate", { url: "https://u:p@example.test/private?token=secret#private" }],
@@ -2578,7 +2598,13 @@ test("native web and Playwright activity crosses the socket without host wrapper
     reasoningEffort: "medium",
     reasoningSummary: "concise",
     prompt: "Search and read a public page.",
-    tools: [],
+    tools: [
+      {
+        name: "custom_fixture",
+        description: "Fixture tool.",
+        parameters: { type: "object", properties: { fixtureInput: { type: "string" } } },
+      },
+    ],
   });
   const first = await receive();
   assert.ok(first.callId, JSON.stringify(first));
@@ -2610,6 +2636,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ...fetch,
     status: "failed",
     httpStatus: 403,
+    toolFailure: { errorClass: "other", reason: "http_error" },
   });
   const verified = { ...fetch, callId: "fetch-verified" };
   const verifiedStart = await receiveActivity("running");
@@ -2647,7 +2674,26 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ...missing,
     status: "failed",
     httpStatus: 404,
+    toolFailure: { errorClass: "other", reason: "http_error" },
   });
+  for (const field of ["fixtureInput", "undeclaredField"]) {
+    const rejected = {
+      type: "activity",
+      turnId,
+      callId: `rejected-${field}`,
+      name: "custom_fixture",
+    };
+    assert.deepEqual((await receiveActivity("running")).event, { ...rejected, status: "running" });
+    assert.deepEqual((await receiveActivity("failed")).event, {
+      ...rejected,
+      status: "failed",
+      toolFailure: {
+        errorClass: "TypeError",
+        reason: "invalid_arguments",
+        ...(field === "fixtureInput" && { field }),
+      },
+    });
+  }
   for (const [index, [name, target]] of [
     ["browser_click", "Log in"],
     ["browser_navigate", "example.test"],
@@ -2749,7 +2795,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   ]);
   assert.deepEqual(
     setTools.mock.calls[0].arguments[0].map(({ name }) => name),
-    ["open_alcove_browser", "load_plugin"],
+    ["open_alcove_browser", "load_plugin", "custom_fixture"],
   );
   send({
     type: "turn",

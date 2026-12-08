@@ -1147,7 +1147,22 @@ test("native idle cache uses only exact saved chat history and falls back before
   assert.match(prompts.at(-1) ?? "", /"text":"Synthetic fork image budget\.","images":\[9\]/u);
 
   failHostTool = true;
-  await send("Continue after a staged Main post fails.");
+  const failedHostFrames = await send("Continue after a staged Main post fails.");
+  const failedHostRun = failedHostFrames
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .find(({ type }) => type === "start")?.runId;
+  const failedHostTelemetry = await ok(
+    await call("development", `/report-reader/telemetry?runId=${failedHostRun}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  );
+  assert.deepEqual(failedHostTelemetry.runs[0]?.toolCalls?.calls[0]?.toolFailure, {
+    stage: "host",
+    errorClass: "ToolInputError",
+    reason: "exception",
+  });
   const afterToolFailure = await ok(await call("admin", `/chats/${chat.id}`));
   assert.equal(afterToolFailure.chat.messages.at(-1)?.text, "Report saved without a Main post.");
   failHostTool = false;
@@ -1410,6 +1425,11 @@ test("native idle cache uses only exact saved chat history and falls back before
     (receipt: { tool: string }) => receipt.tool === "web_fetch",
   );
   assert.equal(missingPage?.fetchOutcome, "not_found");
+  assert.deepEqual(missingPage?.toolFailure, {
+    stage: "sdk",
+    errorClass: "other",
+    reason: "http_error",
+  });
   const { diagnostics: savedDiagnostics } = await ok(
     await call("admin", `/chats/${chat.id}/turn-diagnostics`),
   );

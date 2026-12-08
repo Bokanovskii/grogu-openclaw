@@ -93,16 +93,21 @@ async function main() {
       witness: { type: "string" },
       model: { type: "string" },
       "catalog-only": { type: "boolean" },
+      "owner-test": { type: "boolean" },
       tools: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) {
     console.log(
-      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--catalog-only | --model PROVIDER/ID --tools]",
+      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--owner-test] [--catalog-only | --model PROVIDER/ID] [--tools]",
     );
     return;
   }
+  requireFact(
+    !values["owner-test"] || !values.tools,
+    "Run public tool fixtures without --owner-test.",
+  );
   const deadline = Date.parse(values.until ?? "");
   requireFact(
     values.host &&
@@ -188,6 +193,26 @@ async function main() {
   const me = await json("me");
   requireFact(uuid.test(me.user?.id ?? ""), "No admitted test profile.");
   headers["X-Grogu-Profile"] = me.user.id;
+  let catalogProfile = me;
+  if (values["owner-test"]) {
+    const token = execFileSync(
+      "/usr/bin/security",
+      ["find-generic-password", "-s", "ai.grogu.alcove-owner-test", "-a", origin, "-w"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 },
+    ).trim();
+    requireFact(
+      /^alcove_owner_test_[A-Za-z0-9_-]{43}$/u.test(token),
+      "No valid owner test grant was found in Keychain.",
+    );
+    headers["X-Grogu-Owner-Test-Token"] = token;
+    const owner = await json("me");
+    requireFact(
+      !me.capabilities?.admin && owner.capabilities?.admin && owner.user?.id === me.user.id,
+      "The owner grant does not match the ordinary test member's storage.",
+    );
+    catalogProfile = owner;
+  }
+  witness.isolatedOwnerTest = Boolean(values["owner-test"]);
   // Static and automation models do not imply an admitted chat account.
   const copilot = await request("providers/github-copilot/models", "POST", { account: "server" });
   witness.copilotDiscoveryStatus = copilot.status;
@@ -206,13 +231,14 @@ async function main() {
   }
   const models = [
     ...new Map(
-      [...me.models.filter((model) => model.provider === "sparky"), ...serverModels].map(
-        (model) => [`${model.provider}/${model.id}`, model],
-      ),
+      [
+        ...catalogProfile.models.filter((model) => model.provider === "sparky"),
+        ...serverModels,
+      ].map((model) => [`${model.provider}/${model.id}`, model]),
     ).values(),
   ];
   witness.catalog = models.map(({ provider, id }) => `${provider}/${id}`);
-  witness.listedButNotAdmitted = me.models
+  witness.listedButNotAdmitted = catalogProfile.models
     .map(({ provider, id }) => `${provider}/${id}`)
     .filter((model) => !witness.catalog.includes(model));
   save();
@@ -220,6 +246,7 @@ async function main() {
     console.log(
       JSON.stringify({
         host: witness.host,
+        isolatedOwnerTest: witness.isolatedOwnerTest,
         catalog: witness.catalog,
         listedButNotAdmitted: witness.listedButNotAdmitted,
         copilotDiscoveryStatus: witness.copilotDiscoveryStatus,
@@ -486,14 +513,14 @@ async function main() {
     await fixture("new-and-resumed", model, async (send) => {
       const nonce = `QA-${randomUUID()}`;
       const first = await send(
-        `Reply with exactly ${nonce}. Remember this code for the next turn.`,
+        `Reply with exactly ${nonce}. Remember this code for the next turn. Do not use tools.`,
       );
       requireFact(
         first.answer.trim() === nonce && first.saved.trim() === nonce,
         "First reply did not match the exact challenge.",
       );
       const next = await send(
-        "From the previous turn, repeat the exact QA code with no other text.",
+        "From the previous turn, repeat the exact QA code with no other text. Do not use tools.",
       );
       requireFact(
         next.answer.trim() === nonce && next.saved.trim() === nonce,

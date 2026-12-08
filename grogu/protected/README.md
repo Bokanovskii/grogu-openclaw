@@ -6137,19 +6137,22 @@ control helpers before the automatic gates are available.
 Do not treat this child-recovery check as a complete release acceptance test.
 
 After the protected host is ready, run the production request matrix in a
-serial Release window with the ordinary service-token test member:
+serial Release window with the isolated owner test grant:
 
 ```sh
 node scripts/alcove-production-matrix.mjs \
-  --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC \
+  --owner-test --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC \
   --witness NEW_PRIVATE_JSON
 ```
 
-Use `--model PROVIDER/ID --tools` for the separate public tool cases with an
-admitted model. The runner verifies actual streamed and saved replies, measured
-latency, tool activity where available, and fixture deletion. Keep the
-permission-restricted witness outside the repository. Stop on an unsettled
-fixture and reconcile that fixture before another run.
+The grant gives the test member access to the owner's Copilot catalog.
+The runner makes sure that the grant uses the ordinary test member's storage.
+Owner tools and connections still act on the owner's data.
+It checks each admitted model in the live catalog in a new and resumed chat.
+It records streamed replies, saved replies, latency, and fixture deletion.
+Use `--model PROVIDER/ID --tools` without `--owner-test` for the public tool cases.
+Keep the private witness outside the repository.
+If a fixture does not settle, reconcile it before another run.
 
 Record refused, failed, and uncovered cases separately. A listed model that
 cannot start a turn is not verified. The ordinary member cannot use the

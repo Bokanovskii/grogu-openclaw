@@ -23,6 +23,7 @@ import {
   parseTopicFollowRequest,
   producerActions,
   producerToolSchema,
+  researchCheckRefusals,
   researchReadActions,
   requireShortResearchTitle,
   requireTopicEnd,
@@ -301,7 +302,11 @@ export function createResearchTopicsTool(
       if (follow) {
         if (follow.action === "follow") {
           const topic = await ledger().readTopicDetail(follow.id, assertCurrent);
-          if (!topic || topic.status !== "active") {
+          const resumingCompletion =
+            topic?.status === "completion_pending" &&
+            topic.completionId !== null &&
+            !(await ledger().readTopic(follow.id, assertCurrent)).closure;
+          if (!topic || (topic.status !== "active" && !resumingCompletion)) {
             throw new Error("Follow a Research topic from this member's topic list.");
           }
           requireTopicEnd(topic);
@@ -329,6 +334,23 @@ export function createResearchTopicsTool(
           "Leave Research delivery, retirement, and due-queue selection to managed Research.",
         );
       }
+      const writeTopic =
+        request.action === "update" ||
+        request.action === "record_check" ||
+        request.action === "complete"
+          ? request.id
+          : undefined;
+      const assertFollow = () => {
+        if (
+          writeTopic &&
+          member?.producer &&
+          member.followsTopic &&
+          !member.followsTopic(writeTopic)
+        ) {
+          throw new Error(researchCheckRefusals.follow);
+        }
+      };
+      assertFollow();
       const caller = member
         ? member.conversation
         : context.sessionKey && context.sessionId
@@ -498,6 +520,7 @@ export function createResearchTopicsTool(
           () => {
             assertCurrent();
             assertAdmission();
+            assertFollow();
           },
           mutation,
           admitLedgerMutation,

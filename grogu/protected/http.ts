@@ -3052,6 +3052,7 @@ export function createProtectedHttp(options: {
     automationContextAccess?: "isolated" | "member";
     researchLane?: ProtectedTopicOutcomeLane;
     changeResearchTopicFollow?: (id: string, follow: boolean) => boolean;
+    followsResearchTopic?: (id: string) => boolean;
     proposeNextCheck?: (delayMs: number) => void;
     decideNotification?: (notify: boolean) => void;
     authorizeAutomationMainPost?: (text: string) => () => void;
@@ -4026,6 +4027,7 @@ export function createProtectedHttp(options: {
               ? {
                   producer: true as const,
                   changeTopicFollow: context.changeResearchTopicFollow,
+                  followsTopic: context.followsResearchTopic,
                   producerMainSession: resolveResearchMainSession,
                 }
               : {}),
@@ -4143,6 +4145,20 @@ export function createProtectedHttp(options: {
               if (topicContext && !researchTopics) {
                 throw new ProtectedError(403, "forbidden", "This turn has no topic context grant.");
               }
+              const assertTopicFollow = () => {
+                if (
+                  topicContext &&
+                  context.followsResearchTopic &&
+                  !context.followsResearchTopic(topicContext.id)
+                ) {
+                  throw new ProtectedError(
+                    403,
+                    "topic_not_followed",
+                    "Follow this Research topic before posting a finding.",
+                  );
+                }
+              };
+              assertTopicFollow();
               const ledger = researchOwner.ledger(postAuthority, researchLane);
               const topic = topicContext
                 ? await ledger.run(
@@ -4229,13 +4245,18 @@ export function createProtectedHttp(options: {
               const staged = await researchOwner.mutate(
                 postAuthority,
                 researchLane,
-                (assertAdmission, ledgerAdmission) =>
-                  ledger.run(
+                (assertAdmission, ledgerAdmission) => {
+                  assertTopicFollow();
+                  return ledger.run(
                     (scope) => scope.execute({ type: "hostStagePublication", input: postInput }),
-                    assertAdmission,
+                    () => {
+                      assertAdmission();
+                      assertTopicFollow();
+                    },
                     true,
                     ledgerAdmission,
-                  ),
+                  );
+                },
               );
               assertOriginCurrent();
               if (
@@ -6179,7 +6200,7 @@ export function createProtectedHttp(options: {
       ...coverage,
       ...(memberResearch
         ? [
-            "Match specific leads and findings to member Research goals, including topics you do not follow: use research_topics lookup, then get the matching goal. Verify any sign the goal is met and record new evidence. Before calling complete, make sure notification is allowed and you can post to every required destination. After the notification decision, stage one sessions_send post per destination with the returned deliveryContextId. If you cannot do this, record the finding and leave the goal active.",
+            "Match leads and findings to member Research goals: use research_topics lookup, then get the matching goal. You can read unlinked goals. Follow a relevant goal before updating it, recording a check, or requesting completion. Verify any sign the goal is met. Before calling complete, make sure notification is allowed and you can post to every required destination. After the notification decision, stage one sessions_send post per destination with the returned deliveryContextId. If you cannot do this, record the finding and leave the goal active.",
             "For scheduled and Run now checks, get each followed topic by exact ID before using its saved fetch steps. Record each linked check with record_check, the current revision and a new operationId, even if no source worked or nothing changed. If you learn a better way to check, update only the Fetch and continue section of the brief. Include the useful sources, blocks and next step. Do not rewrite the automation instructions. Use follow or unfollow to change this automation's list, or add to create and follow a topic. Follow changes save after the run.",
           ]
         : []),
@@ -6336,6 +6357,7 @@ export function createProtectedHttp(options: {
               }
               return true;
             },
+            followsResearchTopic: (id: string) => nextTopicIds.has(id),
           }
         : {}),
       closeScheduledPersonalRead,

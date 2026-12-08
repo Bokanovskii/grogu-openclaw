@@ -212,6 +212,7 @@ describe("encrypted MEMBER research owner", () => {
           assertCurrent,
           withMutationAdmission: binding.withMutationAdmission,
           producerMainSession: async () => mainSession,
+          followsTopic: (id: string) => followed.has(id),
           changeTopicFollow: (id: string, follow: boolean) => {
             if (follow) {
               followed.add(id);
@@ -229,6 +230,17 @@ describe("encrypted MEMBER research owner", () => {
     await expect(
       producer.execute("follow", { action: "follow", id: "different-member" }),
     ).rejects.toThrow(/from this member's topic list/u);
+    await expect(
+      producer.execute("read-unlinked", { action: "get", id: target.id }),
+    ).resolves.toMatchObject({ details: { id: target.id, revision: 1 } });
+    await expect(
+      producer.execute("write-unlinked", {
+        action: "update",
+        id: target.id,
+        expectedRevision: 1,
+        changes: { notes: "Should not save." },
+      }),
+    ).rejects.toThrow(/Follow this Research topic/u);
     await producer.execute("follow", { action: "follow", id: target.id });
     await expect(
       producer.execute("clear-end", {
@@ -246,6 +258,7 @@ describe("encrypted MEMBER research owner", () => {
       completionRule: "An open course is available.",
     });
     expect([...followed]).toEqual(["open-registration"]);
+    await producer.execute("follow-again", { action: "follow", id: target.id });
     const check = {
       action: "record_check",
       id: target.id,
@@ -277,6 +290,15 @@ describe("encrypted MEMBER research owner", () => {
         reason: "Registration opened.",
       }),
     ).resolves.toMatchObject({ details: { status: "completion_pending" } });
+    await producer.execute("drop-uncommitted-follow", {
+      action: "unfollow",
+      id: "open-registration",
+    });
+    await expect(
+      producer.execute("recover-pending-completion", { action: "follow", id: "open-registration" }),
+    ).resolves.toMatchObject({
+      details: { status: "pending-run-commit", id: "open-registration" },
+    });
   });
 
   it("closes an open-ended member goal on inactivity, not after routine checks", async () => {

@@ -5881,6 +5881,11 @@ Travel planning uses the Travel plugin in the current native session. When the o
 connects Seats.aero, members can load its MCP tools on demand for award-flight
 requests in chats and scheduled runs, including isolated runs. Ordinary replies
 do not wait for Seats.aero discovery.
+The protected listener logs Seats.aero connection and tool-list results under
+`[protected-seats-aero-discovery]` and tool calls under `[protected-seats-aero-call]`.
+Use the turn request ID to match a failed plugin load to its discovery records.
+`httpStatus` is the provider's response, or `null` if no response arrived;
+`relayStatus` is present when the relay returned a different status.
 Older saved replies and their files stay in chat history.
 
 ### Private browser

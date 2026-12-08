@@ -3063,12 +3063,13 @@ Later passes do not replay retained reports into the model.
 adapters remain internal automation compatibility paths, not duplicate advertised
 send choices. Model-supplied completion receipt and finalization actions are refused.
 
-Other automation runs receive producer-only Research intake in their admitted
-member or isolated lane. They can read and add/update topics and record source
-attempts/results. They cannot select the Research queue, change source budgets,
-advance useful-work counters, complete goals, or retire topics. Their shared
-`sessions_send` capability can post to host-authorized destinations. Topic posts
-still require an admitted topic context.
+Other member-context automations receive Research intake. They can look up and
+update goals they discover through new evidence, including topics they do not
+follow. When evidence meets the goal and notification is allowed, they can
+request completion and stage a post with the returned topic context. The host
+checks the delivery receipts before closing the topic. Isolated automations
+do not receive this intake. Producers cannot select the Research queue, change
+source budgets, or retire topics themselves.
 The host binds automation origin without inventing an originating conversation.
 Both the tool schema and runtime enforce the same action ceiling.
 

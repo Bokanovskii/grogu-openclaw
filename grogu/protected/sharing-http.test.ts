@@ -2886,11 +2886,8 @@ void test("member automation checks its followed Research topic on Run now", asy
     if (found.has("member")) {
       try {
         assert.match(turn.input.text, /Followed Research topics .*"id":"producer-goal"/u);
-        assert.match(
-          turn.input.text,
-          /Before your final answer, call research_topics action=record_check/u,
-        );
-        assert.match(turn.input.text, /even if nothing changed/u);
+        assert.match(turn.input.text, /Record each linked check with record_check/u);
+        assert.match(turn.input.text, /even if no source worked or nothing changed/u);
         const selected = (await tool.execute("get-linked", { action: "get", id: "producer-goal" }))
           .details;
         assert.ok(isRecord(selected) && typeof selected.revision === "number");
@@ -2912,6 +2909,14 @@ void test("member automation checks its followed Research topic on Run now", asy
       }
       return;
     }
+    assert.match(
+      turn.input.text,
+      /including topics you do not follow: use research_topics lookup/u,
+    );
+    assert.match(
+      turn.input.text,
+      /one sessions_send post per destination with the returned deliveryContextId/u,
+    );
     await tool.execute("intake", {
       action: "add",
       id: "producer-goal",

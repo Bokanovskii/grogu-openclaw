@@ -30,7 +30,6 @@ import {
 import {
   appendNativeSparkyRequest,
   exchangeNativeSparkyResponse,
-  NativeSparkyCompactionFailure,
   NativeSparkyIdleTimeout,
   prepareNativeSparkyRelay,
   type NativeSparkyRoute,
@@ -142,7 +141,6 @@ export type NativeSession = {
       | { role: "user"; text: string; images?: NativeImages }
       | (Exclude<NativeHistoryImportMessage, { role: "user" }> & { text: string }),
   ): Promise<void>;
-  compactHistory?(inspectRequest?: (body: string) => Promise<never>): Promise<void>;
   truncateHistory?(eventId: string): Promise<void>;
   send(input: TurnInput, fallback?: Fallback): Promise<TurnResult>;
 };
@@ -317,85 +315,6 @@ export async function openMemberWorkerNativeSession(options: {
           throw unexpected();
         }
       }
-    }
-  }
-  async function compactHistory(inspectRequest?: (body: string) => Promise<never>) {
-    const current = openingAuthority;
-    if (
-      !journal ||
-      !opening.historyOnly ||
-      !opening.historyCompaction ||
-      (!sparky && (!opening.github || inspectRequest)) ||
-      !current ||
-      active ||
-      sealing ||
-      closing ||
-      !claimed
-    ) {
-      throw unexpected();
-    }
-    active = true;
-    const turnId = randomUUID();
-    const signal = AbortSignal.any([current.signal, lifetime.signal, AbortSignal.timeout(120_000)]);
-    const request = { id: "", chunks: [] as Buffer[], bytes: 0 };
-    let providerCompleted = !sparky;
-    try {
-      let result = (await exchange({ type: "historyCompact", turnId }, current, signal, turnId))
-        .frame;
-      for (;;) {
-        if (!result) {
-          await pause(25, undefined, { signal });
-          result = (await exchange(null, current, signal, turnId)).frame;
-          continue;
-        }
-        if (result.type === "historyCompacted" && providerCompleted) {
-          return;
-        }
-        if (
-          !sparky ||
-          result.type !== "sparkyRequest" ||
-          providerCompleted ||
-          (request.id && request.id !== result.requestId)
-        ) {
-          throw unexpected();
-        }
-        request.id = result.requestId;
-        appendNativeSparkyRequest(request, result.data);
-        const last = result.last;
-        result = null;
-        if (!last) {
-          continue;
-        }
-        const body = new TextDecoder("utf-8", { fatal: true }).decode(
-          Buffer.concat(request.chunks, request.bytes),
-        );
-        if (inspectRequest) {
-          await inspectRequest(body);
-          throw unexpected();
-        }
-        for await (const response of exchangeNativeSparkyResponse(
-          sparky,
-          body,
-          current,
-          signal,
-          turnId,
-          request.id,
-        )) {
-          if (response.phase === "status" && response.status >= 400) {
-            throw new NativeSparkyCompactionFailure(response.status);
-          }
-          const reply = await exchange(response, current, signal, turnId);
-          if (!reply.admitted || (reply.frame && response.phase !== "end")) {
-            throw unexpected();
-          }
-          result = reply.frame;
-        }
-        providerCompleted = true;
-      }
-    } catch (error) {
-      return retireAfterError(error);
-    } finally {
-      active = false;
     }
   }
   async function mutateHistory(
@@ -776,7 +695,6 @@ export async function openMemberWorkerNativeSession(options: {
   return {
     sessionId: opening.sessionId,
     ...(sealJournal && { sealJournal }),
-    ...(opening.historyCompaction && { compactHistory }),
     ...(journal &&
       opening.historyOnly && {
         async importHistoryMessage(

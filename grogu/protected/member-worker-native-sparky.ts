@@ -25,89 +25,12 @@ function parseSparkyRequest(body: string, model: string) {
   if (!isRecord(input) || input.model !== model || !Array.isArray(input.messages)) {
     throw new ProtectedError(400, "invalid_request", "Invalid native Sparky request.");
   }
-  return { input, messages: input.messages, wireBody: JSON.stringify(input) };
-}
-
-export function measureNativeSparkyCompactionRequest(
-  body: string,
-  model: { id: string; contextWindow: number; maxTokens: number },
-) {
-  const { input, messages, wireBody } = parseSparkyRequest(body, model.id);
-  const allowsText = (content: unknown) =>
-    typeof content === "string" ||
-    (Array.isArray(content) &&
-      content.every(
-        (part: unknown) =>
-          isRecord(part) &&
-          part.type === "text" &&
-          typeof part.text === "string" &&
-          Object.keys(part).length === 2,
-      ));
-  if (
-    Object.keys(input).some(
-      (key) =>
-        !["model", "messages", "stream", "tools", "max_tokens", "max_completion_tokens"].includes(
-          key,
-        ),
-    ) ||
-    (input.stream !== undefined && input.stream !== false) ||
-    (input.tools !== undefined && (!Array.isArray(input.tools) || input.tools.length !== 0)) ||
-    messages.length === 0 ||
-    messages.some(
-      (message: unknown) =>
-        !isRecord(message) ||
-        !["system", "user", "assistant"].some((role) => message.role === role) ||
-        !allowsText(message.content) ||
-        Object.keys(message).length !== 2,
-    )
-  ) {
-    throw new ProtectedError(
-      409,
-      "journal_compaction_shape",
-      "The SDK compaction request is not a text-only request.",
-    );
-  }
-  let outputTokensReserved = model.maxTokens;
-  for (const limit of [input.max_tokens, input.max_completion_tokens]) {
-    if (limit !== undefined) {
-      if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1) {
-        throw new ProtectedError(
-          409,
-          "journal_compaction_shape",
-          "The SDK compaction request has an invalid output limit.",
-        );
-      }
-      outputTokensReserved = Math.max(outputTokensReserved, limit);
-    }
-  }
-  const requestBytes = Buffer.byteLength(wireBody);
-  // Qwen's byte-level vocabulary cannot use more ordinary tokens than the UTF-8 bytes.
-  // Charge the entire JSON plus separate headroom for server-added chat-template tokens.
-  const inputTokenUpperBound = requestBytes + 64 * messages.length + 4096;
-  return {
-    requestBytes,
-    inputTokenUpperBound,
-    outputTokensReserved,
-    contextWindow: model.contextWindow,
-    fits:
-      requestBytes <= maxRequestBytes &&
-      inputTokenUpperBound + outputTokensReserved <= model.contextWindow,
-  };
+  return { input, wireBody: JSON.stringify(input) };
 }
 
 export class NativeSparkyIdleTimeout extends Error {
   constructor() {
     super("The Sparky response stopped making progress.");
-  }
-}
-
-export class NativeSparkyCompactionFailure extends ProtectedError {
-  constructor(status: number) {
-    super(
-      status,
-      "journal_compaction_provider_failed",
-      `Sparky compaction returned HTTP ${status}.`,
-    );
   }
 }
 

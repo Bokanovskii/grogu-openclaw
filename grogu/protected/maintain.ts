@@ -333,7 +333,6 @@ async function main() {
   }
   if (
     (action === "automations" ||
-      action === "chat-journal-import" ||
       action === "research-import" ||
       action === "research-end-states" ||
       action === "research-titles" ||
@@ -347,16 +346,13 @@ async function main() {
     ) => Promise<unknown> =
       action === "automations"
         ? (await import("./maintain-automations.js")).maintainProtectedAutomations
-        : action === "chat-journal-import"
-          ? (await import("./maintain-chat-journal.js")).maintainProtectedChatJournal
-          : action === "research-import"
-            ? (await import("./maintain-research-import.js")).importProtectedResearchTopics
-            : action === "research-end-states"
-              ? (await import("./maintain-research-import.js")).backfillProtectedResearchTopicEnds
-              : action === "research-titles"
-                ? (await import("./maintain-research-import.js"))
-                    .backfillProtectedResearchTopicTitles
-                : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
+        : action === "research-import"
+          ? (await import("./maintain-research-import.js")).importProtectedResearchTopics
+          : action === "research-end-states"
+            ? (await import("./maintain-research-import.js")).backfillProtectedResearchTopicEnds
+            : action === "research-titles"
+              ? (await import("./maintain-research-import.js")).backfillProtectedResearchTopicTitles
+              : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
     const { publicError } = await import("./errors.js");
     const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
     try {
@@ -376,15 +372,11 @@ async function main() {
       } catch {
         throw new MaintenanceRefused("Supply one valid JSON object on stdin.");
       }
-      const run = async () => {
-        const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
-        if (settings.stateDir !== stateDir) {
-          throw new MaintenanceRefused("Alcove config state directory mismatch.");
-        }
-        return withConsoleLogsRoutedToStderr(() => operation(settings, input));
-      };
-      // Fence test-client rotation through publication; the state owner refuses contention immediately.
-      const result = await (action === "chat-journal-import" ? withSettingsLock(run) : run());
+      const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
+      if (settings.stateDir !== stateDir) {
+        throw new MaintenanceRefused("Alcove config state directory mismatch.");
+      }
+      const result = await withConsoleLogsRoutedToStderr(() => operation(settings, input));
       process.stdout.write(`${JSON.stringify(result)}\n`);
     } catch (error) {
       const failure = publicError(error);
@@ -1309,7 +1301,7 @@ async function main() {
   }
   if (action !== "revoke-profile" || !arg || !/^[a-zA-Z0-9_-]{1,128}$/u.test(arg) || rest.length) {
     throw new Error(
-      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, owner-test issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, seats-aero-login, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, owner-route-counts, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, chat-journal-import --json, research-import --json, memory-import --json.",
+      "Supported commands: init --deploy-json FILE, provision-storage-key, provision-gmail-witness, add-subject UUID, set-owner UUID, report-reader issue|revoke, owner-test issue|revoke, enable-fresh-browser, member-scripts status|true|false|none, personal-connections status|true|false|none, seats-aero-login, refresh-storage-limits, cleanup-web-fetch-spills [--dry-run], rollback-prepare --predecessor COMMIT [--dry-run], test-client CLIENT_ID|none, revoke-profile PROFILE_ID, retire-bootstrap, archive-residue, turn-timings, owner-route-counts, startup-log, release-check, qualify-owner-copilot, luna-test-grant grant|revoke, automations --json, research-import --json, memory-import --json.",
     );
   }
   const { acquireProtectedStateOwner } = await import("./state-owner.js");

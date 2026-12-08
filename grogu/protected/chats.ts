@@ -103,11 +103,9 @@ import type { ProtectedAutomationLifecycleWrite } from "../../src/state/protecte
 import type { ProtectedChatSharePin } from "../../src/state/protected-chat-share-view.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
 import {
-  attachmentPath,
   protectedAttachmentPolicy,
   protectedSavedAttachments,
   protectedUserMessage,
-  readSavedAttachmentImage,
   type PreparedAttachment,
 } from "./attachments.js";
 import {
@@ -128,20 +126,13 @@ import {
 } from "./chat-session-store.js";
 import { ProtectedError, publicError, unavailable } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
-import type {
-  NativeHistoryToolRequest,
-  NativeSessionCredential,
-} from "./member-worker-contract.js";
-import type { NativeSparkyRoute } from "./member-worker-native-sparky.js";
 import {
   createSdkJournalProjectionCache,
   isHiddenSdkJournalOperation,
   projectSdkJournal,
   type SdkJournalImportedMessage,
-  type SdkJournalImportedToolEvent,
   sdkJournalTailBoundary,
   verifySdkJournalAppend,
-  verifySdkJournalImport,
 } from "./sdk-journal-projection.js";
 import {
   assertSdkJournalPublication,
@@ -191,16 +182,6 @@ export type ProtectedChatAuthority = {
 };
 
 type SdkJournalWorkerFence = Pick<SdkJournalLease, "bootGeneration" | "workspaceId" | "jobId">;
-export type NativeJournalCompactionRoute =
-  | { provider: "sparky"; route: NativeSparkyRoute }
-  | {
-      provider: "github-copilot";
-      model: string;
-      github: NativeSessionCredential;
-      assertCurrent(): void;
-      revalidate(): Promise<void>;
-    };
-
 type PrivateScheduledOccurrence = NonNullable<ProtectedAutomationLifecycleWrite["scheduledStart"]>;
 type PrivateScheduledTarget = { chatId: string; sessionKey: string; lifecycleRevision: string };
 const settledPrivateScheduledTargets = new WeakMap<
@@ -836,9 +817,6 @@ export function createProtectedChats(options: {
       readWorkerFence(): SdkJournalWorkerFence;
       files: Pick<AuthorizedUserFiles, "assertCurrent" | "read" | "create" | "remove">;
       retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
-      onCommitted?(generation: string): void;
-      requireUnimported?: true;
-      verifyOnly?: true;
       firstEntry?: SessionEntry;
       truncateTail?: { generation: string; userMessageId: string; replyMessageId: string };
     },
@@ -849,9 +827,6 @@ export function createProtectedChats(options: {
       ? check(authority, chatId, input.firstEntry)
       : await readEntry(authority, chatId);
     const previous = entry.protectedSdkJournal;
-    if (input.requireUnimported && previous) {
-      throw new ProtectedError(409, "chat_conflict", "Chat history is already in the SDK journal.");
-    }
     if (
       !entry.lifecycleRevision ||
       (previous && previous.lifecycleRevision !== entry.lifecycleRevision)
@@ -950,24 +925,19 @@ export function createProtectedChats(options: {
             : { importedIdentities }),
           source: { assertCurrent, read: readFile },
           files,
-          commit: input.verifyOnly
-            ? null
-            : async (next, acknowledge) => {
-                await commitSdkJournal(
-                  authority,
-                  lease,
-                  next,
-                  () => {
-                    assertCurrent();
-                    return readWorkerFence();
-                  },
-                  () => {
-                    acknowledge();
-                    input.onCommitted?.(next.generation);
-                  },
-                  input.firstEntry,
-                );
+          commit: async (next, acknowledge) => {
+            await commitSdkJournal(
+              authority,
+              lease,
+              next,
+              () => {
+                assertCurrent();
+                return readWorkerFence();
               },
+              acknowledge,
+              input.firstEntry,
+            );
+          },
           retainForRecovery: input.retainForRecovery,
         });
       },
@@ -1238,7 +1208,7 @@ export function createProtectedChats(options: {
         return;
       }
     }
-    throw new ProtectedError(409, "chat_history_not_migrated", "This chat has not been imported.");
+    throw new ProtectedError(409, "chat_conflict", "The SDK journal is unavailable for this chat.");
   };
   const readConversationOperations = async (
     authority: ProtectedChatAuthority,
@@ -1260,7 +1230,6 @@ export function createProtectedChats(options: {
     entry: SessionEntry,
     events: Awaited<ReturnType<typeof loadTranscriptEvents>>,
     includeModelHistory = false,
-    includeJournalMetadata = false,
   ) => {
     const id = entry.sessionId;
     const messages: ProtectedMessage[] = [];
@@ -1273,9 +1242,6 @@ export function createProtectedChats(options: {
     let turnStartedAt: number | undefined;
     let turnMessageStart = 0;
     let usage: ProtectedChatResponse["usage"];
-    const usageByReply = includeJournalMetadata
-      ? new Map<string, NonNullable<ProtectedChatResponse["usage"]> | null>()
-      : undefined;
     let runUsage = createSessionTranscriptUsageAccumulator();
     const widgetChain = createWidgetChain();
     // A side chat's chain starts after the parent prefix; it never points at the parent's widgets.
@@ -1901,9 +1867,6 @@ export function createProtectedChats(options: {
           messages.push(reply);
           replyMessage = event.message;
         }
-        if (status === "complete" && reply) {
-          usageByReply?.set(reply.id, usage ?? null);
-        }
       }
     }
     const visible = messages.filter(
@@ -1921,7 +1884,6 @@ export function createProtectedChats(options: {
       chat,
       usage,
       ...(includeModelHistory ? { modelHistory: visible } : {}),
-      ...(usageByReply && { usageByReply }),
     };
   };
   const readWithUsage = async (
@@ -2650,23 +2612,6 @@ export function createProtectedChats(options: {
       retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
       edit:
         | {
-            type: "import";
-            notificationTargets: readonly string[];
-            linkedMessageTargets?: readonly string[];
-            version?: string;
-            verifyOnly?: true;
-            prepareCompaction?: () => Promise<NativeJournalCompactionRoute>;
-            inspectCompactionRequest?: (body: string) => Promise<never>;
-            report?: (facts: {
-              legacyCount?: number;
-              importedCount?: number;
-              prefixCheck?: "passed" | "failed";
-              importMs?: number;
-              prefixCheckMs?: number;
-              journalVersionAfter?: string;
-            }) => void;
-          }
-        | {
             type: "append";
             operationId: string;
             expectedLifecycleRevision?: string | null;
@@ -2685,9 +2630,8 @@ export function createProtectedChats(options: {
       const { chatId, files, scripts, edit } = input;
       const caller = input.authority;
       const { sessionKey } = scope(caller, chatId);
-      const verifyOnly = edit.type === "import" && edit.verifyOnly === true;
       const current = await readEntry(caller, chatId);
-      if (edit.type !== "import" && current.archivedAt !== undefined) {
+      if (current.archivedAt !== undefined) {
         return missing();
       }
       const editUnderLock = () =>
@@ -2698,15 +2642,8 @@ export function createProtectedChats(options: {
           run: async () => {
             await caller.revalidate();
             const entry = await readEntry(caller, chatId);
-            if (edit.type !== "import" && entry.archivedAt !== undefined) {
+            if (entry.archivedAt !== undefined) {
               return missing();
-            }
-            if (edit.type === "import" && entry.protectedSdkJournal) {
-              throw new ProtectedError(
-                409,
-                "chat_conflict",
-                "Chat history is already in the SDK journal.",
-              );
             }
             if (
               edit.type !== "append" &&
@@ -2740,40 +2677,6 @@ export function createProtectedChats(options: {
                 "Reload the chat before deleting the turn.",
               );
             }
-            const legacyTarget = { ...scope(caller, chatId), sessionId: chatId };
-            const legacyWatermark =
-              edit.type === "import"
-                ? await readSessionTranscriptWatermarkAsync(legacyTarget)
-                : undefined;
-            const legacy =
-              edit.type === "import"
-                ? await readTranscriptSource(caller, chatId, entry)
-                : undefined;
-            const branch =
-              legacy && resolveParentForkSourceTranscript(legacy.events)?.branchEntries;
-            const boundary =
-              branch &&
-              iterateSessionContextEntries(branch.filter(isIndexedSessionEntry)).next().value
-                ?.entry;
-            const compact = boundary?.type === "compaction" || boundary?.type === "reset";
-            const compactionRoute =
-              compact && edit.type === "import" ? await edit.prepareCompaction?.() : undefined;
-            if (edit.type === "import" && edit.inspectCompactionRequest && !compact) {
-              throw new ProtectedError(
-                409,
-                "journal_compaction_not_needed",
-                "This chat has no legacy compaction boundary.",
-              );
-            }
-            if (compact && !compactionRoute) {
-              throw new ProtectedError(
-                503,
-                "unavailable",
-                "A member model route is required to compact this imported history.",
-              );
-            }
-            const legacyProjection =
-              legacy && projectTranscriptSource(entry, legacy.events, true, true);
             const empty =
               edit.type === "append" &&
               !entry.protectedSdkJournal &&
@@ -2782,14 +2685,9 @@ export function createProtectedChats(options: {
               await assertEmptyJournalSource(caller, entry);
               await caller.revalidate();
             }
-            const source = legacyProjection
-              ? (legacyProjection.modelHistory ?? legacyProjection.chat.messages)
-              : empty
-                ? []
-                : (await projectSdkJournalEntry(caller, chatId, files, entry))?.messages;
-            if (edit.type === "import" && source) {
-              edit.report?.({ legacyCount: source.length, importedCount: 0 });
-            }
+            const source = empty
+              ? []
+              : (await projectSdkJournalEntry(caller, chatId, files, entry))?.messages;
             if (!source) {
               throw new ProtectedError(
                 409,
@@ -2837,49 +2735,25 @@ export function createProtectedChats(options: {
               return previousJournal;
             }
             let custody: Awaited<ReturnType<typeof prepareSdkJournal>> | undefined;
-            const copilot = compactionRoute?.provider === "github-copilot" ? compactionRoute : null;
-            const sparky = compactionRoute?.provider === "sparky" ? compactionRoute.route : null;
-            const editorAuthority = {
-              ...caller,
-              memberId: caller.profileId,
-              sessionId: chatId,
-              ...(copilot && {
-                assertCurrent() {
-                  caller.assertCurrent();
-                  copilot.assertCurrent();
-                },
-                async revalidate() {
-                  await caller.revalidate();
-                  await copilot.revalidate();
-                },
-              }),
-            };
             const session = await scripts.openNativeCopilot(
-              editorAuthority,
+              { ...caller, memberId: caller.profileId, sessionId: chatId },
               {
                 type: "open",
                 historyOnly: true,
-                model: sparky ? `sparky/${sparky.model}` : (copilot?.model ?? "grogu-journal"),
+                model: "grogu-journal",
                 sessionId: randomUUID(),
-                github: copilot?.github ?? null,
-                sparky: sparky ? { model: sparky.model } : null,
-                ...(compactionRoute && { historyCompaction: true }),
+                github: null,
+                sparky: null,
               },
-              sparky ?? undefined,
+              undefined,
               undefined,
               undefined,
               undefined,
               async (worker, readWorkerFence) => {
                 custody = await prepareSdkJournal({
                   ...input,
-                  authority: editorAuthority,
                   worker,
                   readWorkerFence,
-                  ...(edit.type === "import" && { requireUnimported: true }),
-                  ...(verifyOnly && { verifyOnly: true }),
-                  ...(edit.type === "import" && {
-                    onCommitted: (generation) => edit.report?.({ journalVersionAfter: generation }),
-                  }),
                   ...(edit.type === "truncate" && { truncateTail: edit }),
                 });
                 return {
@@ -2897,350 +2771,7 @@ export function createProtectedChats(options: {
                 throw new Error("The SDK journal edit was not admitted.");
               }
               let verify: NonNullable<Parameters<typeof publishSdkJournalSnapshot>[0]["verify"]>;
-              if (edit.type === "import") {
-                const importStarted = performance.now();
-                if (!session.importHistoryMessage) {
-                  throw new Error("The admitted SDK worker cannot import chat history.");
-                }
-                const importHistoryMessage = session.importHistoryMessage.bind(session);
-                const deliveries = new Map<
-                  string,
-                  { operationId: string; completedAtMs: number }
-                >();
-                const operations = new Map<
-                  string,
-                  NonNullable<SdkJournalImportedMessage["operation"]>
-                >();
-                const sourceRuns = new Map<string, Set<string>>();
-                const order = new Map<string, number>();
-                const toolRequests = new Map<
-                  string,
-                  { sourceTurnId: string; requests: NativeHistoryToolRequest[]; text: string }
-                >();
-                const pendingTools = new Map<string, { callId: string; sourceTurnId: string }>();
-                const toolResults: {
-                  index: number;
-                  toolCallId: string;
-                  turnId: string;
-                  success: boolean;
-                  text: string;
-                }[] = [];
-                const branchIds = compactionRoute
-                  ? new Set(branch?.filter(isIndexedSessionEntry).map(({ id }) => id))
-                  : null;
-                let sourceTurnId = randomUUID();
-                for (const [index, event] of (legacy?.events ?? []).entries()) {
-                  if (isRecord(event) && typeof event.id === "string" && isRecord(event.message)) {
-                    order.set(event.id, index);
-                    const operation = readJournalOperation(event.message);
-                    if (operation) {
-                      operations.set(event.id, operation);
-                    }
-                    const receipt = readRunUsageReceipt(event.message);
-                    if (
-                      index >= (entry.protectedSideForkedAt?.eventCount ?? 0) &&
-                      typeof receipt?.responseId === "string" &&
-                      typeof receipt.runId === "string"
-                    ) {
-                      const runs = sourceRuns.get(receipt.responseId) ?? new Set<string>();
-                      runs.add(receipt.runId);
-                      sourceRuns.set(receipt.responseId, runs);
-                    }
-                    if (branchIds?.has(event.id)) {
-                      const message = event.message;
-                      if (message.role === "user") {
-                        sourceTurnId = randomUUID();
-                      } else if (message.role === "assistant" && Array.isArray(message.content)) {
-                        const requests: NativeHistoryToolRequest[] = [];
-                        for (const block of message.content) {
-                          if (!isRecord(block) || block.type !== "toolCall") {
-                            continue;
-                          }
-                          if (
-                            typeof block.id !== "string" ||
-                            typeof block.name !== "string" ||
-                            !isRecord(block.arguments) ||
-                            pendingTools.has(block.id)
-                          ) {
-                            throw new Error(
-                              "A legacy SDK import contains an invalid tool invocation.",
-                            );
-                          }
-                          const toolCallId = randomUUID();
-                          pendingTools.set(block.id, { callId: toolCallId, sourceTurnId });
-                          requests.push({
-                            name: block.name,
-                            toolCallId,
-                            arguments: block.arguments,
-                          });
-                        }
-                        if (requests.length) {
-                          toolRequests.set(event.id, {
-                            sourceTurnId,
-                            requests,
-                            text: transcriptText(message.content),
-                          });
-                        }
-                      } else if (message.role === "toolResult") {
-                        const sourceId = message.toolCallId;
-                        const call =
-                          typeof sourceId === "string" ? pendingTools.get(sourceId) : undefined;
-                        if (
-                          !call ||
-                          typeof sourceId !== "string" ||
-                          (Array.isArray(message.content) &&
-                            message.content.some(
-                              (block) => !isRecord(block) || block.type !== "text",
-                            ))
-                        ) {
-                          throw new Error(
-                            "A legacy SDK import contains an unsupported tool result.",
-                          );
-                        }
-                        pendingTools.delete(sourceId);
-                        toolResults.push({
-                          index,
-                          toolCallId: call.callId,
-                          turnId: call.sourceTurnId,
-                          success: message.isError !== true,
-                          text: transcriptText(message.content),
-                        });
-                      }
-                    }
-                  }
-                  if (
-                    isRecord(event) &&
-                    typeof event.id === "string" &&
-                    isRecord(event.message) &&
-                    event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-                    event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-                    typeof event.message.idempotencyKey === "string" &&
-                    typeof event.message.timestamp === "number" &&
-                    Number.isSafeInteger(event.message.timestamp)
-                  ) {
-                    deliveries.set(event.id, {
-                      operationId: event.message.idempotencyKey,
-                      completedAtMs: event.message.timestamp,
-                    });
-                  }
-                }
-                if (pendingTools.size) {
-                  throw new Error("A legacy SDK import contains an unfinished tool invocation.");
-                }
-                const expected: Parameters<typeof verifySdkJournalImport>[1][number][] = [];
-                const expectedTools: SdkJournalImportedToolEvent[] = [];
-                const hidden = [...operations]
-                  .filter(([, operation]) => isHiddenSdkJournalOperation({ operation }))
-                  .map(([id]) => ({
-                    id,
-                    role: "assistant" as const,
-                    text: "",
-                    status: "complete" as const,
-                  }));
-                const sourceIds = new Set(source.map(({ id }) => id));
-                const modelOnly = [...toolRequests]
-                  .filter(([id]) => !sourceIds.has(id))
-                  .map(([id, { text }]) => ({
-                    id,
-                    text,
-                    role: "assistant" as const,
-                    modelOnly: true as const,
-                  }));
-                const importMessages: (ProtectedMessage & { modelOnly?: true })[] =
-                  hidden.length || modelOnly.length
-                    ? [...source, ...hidden, ...modelOnly].toSorted(
-                        (a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity),
-                      )
-                    : source;
-                let resultIndex = 0;
-                const importResultsBefore = async (index: number) => {
-                  for (
-                    let result = toolResults[resultIndex];
-                    result && result.index < index;
-                    result = toolResults[resultIndex]
-                  ) {
-                    const { toolCallId, success, text, turnId } = result;
-                    resultIndex++;
-                    await importHistoryMessage({
-                      role: "tool",
-                      phase: "complete",
-                      sourceTurnId: turnId,
-                      toolCallId,
-                      success,
-                      text,
-                    });
-                    expectedTools.push({
-                      type: "tool.execution_complete",
-                      afterMessageCount: expected.length,
-                      toolCallId,
-                      success,
-                      text,
-                      turnId,
-                    });
-                  }
-                };
-                let importedCount = 0;
-                for (const message of importMessages) {
-                  await importResultsBefore(order.get(message.id) ?? Infinity);
-                  const images = [];
-                  const calls = toolRequests.get(message.id);
-                  if (message.role === "user") {
-                    for (const attachment of message.attachments ?? []) {
-                      if (attachment.kind !== "image") {
-                        await caller.revalidate();
-                        const stat = await files.stat(attachmentPath(attachment));
-                        if (!stat.isFile || stat.size !== attachment.size) {
-                          throw new Error(
-                            "A saved chat attachment could not be verified before import.",
-                          );
-                        }
-                        continue;
-                      }
-                      const image = await readSavedAttachmentImage(
-                        files,
-                        attachment,
-                        caller.revalidate,
-                      );
-                      if (!image) {
-                        throw new Error("A saved chat image could not be verified before import.");
-                      }
-                      images.push({
-                        bytes: Buffer.from(image.data, "base64"),
-                        mimeType: image.mimeType,
-                      });
-                    }
-                    await importHistoryMessage({
-                      role: "user",
-                      text: message.text,
-                      images,
-                    });
-                  } else {
-                    await importHistoryMessage({
-                      role: "assistant",
-                      text: message.text,
-                      messageId: randomUUID(),
-                      ...(calls && {
-                        sourceTurnId: calls.sourceTurnId,
-                        toolRequests: calls.requests,
-                      }),
-                    });
-                  }
-                  const replyUsage = legacyProjection?.usageByReply?.get(message.id);
-                  const runIds = sourceRuns.get(message.id);
-                  expected.push({
-                    ...message,
-                    ...(deliveries.has(message.id) && { delivery: deliveries.get(message.id) }),
-                    ...(operations.has(message.id) && { operation: operations.get(message.id) }),
-                    ...(replyUsage !== undefined && { replyUsage }),
-                    ...(runIds && { sourceRunIds: [...runIds] }),
-                    ...(calls && {
-                      sourceTurnId: calls.sourceTurnId,
-                      toolRequests: calls.requests,
-                    }),
-                    nativeImages: images.map(({ bytes, mimeType }) => ({
-                      mimeType,
-                      sha256: createHash("sha256").update(bytes).digest("hex"),
-                    })),
-                  });
-                  if (calls) {
-                    const turnId = calls.sourceTurnId;
-                    for (const request of calls.requests) {
-                      await importHistoryMessage({
-                        role: "tool",
-                        phase: "start",
-                        sourceTurnId: turnId,
-                        request,
-                        text: "",
-                      });
-                      expectedTools.push({
-                        type: "tool.execution_start",
-                        afterMessageCount: expected.length,
-                        request,
-                        turnId,
-                      });
-                    }
-                  }
-                  if (
-                    !message.modelOnly &&
-                    !isHiddenSdkJournalOperation({ operation: operations.get(message.id) })
-                  ) {
-                    edit.report?.({ importedCount: ++importedCount });
-                  }
-                }
-                await importResultsBefore(Infinity);
-                if (compactionRoute) {
-                  if (!session.compactHistory) {
-                    throw new Error(
-                      "The admitted SDK worker cannot compact imported chat history.",
-                    );
-                  }
-                  const inspectCompactionRequest = edit.inspectCompactionRequest;
-                  await session.compactHistory(
-                    inspectCompactionRequest &&
-                      (async (body) => {
-                        if (
-                          !isDeepStrictEqual(
-                            legacyWatermark,
-                            await readSessionTranscriptWatermarkAsync(legacyTarget),
-                          )
-                        ) {
-                          throw new ProtectedError(
-                            409,
-                            "main_history_changed",
-                            "Chat history changed during the compaction preflight.",
-                          );
-                        }
-                        await caller.revalidate();
-                        return inspectCompactionRequest(body);
-                      }),
-                  );
-                }
-                edit.report?.({ importMs: Math.round(performance.now() - importStarted) });
-                verify = async (records) => {
-                  const started = performance.now();
-                  try {
-                    const identities = await verifySdkJournalImport(
-                      chatId,
-                      expected,
-                      records,
-                      [
-                        ...new Set([
-                          ...edit.notificationTargets,
-                          ...source.flatMap(({ id, automationAlert }) =>
-                            automationAlert ? [id] : [],
-                          ),
-                        ]),
-                      ],
-                      edit.linkedMessageTargets,
-                      compactionRoute && expectedTools,
-                    );
-                    if (
-                      !isDeepStrictEqual(
-                        legacyWatermark,
-                        await readSessionTranscriptWatermarkAsync(legacyTarget),
-                      )
-                    ) {
-                      throw new ProtectedError(
-                        409,
-                        "main_history_changed",
-                        "Chat history changed during import. No history was replaced.",
-                      );
-                    }
-                    await editorAuthority.revalidate();
-                    edit.report?.({
-                      prefixCheck: "passed",
-                      prefixCheckMs: Math.round(performance.now() - started),
-                    });
-                    return identities;
-                  } catch (error) {
-                    edit.report?.({
-                      prefixCheck: "failed",
-                      prefixCheckMs: Math.round(performance.now() - started),
-                    });
-                    throw error;
-                  }
-                };
-              } else if (edit.type === "append") {
+              if (edit.type === "append") {
                 if (!session.importHistoryMessage) {
                   throw new Error("The admitted SDK worker cannot append a Main post.");
                 }
@@ -4624,7 +4155,7 @@ export function createProtectedChats(options: {
         if (appendJournal && !parent.protectedSdkJournal && !parent.protectedSdkJournalPending) {
           throw new ProtectedError(
             409,
-            "chat_history_not_migrated",
+            "chat_conflict",
             "The parent chat is not ready for a returned reply.",
           );
         }

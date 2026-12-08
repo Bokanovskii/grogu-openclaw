@@ -150,7 +150,6 @@ export type NativeSessionFrame =
       sparky: { model: string } | null;
       prepareSdk?: true;
       historyOnly?: true;
-      historyCompaction?: true;
     }
   | {
       type: "turn";
@@ -202,7 +201,6 @@ export type NativeSessionFrame =
       message: NativeHistoryImportMessage;
     }
   | { type: "historyImportChunk"; turnId: string; data: string; last: boolean }
-  | { type: "historyCompact"; turnId: string }
   | { type: "historyFork"; turnId: string; eventId?: string }
   | { type: "historyTruncate"; turnId: string; eventId: string }
   | { type: "firstMessageCommitted"; turnId: string; messageId: string }
@@ -440,10 +438,6 @@ const nativeEvent = Type.Union([
   ),
   Type.Object(
     { type: Type.Literal("historyImported"), turnId: nativeId },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    { type: Type.Literal("historyCompacted"), turnId: nativeId },
     { additionalProperties: false },
   ),
   Type.Object(

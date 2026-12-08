@@ -1220,11 +1220,9 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 | `storageLimits`         | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                |
 
 Main, ordinary, side, and automation chats use the native SDK journal. Install
-matching worker media and complete the [journal import](#import-one-chats-sdk-journal)
-before starting the cutover runtime. Remove `nativeDispatcher: false` from older
-settings; an explicit `true` is accepted during the transition. An unavailable
-worker or unmigrated history returns an error rather than replaying the turn
-on a legacy runner. Reading a chat does not open an SDK worker.
+matching worker media before starting the runtime. Remove `nativeDispatcher: false`
+from older settings. A missing journal or unavailable worker fails closed rather
+than replaying the turn on a legacy runner. Reading a chat does not open an SDK worker.
 
 The SDK restores the committed history and builds the model request. The host
 keeps account credentials and admits attachments against the current member and
@@ -1675,47 +1673,6 @@ then restart the listener:
 ```sh
 sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run refresh-storage-limits
 ```
-
-### Import one chat's SDK journal
-
-Before enabling journal routing, install a matching host, Swift bridge, Python
-relay, and guest. The host requires `journalRouting: true` from the relay on the
-current worker boot before opening a workspace. The capability does not replace
-the end-to-end proof: qualify checkpoint, continuation, and native fork frames
-on the matching media before stopping the listener for import.
-
-During the journal cutover, stop the protected listener and run the installed
-maintenance command as `groguProtected`. Supply the approved, bound member's
-profile ID, chat ID, and exact legacy chat version. The configured service test
-profile can be imported without an email. The command checks saved references and
-attachments before committing, then returns the before and after message counts
-and the committed generation. Keep member details and output out of shared logs.
-
-```sh
-sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run chat-journal-import --json <<'JSON'
-{"profileId":"fda4a369-4ebe-4899-a381-031407ac9faa","chatId":"7754ea74-fecd-408f-b889-9ca105aef568","version":"1800000000000"}
-JSON
-```
-
-For a legacy chat with a compaction boundary, the native SDK imports the full
-history and compacts it with the member's saved chat model, or the configured
-Sparky default if none is saved. An eligible Sparky outage or rate limit uses
-the same configured shared fallback as an interactive chat. A failed attempt
-must retire its worker without publishing before a fallback can retry. The SDK
-keeps the original history for display and does not run historical tools. Other
-imports do not call a model. Do not restart the listener on mixed routing:
-reconcile any uncertain commit and complete the versioned import and runtime
-cutover first.
-
-For a compacted chat whose primary is Sparky, run the same command first with
-`"preflight":true` in the JSON input. It imports into disposable worker scratch
-and measures the exact SDK request at the local relay, then retires the worker
-without resolving a provider credential, sending the request, or committing a
-journal. It prints only byte and token-budget facts. `fits:true` requires the
-serialized body to fit the relay limit and a conservative text token ceiling
-plus output headroom to fit Sparky's configured context window. This is not an
-exact tokenizer count or a Copilot context measurement; a refusal or
-`fits:false` does not qualify the Sparky import.
 
 ### Maintain one member's automations
 
@@ -2963,10 +2920,8 @@ the worker can continue. A later provider failure leaves the input available
 under the original request ID. For a completed reply, the worker seals both
 files after the SDK closes. An unconfirmed close does not publish a reply.
 
-Operators import legacy chats with `chat-journal-import` before enabling the
-native routes. The import checks the chat version, saved messages, notification
-targets, and linked Research outcomes before it commits. Chat reads do not open
-or restore SDK sessions. Requests do not migrate or rebuild legacy history.
+The native SDK manages compaction during live journal turns. Requests do not
+migrate or rebuild legacy history, and chat reads do not open SDK sessions.
 
 If a Main reply asks to create an automation, the tool returns a queued
 result. The service saves the request with the reply before it creates or

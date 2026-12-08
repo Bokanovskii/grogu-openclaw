@@ -2976,7 +2976,10 @@ void test("member automation checks its followed Research topic on Run now", asy
       }
       return;
     }
-    assert.match(turn.input.text, /lookup with status active across all member topics/u);
+    assert.match(
+      turn.input.text,
+      /For every email or message your task reads, look up its key terms with research_topics lookup and status active/u,
+    );
     assert.match(
       turn.input.text,
       /one sessions_send post per destination with the returned deliveryContextId/u,

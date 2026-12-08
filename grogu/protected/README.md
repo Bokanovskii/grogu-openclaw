@@ -3122,8 +3122,8 @@ send choices. Model-supplied completion receipt and finalization actions are ref
 
 Member-context automations can read, check, update, or request completion for
 any topic in their member's ledger. Links help runs coordinate. They do not
-grant access. A run that reads personal sources searches active topics for new
-signals and records verified findings on matching topics. When evidence meets
+grant access. A run searches active topics for the key terms of each email or
+message it reads. It records verified findings on matching topics. When evidence meets
 the goal and notification is allowed, the run can
 request completion and stage a post with the returned topic context. The host
 checks the delivery receipts before closing the topic. Isolated automations

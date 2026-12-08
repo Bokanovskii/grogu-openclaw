@@ -1805,8 +1805,12 @@ Use `--resolve REPORT_ID` to mark a report as reviewed. The same grant permits
 `PATCH /api/protected/v1/report-reader/reports/:id` with `{"status":"reviewed"}`
 or `{"status":"open"}` to reopen it. The request requires the exact service
 `Origin` and returns only the report ID and status. The reader can update
-reports it can read, including reports on the owner's private automation
-chats. The owner admin route still excludes reports on private chats.
+reports it can read, including reports on the owner's Main and other chats
+with a legacy owner-private marker. That marker no longer blocks submitting
+a report from an owned chat. The owner admin route still excludes marked
+chats; use the report reader for those reports.
+The listener records `protected_report_submission` with the phase, reason,
+and HTTP status. It does not log the report text, chat ID, or member identity.
 On an HTTP error, the command prints the method, API path, and status.
 
 The grant cannot change report content or open an arbitrary member chat. It can read

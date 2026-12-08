@@ -7007,7 +7007,7 @@ void test("cross-chat history holds every exact target through detached delivery
   }
 });
 
-void test("legacy owner-private chats share, export, and side normally but keep report evidence out after restart", async (t) => {
+void test("legacy owner-private chats accept reports without exposing them through admin routes", async (t) => {
   const { call, ok, id, chats, restart } = await createSharingFixture(t);
   const authority = { profileId: id("owner"), assertCurrent() {} };
   const privateChat = await chats.create(
@@ -7067,7 +7067,8 @@ void test("legacy owner-private chats share, export, and side normally but keep 
   await ok(await call("owner", `/chats/${ordinary.id}/share`, { method: "DELETE" }), 204);
   assert.equal(await chats.isOwnerPrivate(authority, ordinary.id), false);
 
-  const checkLegacy = async () => {
+  const submissionId = randomUUID();
+  const checkLegacy = async (status: number) => {
     const owner = await ok(await call("owner", `/chats/${privateChat.id}`));
     const response = owner.chat.messages.at(-1);
     assert.equal(response.text, marker);
@@ -7079,7 +7080,7 @@ void test("legacy owner-private chats share, export, and side normally but keep 
         {
           method: "POST",
           body: {
-            submissionId: randomUUID(),
+            submissionId,
             category: "wrong",
             description: marker,
             includeEvidence: true,
@@ -7091,13 +7092,20 @@ void test("legacy owner-private chats share, export, and side normally but keep 
     ]);
     assert.deepEqual(
       results.map((result) => result.status),
-      [200, 404],
+      [200, status],
     );
     const exported = await results[0]!.text();
     assert.match(exported, /Ordinary chat/u);
     assert.ok(exported.includes(marker));
+    const { report } = await results[1]!.json();
+    const { feedback } = await ok(
+      await call("owner", `/chats/${privateChat.id}/feedback`, {}, reportCaps),
+    );
+    assert.equal(feedback[0].reportId, report.id);
+    assert.equal((await call("admin", `/admin/reports/${report.id}`, {}, reportCaps)).status, 404);
+    return report.id;
   };
-  await checkLegacy();
+  const reportId = await checkLegacy(201);
   const { share: legacyShare } = await ok(
     await call("owner", `/chats/${privateChat.id}/share`, { method: "POST" }),
   );
@@ -7107,7 +7115,7 @@ void test("legacy owner-private chats share, export, and side normally but keep 
   const side = await chats.createSide(authority, privateChat.id, { requestId: randomUUID() });
   assert.equal(side.created, true);
   await restart();
-  await checkLegacy();
+  assert.equal(await checkLegacy(200), reportId);
 });
 
 void test("an unsettled private chat reservation never publishes a native chat", async (t) => {
@@ -7921,9 +7929,11 @@ void test("exact private markers hide retained reports and telemetry without rew
   };
   const memberRoute = `/chats/${chatId}/responses/${responseId}/reports`;
   const feedback = await ok(await call("owner", `/chats/${chatId}/feedback`, {}, caps));
-  assert.deepEqual(feedback.feedback, [{ responseId, rating: "down", reportId: null }]);
-  assert.equal((await call("owner", memberRoute, replay, caps)).status, 404);
-  assert.equal((await seed("owner", "Synthetic retry")).kind, "owner_private_chat");
+  assert.deepEqual(feedback.feedback, [{ responseId, rating: "down", reportId: hidden.report.id }]);
+  assert.equal(
+    (await ok(await call("owner", memberRoute, replay, caps))).report.id,
+    hidden.report.id,
+  );
   const turnIssueCaps = "latest-turn-issue-v1";
   const chatPath = `/chats/${chatId}`;
   const diagnosticsPath = `${chatPath}/turn-diagnostics`;
@@ -8008,7 +8018,10 @@ void test("exact private markers hide retained reports and telemetry without rew
     }),
     204,
   );
-  assert.equal((await call("owner", memberRoute, replay, caps)).status, 404);
+  assert.equal(
+    (await ok(await call("owner", memberRoute, replay, caps))).report.id,
+    hidden.report.id,
+  );
 });
 
 void test("report lists and descriptions hold the exact chat through HTTP cancellation", async (t) => {

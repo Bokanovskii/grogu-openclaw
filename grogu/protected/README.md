@@ -1463,7 +1463,8 @@ The plugin-backed `file` tool supports `list`, `read`, `create`, `update`,
 `rename`, `attach`, `detach`, and `delete`. It accepts no host path, member
 selector, target chat ID, URL, or execution argument. The server binds its member,
 chat, and run authority. A requested script file does not authorize execution.
-Only requested durable deliverables, including HTML dashboards, become files.
+Create files for durable deliverables that the member requests or that a
+bundled plugin skill defines as the final output of the requested task.
 Internal work stays internal.
 Recurring reports create separate final files instead of replacing earlier reports.
 

@@ -557,6 +557,7 @@ export async function startConversationsFixture(options: {
       assert.equal(proposal?.kind, "create");
       const { automation: chatDraft } = await fixture.ok(
         await invoke("owner", "/automations", { method: "POST", body: proposal.draft }),
+        201,
       );
       assert.equal(chatDraft.enabled, false);
       for (let first = 0; first < 51; first += 8) {

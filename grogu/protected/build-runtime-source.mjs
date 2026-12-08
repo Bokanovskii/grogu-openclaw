@@ -26,7 +26,8 @@ if (
 // module identity must remain identical to the source runtime.
 const graph = await build({
   absWorkingDir: root,
-  entryPoints: ["grogu/protected/main.ts"],
+  entryPoints: ["grogu/protected/main.ts", "grogu/protected/maintain-chat-journal.ts"],
+  outdir: out,
   bundle: true,
   packages: "external",
   platform: "node",

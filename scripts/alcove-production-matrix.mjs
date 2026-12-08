@@ -59,13 +59,14 @@ async function main() {
       until: { type: "string" },
       witness: { type: "string" },
       model: { type: "string" },
+      "catalog-only": { type: "boolean" },
       tools: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) {
     console.log(
-      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--model PROVIDER/ID] [--tools]",
+      "Usage: node scripts/alcove-production-matrix.mjs --host SHA --until UTC --witness NEW_PRIVATE_JSON [--catalog-only | --model PROVIDER/ID --tools]",
     );
     return;
   }
@@ -154,13 +155,50 @@ async function main() {
   const me = await json("me");
   requireFact(uuid.test(me.user?.id ?? ""), "No admitted test profile.");
   headers["X-Grogu-Profile"] = me.user.id;
-  const catalog = await json("automations/catalog");
+  // Static and automation models do not imply an admitted chat account.
+  const copilot = await request("providers/github-copilot/models", "POST", { account: "server" });
+  witness.copilotDiscoveryStatus = copilot.status;
+  let serverModels = [];
+  if (copilot.ok) {
+    ({ models: serverModels } = await copilot.json());
+    requireFact(
+      Array.isArray(serverModels) &&
+        serverModels.every(
+          (model) => model.provider === "github-copilot" && typeof model.id === "string",
+        ),
+      "The admitted Copilot catalog returned an invalid response.",
+    );
+  } else {
+    await copilot.body?.cancel();
+  }
   const models = [
     ...new Map(
-      [...me.models, ...catalog.models].map((model) => [`${model.provider}/${model.id}`, model]),
+      [...me.models.filter((model) => model.provider === "sparky"), ...serverModels].map(
+        (model) => [`${model.provider}/${model.id}`, model],
+      ),
     ).values(),
   ];
   witness.catalog = models.map(({ provider, id }) => `${provider}/${id}`);
+  witness.listedButNotAdmitted = me.models
+    .map(({ provider, id }) => `${provider}/${id}`)
+    .filter((model) => !witness.catalog.includes(model));
+  save();
+  if (values["catalog-only"]) {
+    console.log(
+      JSON.stringify({
+        host: witness.host,
+        catalog: witness.catalog,
+        listedButNotAdmitted: witness.listedButNotAdmitted,
+        copilotDiscoveryStatus: witness.copilotDiscoveryStatus,
+      }),
+    );
+    process.exitCode = Number(!copilot.ok);
+    return;
+  }
+  requireFact(
+    copilot.ok || values.model?.startsWith("sparky/"),
+    "Copilot discovery failed. Do not treat a Sparky-only run as a full matrix.",
+  );
   const selected = models.filter(
     (model) => !values.model || values.model === `${model.provider}/${model.id}`,
   );

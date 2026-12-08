@@ -12851,7 +12851,7 @@ export function createProtectedHttp(options: {
             "Model access requires a signed-in member.",
           );
         }
-        const accountAuthority = { profileId: profile.id, assertCurrent, revalidate };
+        const accountAuthority = { profileId: principal.id, assertCurrent, revalidate };
         if (pathname === "/model-accounts/grants" && method === "GET") {
           const query = new URL(request.url).searchParams;
           const cursor = query.get("cursor") ?? undefined;
@@ -13044,7 +13044,7 @@ export function createProtectedHttp(options: {
         if (!hasClientCapability(request.headers, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY)) {
           return notFound();
         }
-        const accountAuthority = { profileId: profile.id, assertCurrent, revalidate };
+        const accountAuthority = { profileId: principal.id, assertCurrent, revalidate };
         if (pathname === "/model-accounts" && method === "GET") {
           return profileJson({ accounts: [await modelAccounts.status(accountAuthority)] });
         }

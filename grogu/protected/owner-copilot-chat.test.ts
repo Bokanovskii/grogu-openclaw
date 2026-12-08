@@ -354,6 +354,11 @@ test("only the owner can persist the platform chat fallback; members can use it 
     { profileId: id("admin"), assertCurrent() {}, async revalidate() {} },
     { accessToken: "gho_syntheticoauth" },
   );
+  const accounts = async (headers?: Record<string, string>) =>
+    (await ok(await call("admin", "/model-accounts", { headers }, "model-accounts-server-v1")))
+      .accounts[0].status;
+  assert.equal(await accounts(), "ready");
+  assert.equal(await accounts(ownerTest), "ready");
   refusal = rateLimit;
   const ownerStart = openedModels.length;
   const ownerTurn = await call(

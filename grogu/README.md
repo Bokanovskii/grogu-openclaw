@@ -670,7 +670,8 @@ It sends one owner push below 30 GiB and another below 20 GiB. Each threshold
 stays claimed until free space returns to 30 GiB. The job does not retry an
 uncertain send. Treat its log as an attempt record, not a delivery receipt.
 
-The job scans only allowlisted top-level names in the operator's home. It
+The job scans managed scratch under `~/.grogu-release-scratch` and allowlisted
+legacy stages in the operator's home. It
 holds the protected release lock while it checks pins and removes scratch.
 The job requires an explicit, empty `.grogu-scratch-settled` receipt and an idle
 `.grogu-scratch-lease`. The directory and receipt must both be at least 24 hours
@@ -679,8 +680,9 @@ pins, disk images, and lock or socket markers. It does not scan the protected
 service home or the production disk locations. The host job does not adopt
 legacy scratch by name alone. Review those directories separately.
 
-To create disposable scratch for a command, run the installed helper as the
-operator with `stage build` or `stage proof` followed by the command. For P0
+Do not create scratch directly in the operator's home. Run each build,
+measurement, or probe through the installed helper. Use `stage build` or
+`stage proof` followed by the command. For P0
 worker scratch, use `stage p0-builder`, `stage p0-overlay`, or `stage p0-qualify`. Use
 `GROGU_STAGE` as its scratch path. If the command fails or leaves a custody
 marker, the helper keeps the stage. If the command succeeds, the helper
@@ -692,6 +694,14 @@ default package caches. The sweep runs pnpm store and cache pruning and npm
 cache verification as that same operator, with no root access to those caches.
 The job also runs `pnpm store prune` as `groguProtected` against only that
 account's package store. It holds the protected release lock during that prune.
+
+Run the release producer with `stage release FULL_SOURCE_COMMIT COMMAND`.
+Use `GROGU_STAGE` for temporary release inputs and receipts. A successful
+release keeps scratch for the latest three distinct successful commits. The
+older stage must be closed and free of disk or recovery custody before removal.
+The release command reports failure if an older closed stage cannot be removed.
+The regular job retries with the same rules. Do not put installed payloads or
+state disks in this directory. The image retirement queue owns those files.
 
 ### Retire settled worker images
 

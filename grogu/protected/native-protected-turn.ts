@@ -1106,6 +1106,7 @@ export async function runNativeProtectedTurn(options: {
       ...(streamReasoning && { streamReasoning: true }),
       ...(contextTier && { contextTier }),
       ...(seatsAero && { seatsAero: true }),
+      ...(turn.preloadSkill && { preloadSkill: turn.preloadSkill }),
       ...(sparky && { contextSize: selected.contextSize }),
       ...(journalRequestId
         ? {

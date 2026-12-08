@@ -3009,6 +3009,12 @@ It does not override that pause. The member can start it through its controls.
 If the member deletes a saved partial automation, reconciliation returns
 `404 automation_unavailable` and never recreates it.
 
+An automation setup chat can preload the bundled Automations skill on its
+first turn. The SDK appends the skill as turn context. The system prompt and
+tool list stay the same as in ordinary chats. Ordinary chats can request the
+same skill with `load_plugin`. The host worker service, guest relay, and SDK
+worker must recognize the turn flag before the host sends it.
+
 Ordinary negotiated turns on any chat model expose `automations_start` for
 explicit member requests. Isolated automation
 runs do not receive this tool. Outside setup chats and automation runs they also

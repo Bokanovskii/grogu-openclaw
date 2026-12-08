@@ -289,7 +289,8 @@ def validate_request(value):
                 "close": set(),
             }.get(frame["type"])
             optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "contextTier",
-                         "imageCount", "traceWarmSdk", "clientTurnId", "promptContext", "seatsAero"}
+                         "imageCount", "traceWarmSdk", "clientTurnId", "promptContext", "preloadSkill",
+                         "seatsAero"}
                         if frame["type"] == "turn" else set())
             if frame["type"] == "open":
                 optional = {"prepareSdk", "historyOnly"}
@@ -355,6 +356,8 @@ def validate_request(value):
                 "clientTurnId" not in frame or not isinstance(frame["promptContext"], str)
                 or not 0 < len(frame["promptContext"].encode()) <= 64 * 1024
             ):
+                raise Refused("invalid-request")
+            if "preloadSkill" in frame and frame["preloadSkill"] != "automations":
                 raise Refused("invalid-request")
             if "contextTier" in frame and (
                 frame["contextTier"] not in ("default", "long_context") or "contextSize" in frame

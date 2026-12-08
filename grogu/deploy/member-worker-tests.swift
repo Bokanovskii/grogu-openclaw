@@ -397,6 +397,15 @@ expectRefusal {
   _ = try nativeExchange(["type": "close", "prepareSdk": true])
 }
 _ = try nativeExchange(nativeTurn)
+_ = try nativeExchange(nativeTurn.merging(["preloadSkill": "automations"]) { _, new in new })
+for invalid: Any in ["travel", true, NSNull()] {
+  expectRefusal {
+    _ = try nativeExchange(nativeTurn.merging(["preloadSkill": invalid]) { _, new in new })
+  }
+}
+expectRefusal {
+  _ = try nativeExchange(["type": "close", "preloadSkill": "automations"])
+}
 try nativeExchange(nativeTurn).validateResponse(json([
   "version": workerVersion, "op": "native.exchange", "requestId": requestID,
   "workspaceId": workspaceID, "jobId": jobID, "admitted": true,

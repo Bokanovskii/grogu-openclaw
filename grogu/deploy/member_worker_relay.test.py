@@ -972,6 +972,17 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**send, "frame": frame})
 
+    def test_automation_preload_is_a_turn_only_bundled_skill(self):
+        turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
+                "prompt": "Set up an automation.", "tools": [], "preloadSkill": "automations"}
+        send = request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                       frame=turn)
+        self.assertEqual(protocol.validate_request(send), send)
+        for frame in ({**turn, "preloadSkill": "travel"},
+                      {"type": "close", "preloadSkill": "automations"}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request({**send, "frame": frame})
+
     def test_native_seats_frames_bind_turn_and_request(self):
         turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
                 "prompt": "Answer.", "tools": [], "seatsAero": True}

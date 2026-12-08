@@ -223,6 +223,7 @@ export type ProtectedTurn = {
   countOwnerRoute?: (rule: OwnerRouteRule) => void;
   ownerEmbeddedRule?: OwnerRouteRule;
   nativeHistory?: readonly ProtectedMessage[];
+  preloadSkill?: "automations";
   nativeOwner?: true;
   nativeHotBinding?: string;
   prepareNativeGithubTools?: () => Promise<

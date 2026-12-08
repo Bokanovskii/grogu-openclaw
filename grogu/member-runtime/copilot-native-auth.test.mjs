@@ -1778,6 +1778,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
   });
   t.after(() => endpoint.close());
   const catalogs = [];
+  const prompts = [];
   const model = createServer(async (request, response) => {
     const parts = [];
     for await (const part of request) {
@@ -1786,6 +1787,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     const input = JSON.parse(Buffer.concat(parts).toString("utf8"));
     const tools = input.tools?.map(({ function: tool }) => tool) ?? [];
     catalogs.push(tools);
+    prompts.push(input.messages);
     const seats = tools.find(({ name }) => name === `seats-aero-${searchTool}`);
     const loader = tools.find(({ name }) => name === "load_plugin");
     const lookup = tools.find(({ name }) => name === "tool_search_tool");
@@ -1861,17 +1863,20 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     });
   });
   const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
-  const session = await createNativeCopilotSession({
+  const sessionOptions = {
     directory: root,
-    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
     model: "sparky/fixture",
     sparky: {
       model: "fixture",
       baseUrl: `http://127.0.0.1:${model.address().port}/v1`,
       key: "fixture",
     },
-    retainedState: { directory: root, journal: true },
     signal,
+  };
+  const session = await createNativeCopilotSession({
+    ...sessionOptions,
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    retainedState: { directory: root, journal: true },
   });
   try {
     const openSeats = async () => endpoint.config;
@@ -1884,6 +1889,44 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     assert.deepEqual(timings, []);
     assert.ok(catalogs[0].some(({ name }) => name === "load_plugin"));
     assert.ok(!catalogs[0].some(({ name }) => name.startsWith("seats-aero-")));
+    const skillMarker = /Put progress markers.*automation_state/u;
+    assert.doesNotMatch(JSON.stringify(prompts[0]), skillMarker);
+    const setup = await createNativeCopilotSession({
+      ...sessionOptions,
+      sessionId: "469837f8-43a9-4f17-8179-8a80a44c987f",
+    });
+    try {
+      assert.match(
+        await setup.send({
+          prompt: "Prepare the setup chat.",
+          signal,
+          preloadSkill: "automations",
+        }),
+        /Ordinary reply/u,
+      );
+      await setup.send({ prompt: "Continue the setup chat.", signal });
+    } finally {
+      await setup.close();
+    }
+    const system = (messages, sessionId) =>
+      JSON.stringify(messages.filter(({ role }) => role === "system")).replaceAll(
+        `/session-state/${sessionId}`,
+        "/session-state/<session>",
+      );
+    const ordinarySystem = system(prompts[0], "07aa519e-2baa-4f44-a60c-a432e7c101c9");
+    const setupSystem = system(prompts[1], "469837f8-43a9-4f17-8179-8a80a44c987f");
+    assert.ok(setupSystem === ordinarySystem, "Setup must not change the shared system prompt.");
+    assert.ok(
+      system(prompts[2], "469837f8-43a9-4f17-8179-8a80a44c987f") === setupSystem,
+      "The next setup turn must keep the shared system prompt.",
+    );
+    assert.deepEqual(catalogs[1], catalogs[0]);
+    assert.match(JSON.stringify(prompts[1]), skillMarker);
+    assert.doesNotMatch(
+      JSON.stringify(prompts[2].findLast(({ role }) => role === "user")),
+      skillMarker,
+    );
+    assert.deepEqual(timings, []);
     providerReady = false;
     assert.match(
       await session.send({

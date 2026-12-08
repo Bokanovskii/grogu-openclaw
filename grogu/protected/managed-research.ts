@@ -49,6 +49,30 @@ export const managedResearchInstructions = [
   "Do not read unrelated conversations, invent evidence, publish content, or duplicate producer intake.",
 ].join("\n");
 
+export function managedResearchCoverage(
+  researchId: string,
+  automations: readonly {
+    id: string;
+    enabled: boolean;
+    definition: Pick<ProtectedAutomationDraft, "contextAccess" | "researchTopicIds">;
+  }[],
+): string[] {
+  const ids = new Set<string>();
+  for (const { id, enabled, definition } of automations) {
+    if (id !== researchId && enabled && definition.contextAccess !== "isolated") {
+      for (const topicId of definition.researchTopicIds ?? []) {
+        ids.add(topicId);
+      }
+    }
+  }
+  return ids.size
+    ? [
+        `Topics followed by another enabled automation (IDs): ${JSON.stringify([...ids].toSorted().slice(0, 48))}`,
+        "If one of these topics is due, read its saved evidence. Pass on work or a finding already covered by fresh linked evidence when nothing else needs attention. A link alone is not evidence that a check happened. Keep the normal due check when evidence is missing or stale, and act on distinct findings, needed decisions, or deadlines.",
+      ]
+    : [];
+}
+
 export type ManagedResearchCadence = Pick<ProtectedAutomationDraft, "schedule" | "pacing">;
 /** Research chooses its next check within personal Grogu's 1-20 minute range; the fallback must fit the bounds. */
 export const managedResearchCadence = {

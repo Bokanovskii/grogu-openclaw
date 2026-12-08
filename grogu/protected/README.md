@@ -2967,6 +2967,10 @@ Each eligible lane runs through a separate native isolated child. The child
 starts without prior run-chat history and receives only its selected Research
 binding and current run controls. It saves its result in the stable read-only
 run chat before native cleanup deletes the child.
+In the member lane, Research sees which topics other enabled automations
+follow. It reuses fresh work they already recorded when no other work needs
+attention. It still checks due topics when evidence is missing or stale.
+Paused automations do not cover a topic.
 The negotiated `research` capability requires the Research storage owner and the
 started automation scheduler.
 

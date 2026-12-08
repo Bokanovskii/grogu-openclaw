@@ -58,12 +58,22 @@ const nativeAssistantToolFilter = [
 const travelDirectory = new URL("./travel/", import.meta.url);
 const travelManifest = JSON.parse(readFileSync(new URL(".plugin/plugin.json", travelDirectory)));
 const travelConnectors = JSON.parse(readFileSync(new URL("connectors.json", travelDirectory)));
+const automationsDirectory = new URL("./automations/", import.meta.url);
+const automationsManifest = JSON.parse(
+  readFileSync(new URL(".plugin/plugin.json", automationsDirectory)),
+);
 const nativePlugins = {
   [travelManifest.name]: {
     ...travelManifest,
     directory: travelDirectory,
     skillDirectory: new URL("skills/travel-dashboard/", travelDirectory),
+    template: new URL("skills/travel-dashboard/template.html", travelDirectory),
     connector: { name: "seats-aero", config: travelConnectors.mcpServers["seats-aero"] },
+  },
+  [automationsManifest.name]: {
+    ...automationsManifest,
+    directory: automationsDirectory,
+    skillDirectory: new URL("skills/automations/", automationsDirectory),
   },
 };
 const pluginNames = Object.keys(nativePlugins);
@@ -1091,14 +1101,13 @@ export async function createNativeCopilotSession({
                     if (!skill) {
                       throw new Error("The SDK did not expose the mounted plugin skill.");
                     }
-                    const template = readFileSync(
-                      new URL("template.html", plugin.skillDirectory),
-                      "utf8",
-                    );
+                    const template = plugin.template && readFileSync(plugin.template, "utf8");
                     timing.status = "loaded";
-                    let connection =
-                      "Do not claim live Seats.aero results; this turn has no connection.";
-                    if (plugin.connector && openSeats) {
+                    let connection;
+                    if (plugin.connector && !openSeats) {
+                      connection =
+                        "Do not claim live Seats.aero results; this turn has no connection.";
+                    } else if (plugin.connector && openSeats) {
                       try {
                         await attachSeats(openSeats, toolSignal, timing);
                         connection =
@@ -1111,7 +1120,13 @@ export async function createNativeCopilotSession({
                           "Seats.aero could not connect. Do not claim live Seats.aero results.";
                       }
                     }
-                    return `${connection}\n\n${skill.content}\n\n\`\`\`html\n${template}\n\`\`\``;
+                    return [
+                      connection,
+                      skill.content,
+                      template && `\`\`\`html\n${template}\n\`\`\``,
+                    ]
+                      .filter(Boolean)
+                      .join("\n\n");
                   } catch (error) {
                     timing.status = "failed";
                     toolSignal.throwIfAborted();

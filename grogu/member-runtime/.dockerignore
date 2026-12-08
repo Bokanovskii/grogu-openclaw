@@ -20,6 +20,12 @@
 !copilot-turn-proof.mjs
 !travel/
 !travel/**
+!automations/
+!automations/.plugin/
+!automations/.plugin/plugin.json
+!automations/skills/
+!automations/skills/automations/
+!automations/skills/automations/SKILL.md
 !artifacts/
 !artifacts/apt-repo/
 !artifacts/apt-repo/**

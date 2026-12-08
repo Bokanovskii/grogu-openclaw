@@ -483,17 +483,28 @@ class FramingTest(unittest.TestCase):
                 "prompt": "synthetic", "tools": [], "traceWarmSdk": True}
         self.assertEqual(exchange(turn)["error"], "not-ready")
         channel.assert_not_called()
-        channel.side_effect = [None, {"type": "ready", "prepareSdk": True}, None]
+        channel.return_value = None
         opening = {"type": "open", "sessionId": REQUEST_ID, "model": "gpt-6-luna",
                    "github": None, "sparky": None, "prepareSdk": True}
         self.assertIsNone(exchange(opening)["frame"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
-        self.assertEqual(exchange(None)["frame"]["type"], "ready")
+
+        clock = [workspace.last_used]
+
+        def prepared(*_):
+            clock[0] += 2
+            return {"type": "ready", "prepareSdk": True}
+
+        channel.side_effect = prepared
+        with patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+            self.assertEqual(exchange(None)["frame"]["type"], "ready")
+        ready_at = clock[0]
+        channel.side_effect = None
         self.assertFalse(relay.dispatch({**claim, "jobId": TRANSFER_ID})["claimed"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertFalse(workspace.closing)
         foreground.job.settled = True
-        with patch.object(time, "monotonic", return_value=workspace.last_used + 16):
+        with patch.object(time, "monotonic", return_value=ready_at + protocol.IDLE_SECONDS - 1):
             self.assertTrue(relay.dispatch(claim)["claimed"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertIsNone(exchange(turn)["frame"])

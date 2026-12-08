@@ -10,8 +10,11 @@ export function catalogSelection(model, previous) {
     : undefined;
   const different = (items, preferred, old) =>
     preferred !== undefined && preferred !== old ? preferred : items.find((item) => item !== old);
+  const nativeLevels = (model.thinking?.nativeChoices ?? [])
+    .map(({ level }) => level)
+    .filter((level) => levels.includes(level));
   const thinking = previous
-    ? different(levels, defaultThinking, previous.thinking)
+    ? different([...nativeLevels, ...levels], defaultThinking, previous.thinking)
     : defaultThinking;
   const contextSize = previous ? different(sizes, defaultSize, previous.contextSize) : defaultSize;
   if (

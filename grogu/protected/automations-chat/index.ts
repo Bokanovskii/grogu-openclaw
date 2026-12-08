@@ -58,7 +58,7 @@ const automationDefinitions = {
   update: {
     name: AUTOMATIONS_UPDATE_TOOL_NAME,
     description:
-      "Apply changes the member explicitly asked for to one of their automations: its schedule, instructions, notify rule, done-when, model, or enabled false to pause and true to resume. Read it first and pass its version. Only an updated result changed anything; report what it returned.",
+      "Apply changes the member explicitly asked for to one of their automations. Read it first and pass its version. To link or unlink Research topics, send the full revised researchTopicIds list, or [] to clear it. Only an updated result changed anything; report what it returned.",
     parameters: AutomationsChatUpdateParametersSchema,
   },
   run: {
@@ -100,7 +100,7 @@ const automationDefinitions = {
   draftUpdate: {
     name: "automation_draft_update",
     description:
-      "Replace the member's unsaved automation draft with a complete revised draft. On draft_updated the app shows the member a card of the new draft; nothing is saved or scheduled. Call this before describing a change, and only describe changes it returned draft_updated for.",
+      "Replace the member's unsaved automation draft with the complete revision. Include relevant topic IDs in researchTopicIds for a member-context draft. On draft_updated the app shows the card; nothing is saved or scheduled.",
     parameters: AutomationsAuthoringUpdateParametersSchema,
   },
   draftSave: {

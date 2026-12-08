@@ -7652,6 +7652,19 @@ void test("the reports grant returns only the member chat prefix they attached",
       responseId,
       errorCode: null,
       diagnostics: { ...diagnostics, attempts: [] },
+      toolCalls: {
+        truncated: false,
+        calls: [
+          {
+            tool: "web_search",
+            operation: "web_search",
+            status: "done",
+            durationMs: 4,
+            inputBytes: 23,
+            outputBytes: 45,
+          },
+        ],
+      },
       reasoningSummaryChars: null,
       admissionMs: 4,
       providerStartMs: 8,
@@ -7698,6 +7711,7 @@ void test("the reports grant returns only the member chat prefix they attached",
     }),
   );
   assert.equal(telemetry.runs[0].admissionMs, 4);
+  assert.equal(telemetry.runs[0].toolCalls, undefined);
   assert.match(JSON.stringify(telemetry.activity), /"name":"Web search"/u);
   assert.doesNotMatch(JSON.stringify(telemetry), /Synthetic member (?:question|answer|search)/u);
   const exact = await ok(
@@ -7709,6 +7723,8 @@ void test("the reports grant returns only the member chat prefix they attached",
     exact.runs.map((run: { diagnostics?: unknown }) => run.diagnostics),
     [diagnostics],
   );
+  assert.equal(exact.runs[0].toolCalls, undefined);
+  assert.equal(detail.telemetry.runs[0].toolCalls, undefined);
   assert.deepEqual(await ok(await call("owner", `/chats/${chatId}/turn-diagnostics`)), {
     diagnostics: [diagnostics],
   });

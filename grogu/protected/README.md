@@ -1844,7 +1844,8 @@ responses.
 
 New native turns also retain bounded `toolCalls` evidence on the run. Each
 call records its tool and operation, outcome, elapsed time, and measured
-argument and result byte counts when the worker reports them. An interrupted
+argument and result byte counts when the worker reports them. The report-reader
+grant returns these receipts only for the grant owner's own runs. An interrupted
 call has no assumed result. Fetch evidence can include the HTTP status and a
 fixed outcome such as `javascript_shell`, not the result text, requested URL,
 resolved URL, or SDK citations.

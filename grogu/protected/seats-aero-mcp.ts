@@ -53,6 +53,8 @@ export type SeatsAeroDiscovery = Omit<SeatsAeroCall, "tool" | "phase"> & {
   phase: "connect" | "list";
 };
 
+export type SeatsAeroFlightProof = { body: string; contentType?: string };
+
 class UnsafeSeatsAeroResponse extends Error {}
 
 function boundedHeader(value: string | undefined) {
@@ -93,6 +95,7 @@ export async function* relaySeatsAeroMcp(
   turnSignal: AbortSignal,
   onCall: (call: SeatsAeroCall) => void,
   onDiscovery?: (discovery: SeatsAeroDiscovery) => void,
+  onFlightProof?: (result: SeatsAeroFlightProof) => void,
 ): AsyncGenerator<SeatsResponsePhase, void> {
   const headers = new Headers({ accept: "application/json, text/event-stream" });
   for (const [index, value] of [request.sessionId, request.protocolVersion].entries()) {
@@ -225,6 +228,13 @@ export async function* relaySeatsAeroMcp(
       protocolVersion,
     } as const;
     const secret = Buffer.from(credential);
+    let proofParts: Buffer[] | undefined =
+      response.status === 200 &&
+      operation?.phase === "call" &&
+      operation.tool === "get_flights" &&
+      onFlightProof
+        ? []
+        : undefined;
     let tail = Buffer.alloc(0);
     const reader = response.body.getReader();
     const cancellation = addAbortListener(signal, () => {
@@ -240,6 +250,13 @@ export async function* relaySeatsAeroMcp(
         }
         const chunk = Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
         responseBytes += chunk.length;
+        if (proofParts) {
+          if (responseBytes <= 256 * 1024) {
+            proofParts.push(Buffer.from(chunk));
+          } else {
+            proofParts = undefined;
+          }
+        }
         for (let at = 0; at < chunk.length; at += MEMBER_WORKER_CHUNK_BYTES) {
           const part = chunk.subarray(at, at + MEMBER_WORKER_CHUNK_BYTES);
           const candidate = tail.length ? Buffer.concat([tail, part]) : part;
@@ -282,6 +299,12 @@ export async function* relaySeatsAeroMcp(
       reader.releaseLock();
     }
     finish();
+    if (proofParts && responseBytes > 0) {
+      onFlightProof?.({
+        body: Buffer.concat(proofParts, responseBytes).toString("base64"),
+        contentType,
+      });
+    }
   } catch (error) {
     await assertAdmitted();
     if (reported || !(error instanceof Error)) {

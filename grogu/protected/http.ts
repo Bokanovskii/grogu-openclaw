@@ -342,6 +342,7 @@ import {
   firstTurnChatId,
   hasMemberFacingMainAlert,
   isExactProtectedMainChat,
+  isOrdinaryProtectedChat,
   isProtectedMainChat,
   mainJournalPost,
   protectedConversationId,
@@ -4188,6 +4189,7 @@ export function createProtectedHttp(options: {
         // from closing an idle response; clients skip blank lines.
         const keepalive = setInterval(() => write("\n"), 15_000);
         keepalive.unref();
+        let flightProofBytes = 0;
         const complete = async (): Promise<ProtectedTurnCompletion> => {
           let outcome: "complete" | "failed" | "interrupted" = "failed";
           let tokens: number | null = null;
@@ -4505,6 +4507,34 @@ export function createProtectedHttp(options: {
                     nativeHistory: context.automationRunId ? [] : before.modelHistory,
                     mainAutomationPosts: before.automationPosts,
                     ownerTestSessionHash: context.ownerTestSessionHash,
+                    ...(context.ownerTestSessionHash &&
+                      !context.first &&
+                      id !== mainChatId &&
+                      isOrdinaryProtectedChat(sessionEntry) &&
+                      before.messages.length === 0 &&
+                      input.requestId &&
+                      sessionEntry.displayName === `Seats proof ${input.requestId}` &&
+                      request.headers.get("x-alcove-flight-proof") ===
+                        `${id}/${sessionEntry.updatedAt}/${input.requestId}` && {
+                        captureSeatsAeroFlightProof(
+                          callId: string,
+                          result: import("./seats-aero-mcp.js").SeatsAeroFlightProof,
+                        ) {
+                          if (!attached || flightProofBytes + result.body.length > 1_400_000) {
+                            return;
+                          }
+                          assertRun();
+                          flightProofBytes += result.body.length;
+                          write(
+                            `${JSON.stringify({
+                              type: "flightProof",
+                              requestId: input.requestId,
+                              callId,
+                              ...result,
+                            })}\n`,
+                          );
+                        },
+                      }),
                     ...(mainJournalGeneration && {
                       prepareMainJournal: {
                         generation: mainJournalGeneration,

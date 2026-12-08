@@ -1353,6 +1353,7 @@ export async function runNativeProtectedTurn(options: {
             }
           },
           ...(seatsAero && {
+            onSeatsAeroFlightProof: turn.captureSeatsAeroFlightProof,
             onSeatsAeroDiscovery(result) {
               lastSeatsDiscovery = result;
               console.info(
@@ -1364,12 +1365,13 @@ export async function runNativeProtectedTurn(options: {
                 }),
               );
             },
-            onSeatsAeroCall(call) {
+            onSeatsAeroCall(call, callId) {
               console.info(
                 "[protected-seats-aero-call]",
                 JSON.stringify({
                   connector: "seats-aero",
                   requestId: turn.input.requestId ?? turn.runId,
+                  callId,
                   memberId: turn.profileId,
                   ...call,
                 }),

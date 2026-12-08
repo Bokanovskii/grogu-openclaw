@@ -5919,6 +5919,11 @@ bytes examined but withheld on a failed stream. The relay limits each private
 frame, not the total MCP response size. If a failure happens after the relay
 starts the response, it breaks the SDK's HTTP stream rather than returning a
 successful partial response.
+The owner-test Travel proof can opt in to a bounded `get_flights` response on
+the same no-store turn stream. It must bind the request to the exact fresh
+proof chat and version. Use the request and call IDs to match the frames to
+the metadata log. The listener does not retain bodies; the proof harness
+removes its private copies when it cleans up the fixture.
 Older saved replies and their files stay in chat history.
 
 ### Private browser

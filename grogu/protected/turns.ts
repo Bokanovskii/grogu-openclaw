@@ -223,6 +223,10 @@ export type ProtectedTurn = {
   profileId: string;
   /** Set by authenticated owner-chat admission, never by model arguments. */
   seatsAeroEligible?: true;
+  captureSeatsAeroFlightProof?(
+    callId: string,
+    result: import("./seats-aero-mcp.js").SeatsAeroFlightProof,
+  ): void;
   countOwnerRoute?: (rule: OwnerRouteRule) => void;
   ownerEmbeddedRule?: OwnerRouteRule;
   nativeHistory?: readonly ProtectedMessage[];

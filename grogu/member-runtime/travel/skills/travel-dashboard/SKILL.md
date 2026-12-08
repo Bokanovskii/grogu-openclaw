@@ -31,9 +31,12 @@ award flights, mileage, points transfers, deals, or upgrade space. Use cached
 search before live search. Send only the travel filters that the request needs.
 
 For every award flight you show, state the route, travel date, mileage program,
-points or miles per person, and number of available award seats. If the source
-doesn't report the price or seat count, say which is not shown; don't guess or
-imply that enough seats are available. If there are no matches, say so directly.
+and price per person. For a `get_flights` result, take `miles_price` and
+`remaining_seats` from the same flight row. Keep them together in the reply, for
+example `60,000 miles · 4 seats`. When `remaining_seats` is missing, use
+`60,000 miles · seat count not published`. Never infer a seat count from
+availability, the search filters, or another row. If the price is missing, say
+it is not shown. If there are no matches, say so directly.
 
 Put [Seats.aero](https://seats.aero/) next to each flight, deal, upgrade, or
 transfer result that comes from Seats.aero. In a table, add the link
@@ -58,6 +61,8 @@ Fill the bundled `template.html` with real plan data:
 - Add one `<details class="day">` block per day. Keep the first future day open.
 - Use `badge ok` for items the member confirmed, `badge warn` for items with a
   deadline soon, and `badge` for ideas.
+- For award flights in a private dashboard, use the award booking row pattern.
+  Keep the mileage price and seat count together, just as in the chat reply.
 - Put only `https://` links to real sources or official booking pages in `href`.
 - Keep the style block so the page has readable colors outside the chat.
 - Keep the document self-contained. Use inline CSS and assets;

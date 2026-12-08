@@ -318,6 +318,7 @@ void test("idle measurement removes the scan from a later turn but never bypasse
   const turn = () => admit("first", () => {}, "turn");
   const first = await turn();
   assert.ok(first.scanMs > 0);
+  assert.equal(first.scanReason, "unprepared");
   first.release();
   await background;
   assert.equal(reads, 2 * entries.length);
@@ -326,6 +327,7 @@ void test("idle measurement removes the scan from a later turn but never bypasse
   admit.retiredStoredData([retirement, retirement]);
   const next = await turn();
   assert.equal(next.scanMs, 0);
+  assert.equal(next.scanReason, undefined);
   assert.equal(reads, 2 * entries.length);
   t.diagnostic(
     `16-chat fixture: cold scan ${first.scanMs.toFixed(2)} ms; prepared scan ${next.scanMs.toFixed(2)} ms; prepared queue ${next.queueMs.toFixed(2)} ms`,
@@ -345,6 +347,15 @@ void test("idle measurement removes the scan from a later turn but never bypasse
   assert.equal(authoringTurn.scanMs, 0);
   authoringTurn.release();
   await background;
+  const finishUntracked = admit.beginUntrackedMutation();
+  try {
+    const duringMutation = await turn();
+    assert.equal(duringMutation.scanReason, "untracked-mutation");
+    duringMutation.release();
+  } finally {
+    finishUntracked("first");
+    await background;
+  }
   admit.retiredStoredData([]);
   const automation = await admit("first", () => {}, "automation");
   assert.equal(automation.scanMs, 0);
@@ -352,6 +363,7 @@ void test("idle measurement removes the scan from a later turn but never bypasse
   await background;
   const nearLimit = await admit("first", () => {}, "automation", 1024);
   assert.ok(nearLimit.scanMs > 0);
+  assert.equal(nearLimit.scanReason, "headroom");
   assert.throws(() => nearLimit.chargeAutomationCreate(1), { code: "quota_exceeded" });
   nearLimit.release();
   await background;

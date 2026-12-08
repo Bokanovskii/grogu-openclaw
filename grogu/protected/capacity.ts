@@ -55,10 +55,24 @@ export type StorageFiles = AuthorizedUserFiles & {
   updateText(name: string, update: (current: string | undefined) => string): Promise<void>;
 };
 
+type UnpreparedStorageReason =
+  | "unprepared"
+  | "nonreusable"
+  | "untracked-mutation"
+  | "artifact-recovery"
+  | "accounting-change";
+type StorageScanReason =
+  | UnpreparedStorageReason
+  | "expired"
+  | "headroom"
+  | "exact-required"
+  | "ledger-released";
+
 export type StorageAdmission = {
   // Time spent behind other admissions, then measuring storage (zero when the ledger was reused).
   queueMs: number;
   scanMs: number;
+  scanReason?: StorageScanReason;
   release(): void;
   charge(bytes: number): void;
   chargeChatCreation(): void;
@@ -292,6 +306,7 @@ export function createStorageAdmission(
   const automationKey = (profileId: string, id: string) => JSON.stringify([profileId, id]);
   let ledger: Ledger | undefined;
   let idle: { account: Ledger; measured: boolean } | undefined;
+  let unpreparedReason: UnpreparedStorageReason = "unprepared";
   let mutations = 0;
   let generation = 0;
   let admissionEpoch = 0;
@@ -450,6 +465,7 @@ export function createStorageAdmission(
     await previous;
     const queueMs = performance.now() - requestedAt;
     let scanMs = 0;
+    let scanReason: StorageScanReason | undefined;
     let active = true;
     let pendingWrites = 0;
     let currentLedger: Ledger | undefined;
@@ -467,6 +483,8 @@ export function createStorageAdmission(
             mutations === 0
           ) {
             idle = { account: currentLedger, measured: false };
+          } else if (currentLedger.generation === generation && !currentLedger.reusable) {
+            unpreparedReason = "nonreusable";
           }
           scheduleIdleMeasurement(profileId);
         }
@@ -500,7 +518,9 @@ export function createStorageAdmission(
       } else {
         assertDisk();
       }
-      const measure = async () => {
+      const measure = async (reason: StorageScanReason) => {
+        scanReason = reason;
+        unpreparedReason = "unprepared";
         const start = performance.now();
         await measureLedger(profileId, assertCurrent, (account) => {
           ledger = account;
@@ -516,26 +536,32 @@ export function createStorageAdmission(
       const initial =
         (operation === "create" || operation === "first-turn" ? chatBytes : 0) +
         (operation === "turn" || operation === "first-turn" ? 16 * 1024 : 0);
-      if (
-        !ledger &&
-        prepared &&
-        canUsePrepared &&
-        (reusableAdmission || operation === "create" || operation === "automation") &&
-        performance.now() - prepared.measuredAt < idleMeasurementLifetimeMs
-      ) {
-        options.idleMeasurement?.assertCurrent();
-        accountMemory(prepared, profileId);
-        if (
-          userLimitBytes === null ||
-          (prepared.globalBytes + admissionByteLimit <= options.limits.globalBytes &&
-            (prepared.users.get(profileId) ?? 0) + admissionByteLimit <= userLimitBytes)
+      if (!ledger) {
+        if (!prepared) {
+          await measure(mutations ? "untracked-mutation" : unpreparedReason);
+        } else if (
+          !canUsePrepared ||
+          !(reusableAdmission || operation === "create" || operation === "automation")
         ) {
-          ledger = prepared;
+          await measure("exact-required");
+        } else if (performance.now() - prepared.measuredAt >= idleMeasurementLifetimeMs) {
+          await measure("expired");
+        } else {
+          options.idleMeasurement?.assertCurrent();
+          accountMemory(prepared, profileId);
+          if (
+            userLimitBytes === null ||
+            (prepared.globalBytes + admissionByteLimit <= options.limits.globalBytes &&
+              (prepared.users.get(profileId) ?? 0) + admissionByteLimit <= userLimitBytes)
+          ) {
+            ledger = prepared;
+            unpreparedReason = "unprepared";
+          } else {
+            await measure("headroom");
+          }
         }
       }
-      if (!ledger) {
-        await measure();
-      } else {
+      if (ledger && !scanReason) {
         accountMemory(ledger, profileId);
         if (
           pendingFileWrites === 0 &&
@@ -547,7 +573,7 @@ export function createStorageAdmission(
           const entries = await options.chats.capacityEntries();
           assertCurrent();
           if (ledger !== existing) {
-            await measure();
+            await measure("ledger-released");
           } else {
             const present = new Set(entries.map(entryKey));
             // Reclaim only original measured chat bytes. New charges stay reserved.
@@ -636,6 +662,7 @@ export function createStorageAdmission(
       return {
         queueMs,
         scanMs,
+        scanReason,
         release,
         charge,
         retainPendingWrite() {
@@ -1059,6 +1086,7 @@ export function createStorageAdmission(
       source?: { chatId: string; bytes: number },
     ) {
       idle = undefined;
+      unpreparedReason = "artifact-recovery";
       generation++;
       if (!ledger) {
         return;
@@ -1104,6 +1132,7 @@ export function createStorageAdmission(
       generation++;
       mutations++;
       idle = undefined;
+      unpreparedReason = "untracked-mutation";
       return (admittedProfileId?: string) => {
         mutations--;
         scheduleIdleMeasurement(admittedProfileId);
@@ -1203,6 +1232,7 @@ export function createStorageAdmission(
     },
     transferredStoredData(changes: readonly StoredDataTransfer[]) {
       idle = undefined;
+      unpreparedReason = "accounting-change";
       for (const change of changes) {
         storedDataTransferKey(change);
         if (ledger) {
@@ -1215,6 +1245,7 @@ export function createStorageAdmission(
     },
     deletedChat(profileId: string, id: string) {
       idle = undefined;
+      unpreparedReason = "accounting-change";
       for (const scan of scans) {
         scan.deletedChats.add(chatKey(profileId, id));
       }
@@ -1224,6 +1255,7 @@ export function createStorageAdmission(
     },
     deletedAutomations(records: readonly ProtectedAutomationStorageUsage["entries"][number][]) {
       idle = undefined;
+      unpreparedReason = "accounting-change";
       for (const entry of records) {
         const key = automationKey(entry.profileId, entry.id);
         for (const scan of scans) {

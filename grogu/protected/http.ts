@@ -567,6 +567,7 @@ const automationsChatCapability = "automations-chat-v1";
 const automationResultsCapability = "automation-results-v1";
 const automationRunsCapability = "automation-runs-v1";
 const automationStartTimeoutMs = 60_000;
+const automationProposalCatalogBudgetMs = 500;
 const automationContextCapability = "automations-context-v1";
 const automationPacingCapability = "automations-pacing-v1";
 const automationQuietHoursCapability = "automations-quiet-hours-v1";
@@ -1232,6 +1233,7 @@ export function createProtectedHttp(options: {
       required?: boolean;
       confinedTestTurn?: boolean;
       includeContextSizes?: boolean;
+      signal?: AbortSignal;
     },
   ): Promise<ProtectedModel[]> => {
     const delegated = hasClientCapability(
@@ -1302,7 +1304,7 @@ export function createProtectedHttp(options: {
       let models = catalogs.get(account.authProfileId);
       if (!models) {
         models = (
-          await fetchServerCopilotModels(request.signal, account, {
+          await fetchServerCopilotModels(selection?.signal ?? request.signal, account, {
             includeVendor: hasClientCapability(request.headers, "model-vendor-v1"),
             includeContextSizes:
               selection?.includeContextSizes ||
@@ -1353,6 +1355,7 @@ export function createProtectedHttp(options: {
     request: Request,
     authority: { profileId: string; assertCurrent: () => void; revalidate: () => Promise<void> },
     confinedTestTurn = false,
+    signal?: AbortSignal,
   ) => {
     const catalog = catalogFor(request);
     if (!catalog || !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY)) {
@@ -1362,6 +1365,7 @@ export function createProtectedHttp(options: {
       ? await memberCopilotCatalog(request, authority, {
           confinedTestTurn,
           includeContextSizes: true,
+          signal,
         })
       : [];
     return {
@@ -3738,20 +3742,54 @@ export function createProtectedHttp(options: {
         ? createProtectedAutomationsChatBindings({
             stateDir: options.stateDir,
             defaultContextAccess: automationCreationContextAccess(request.headers),
-            async validationCatalog() {
-              const catalog = await memberAutomationCatalog(
-                request,
-                { ...runAuthority, revalidate: checkRun },
-                context.ownerCopilot === "test-grant",
+            async modelDefault() {
+              const preferences = await getCanonicalUserPreferences(
+                profile.id,
+                [automationModelDefaultPreference],
+                { env: chats.env, requireExactProfile: true },
               );
-              if (!catalog) {
-                throw new ProtectedError(
-                  503,
-                  "unavailable",
-                  "Automation proposals are unavailable.",
+              const saved = preferences?.entries[automationModelDefaultPreference];
+              return isProtectedAutomationModelDefault(saved) ? saved : undefined;
+            },
+            async validationCatalog(purpose) {
+              // A cold provider lookup must not hold up an ordinary reply or follow its stream.
+              const deadline =
+                purpose === "presentation"
+                  ? AbortSignal.timeout(automationProposalCatalogBudgetMs)
+                  : undefined;
+              const catalogSignal = deadline ? AbortSignal.any([signal, deadline]) : signal;
+              try {
+                const catalog = await racePromiseWithAbortSignal(
+                  () =>
+                    memberAutomationCatalog(
+                      request,
+                      { ...runAuthority, revalidate: checkRun },
+                      context.ownerCopilot === "test-grant",
+                      catalogSignal,
+                    ),
+                  catalogSignal,
                 );
+                if (!catalog) {
+                  throw new ProtectedError(
+                    503,
+                    "unavailable",
+                    "Automation proposals are unavailable.",
+                  );
+                }
+                return catalog;
+              } catch (error) {
+                const code = deadline?.aborted
+                  ? "presentation_timeout"
+                  : error instanceof ProtectedError
+                    ? error.code
+                    : undefined;
+                if (!deadline || !code) {
+                  throw error;
+                }
+                await checkRun();
+                console.warn("[protected-automation-model-catalog]", code);
+                return automationCatalog;
               }
-              return catalog;
             },
             authority: runAuthority,
             revalidate: checkRun,

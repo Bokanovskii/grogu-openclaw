@@ -3173,6 +3173,9 @@ If a draft fails settings validation, the tool returns the rejected field paths
 and reasons so it can correct the draft before proposing again. The private
 proposal failure log keeps only recognized field paths and error codes, not
 draft values or validation messages.
+For a new draft, `model` is a scheduled model ID from the member's current
+catalog. Omit it to use the member's eligible automation default. If an ID
+identifies more than one account, choose the account in the card editor.
 The member saves the change from the proposal card. An empty list
 removes all links. When creating a member-context automation, look for an
 existing topic before adding one, and put relevant topic IDs in the draft.

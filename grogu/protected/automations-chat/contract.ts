@@ -70,11 +70,14 @@ export const AutomationsChatReadParametersSchema = node({
   automationId: ProtectedAutomationIdSchema,
 });
 // Quiet hours are set in the automation editor, which negotiates them; chat drafts omit them.
-const AutomationsChatDraftSchema = Type.Omit(
-  ProtectedAutomationCreateRequestSchema,
-  ["quietHours"],
-  { additionalProperties: false },
-);
+const automationCreateFields = Type.Omit(ProtectedAutomationCreateRequestSchema, [
+  "quietHours",
+  "model",
+]).properties;
+const AutomationsChatDraftSchema = node({
+  ...automationCreateFields,
+  model: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+});
 export const AutomationsChatProposalPatchSchema = Type.Omit(
   ProtectedAutomationPatchRequestSchema,
   ["enabled", "quietHours", "contextAccess"],
@@ -89,6 +92,23 @@ export const AutomationsChatProposeParametersSchema = node({
   draft: Type.Optional(AutomationsChatDraftSchema),
   edit: Type.Optional(AutomationsChatProposalEditSchema),
 });
+export function automationProposalParameters(modelIds: readonly string[]) {
+  return node({
+    draft: Type.Optional(
+      node({
+        ...automationCreateFields,
+        model: Type.Optional(
+          modelIds.length
+            ? Type.Enum([...modelIds], {
+                description: "Scheduled model ID. Omit to use the member's automation default.",
+              })
+            : Type.Never(),
+        ),
+      }),
+    ),
+    edit: Type.Optional(AutomationsChatProposalEditSchema),
+  });
+}
 
 export type AutomationsChatListParameters = Static<typeof AutomationsChatListParametersSchema>;
 export type AutomationsChatReadParameters = Static<typeof AutomationsChatReadParametersSchema>;
@@ -109,6 +129,7 @@ type InvalidProposal = {
 };
 
 export type AutomationsChatBindings = {
+  listProposalModelIds: () => Promise<string[]>;
   list: (input: AutomationsChatListParameters) => Promise<{
     status: "ok";
     writeApplied: false;

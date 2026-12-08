@@ -1608,8 +1608,11 @@ export function createCanonicalProtectedTurns(options: {
         credential = requestCredential;
         const mainConnectors =
           native && turn.automationContextAccess !== "isolated" ? turn.nativeConnectors : undefined;
-        const chatBindings = { chat: turn.automationChat };
-        const automationTools = chatBindings.chat
+        const chatBindings = turn.automationChat && {
+          chat: turn.automationChat,
+          proposalModelIds: await turn.automationChat.listProposalModelIds(),
+        };
+        const automationTools = chatBindings
           ? {
               bindings: chatBindings,
               names: [...AUTOMATIONS_CHAT_TOOL_NAMES],

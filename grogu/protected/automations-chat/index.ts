@@ -19,6 +19,7 @@ import {
   AutomationsChatReadParametersSchema,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
+  automationProposalParameters,
   isAutomationsChatListParameters,
   isAutomationsChatProposeParameters,
   isAutomationsChatReadParameters,
@@ -73,10 +74,17 @@ function createTools(context: OpenClawPluginToolContext<2>) {
   }
   const chat =
     "chat" in bindings && isAutomationsChatBindings(bindings.chat) ? bindings.chat : null;
-  return chat ? createChatTools(context, chat) : null;
+  const modelIds = "proposalModelIds" in bindings ? bindings.proposalModelIds : undefined;
+  return chat && Array.isArray(modelIds) && modelIds.every((id) => typeof id === "string")
+    ? createChatTools(context, chat, modelIds)
+    : null;
 }
 
-function createChatTools(context: OpenClawPluginToolContext<2>, bindings: AutomationsChatBindings) {
+function createChatTools(
+  context: OpenClawPluginToolContext<2>,
+  bindings: AutomationsChatBindings,
+  modelIds: readonly string[],
+) {
   const invoke = async <T>(run: () => Promise<T>) => {
     context.assertInvocationCurrent();
     const result = await run();
@@ -110,6 +118,7 @@ function createChatTools(context: OpenClawPluginToolContext<2>, bindings: Automa
     },
     {
       ...automationDefinitions.propose,
+      parameters: automationProposalParameters(modelIds),
       label: "Propose automation",
       async execute(_toolCallId: string, params: unknown) {
         if (isAutomationsChatProposeParameters(params)) {

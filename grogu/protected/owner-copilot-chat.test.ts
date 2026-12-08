@@ -1564,7 +1564,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     instructions: "Check the public project release page.",
     whenToNotify: "Only when a new version is published.",
     agentId: "grogu",
-    model: { provider: model.provider, id: model.id },
+    model: model.id,
     schedule: { kind: "cron", expr: "0 8,20 * * *", tz: "America/Los_Angeles" },
   };
   const reviseSetup = "Keep everything else, but change the schedule to 9 AM.";
@@ -1844,6 +1844,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                       arguments: {
                         draft: {
                           ...proposal.draft,
+                          model: proposal.draft.model.id,
                           schedule: { ...proposal.draft.schedule, expr: "0 9 * * *" },
                         },
                       },
@@ -1934,6 +1935,12 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   `${lane} tool names and order`,
                 );
                 for (const [index, definition] of preparedDefinitions.entries()) {
+                  if (definition.name === "automations_propose") {
+                    assert.partialDeepStrictEqual(frame.tools[index]?.parameters, {
+                      properties: { draft: { properties: { model: { enum: [model.id] } } } },
+                    });
+                    continue;
+                  }
                   assert.equal(
                     JSON.stringify(definition),
                     JSON.stringify(frame.tools[index]),

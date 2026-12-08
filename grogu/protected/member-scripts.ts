@@ -162,6 +162,7 @@ const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
 const HOT_LEASE_MS = 600_000;
 const HOT_RETRY_MS = 250;
+const HOT_CLAIM_WAIT_MS = 100;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
@@ -169,6 +170,7 @@ type HotLease = {
   refill(): void;
   retire(): void;
   disarm(): void;
+  preparingSdk?: true;
   session?: NativeSession;
 };
 
@@ -1589,7 +1591,11 @@ export function createProtectedScriptBroker(options: {
             traceSdk,
           },
           sparky,
-          undefined,
+          (step) => {
+            if (step === "nativeSdkOpenDispatched") {
+              lease.preparingSdk = true;
+            }
+          },
           randomUUID(),
           undefined,
           prepareJournal,
@@ -1605,6 +1611,7 @@ export function createProtectedScriptBroker(options: {
           ) {
             throw error;
           }
+          lease.preparingSdk = undefined;
           await sleepWithAbort(HOT_RETRY_MS, undefined, { ref: false });
           if (closed || foregroundNativeOpens || testAdmission || hotLeases.get(target) !== lease) {
             throw error;
@@ -1661,14 +1668,17 @@ export function createProtectedScriptBroker(options: {
       const target = invocation.memberId;
       const key = hotLeaseKey(binding, model, github, traceSdk, journalGeneration);
       const lease = hotLeases.get(target);
-      if (!lease || hotLeases.get(target) !== lease) {
+      const noLease = () => {
         const missKey = JSON.stringify([target, key]);
         const miss = hotMisses.peek(missKey);
         hotMisses.delete(missKey);
         if (miss && performance.now() < miss.expires) {
-          return { outcome: "no-lease", reason: miss.reason };
+          return { outcome: "no-lease", reason: miss.reason } as const;
         }
-        return { outcome: "no-lease" };
+        return { outcome: "no-lease" } as const;
+      };
+      if (!lease) {
+        return noLease();
       }
       if (lease.key !== key) {
         if (
@@ -1679,6 +1689,25 @@ export function createProtectedScriptBroker(options: {
           lease.retire();
         }
         return { outcome: "binding-mismatch" };
+      }
+      const preparation = warming.get(target);
+      if (!lease.session && lease.preparingSdk && preparation) {
+        // Give the existing SDK open a head start, not a cold workspace or a retry.
+        const deadline = AbortSignal.timeout(HOT_CLAIM_WAIT_MS);
+        const signal = AbortSignal.any([invocation.signal, deadline]);
+        try {
+          await racePromiseWithAbortSignal(preparation, signal, (aborted) => aborted.reason);
+        } catch (error) {
+          invocation.signal.throwIfAborted();
+          if (error !== deadline.reason) {
+            throw error;
+          }
+        }
+        invocation.signal.throwIfAborted();
+        invocation.assertCurrent();
+        if (hotLeases.get(target) !== lease) {
+          return noLease();
+        }
       }
       if (!lease.session) {
         // Let the dispatched exchange settle without making Send wait for its result.
@@ -1701,7 +1730,6 @@ export function createProtectedScriptBroker(options: {
           async claim(current, resolveSparkyCredential) {
             const claimed = await session.claim(current, resolveSparkyCredential);
             if (
-              claimed &&
               journalGeneration === undefined &&
               !hotLeases.has(target) &&
               !deferredHot.peek(target)

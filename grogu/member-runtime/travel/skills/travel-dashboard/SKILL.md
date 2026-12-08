@@ -30,6 +30,11 @@ Use the Seats.aero MCP tools when they are available and the member asks about
 award flights, mileage, points transfers, deals, or upgrade space. Use cached
 search before live search. Send only the travel filters that the request needs.
 
+For every award flight you show, state the route, travel date, mileage program,
+points or miles per person, and number of available award seats. If the source
+doesn't report the price or seat count, say which is not shown; don't guess or
+imply that enough seats are available. If there are no matches, say so directly.
+
 Put [Seats.aero](https://seats.aero/) next to each flight, deal, upgrade, or
 transfer result that comes from Seats.aero. In a table, add the link
 to each result row or card. These results stay in the private chat. Do not use

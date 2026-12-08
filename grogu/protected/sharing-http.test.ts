@@ -2976,10 +2976,7 @@ void test("member automation checks its followed Research topic on Run now", asy
       }
       return;
     }
-    assert.match(
-      turn.input.text,
-      /You can read unlinked goals\. Follow a relevant goal before updating/u,
-    );
+    assert.match(turn.input.text, /lookup with status active across all member topics/u);
     assert.match(
       turn.input.text,
       /one sessions_send post per destination with the returned deliveryContextId/u,

@@ -417,8 +417,10 @@ def cleanup(user, apply):
                     record[key] += media[key]
             except (OSError, ValueError) as error:
                 record["failures"].append(entry("release media", f"not retired: {error}"))
-    record["freedBytes"] = sum(item.get("bytes", 0) for item in record["removed"])
+    record["logicalBytes"] = sum(item.get("bytes", 0) for item in record["removed"])
     record["freeAfter"] = shutil.disk_usage(home).free
+    # APFS clones share blocks, so removed sizes can far exceed the space actually returned.
+    record["freedBytes"] = record["freeAfter"] - record["freeBefore"]
     record["buildFloor"] = BUILD_FLOOR
     return record
 
@@ -432,7 +434,8 @@ def publish(record):
             stream.truncate(0)
             stream.write("".join(kept[len(kept) // 2:]))
         stream.write(line)
-    print(f"Host storage: freed {record['freedBytes']} bytes, removed {len(record['removed'])}, "
+    print(f"Host storage: freed {record['freedBytes']} bytes (removed {record['logicalBytes']} "
+          f"logical bytes), removed {len(record['removed'])}, "
           f"kept {len(record['kept'])}, failures {len(record['failures'])}, "
           f"free {record['freeBefore']} -> {record['freeAfter']}.", flush=True)
     for failure in record["failures"]:
@@ -610,6 +613,7 @@ def driver(operator, mode):
                 http.client.HTTPException) as error:
             record["failures"].append(entry("protected pnpm store", f"prune failed: {error}"))
         record["freeAfter"] = shutil.disk_usage(Path(user.pw_dir)).free
+        record["freedBytes"] = record["freeAfter"] - record["freeBefore"]
         sent, due = tiers(record["freeAfter"], set(receipt["sent"]))
         try:
             if not alert(receipt, sent, due):

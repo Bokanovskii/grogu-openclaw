@@ -267,14 +267,18 @@ class HostStorageCleanup(unittest.TestCase):
               patch.object(cleanup, "ROOT_STATE", self.home / "state"),
               patch.object(cleanup, "TELEMETRY", telemetry),
               patch.object(cleanup, "as_user", return_value=json.dumps(scratch).encode()),
-              patch.object(cleanup, "retire_media", return_value=media)):
+              patch.object(cleanup, "retire_media", return_value=media),
+              patch.object(cleanup.shutil, "disk_usage",
+                           side_effect=[SimpleNamespace(free=free) for free in (100, 104, 104, 104)])):
             record = cleanup.cleanup(user, True)
             with redirect_stdout(io.StringIO()):
                 cleanup.publish(record)
             (self.home / "release.lock").mkdir()
             deferred = cleanup.cleanup(user, True)
         line = json.loads(telemetry.read_text())
-        self.assertEqual(line["freedBytes"], 15)
+        # Removed sizes count shared clone blocks; only the free-space gain is freed.
+        self.assertEqual(line["logicalBytes"], 15)
+        self.assertEqual(line["freedBytes"], 4)
         self.assertEqual(line["releases"], {"live": "a" * 40})
         self.assertEqual([item["path"] for item in line["removed"]],
                          [f"~/{cleanup.MANAGED}/grogu-build-x", "ai.grogu.matched-x"])

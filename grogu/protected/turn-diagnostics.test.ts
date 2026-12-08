@@ -38,15 +38,15 @@ void test("a Sparky rate limit stays specific without a model request receipt", 
       reason: "tool_error",
       toolName: "get_flights",
       httpStatus: 429,
-      summary: "Seats.aero flight search was rate limited (HTTP 429).",
+      summary: "get_flights was rate limited (HTTP 429).",
     });
     assert.equal(
       toolTurnIssue("get_flights", undefined, undefined, "invalid_arguments").summary,
-      "Seats.aero flight search rejected the request details.",
+      "get_flights rejected the request details.",
     );
     assert.equal(
       toolTurnIssue("get_flights").summary,
-      "Seats.aero flight search could not finish; no reason was reported.",
+      "get_flights could not finish; no reason was reported.",
     );
   });
 });

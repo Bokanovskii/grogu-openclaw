@@ -287,6 +287,22 @@ export function turnDiagnostics(
   );
 }
 
+const toolHttpExplanations = new Map([
+  [401, "was refused access"],
+  [403, "was refused access"],
+  [408, "timed out"],
+  [429, "was rate limited"],
+  [504, "timed out"],
+]);
+const toolFailureExplanations: Partial<Record<ProtectedToolFailureEvidence["reason"], string>> = {
+  invalid_arguments: "rejected the request details",
+  unavailable: "was not available",
+  permission_denied: "was refused permission",
+  timeout: "timed out",
+  interrupted: "was interrupted",
+  result_too_large: "returned more data than could be shown",
+};
+
 export function toolTurnIssue(
   tool: string,
   status?: number,
@@ -298,29 +314,11 @@ export function toolTurnIssue(
     status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599
       ? status
       : undefined;
-  const label = toolName === "get_flights" ? "Seats.aero flight search" : (toolName ?? "The tool");
+  const label = toolName ?? "The tool";
   const explanation =
-    httpStatus === 429
-      ? "was rate limited"
-      : httpStatus === 401 || httpStatus === 403
-        ? "was refused access"
-        : httpStatus === 408 || httpStatus === 504
-          ? "timed out"
-          : httpStatus
-            ? "received an error"
-            : failureReason === "invalid_arguments"
-              ? "rejected the request details"
-              : failureReason === "unavailable"
-                ? "was not available"
-                : failureReason === "permission_denied"
-                  ? "was refused permission"
-                  : failureReason === "timeout"
-                    ? "timed out"
-                    : failureReason === "interrupted"
-                      ? "was interrupted"
-                      : failureReason === "result_too_large"
-                        ? "returned more data than could be shown"
-                        : "could not finish; no reason was reported";
+    (httpStatus ? (toolHttpExplanations.get(httpStatus) ?? "received an error") : undefined) ??
+    (failureReason && toolFailureExplanations[failureReason]) ??
+    "could not finish; no reason was reported";
   return {
     phase: "tool",
     reason: "tool_error",

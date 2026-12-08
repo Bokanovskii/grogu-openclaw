@@ -1213,7 +1213,7 @@ export async function runNativeProtectedTurn(options: {
             ? ("http_error" as const)
             : enriched?.status === "failed"
               ? ("tool_error" as const)
-              : event.status === "failed"
+              : event.status === "failed" || browserFailure
                 ? ("sdk_error" as const)
                 : undefined;
         const diagnostic = event.toolFailure;

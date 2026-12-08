@@ -282,7 +282,7 @@ export function turnDiagnostics(
   );
 }
 
-export function toolTurnIssue(tool: string, status?: number): Issue {
+export function toolTurnIssue(tool: string, status?: number, detail?: string): Issue {
   const toolName = /^[A-Za-z0-9_.:-]{1,128}$/u.test(tool) ? tool : undefined;
   const httpStatus =
     status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599
@@ -294,7 +294,9 @@ export function toolTurnIssue(tool: string, status?: number): Issue {
     summary: toolName
       ? httpStatus
         ? `${toolName} returned HTTP ${httpStatus}.`
-        : `${toolName} failed.`
+        : detail
+          ? `${toolName} failed: ${detail}.`
+          : `${toolName} failed.`
       : "A tool failed.",
     ...(toolName && { toolName }),
     ...(httpStatus !== undefined && { httpStatus }),

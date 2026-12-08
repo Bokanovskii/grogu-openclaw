@@ -90,8 +90,32 @@ class WorkerCustodyTest(unittest.TestCase):
                     worker.main(["replace-guest-media"])
 
     def test_production_media_transition_is_forward_only(self):
-        _, _, changed = worker.media_replacement_contract()
-        self.assertEqual(changed, {"worker", "seed.iso", "control.iso"})
+        predecessor = {
+            "worker": "1c57ceff349bd341650f3254d8c6c3a2a2cdc4445734ac24c14a1a98a1b80da2",
+            "seed.iso": "f5e6f9da7a50fb262fbd8b93097420901f6e25ac9528b49d91a2c553e71a1fc7",
+            "control.iso": "103436e2e98ce63d11cfadb9e8465eb7dc0990d75cd6bb335e660e5848d09f1f",
+        }
+        routing = {
+            "worker": "321e553ab078121f74d3fba458318b3a34c143edbb9bec0f5ae171f0eb99cf1a",
+            "seed.iso": "a2f1c763845a16369ff04ece0b556c6671972299605d875a28da9c2712a7576f",
+            "control.iso": "d7be503ab6762cb35e99cb5e4da9459ddac458da2ed812ad9d9104892ca17121",
+        }
+        previous, target, changed = worker.media_replacement_contract()
+        self.assertEqual(changed, set(routing))
+        self.assertEqual({name: previous[name] for name in changed}, predecessor)
+        stage = self.path / "stage"
+        stage.mkdir()
+        dest = os.open("stage", os.O_RDONLY | os.O_DIRECTORY, dir_fd=self.fd)
+        self.addCleanup(os.close, dest)
+        for name, approved_digest in routing.items():
+            with self.subTest(name=name):
+                self.file(name)
+                with patch.object(worker, "digest", return_value=predecessor[name]):
+                    with self.assertRaisesRegex(worker.Refused, "source pin"):
+                        worker.copy_payload(self.fd, dest, name, target[name], 0o440)
+                with patch.object(worker, "digest", return_value=approved_digest):
+                    worker.copy_payload(self.fd, dest, name, target[name], 0o440)
+                self.assertTrue((stage / name).is_file())
         with patch.object(worker, "locked", side_effect=AssertionError("no lock allowed")):
             with self.assertRaisesRegex(worker.Refused, "forward-only"):
                 worker.main(["rollback-guest-media"])

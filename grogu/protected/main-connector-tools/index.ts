@@ -7,7 +7,7 @@ import {
   MAIN_CONNECTOR_PLUGIN_ID,
   MAIN_CONNECTOR_TOOL_NAMES,
 } from "./contract.ts";
-import { serializeMainConnectorResult } from "./result.ts";
+import { countMainConnectorResult, serializeMainConnectorResult } from "./result.ts";
 
 const connectorDeclarations = MAIN_CONNECTOR_TOOL_NAMES.map((name) => ({
   name,
@@ -77,9 +77,10 @@ export default definePluginEntry({
                   // This check also binds released data to the private transport's revocation guard.
                   assertReleaseCurrent(name);
                   context.assertInvocationCurrent();
+                  const returnedCount = countMainConnectorResult(name, outcome.text);
                   return textResult(
                     serializeMainConnectorResult({ status: "ok", text: outcome.text }),
-                    undefined,
+                    returnedCount === undefined ? undefined : { returnedCount },
                   );
                 } catch {
                   throw new Error(failed);

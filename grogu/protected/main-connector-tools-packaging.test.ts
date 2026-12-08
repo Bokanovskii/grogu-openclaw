@@ -73,8 +73,24 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
       "recent_messages",
       "search_messages",
     ],
-    async read() {
-      return { status: "ok", text: "Synthetic thread body." };
+    async read(name) {
+      if (name === "gmail_read_thread") {
+        return {
+          status: "ok",
+          text: JSON.stringify({
+            messageCount: 12,
+            messagesTruncated: true,
+            messages: [{ body: "Synthetic thread body." }],
+          }),
+        };
+      }
+      if (name === "gmail_search_threads") {
+        return {
+          status: "ok",
+          text: JSON.stringify({ threads: [{ subject: "One" }, { subject: "Two" }] }),
+        };
+      }
+      return { status: "ok", text: JSON.stringify({ messages: [] }) };
     },
     assertReleaseCurrent() {},
   };
@@ -87,6 +103,7 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   const gmail = tools.find(({ name }) => name === "gmail_read_thread");
   assert.ok(gmail);
   const result = await gmail.execute("fixture-call", { threadId: "fixture-thread" });
+  assert.deepEqual(result.details, { returnedCount: 1 });
   const block = result.content[0];
   assert.ok(block?.type === "text");
   const output: unknown = JSON.parse(block.text);
@@ -95,4 +112,12 @@ void test("the captured connector package supplies Calendar, Messages, and Gmail
   assert.ok(typeof output.result === "string");
   assert.match(output.result, /EXTERNAL_UNTRUSTED_CONTENT/u);
   assert.match(output.result, /Synthetic thread body\./u);
+  for (const [name, returnedCount] of [
+    ["gmail_search_threads", 2],
+    ["recent_messages", 0],
+  ] as const) {
+    const tool = tools.find((entry) => entry.name === name);
+    assert.ok(tool);
+    assert.deepEqual((await tool.execute("fixture-page", {})).details, { returnedCount });
+  }
 });

@@ -27,6 +27,7 @@ import { appendExactAssistantMessageToSessionTranscript } from "../../src/config
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
+import { isProtectedConnectorCountTool } from "../../src/state/protected-tool-telemetry.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import {
   describeInvalidRequest,
@@ -1050,6 +1051,17 @@ export async function runNativeProtectedTurn(options: {
       };
     }
     const projection = projectToolResult(toolName, result.details);
+    if (isProtectedConnectorCountTool(toolName) && isRecord(result.details)) {
+      const { returnedCount } = result.details;
+      if (
+        typeof returnedCount === "number" &&
+        Number.isSafeInteger(returnedCount) &&
+        returnedCount >= 0 &&
+        returnedCount <= 50
+      ) {
+        toolEvidence?.note(evidenceId, { returnedCount });
+      }
+    }
     const toolOutcome = projectToolOutcome(toolName, result.details);
     if (toolOutcome?.httpStatus !== undefined) {
       toolEvidence?.note(evidenceId, { httpStatus: toolOutcome.httpStatus });

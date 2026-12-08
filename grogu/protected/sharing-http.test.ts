@@ -7718,13 +7718,18 @@ void test("the reports grant can review and reopen a member report without retur
 void test("the reports grant returns only the member chat prefix they attached", async (t) => {
   const testClientId = "d".repeat(32) + ".access";
   const { token, digest } = issueProtectedReportReader(subjects.admin, testClientId);
-  const { call, ok, chats, id, stateDir } = await createSharingFixture(t, undefined, undefined, {
-    reportReader: createProtectedReportReader({
-      digest,
-      ownerSubject: subjects.admin,
-      testClientId,
-    }),
-  });
+  const { call, ok, chats, id, stateDir, databasePath } = await createSharingFixture(
+    t,
+    undefined,
+    undefined,
+    {
+      reportReader: createProtectedReportReader({
+        digest,
+        ownerSubject: subjects.admin,
+        testClientId,
+      }),
+    },
+  );
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const chatId: string = chat.id;
   const scope = {
@@ -7762,6 +7767,7 @@ void test("the reports grant returns only the member chat prefix they attached",
   const saved = await ok(await call("owner", `/chats/${chatId}`));
   const responseId: string = saved.chat.messages.at(-1).id;
   const runId = randomUUID();
+  const healthRequestId = randomUUID();
   const profileId = id("owner");
   const now = Date.now();
   const diagnostics = {
@@ -7777,7 +7783,7 @@ void test("the reports grant returns only the member chat prefix they attached",
     },
     attempts: [],
   } as const;
-  await recordProtectedUsage(stateDir, {
+  const healthFixture = {
     profileId,
     runId,
     chatId,
@@ -7788,6 +7794,8 @@ void test("the reports grant returns only the member chat prefix they attached",
     now,
     telemetry: {
       id: runId,
+      requestId: healthRequestId,
+      runDetails: { landmarks: { nativeHotClaimed: 6, journalPublishSettled: 12 } },
       profileId,
       memberLabel: "Synthetic member",
       createdAt: now,
@@ -7821,7 +7829,8 @@ void test("the reports grant returns only the member chat prefix they attached",
       requests: [],
       storageOverheadBytes: 0,
     },
-  });
+  } satisfies Parameters<typeof recordProtectedUsage>[1];
+  await recordProtectedUsage(stateDir, healthFixture);
   const submitted = await ok(
     await call(
       "owner",
@@ -7871,9 +7880,119 @@ void test("the reports grant returns only the member chat prefix they attached",
   );
   assert.equal(exact.runs[0].toolCalls, undefined);
   assert.equal(detail.telemetry.runs[0].toolCalls, undefined);
+  const health = (runOrRequestId: string) =>
+    call("development", `/report-reader/health?requestId=${runOrRequestId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then(ok);
+  const requestHealth = await health(healthRequestId);
+  assert.equal(requestHealth.runId, runId);
+  assert.equal(requestHealth.phase, "tool");
+  assert.equal(requestHealth.reason, "tool_error");
+  assert.equal(requestHealth.landmarks.nativeHotClaimed, 6);
+  assert.equal(requestHealth.landmarks.journalPublishSettled, 12);
+  assert.deepEqual(requestHealth.tools, [
+    { tool: "web_search", status: "done", durationMs: 4, inputBytes: 23, outputBytes: 45 },
+  ]);
+  assert.equal(requestHealth.diagnostics, undefined);
+  assert.equal(requestHealth.toolReceipts, undefined);
+  assert.doesNotMatch(JSON.stringify(requestHealth), /Seats\.aero|Synthetic member/u);
+  assert.deepEqual(await health(runId), requestHealth);
+  assert.equal((await call("owner", "/admin/health")).status, 403);
+  const automationRunId = randomUUID();
+  const privateRunId = randomUUID();
+  const db = new DatabaseSync(databasePath);
+  try {
+    const insertOutcome = db.prepare(
+      `INSERT INTO protected_automation_run_lifecycle
+       (id, automation_id, profile_id, definition_revision, trigger, scheduled_at_ms,
+        queued_at_ms, status, started_at_ms, finished_at_ms, error_code, charged_bytes,
+        disclosure_class, private_target_json)
+       VALUES (?, ?, ?, 1, 'scheduled', ?, ?, 'failed', ?, ?, 'turn_failed', 0, ?, ?)`,
+    );
+    for (const [id, disclosure] of [
+      [automationRunId, "normal"],
+      [privateRunId, "owner-private"],
+      [runId, "normal"],
+    ]) {
+      const privateTarget =
+        disclosure === "owner-private"
+          ? JSON.stringify({
+              chatId: randomUUID(),
+              sessionKey: "synthetic",
+              lifecycleRevision: "1",
+              phase: "confirmed",
+            })
+          : null;
+      insertOutcome.run(
+        id,
+        randomUUID(),
+        profileId,
+        now,
+        now,
+        now + 5,
+        now + 40,
+        disclosure,
+        privateTarget,
+      );
+    }
+  } finally {
+    db.close();
+  }
+  const automation = await health(automationRunId);
+  assert.equal(automation.phase, "lifecycle");
+  assert.equal(automation.errorCode, "turn_failed");
+  assert.equal(automation.landmarks.queuedToFinishMs, 40);
+  assert.equal((await call("admin", `/admin/health?requestId=${privateRunId}`)).status, 404);
+  const summary = await ok(await call("admin", `/admin/health?from=${now}&to=${now + 1}`));
+  assert.equal(summary.sampledRuns, 2);
+  assert.ok(
+    summary.groups.some(
+      (group: { feature: string; reason?: string; failed: number }) =>
+        group.feature === "automation" && group.reason === "turn_failed" && group.failed === 1,
+    ),
+  );
+  assert.ok(
+    summary.groups.some(
+      (group: {
+        feature: string;
+        reason: string;
+        failureRate: number;
+        examples: { runId: string; requestId: string }[];
+      }) =>
+        group.feature === "chat" &&
+        group.reason === "tool_error" &&
+        group.failureRate === 1 &&
+        group.examples.some(
+          (example) => example.runId === runId && example.requestId === healthRequestId,
+        ),
+    ),
+  );
   assert.deepEqual(await ok(await call("owner", `/chats/${chatId}/turn-diagnostics`)), {
     diagnostics: [diagnostics],
   });
+  const retryRunId = randomUUID();
+  await recordProtectedUsage(stateDir, {
+    ...healthFixture,
+    runId: retryRunId,
+    now: now + 1,
+    telemetry: {
+      ...healthFixture.telemetry,
+      id: retryRunId,
+      createdAt: now + 1,
+      diagnostics: undefined,
+    },
+  });
+  const collision = await call(
+    "development",
+    `/report-reader/health?requestId=${healthRequestId}`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  assert.equal(collision.status, 409);
+  const collisionBody = await collision.text();
+  assert.ok(collisionBody.includes(runId) && collisionBody.includes(retryRunId));
+  assert.deepEqual(await health(runId), requestHealth);
   assert.equal((await call("recipient", `/chats/${chatId}/turn-diagnostics`)).status, 404);
 });
 void test("exact private markers hide retained reports and telemetry without rewriting Usage", async (t) => {

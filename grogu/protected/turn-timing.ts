@@ -104,6 +104,9 @@ export const protectedTurnMarks = [
   "childGatewaySchedulerStopping",
   "childGatewaySchedulerSettled",
   "resultRead",
+  "firstReasoning",
+  "journalPublishStarted",
+  "journalPublishSettled",
   "budgetSaved",
 ] as const;
 export type ProtectedTurnMark = (typeof protectedTurnMarks)[number];
@@ -225,9 +228,17 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           truncated = true;
           return;
         }
+        const started = performance.now();
         calls.set(id, {
-          started: performance.now(),
-          evidence: { tool, operation: tool, status: "interrupted", durationMs: 0, inputBytes },
+          started,
+          evidence: {
+            tool,
+            operation: tool,
+            status: "interrupted",
+            startedAtMs: Math.round(started - startedAt),
+            durationMs: 0,
+            inputBytes,
+          },
         });
       },
       finish(id: string, { toolFailure, ...fact }: Partial<Omit<ProtectedToolCall, "tool">>) {
@@ -415,6 +426,15 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
         }
       }
       const scriptReport = scripts.report();
+      const admission = Object.fromEntries(
+        [...admissionSteps].map(([step, { start, end }]) => [
+          step,
+          {
+            wallMs: Math.round(end - start),
+            loopStallMs: Math.round(load.loopStallBetween(start, end)),
+          },
+        ]),
+      );
       emit(
         JSON.stringify({
           ...result,
@@ -429,22 +449,22 @@ export function createProtectedTurnTiming(startedAt: number, load: ProcessLoad =
           ...(warmWorkerFailure && { warmWorkerFailure }),
           ...notes,
           marks,
-          admissionSteps: Object.fromEntries(
-            [...admissionSteps].map(([step, { start, end }]) => [
-              step,
-              {
-                wallMs: Math.round(end - start),
-                loopStallMs: Math.round(load.loopStallBetween(start, end)),
-              },
-            ]),
-          ),
+          admissionSteps: admission,
           ...(scriptReport ? { scripts: scriptReport } : {}),
           ...(nativeSdk ? { nativeSdk } : {}),
           ...(sdkToolExposure ? { sdkToolExposure } : {}),
           ...(sparkyRequestTools ? { sparkyRequestTools } : {}),
         }),
       );
-      return result satisfies ProtectedTurnTiming;
+      return {
+        ...result,
+        landmarks: {
+          ...Object.fromEntries(Object.entries(marks).filter(([, elapsed]) => elapsed >= 0)),
+          ...Object.fromEntries(
+            Object.entries(admission).map(([step, { wallMs }]) => [`admission_${step}Ms`, wallMs]),
+          ),
+        },
+      };
     },
   };
 }

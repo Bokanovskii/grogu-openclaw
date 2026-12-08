@@ -1865,6 +1865,29 @@ observations, notes, fetch steps, or source content from the tool call.
 The native Research tool lists its input fields in the SDK catalog. The host
 still validates each action separately and names missing or invalid fields.
 Time-window queries omit member rows whose chat link was removed.
+
+The human owner can read `/api/protected/v1/admin/health`; the owner-bound
+report-reader grant uses `/api/protected/v1/report-reader/health`. Without
+parameters, Health summarizes the last 24 hours. Set `from` and `to` in Unix
+milliseconds for a window of up to seven days, or set `requestId` to a retained
+request or run UUID for one record. Summaries report the newest 250 visible
+runs and flag larger windows as truncated. Choose a narrower window for complete
+counts. Sparky status reflects the current inference health, not the time window.
+Open examples by their canonical run ID. Reused request IDs return `409` with up
+to three matching run IDs instead of choosing a run silently.
+
+The view uses existing run retention and excludes owner-private chats. Across
+members it returns only operational metadata, including ordered model requests
+and tool names, status, duration, and measured byte counts. Diagnostic text and
+detailed receipts are limited to the owner's own runs. Numeric marks and tool
+start offsets are measured from request start; provider start, first output,
+first visible, and completion keep their existing admission-relative clock.
+If a normal automation finished without a retained turn record, Health uses its
+retained lifecycle status, error code, and queue-relative timings instead. It
+does not infer details that were never stored.
+Older rows may not have request aliases or detailed landmarks; Health does not
+guess missing timings or read transcripts or operator logs.
+
 New failed or degraded turns can include `diagnostics`: the failure phase and
 reason, a plain error summary, elapsed time, and the model attempts in order.
 An unexpected native send error after output starts is reported as a stream

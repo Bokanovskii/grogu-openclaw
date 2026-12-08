@@ -1,13 +1,17 @@
 import { sql } from "kysely";
 import { parseProtectedWorkerStartFailure } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
+import { hasProtectedScheduledDisclosure } from "./openclaw-state-protected-schema.js";
+import type { ProtectedAutomationLifecycleDatabase } from "./protected-automation-lifecycle.types.js";
 import {
   ensureProtectedFeedbackSchema,
   parseProtectedTurnDiagnostics,
   toRun,
   type FeedbackDatabase,
 } from "./protected-feedback.js";
+import { parseProtectedRunDetails, protectedHealthRunLimit } from "./protected-run-details.js";
 import { isNotProtectedOwnerPrivateChat } from "./protected-sharing.js";
 import { parseProtectedToolEvidence } from "./protected-tool-telemetry.js";
 
@@ -16,6 +20,7 @@ export type ProtectedReportTelemetryQuery = { ownerProfileId: string } & (
   | {
       chatId?: string;
       runId?: string;
+      health?: true;
       from?: number;
       to?: number;
       cursor?: { at: number; id: string };
@@ -38,6 +43,7 @@ export function readProtectedOwnerReportTelemetry(
       ]),
     );
   const report = "reportProfileId" in input;
+  const health = !report && input.health === true;
   if (report) {
     const { chatId, automationRunId } = input;
     runs = runs
@@ -55,14 +61,37 @@ export function readProtectedOwnerReportTelemetry(
       );
   } else {
     const { chatId, runId, from, to, cursor } = input;
-    runs = runs.where((eb) =>
-      eb.or([eb("run.profile_id", "=", input.ownerProfileId), eb("run.chat_id", "is not", null)]),
-    );
+    runs = health
+      ? runs
+          .where(isNotProtectedOwnerPrivateChat(db, "run.profile_id", "run.chat_id"))
+          .where((eb) =>
+            eb.or([eb("run.chat_id", "is not", null), eb("run.diagnostics_json", "is not", null)]),
+          )
+      : runs.where((eb) =>
+          eb.or([
+            eb("run.profile_id", "=", input.ownerProfileId),
+            eb("run.chat_id", "is not", null),
+          ]),
+        );
     if (chatId !== undefined) {
       runs = runs.where("run.chat_id", "=", chatId);
     }
     if (runId !== undefined) {
-      runs = runs.where("run.id", "=", runId);
+      runs = health
+        ? runs.where((eb) =>
+            eb.or([
+              eb("run.id", "=", runId),
+              eb("run.request_id", "=", runId),
+              eb.exists(
+                eb
+                  .selectFrom("protected_feedback_requests as request")
+                  .select("request.id")
+                  .whereRef("request.run_id", "=", "run.id")
+                  .where("request.id", "=", runId),
+              ),
+            ]),
+          )
+        : runs.where("run.id", "=", runId);
     }
     if (from !== undefined && to !== undefined) {
       runs = runs.where("run.created_at", ">=", from).where("run.created_at", "<", to);
@@ -71,11 +100,69 @@ export function readProtectedOwnerReportTelemetry(
       runs = runs.where(sql<boolean>`(run.created_at, run.id) < (${cursor.at}, ${cursor.id})`);
     }
   }
-  const ordered = runs.selectAll().orderBy("run.created_at", "desc").orderBy("run.id", "desc");
-  const pageSize = 50;
+  const lookup = health && "runId" in input ? input.runId : undefined;
+  const ordered = (
+    lookup ? runs.orderBy(sql<number>`case when run.id = ${lookup} then 0 else 1 end`) : runs
+  )
+    .selectAll()
+    .orderBy("run.created_at", "desc")
+    .orderBy("run.id", "desc");
+  const pageSize = lookup ? 3 : health ? protectedHealthRunLimit : 50;
   const rows = executeSqliteQuerySync(db, report ? ordered : ordered.limit(pageSize + 1)).rows;
   const runRows = report ? rows : rows.slice(0, pageSize);
   const last = runRows.at(-1);
+  // Lifecycle rows have their own durable disclosure class. Never replace a
+  // filtered turn row with a less specific lifecycle record for the same run.
+  const lifecycle =
+    !report &&
+    health &&
+    hasProtectedScheduledDisclosure(db) &&
+    getAdmittedSqliteSchemaFacts(db)?.tables.has("protected_automation_run_lifecycle")
+      ? (() => {
+          const lifecycleQueries = getNodeSqliteKysely<
+            FeedbackDatabase & ProtectedAutomationLifecycleDatabase
+          >(db);
+          let outcomes = lifecycleQueries
+            .selectFrom("protected_automation_run_lifecycle as outcome")
+            .where("outcome.disclosure_class", "=", "normal")
+            .where("outcome.private_target_json", "is", null)
+            .where("outcome.finished_at_ms", "is not", null)
+            .where((eb) =>
+              eb.not(
+                eb.exists(
+                  eb
+                    .selectFrom("protected_feedback_runs as retained")
+                    .select("retained.id")
+                    .whereRef("retained.id", "=", "outcome.id"),
+                ),
+              ),
+            );
+          if (lookup) {
+            outcomes = outcomes.where("outcome.id", "=", lookup);
+          } else if (input.from !== undefined && input.to !== undefined) {
+            outcomes = outcomes
+              .where("outcome.queued_at_ms", ">=", input.from)
+              .where("outcome.queued_at_ms", "<", input.to);
+          }
+          return executeSqliteQuerySync(
+            db,
+            outcomes
+              .select([
+                "outcome.id as id",
+                "outcome.profile_id as personId",
+                "outcome.queued_at_ms as at",
+                "outcome.started_at_ms as startedAt",
+                "outcome.finished_at_ms as finishedAt",
+                "outcome.status as status",
+                "outcome.error_code as errorCode",
+                "outcome.provider_failure_reason as providerReason",
+              ])
+              .orderBy("outcome.queued_at_ms", "desc")
+              .orderBy("outcome.id", "desc")
+              .limit(pageSize + 1),
+          ).rows;
+        })()
+      : [];
   const requests = executeSqliteQuerySync(
     db,
     k
@@ -83,7 +170,7 @@ export function readProtectedOwnerReportTelemetry(
       .selectAll()
       .where("run_id", "in", report ? runs.select("run.id") : runRows.map((row) => row.id))
       .orderBy("run_id")
-      .orderBy("id"),
+      .orderBy(health ? sql.ref("rowid") : "id"),
   ).rows.map((row) => ({
     requestId: row.id,
     runId: row.run_id,
@@ -99,16 +186,52 @@ export function readProtectedOwnerReportTelemetry(
     reasoningTokens: row.reasoning_tokens,
   }));
   return {
+    ...(health && { lifecycle }),
     runs: runRows.map((row) => {
       const ownsRun = row.profile_id === input.ownerProfileId;
       const diagnostics = parseProtectedTurnDiagnostics(row.diagnostics_json);
       const toolCalls = ownsRun ? parseProtectedToolEvidence(row.tool_calls_json) : undefined;
+      const details = health ? parseProtectedRunDetails(row.run_details_json) : undefined;
       const workerFailure = row.chat_id
         ? parseProtectedWorkerStartFailure(row.error_diagnostic)
         : undefined;
       return {
         ...toRun(row),
         feature: row.origin ?? "unclassified",
+        ...(health && {
+          health: {
+            requestId: row.request_id ?? row.id,
+            feature:
+              row.origin === "chat" || row.origin === null
+                ? (details?.conversation ?? row.origin ?? "unclassified")
+                : row.origin,
+            landmarks: details?.landmarks,
+            ...(ownsRun &&
+              details?.journalFailure && { sdkFailure: { journal: details.journalFailure } }),
+            tools: (toolCalls ?? parseProtectedToolEvidence(row.tool_calls_json))?.calls.map(
+              ({
+                tool,
+                status,
+                durationMs,
+                startedAtMs,
+                inputBytes,
+                outputBytes,
+                httpStatus,
+                toolFailure,
+              }) => ({
+                tool,
+                status,
+                durationMs,
+                startedAtMs,
+                inputBytes,
+                outputBytes,
+                httpStatus,
+                reason: toolFailure?.reason,
+              }),
+            ),
+            owned: ownsRun,
+          },
+        }),
         ...(diagnostics && { diagnostics }),
         ...(toolCalls && { toolCalls }),
         ...(workerFailure && { workerFailure }),

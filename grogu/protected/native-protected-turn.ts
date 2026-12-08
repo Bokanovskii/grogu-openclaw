@@ -1876,6 +1876,7 @@ export async function runNativeProtectedTurn(options: {
         const fallbackReason =
           reason && Value.Check(ProtectedModelFallbackReasonSchema, reason) ? reason : undefined;
         const contextTokens = derivePromptTokens(usage);
+        turn.markStep("journalPublishStarted");
         const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
           requestId: journalRequestId,
           runId: turn.runId,
@@ -1922,10 +1923,14 @@ export async function runNativeProtectedTurn(options: {
             ...(retainedSources.size && { sources: [...retainedSources.values()] }),
           },
         });
-        await publication.catch((error: unknown) => {
+        try {
+          await publication;
+        } catch (error) {
           journalFailure = journalPublishFailure(error);
           throw error;
-        });
+        } finally {
+          turn.markStep("journalPublishSettled");
+        }
       };
       return { session, input, binding: undefined, sessionId: session.sessionId };
     }

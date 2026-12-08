@@ -2813,7 +2813,9 @@ CREATE TABLE IF NOT EXISTS protected_feedback_runs (
   origin TEXT,
   error_diagnostic TEXT,
   diagnostics_json TEXT,
-  tool_calls_json TEXT
+  tool_calls_json TEXT,
+  request_id TEXT,
+  run_details_json TEXT
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS protected_feedback_requests (

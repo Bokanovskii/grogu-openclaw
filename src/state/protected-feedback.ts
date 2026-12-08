@@ -11,6 +11,7 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import { isProtectedRunDetails, type ProtectedRunDetails } from "./protected-run-details.js";
 import {
   isActiveMember,
   isNotProtectedOwnerPrivateChat,
@@ -52,6 +53,8 @@ export type FeedbackDatabase = {
     error_diagnostic: string | null;
     diagnostics_json: string | null;
     tool_calls_json: string | null;
+    request_id: string | null;
+    run_details_json: string | null;
     input_tokens: number | null;
     output_tokens: number | null;
     cache_read_tokens: number | null;
@@ -174,6 +177,8 @@ export type ProtectedReportChatReference = {
 
 export type ProtectedTurnTelemetryInput = {
   id: string;
+  requestId?: string;
+  runDetails?: ProtectedRunDetails;
   profileId: string;
   memberLabel: string;
   createdAt: number;
@@ -286,6 +291,8 @@ export const clearedProtectedRunEvidence = {
   error_diagnostic: null,
   diagnostics_json: null,
   tool_calls_json: null,
+  request_id: null,
+  run_details_json: null,
 };
 
 export const protectedFeedbackDayMs = 24 * 60 * 60_000;
@@ -326,6 +333,8 @@ const nonNegativeInteger = (value: number | null) =>
 function assertTelemetry(input: ProtectedTurnTelemetryInput) {
   if (
     !uuidPattern.test(input.id) ||
+    (input.requestId !== undefined && !uuidPattern.test(input.requestId)) ||
+    (input.runDetails !== undefined && !isProtectedRunDetails(input.runDetails)) ||
     !input.profileId ||
     input.memberLabel.length > 200 ||
     !Number.isSafeInteger(input.createdAt) ||
@@ -410,6 +419,7 @@ export function insertProtectedTurnTelemetry(
   const filesJson = JSON.stringify(input.files);
   const diagnosticsJson = input.diagnostics ? JSON.stringify(input.diagnostics) : null;
   const toolCallsJson = encodeProtectedToolEvidence(input.toolCalls);
+  const runDetailsJson = input.runDetails ? JSON.stringify(input.runDetails) : null;
   executeSqliteQuerySync(
     db,
     queries.insertInto("protected_feedback_runs").values({
@@ -429,6 +439,8 @@ export function insertProtectedTurnTelemetry(
       error_diagnostic: input.errorDiagnostic ?? null,
       diagnostics_json: diagnosticsJson,
       tool_calls_json: toolCallsJson,
+      request_id: input.requestId ?? null,
+      run_details_json: runDetailsJson,
       input_tokens: inputTokens,
       output_tokens: outputTokens,
       cache_read_tokens: cacheReadTokens,
@@ -497,6 +509,8 @@ export function insertProtectedTurnTelemetry(
         Buffer.byteLength(input.errorDiagnostic ?? "", "utf8") +
         Buffer.byteLength(diagnosticsJson ?? "", "utf8") +
         Buffer.byteLength(toolCallsJson ?? "", "utf8") +
+        Buffer.byteLength(runDetailsJson ?? "", "utf8") +
+        (input.requestId?.length ?? 0) +
         input.id.length,
     },
     ...requestEntries,
@@ -545,6 +559,8 @@ export function readProtectedStoredTurnDiagnostics(
       "member_label",
       "error_diagnostic",
       "tool_calls_json",
+      "request_id",
+      "run_details_json",
     ]),
   ).rows[0];
   const diagnostics = row ? parseProtectedTurnDiagnostics(row.diagnostics_json) : undefined;
@@ -578,6 +594,8 @@ export function readProtectedStoredTurnDiagnostics(
             Buffer.byteLength(row.error_diagnostic ?? "") +
             Buffer.byteLength(row.diagnostics_json ?? "") +
             Buffer.byteLength(row.tool_calls_json ?? "") +
+            Buffer.byteLength(row.run_details_json ?? "") +
+            (row.request_id?.length ?? 0) +
             input.runId.length,
         },
       }

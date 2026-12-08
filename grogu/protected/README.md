@@ -2970,6 +2970,10 @@ run chat before native cleanup deletes the child.
 The negotiated `research` capability requires the Research storage owner and the
 started automation scheduler.
 
+A member automation also receives a short status for each followed topic that
+closed in the last seven days. This includes the recorded reason, not its
+history. The automation can use that evidence to meet its own completion rule.
+
 ### Accepted Research delivery staging
 
 The approved plan is `alcove-automation-conversations-ced3`, revision 3, with

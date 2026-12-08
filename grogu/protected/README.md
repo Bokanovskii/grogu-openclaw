@@ -1051,7 +1051,7 @@ the retained complete bundles and active work before removing its staging or loc
 
 ### Release through one command
 
-After adoption, write `/Users/groguProtected/releases/media.json` with every
+After adoption, write `/Users/groguProtected/release-media.json` with every
 full commit whose media the release builds or needs kept (sealed candidate,
 readiness witness), before building any media; rewrite it after cutover
 ([retire proof and release media](../README.md#retire-proof-and-release-media)).

@@ -10,6 +10,8 @@ import {
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
+import { isAutoLinkedMarkdownLink } from "../../packages/markdown-core/src/ir-spans.js";
+import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { redactSensitiveFieldValue, redactSensitiveText } from "../../src/logging/redact.js";
 import { MAIN_CONNECTOR_TOOL_NAMES } from "./main-connector-tools/contract.js";
 import { NativeBrowserFailureSchema, type NativeBrowserFailure } from "./member-worker-contract.js";
@@ -646,6 +648,22 @@ export function projectWebSources(records: unknown): Source[] {
 
 export function projectNativeWebSources(urls: string[]): Source[] {
   return urls.flatMap((url) => source({ url }, true));
+}
+
+export function projectReplySources(text: string, missingPages: ReadonlySet<string>): Source[] {
+  const rendered = markdownToIR(text);
+  return rendered.links
+    .filter((link) => !isAutoLinkedMarkdownLink(link))
+    .slice(0, 20)
+    .flatMap((link) => {
+      const [page] = projectNativeWebSources([link.href]);
+      if (!page || missingPages.has(page.url)) {
+        return [];
+      }
+      return [
+        { ...page, title: sourceTitle(rendered.text.slice(link.start, link.end), page.title) },
+      ];
+    });
 }
 
 export function projectToolResult(

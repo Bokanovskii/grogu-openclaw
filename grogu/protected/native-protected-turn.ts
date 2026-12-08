@@ -65,6 +65,7 @@ import {
   projectToolOutcome,
   projectToolResult,
   projectNativeWebSources,
+  projectReplySources,
   type Source,
   withActivityFile,
   projectFileOutcome,
@@ -453,6 +454,7 @@ export async function runNativeProtectedTurn(options: {
   const retainedWidgets = new Map<string, { id: string; title: string }>();
   const retainedFiles = new Map<string, ProtectedFileReference>();
   const retainedSources = new Map<string, Source>();
+  const missingPages = new Set<string>();
   const publishSources = async (sources: Source[]) => {
     const added = [];
     for (const source of sources) {
@@ -893,6 +895,10 @@ export async function runNativeProtectedTurn(options: {
     if (event.type === "sdkTiming") {
       turn.noteNativeSdkTiming?.(event.report);
     } else if (event.type === "sources") {
+      for (const { url } of projectNativeWebSources(event.missingPages ?? [])) {
+        missingPages.add(url);
+        retainedSources.delete(url);
+      }
       await publishSources(projectNativeWebSources(event.sources));
     } else if (event.type === "usage") {
       if (!metered) {
@@ -1430,6 +1436,7 @@ export async function runNativeProtectedTurn(options: {
         throw new Error("Main did not admit an SDK journal.");
       }
       input.commitJournal = async (sealed, answer) => {
+        await publishSources(projectReplySources(answer, missingPages));
         const pendingScripts = [...currentScriptRows].filter((id) => {
           const script = journalActivity.get(id)?.script;
           return script?.kind === "status" && !script.executionSettled;
@@ -1669,6 +1676,9 @@ export async function runNativeProtectedTurn(options: {
       throw new Error("Unexpected native worker retirement.");
     }
     await turn.revalidate();
+    if (!journalRequestId) {
+      await publishSources(projectReplySources(reply.text, missingPages));
+    }
     if (!emittedAnswer) {
       if (!reasoning.length) {
         turn.markTiming("firstProviderOutputMs");

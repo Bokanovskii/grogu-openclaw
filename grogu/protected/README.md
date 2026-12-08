@@ -2592,6 +2592,9 @@ receipt under `activityDurations`, keyed by activity id. Each record holds at mo
 Replies link web facts and recommended items where they appear. If a page
 returns HTTP 404, the native fetch tool tells the model not to cite it. The
 same turn excludes that page from its native source cards.
+Completed native replies also use their inline Markdown links as source
+cards when the provider sends no citation metadata for those links. A
+source card shows the linked page. It is not proof that the page was fetched.
 
 Native replies replace an unfinished status for the latest script job with the
 worker's terminal receipt after workspace close. The receipt keeps the exit

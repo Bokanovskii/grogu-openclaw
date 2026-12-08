@@ -456,12 +456,20 @@ test("native idle cache uses only exact saved chat history and falls back before
   const attempts: (string | undefined)[] = [];
   const prompts: string[] = [];
   let forkImageCount: number | undefined;
+  let linkFixtureSent = false;
   const workspaces = new Map<string, string>();
   const jobs = new Map<
     string,
-    { resumed: boolean; memberKey: string; receipt?: string; sourceTurn?: string }
+    {
+      resumed: boolean;
+      memberKey: string;
+      receipt?: string;
+      sourceTurn?: string;
+      linkFixture?: boolean;
+    }
   >();
   const fixtureSources = [{ url: "https://studio.example/classes", title: "studio.example" }];
+  const inlineSource = { url: "https://studio.example/booking", title: "Book a class" };
   const filename = "studio.png";
   let parkedMemberKey: string | undefined;
   let parkedReceipt: string | undefined;
@@ -570,6 +578,8 @@ test("native idle cache uses only exact saved chat history and falls back before
               };
             }
             if (frame.prompt.includes("Cache fixture seed.")) {
+              job.linkFixture = !linkFixtureSent;
+              linkFixtureSent = true;
               assert.ok(frame.tools.some(({ name }) => name === "publish_workspace_file"));
               return {
                 admitted: true,
@@ -594,7 +604,13 @@ test("native idle cache uses only exact saved chat history and falls back before
             delete job.sourceTurn;
             return {
               admitted: true,
-              frame: { type: "complete", turnId, text: "Cache fixture reply." },
+              frame: {
+                type: "complete",
+                turnId,
+                text: job.linkFixture
+                  ? "[Book a class](https://studio.example/booking?tracking=private) or [old page](https://studio.example/old)."
+                  : "Cache fixture reply.",
+              },
             };
           }
           case "workspaceFileRead":
@@ -621,6 +637,7 @@ test("native idle cache uses only exact saved chat history and falls back before
                   type: "sources",
                   turnId: frame.turnId,
                   sources: ["https://studio.example/classes?token=private#secret"],
+                  missingPages: ["https://studio.example/old"],
                 },
               };
             }
@@ -811,6 +828,9 @@ test("native idle cache uses only exact saved chat history and falls back before
     .split("\n")
     .map((line) => JSON.parse(line));
   assert.deepEqual(seedFrames.find(({ type }) => type === "sources")?.sources, fixtureSources);
+  assert.deepEqual(seedFrames.filter(({ type }) => type === "sources").at(-1)?.sources, [
+    inlineSource,
+  ]);
   const seedRunId = seedFrames.find(({ type }) => type === "start")?.runId;
   assert.equal(typeof seedRunId, "string");
   const seedTelemetry = await ok(
@@ -835,7 +855,7 @@ test("native idle cache uses only exact saved chat history and falls back before
   const { chat: savedSeed } = await ok(
     await call("admin", `/chats/${chat.id}`, {}, PROTECTED_FILES_CAPABILITY),
   );
-  assert.deepEqual(savedSeed.messages.at(-1)?.sources, fixtureSources);
+  assert.deepEqual(savedSeed.messages.at(-1)?.sources, [...fixtureSources, inlineSource]);
   assert.deepEqual(savedSeed.messages.at(-1)?.files, [savedFile]);
   const download = await call(
     "admin",

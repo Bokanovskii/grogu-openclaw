@@ -397,7 +397,7 @@ export async function runNativeProtectedTurn(options: {
   const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
   const definitions = projectNativeToolDefinitions(tools.values());
   let usage = makeZeroUsageSnapshot();
-  type ResearchTrace = { arguments: object; result?: string };
+  type ToolTrace = { arguments: object; result?: string };
   const retainedActivity = new Map<
     string,
     {
@@ -409,7 +409,7 @@ export async function runNativeProtectedTurn(options: {
       httpStatus?: number;
       skillName?: string;
       script?: ProtectedActivity["script"];
-      researchTrace?: ResearchTrace;
+      toolTrace?: ToolTrace;
     }
   >();
   const retainedWidgets = new Map<string, { id: string; title: string }>();
@@ -418,7 +418,7 @@ export async function runNativeProtectedTurn(options: {
   let reasoningOffset = 0;
   const hostActivity = new Map<string, ProtectedActivity>();
   const currentScriptRows = new Set<string>();
-  const researchTrace = new Map<string, ResearchTrace>();
+  const toolTrace = new Map<string, ToolTrace>();
   const activityStartedAt = new Map<string, number>();
   let started = 0;
   let recorded = false;
@@ -512,13 +512,15 @@ export async function runNativeProtectedTurn(options: {
       currentScriptRows.clear();
     }
     const research = event.name === "research_topics";
-    const trace: ResearchTrace | undefined =
-      research && turn.automationContextAccess === "member" && researchTrace.size < 128
+    const automation = /^(?:automations_|automation_draft_)/u.test(event.name);
+    const trace: ToolTrace | undefined =
+      (automation || (research && turn.automationContextAccess === "member")) &&
+      toolTrace.size < 128
         ? { arguments: {} }
         : undefined;
     if (trace) {
-      researchTrace.set(event.callId, trace);
-      if (isRecord(event.arguments)) {
+      toolTrace.set(event.callId, trace);
+      if (research && isRecord(event.arguments)) {
         const {
           action,
           id,
@@ -556,6 +558,19 @@ export async function runNativeProtectedTurn(options: {
       }
       return { type: "reply" as const, text };
     };
+    const automationOutcome = (status: string, code?: string, message?: string) => {
+      const text = JSON.stringify({ status, ...(code && { code }), ...(message && { message }) });
+      if (trace) {
+        trace.result = JSON.stringify({ status, ...(code && { code }) });
+      }
+      if (["invalid", "failed", "unavailable", "not_found", "version_mismatch"].includes(status)) {
+        const activity = visibleTool(event.name, event.callId, "failed");
+        if (activity) {
+          hostActivity.set(event.callId, activity);
+        }
+      }
+      return { type: "reply" as const, text };
+    };
     const recordScriptFailure = (text: string) => {
       if (!SCRIPT_TOOL_NAMES.some((name) => name === event.name)) {
         return undefined;
@@ -569,6 +584,13 @@ export async function runNativeProtectedTurn(options: {
     };
     const tool = tools.get(event.name);
     if (!tool || !Value.Check(tool.parameters, event.arguments)) {
+      if (automation) {
+        return automationOutcome(
+          "invalid",
+          tool ? "invalid_arguments" : "tool_unavailable",
+          "Check the automation draft and the tool schema before trying again.",
+        );
+      }
       if (research) {
         return failResearch(
           !tool
@@ -596,6 +618,14 @@ export async function runNativeProtectedTurn(options: {
       signal.throwIfAborted();
       turn.assertCurrent();
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
+      if (automation) {
+        const issue = publicError(error);
+        return automationOutcome(
+          "failed",
+          issue.code,
+          redactSensitiveText(issue.message, { mode: "tools" }).slice(0, 1024),
+        );
+      }
       if (research) {
         const message = Object.values(researchCheckRefusals).find(
           (refusal) => error instanceof Error && refusal === error.message,
@@ -625,7 +655,17 @@ export async function runNativeProtectedTurn(options: {
     const text = result.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
-    if (trace) {
+    if (automation && isRecord(result.details) && typeof result.details.status === "string") {
+      const { status, reason: refusalReason, error } = result.details;
+      const code =
+        typeof refusalReason === "string"
+          ? refusalReason
+          : isRecord(error)
+            ? error.code
+            : undefined;
+      automationOutcome(status, typeof code === "string" ? code : undefined);
+    }
+    if (trace && research) {
       const details = isRecord(result.details) ? result.details : undefined;
       const { id, revision, status, serviceCount, replayed } = details ?? {};
       trace.result = JSON.stringify({
@@ -658,7 +698,8 @@ export async function runNativeProtectedTurn(options: {
     for (const file of projection.files ?? []) {
       await turn.file?.(file);
     }
-    const activity = visibleTool(event.name, event.callId, "done");
+    const activity =
+      hostActivity.get(event.callId) ?? visibleTool(event.name, event.callId, "done");
     if (activity) {
       activity.detail = mergeActivityDetail(
         projectToolInput(event.name, event.arguments),
@@ -784,7 +825,7 @@ export async function runNativeProtectedTurn(options: {
               ? activity.detail?.skill
               : undefined,
           script: activity.script,
-          researchTrace: researchTrace.get(event.callId),
+          toolTrace: toolTrace.get(event.callId),
         });
       }
     }
@@ -1497,7 +1538,7 @@ export async function runNativeProtectedTurn(options: {
                             id,
                             name: activity.name,
                             arguments:
-                              activity.researchTrace?.arguments ??
+                              activity.toolTrace?.arguments ??
                               (activity.target
                                 ? { target: activity.target }
                                 : activity.skillName
@@ -1518,8 +1559,8 @@ export async function runNativeProtectedTurn(options: {
                         content:
                           activity.script?.kind === "error"
                             ? [{ type: "text", text: activity.script.text }]
-                            : activity.researchTrace?.result
-                              ? [{ type: "text", text: activity.researchTrace.result }]
+                            : activity.toolTrace?.result
+                              ? [{ type: "text", text: activity.toolTrace.result }]
                               : [],
                         isError: activity.failed,
                         timestamp: activity.timestamp,

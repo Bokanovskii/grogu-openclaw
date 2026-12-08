@@ -1831,7 +1831,7 @@ void test("protected conversations negotiate Main and recover one creation throu
       contextAccess: "member",
       agentId: catalog.defaultAgentId,
       model: { provider: "sparky", id: "synthetic" },
-      schedule: { kind: "every", everyMs: 3_600_000 },
+      schedule: { kind: "cron", expr: "*/15 * * * *", tz: "America/Los_Angeles" },
     },
   } satisfies ProtectedAutomationStartRequest;
   const intentOnly = { ...request, requestId: "synthetic-intent-only" };
@@ -2147,9 +2147,15 @@ void test("protected conversations negotiate Main and recover one creation throu
   const finished = await draining;
   assert.equal(finished.status, "closed");
   finished.reopen();
-  assert.match(await turn.text(), /"type":"done"/u);
+  const events = (await turn.text())
+    .trim()
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line));
+  assert.equal(events.at(-1)?.type, "done");
   const receipt = await ok(await invoke("owner", `/automations/start/${turnRequest.requestId}`));
   assert.equal(receipt.status, "draft");
+  assert.deepEqual(events.find(({ type }) => type === "automation-created")?.receipt, receipt);
 });
 
 function memberResearchFactory() {

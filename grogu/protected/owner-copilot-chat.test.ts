@@ -1776,6 +1776,21 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               };
             }
             if (frame?.type === "turn") {
+              const depth = (value: unknown): number =>
+                typeof value === "object" && value !== null
+                  ? 1 +
+                    Object.values(value).reduce<number>(
+                      (max, child) => Math.max(max, depth(child)),
+                      0,
+                    )
+                  : 0;
+              for (const tool of frame.tools) {
+                const requestDepth = depth({ ...request, frame: { ...frame, tools: [tool] } });
+                assert.ok(
+                  requestDepth <= 16,
+                  `${tool.name} reaches JSON depth ${requestDepth}; the native worker allows 16`,
+                );
+              }
               const setup = [
                 editSavedSetup,
                 reviseSetup,

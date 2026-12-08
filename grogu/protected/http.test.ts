@@ -100,6 +100,7 @@ import {
   readProtectedAutomationLifecycleStorageUsage,
 } from "./automation-lifecycle-store.js";
 import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
+import { AUTOMATIONS_CHAT_TOOL_NAMES } from "./automations-chat/contract.js";
 import type { ProtectedBrowserBroker } from "./browser/broker.js";
 import { createProtectedChats } from "./chats.js";
 import { sweepCopilotTokenExpiry } from "./copilot-token.js";
@@ -769,10 +770,14 @@ void test(
         const allowedTools = new Set<string>([
           "research_topics",
           ...protectedAgentTools,
+          ...AUTOMATIONS_CHAT_TOOL_NAMES,
           ...ALCOVE_BROWSER_TOOL_NAMES,
           ...SCRIPT_TOOL_NAMES,
         ]);
-        assert.ok(toolNames.every((name) => allowedTools.has(name)));
+        assert.deepEqual(
+          toolNames.filter((name) => !allowedTools.has(name)),
+          [],
+        );
 
         const sharedToolPrefix = (request: (typeof requests)[number] | undefined) => {
           const prompt = request?.messages.find(({ role }) => role === "system")?.content;

@@ -764,55 +764,59 @@ export async function runNativeProtectedTurn(options: {
     const toolName = readWorkspaceFile ? "file" : event.name;
     const tool = tools.get(toolName);
     const parameters = readWorkspaceFile ? workspacePublication.parameters : tool?.parameters;
-    const admittedArguments =
-      toolName === AUTOMATIONS_PROPOSE_TOOL_NAME
-        ? isAutomationsChatProposeParameters(event.arguments)
-        : parameters && Value.Check(parameters, event.arguments);
-    if (!tool || !admittedArguments) {
-      noteFailure();
-      if (automation) {
-        return automationOutcome(
-          "invalid",
-          tool ? "invalid_arguments" : "tool_unavailable",
-          event.name === "automations_propose"
-            ? "Supply only draft for a new automation, or only edit with the saved automation's ID and version."
-            : "Check the automation draft and the tool schema before trying again.",
-        );
-      }
-      if (research) {
-        return failResearch(
-          !tool
-            ? "Research is not available in this run."
-            : truncateUtf8Prefix(describeInvalidRequest(event.arguments, false), 1024),
-        );
-      }
-      const text =
-        recordScriptFailure(
-          "Invalid temporary script request. Check the required arguments and limits.",
-        ) ?? "Invalid arguments for this tool.";
-      return { type: "reply", text };
-    }
     let researchPage = false;
-    if (
-      (research || event.name === "file") &&
-      isRecord(event.arguments) &&
-      typeof event.arguments.action === "string" &&
-      /^[a-z_]{1,40}$/u.test(event.arguments.action)
-    ) {
-      const { action, limit } = event.arguments;
-      researchPage = research && (action === "due" || action === "list" || action === "lookup");
-      toolEvidence?.note(evidenceId, {
-        operation: action,
-        ...(researchPage && typeof limit === "number" && { requestedLimit: limit }),
-      });
-    }
+    let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
     await turn.revalidate();
     signal.throwIfAborted();
     turn.assertCurrent();
-    let result: Awaited<ReturnType<typeof tool.execute>>;
     try {
-      if (readWorkspaceFile && Value.Check(workspacePublication.parameters, event.arguments)) {
-        const { filename, attachToChat } = event.arguments;
+      const toolInput =
+        !readWorkspaceFile && tool?.prepareArguments
+          ? tool.prepareArguments(event.arguments)
+          : event.arguments;
+      const admittedArguments =
+        toolName === AUTOMATIONS_PROPOSE_TOOL_NAME
+          ? isAutomationsChatProposeParameters(toolInput)
+          : parameters && Value.Check(parameters, toolInput);
+      if (!tool || !admittedArguments) {
+        noteFailure();
+        if (automation) {
+          return automationOutcome(
+            "invalid",
+            tool ? "invalid_arguments" : "tool_unavailable",
+            event.name === "automations_propose"
+              ? "Supply only draft for a new automation, or only edit with the saved automation's ID and version."
+              : "Check the automation draft and the tool schema before trying again.",
+          );
+        }
+        if (research) {
+          return failResearch(
+            !tool
+              ? "Research is not available in this run."
+              : truncateUtf8Prefix(describeInvalidRequest(event.arguments, false), 1024),
+          );
+        }
+        const text =
+          recordScriptFailure(
+            "Invalid temporary script request. Check the required arguments and limits.",
+          ) ?? "Invalid arguments for this tool.";
+        return { type: "reply", text };
+      }
+      if (
+        (research || event.name === "file") &&
+        isRecord(toolInput) &&
+        typeof toolInput.action === "string" &&
+        /^[a-z_]{1,40}$/u.test(toolInput.action)
+      ) {
+        const { action, limit } = toolInput;
+        researchPage = research && (action === "due" || action === "list" || action === "lookup");
+        toolEvidence?.note(evidenceId, {
+          operation: action,
+          ...(researchPage && typeof limit === "number" && { requestedLimit: limit }),
+        });
+      }
+      if (readWorkspaceFile && Value.Check(workspacePublication.parameters, toolInput)) {
+        const { filename, attachToChat } = toolInput;
         const first = await readWorkspaceFile(0);
         const reservation = await nativePublicationBuffers.reservePublication(first.totalBytes, {
           memberKey: turn.profileId,
@@ -849,7 +853,7 @@ export async function runNativeProtectedTurn(options: {
           reservation.release();
         }
       } else {
-        result = await tool.execute(event.callId, event.arguments, signal);
+        result = await tool.execute(event.callId, toolInput, signal);
       }
     } catch (error) {
       if (

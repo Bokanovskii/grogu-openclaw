@@ -6,6 +6,7 @@ import type { ProtectedSdkJournalMessage } from "../../src/config/sessions/types
 import { LruCache } from "../../src/infra/lru-cache.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import type { SdkJournalRecord, SdkJournalRecordRange } from "./sdk-journal-storage.js";
+import { copyActivityFile, withActivityFile } from "./tool-events.js";
 
 type SdkJournalImageReference = { assetId: string; metadata: ProtectedAttachment };
 type SdkJournalImage = SdkJournalImageReference & { range: SdkJournalRecordRange };
@@ -105,6 +106,7 @@ function publicImportedMessage(
     creationIntents: _creationIntents,
     ownerTestSessionHash: _ownerTestSessionHash,
     replyUsage: _replyUsage,
+    activityFileIds,
     sourceRunIds: _sourceRunIds,
     modelOnly: _modelOnly,
     native: _native,
@@ -114,6 +116,14 @@ function publicImportedMessage(
   }: SdkJournalImportedMessage,
   text: string,
 ): ProtectedMessage {
+  if (activityFileIds && message.activity) {
+    const files = new Map(activityFileIds);
+    message.activity = message.activity.map((activity) => {
+      const file = activity.detail?.file;
+      const fileId = files.get(activity.id);
+      return file && fileId ? withActivityFile({ ...activity }, { file, fileId }) : activity;
+    });
+  }
   return { ...message, text };
 }
 
@@ -161,7 +171,16 @@ export function createSdkJournalProjectionCache() {
         };
         cache.set(key, entry);
       }
-      return structuredClone(entry.projection);
+      const copy = structuredClone(entry.projection);
+      entry.projection.messages.forEach((message, index) => {
+        message.activity?.forEach((activity, activityIndex) => {
+          const cloned = copy.messages[index]?.activity?.[activityIndex];
+          if (cloned) {
+            copyActivityFile(activity, cloned);
+          }
+        });
+      });
+      return copy;
     },
     clear(scope: Pick<ProjectionScope, "profileId"> & { chatId?: string }) {
       const parts =

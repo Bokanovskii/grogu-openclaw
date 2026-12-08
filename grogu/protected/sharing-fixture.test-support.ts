@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { ProtectedMeSchema } from "../../packages/gateway-protocol/src/protected.js";
-import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
@@ -17,9 +17,13 @@ import { measureProtectedStorage } from "./capacity.js";
 import { createProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
+import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
+import { NativeWorkerRequestFailure, type NativeSession } from "./member-worker-native-session.js";
+import { createProtectedModelAccounts } from "./model-accounts.js";
+import type { SdkJournalSnapshotManifest } from "./sdk-journal-snapshot.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
-import type { ProtectedTurns } from "./turns.js";
+import type { ProtectedTurn, ProtectedTurns } from "./turns.js";
 
 export const subjects = {
   admin: "00000000-0000-4000-8000-000000000001",
@@ -31,9 +35,301 @@ export const subjects = {
 };
 export type Member = keyof typeof subjects;
 
+export async function connectSyntheticCopilot(stateDir: string, profileId: string) {
+  const accounts = createProtectedModelAccounts(stateDir, () => {});
+  await accounts.connect(
+    { profileId, assertCurrent() {}, async revalidate() {} },
+    { accessToken: "gho_syntheticJournalMember" },
+  );
+}
+
 export type FixtureCleanup = {
   after(callback: () => void | Promise<void>): void;
 };
+
+type SyntheticJournalOpening = Awaited<
+  ReturnType<
+    NonNullable<
+      Parameters<NonNullable<ProtectedTurns["mainJournalWorker"]>["openNativeCopilot"]>[6]
+    >
+  >
+>;
+
+const syntheticJournalWorker = () => ({
+  bootGeneration: randomUUID(),
+  workspaceId: randomUUID(),
+  jobId: randomUUID(),
+});
+
+async function openSyntheticJournal({
+  leaseId,
+  restore,
+  sdkSessionId: restoredSessionId,
+}: SyntheticJournalOpening) {
+  let sdkSessionId = restoredSessionId ?? randomUUID();
+  const files = {
+    "events.jsonl": Buffer.alloc(0),
+    "workspace.yaml": Buffer.from("fixture: true\n"),
+  };
+  if (restore) {
+    for (const { name, bytes } of restore.files) {
+      const chunks: Buffer[] = [];
+      for (let offset = 0; offset < bytes;) {
+        const chunk = await restore.read(
+          name,
+          offset,
+          Math.min(bytes - offset, MEMBER_WORKER_CHUNK_BYTES),
+        );
+        assert.ok(chunk.data.length);
+        chunks.push(Buffer.from(chunk.data));
+        offset += chunk.data.length;
+      }
+      files[name] = Buffer.concat(chunks, bytes);
+    }
+  }
+  const append = (type: string, data: object) => {
+    files["events.jsonl"] = Buffer.concat([
+      files["events.jsonl"],
+      Buffer.from(`${JSON.stringify({ type, id: randomUUID(), data })}\n`),
+    ]);
+  };
+  const fork = (eventId?: string) => {
+    assert.ok(restore);
+    if (eventId) {
+      const rows = files["events.jsonl"].toString("utf8").trimEnd().split("\n");
+      const cut = rows.findIndex((row) => JSON.parse(row).id === eventId);
+      assert.ok(cut > 0);
+      files["events.jsonl"] = Buffer.from(`${rows.slice(0, cut).join("\n")}\n`);
+    }
+    sdkSessionId = randomUUID();
+  };
+  const manifest = (): SdkJournalSnapshotManifest => ({
+    leaseId,
+    sdkSessionId,
+    files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
+      name,
+      bytes: files[name].length,
+      sha256: createHash("sha256").update(files[name]).digest("hex"),
+    })),
+  });
+  const read = async (name: keyof typeof files, offset: number, limit: number) => {
+    const content = files[name];
+    const data = content.subarray(offset, offset + limit);
+    return { data, totalBytes: content.length, eof: offset + data.length === content.length };
+  };
+  return { append, fork, manifest, read };
+}
+
+type SyntheticJournalCheckpoint = Awaited<
+  ReturnType<NonNullable<ProtectedTurn["prepareMainJournal"]>["prepare"]>
+>;
+
+type SyntheticNativeSend = Parameters<NativeSession["send"]>[0];
+type SyntheticNativeTool = Parameters<SyntheticNativeSend["onTool"]>[0];
+
+export function createSyntheticJournalWorker(
+  respond?: (
+    request: SyntheticNativeSend["turn"],
+    callTool: (tool: Omit<SyntheticNativeTool, "type" | "turnId">) => Promise<string>,
+    signal: AbortSignal,
+  ) => Promise<string>,
+): NonNullable<ProtectedTurns["mainJournalWorker"]> {
+  return {
+    async openNativeCopilot(authority, opening, _sparky, _mark, _warm, _note, prepare) {
+      assert.ok(prepare && (opening.historyOnly || respond));
+      const worker = syntheticJournalWorker();
+      const { append, fork, manifest, read } = await openSyntheticJournal(
+        await prepare(worker, () => worker),
+      );
+      const session: NativeSession = {
+        sessionId: opening.sessionId,
+        async claim() {
+          assert.fail("Synthetic history sessions cannot be claimed.");
+        },
+        async close() {},
+        async send(input) {
+          assert.ok(respond && !opening.historyOnly);
+          const { clientTurnId, displayPrompt, prompt, resumeFirstMessage } = input.turn;
+          assert.ok(clientTurnId && !resumeFirstMessage && !input.images?.length);
+          const messageId = randomUUID();
+          const turnId = randomUUID();
+          append("user.message", { messageId, clientTurnId, content: displayPrompt ?? prompt });
+          if (input.commitFirstMessage) {
+            await input.commitFirstMessage(await seal(), messageId);
+          }
+          append("assistant.turn_start", { turnId });
+          input.onSparkyRequestTools?.(input.turn.tools.map(({ name }) => name));
+          const answer = await respond(
+            input.turn,
+            async (event) => {
+              input.authority.assertCurrent();
+              const activity = {
+                type: "activity" as const,
+                turnId,
+                callId: event.callId,
+                name: event.name,
+              };
+              await input.onEvent({ ...activity, status: "running" });
+              const result = await input.onTool(
+                { ...event, type: "tool", turnId },
+                input.authority.signal,
+                worker,
+              );
+              assert.equal(result.type, "reply");
+              await input.onEvent({ ...activity, status: "done" });
+              return result.text;
+            },
+            input.authority.signal,
+          );
+          append("assistant.message", { turnId, originatingMessageId: messageId, content: answer });
+          append("assistant.turn_end", { turnId });
+          await input.onEvent({ type: "delta", turnId, text: answer });
+          assert.ok(input.commitJournal);
+          await input.commitJournal(await seal(), answer);
+          return { type: "complete", text: answer };
+        },
+        async importHistoryMessage(message) {
+          authority.assertCurrent();
+          assert.equal(message.role, "assistant");
+          append("assistant.message", { messageId: message.messageId, content: message.text });
+        },
+        async forkHistory(eventId) {
+          authority.assertCurrent();
+          fork(eventId);
+        },
+        sealJournal: seal,
+      };
+      async function seal() {
+        return {
+          manifest: manifest(),
+          source: {
+            assertCurrent: authority.assertCurrent,
+            async manifest() {
+              return manifest();
+            },
+            read,
+            async restore() {
+              assert.fail("Synthetic history sessions restore before opening.");
+            },
+          },
+        };
+      }
+      return session;
+    },
+  };
+}
+
+export const syntheticHistoryWorker = createSyntheticJournalWorker();
+
+export function syntheticSparkyJournalWorker(baseUrl: string, key: string) {
+  return createSyntheticJournalWorker(async (turn, callTool, signal) => {
+    const messages: object[] = [
+      { role: "system", content: turn.promptContext },
+      { role: "user", content: turn.prompt },
+    ];
+    const tools = turn.tools.map((tool) => ({ type: "function", function: tool }));
+    for (let request = 0; request < 16; request++) {
+      const response = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: turn.model, messages, tools, stream: true }),
+        signal,
+      });
+      const body = await response.text();
+      if (!response.ok) {
+        throw new NativeWorkerRequestFailure(
+          {
+            reason: response.status === 429 ? "rate_limit" : "http_error",
+            status: response.status,
+          },
+          false,
+        );
+      }
+      let answer = "";
+      const calls: unknown[] = [];
+      for (const line of body.split("\n")) {
+        if (!line.startsWith("data: ") || line === "data: [DONE]") {
+          continue;
+        }
+        const chunk: unknown = JSON.parse(line.slice(6));
+        assert.ok(isRecord(chunk) && Array.isArray(chunk.choices));
+        const choice: unknown = chunk.choices[0];
+        assert.ok(isRecord(choice) && isRecord(choice.delta));
+        const delta = choice.delta;
+        if (typeof delta.content === "string") {
+          answer += delta.content;
+        }
+        if (Array.isArray(delta.tool_calls)) {
+          calls.push(...delta.tool_calls);
+        }
+      }
+      if (!calls.length) {
+        return answer;
+      }
+      messages.push({ role: "assistant", tool_calls: calls });
+      for (const call of calls) {
+        assert.ok(isRecord(call) && typeof call.id === "string" && isRecord(call.function));
+        const { name, arguments: raw } = call.function;
+        assert.ok(typeof name === "string" && typeof raw === "string");
+        const args: unknown = JSON.parse(raw);
+        const content = await callTool({ name, callId: call.id, arguments: args });
+        messages.push({ role: "tool", tool_call_id: call.id, content });
+      }
+    }
+    return assert.fail("Synthetic provider exceeded the tool round budget.");
+  });
+}
+
+export async function admitSyntheticReply(turn: ProtectedTurn) {
+  const journal = turn.prepareMainJournal;
+  assert.ok(journal, "Synthetic turns need an admitted journal.");
+  const worker = syntheticJournalWorker();
+  const checkpoint = await journal.prepare({ worker, readWorkerFence: () => worker });
+  const { append, manifest, read } = await openSyntheticJournal(checkpoint.opening);
+  const messageId = randomUUID();
+  const requestId = turn.input.requestId ?? turn.runId;
+  const admitted = {
+    requestId,
+    userText: turn.input.text,
+    attachments: turn.input.attachments?.map(({ metadata }) => metadata),
+    ownerTestSessionHash: turn.ownerTestSessionHash,
+  };
+  append("user.message", { messageId, clientTurnId: requestId, content: turn.input.text });
+  if (checkpoint.publishFirstMessage) {
+    await checkpoint.publishFirstMessage(manifest(), read, { ...admitted, messageId });
+    await journal.onFirstMessage?.();
+  }
+  return async (
+    answer: string,
+    reply?: Parameters<SyntheticJournalCheckpoint["publish"]>[2]["reply"],
+    metadata?: Pick<
+      Parameters<SyntheticJournalCheckpoint["publish"]>[2],
+      "activityFileIds" | "replyUsage"
+    >,
+  ) => {
+    const turnId = randomUUID();
+    append("assistant.turn_start", { turnId });
+    append("assistant.message", { turnId, originatingMessageId: messageId, content: answer });
+    append("assistant.turn_end", { turnId });
+    await checkpoint.publish(manifest(), read, {
+      ...admitted,
+      ...metadata,
+      runId: turn.runId,
+      answer,
+      reply,
+    });
+  };
+}
+
+export async function publishSyntheticReply(
+  turn: ProtectedTurn,
+  answer: string,
+  reply?: Parameters<SyntheticJournalCheckpoint["publish"]>[2]["reply"],
+) {
+  const publish = await admitSyntheticReply(turn);
+  await turn.delta(answer);
+  await publish(answer, reply);
+}
 
 export async function createSharingFixture(
   t: FixtureCleanup,
@@ -133,6 +429,7 @@ export async function createSharingFixture(
           thinking: { levels: ["low", "medium"], default: "low" },
         },
       ],
+      mainJournalWorker: syntheticHistoryWorker,
       async run(turn) {
         const intent = await onTurn?.(turn);
         if (intent) {
@@ -141,25 +438,12 @@ export async function createSharingFixture(
         if (turn.researchPass && canonicalResearchRun) {
           return await canonicalResearchRun(turn);
         }
-        if (turn.input.requestId) {
-          await turn.saveUserMessage();
-        }
-        for (const message of [
-          ...(turn.input.requestId ? [] : [{ role: "user" as const, content: turn.input.text }]),
-          {
-            role: "assistant" as const,
-            content: turn.automationContextAccess
-              ? "[[GROGU_NOTIFICATION]]\nSynthetic reply for the automation.\n[[/GROGU_NOTIFICATION]]"
-              : `Synthetic reply to ${turn.input.text}`,
-            stopReason: "stop" as const,
-          },
-        ]) {
-          turn.assertCurrent();
-          await appendTranscriptMessage(
-            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-            { message },
-          );
-        }
+        await publishSyntheticReply(
+          turn,
+          turn.automationContextAccess
+            ? "[[GROGU_NOTIFICATION]]\nSynthetic reply for the automation.\n[[/GROGU_NOTIFICATION]]"
+            : `Synthetic reply to ${turn.input.text}`,
+        );
       },
       async steer() {
         assert.fail("This fixture does not steer turns.");
@@ -317,6 +601,9 @@ export async function createSharingFixture(
       await app.shutdown();
       activeHttpOptions = { ...httpOptions, ...overrides };
       app = createProtectedHttp(activeHttpOptions);
+      if (activeHttpOptions.assertStorageHostCurrent) {
+        await app.initializeStorageMeasurement();
+      }
       await app.startChatModelFallback();
       await app.startAutomations(() => {});
     },

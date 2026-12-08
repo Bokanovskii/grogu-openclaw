@@ -1,5 +1,9 @@
 import type { ProtectedAutomationDraft } from "../../packages/gateway-protocol/src/protected.js";
 import {
+  isProtectedAdmissionCurrent,
+  type ProtectedAdmissionIdentity,
+} from "./protected-admission-current.js";
+import {
   runProtectedAutomationPersonalReadGrant,
   type ProtectedAutomationPersonalReadGrantInput,
 } from "./protected-automation-personal-read-grants.js";
@@ -30,6 +34,38 @@ export const protectedAutomationOperations = {
     readProtectedAutomationStorageUsage(open(), input.profileId),
   "protectedAutomations.read": (input: { profileId: string; automationId: string }, { open }) =>
     readProtectedAutomation(open(), input),
+  "protectedAutomations.checkRunAuthority": (
+    input: {
+      member: ProtectedAdmissionIdentity;
+      automationId: string;
+      version: number;
+      isolated: boolean;
+    },
+    { open },
+  ) => {
+    const database = open();
+    if (!isProtectedAdmissionCurrent(database, input.member)) {
+      return "member_inactive" as const;
+    }
+    const automation = readProtectedAutomation(database, {
+      profileId: input.member.profileId,
+      automationId: input.automationId,
+    });
+    // Pausing closes queue admission but does not revoke an already running turn.
+    if (
+      automation?.relation !== "owner" ||
+      automation.centralOwnerProfileId !== input.member.profileId
+    ) {
+      return "automation_disabled" as const;
+    }
+    if (
+      automation.definitionRevision !== input.version ||
+      (automation.definition.contextAccess === "isolated") !== input.isolated
+    ) {
+      return "definition_changed" as const;
+    }
+    return "current" as const;
+  },
   "protectedAutomations.patch": (input: Parameters<typeof patchProtectedAutomation>[1], { open }) =>
     patchProtectedAutomation(open(), input),
   "protectedAutomations.personalReadGrant": (

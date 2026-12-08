@@ -204,8 +204,6 @@ export type ProtectedTurn = {
   delta: (text: string) => Promise<void>;
   reasoning: (text: string) => Promise<void>;
   activity: (item: ProtectedActivity) => Promise<void>;
-  /** Records one measured main-run step so the saved chat can show the same duration. */
-  activityTimed: (id: string, durationMs: number) => void;
   sources: (sources: Source[]) => Promise<void>;
   widget: (widget: Widget) => Promise<void>;
   widgetDraft: (draft: Extract<ProtectedTurnEvent, { type: "widget-draft" }>) => Promise<void>;
@@ -216,7 +214,6 @@ export type ProtectedTurn = {
 type NativeTurns = ReturnType<typeof createNativeProtectedTurns>;
 export type ProtectedTurns = Pick<NativeTurns, "models" | "run"> &
   Partial<Omit<NativeTurns, "models" | "run" | "steer">> & {
-    retireIdleNativeChat?(profileId: string, chatId: string): Promise<void>;
     steer(input: {
       id: string;
       steeringId: string;

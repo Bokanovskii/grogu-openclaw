@@ -15,7 +15,6 @@ import {
   patchSessionEntryCore,
   replaceTranscriptEvents,
 } from "../../src/config/sessions/session-accessor.js";
-import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
 import { readSessionEntryReadOnlyInWorker } from "../../src/config/sessions/session-entry-read-runtime.js";
 import { readSessionTranscriptWatermarkAsync } from "../../src/config/sessions/session-transcript-watermark.js";
@@ -29,14 +28,12 @@ import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files
 import { root } from "../../src/infra/fs-safe.js";
 import { SqliteWorkerError } from "../../src/infra/sqlite-worker-contract.js";
 import {
-  isTranscriptOnlyOpenClawAssistantMessage,
   OPENCLAW_DELIVERY_MIRROR_MODEL,
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
 } from "../../src/shared/transcript-only-openclaw-assistant.js";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
 import { protectedUserMessage } from "./attachments.js";
-import { createProtectedAutomationConversations } from "./automation-conversations.js";
 import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { chatWorkingFiles } from "./chat-files.js";
 import {
@@ -52,7 +49,6 @@ import { holdNextNativeReply } from "./native-worker-reply.test-support.js";
 import { captureProtectedReportChatReference } from "./report-chat.js";
 import type { SdkJournalGeneration } from "./sdk-journal-snapshot.js";
 import { openCommittedSdkJournal, publishSdkJournalSnapshot } from "./sdk-journal-storage.js";
-import { sideReturnTextLimit, sideReturnTruncationMarker } from "./side-return.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { projectActivity } from "./tool-events.js";
 import { digestTranscriptRecords } from "./transcript-prefix.js";
@@ -797,112 +793,6 @@ void test("a Main alert saved before filtering reads without run plumbing", () =
   assert.equal(memberFacingSavedAlertText(clean), clean);
 });
 
-void test("canonical Main alert and Research appends share the exact native writer fence", async (t) => {
-  const chats = await createChats(t);
-  const authority = { profileId: "notice-owner", assertCurrent() {}, async revalidate() {} };
-  const otherAuthority = { ...authority, profileId: "other-notice-owner" };
-  const automationId = randomUUID();
-  const resultId = randomUUID();
-  const alert = { automationId, resultId, audience: "owner" as const, runId: randomUUID() };
-  const alertText = "The synthetic trail forecast changed.";
-  const conversations = createProtectedAutomationConversations({
-    chats,
-    chatDisclosures: chats.disclosures,
-    async readResult() {
-      return { alert, text: `[[GROGU_NOTIFICATION]]\n${alertText}\n[[/GROGU_NOTIFICATION]]` };
-    },
-    async assertPublicationSource() {
-      return undefined;
-    },
-    withStorage: (_authority, _kind, operation) => operation(),
-    assertIdle() {},
-  });
-  const { chatId } = await conversations.main(authority);
-  const otherMain = await conversations.main(otherAuthority);
-  const target = { ownerProfileId: authority.profileId, chatId };
-  const publication = {
-    operationId: randomUUID(),
-    automationId: null,
-    runId: randomUUID(),
-    sourceSessionKey: null,
-    sourceSessionId: null,
-    sourceLifecycleRevision: null,
-    topicId: null,
-    topicCreatedAtMs: null,
-    topicRevision: null,
-    completionId: null,
-    kind: "main" as const,
-    sessionKey: chats.scope(authority, chatId).sessionKey,
-    sessionId: chatId,
-    message: "Synthetic Research found a new trail closure.",
-    requestFingerprint: "synthetic",
-    createdAtMs: Date.now(),
-    resultId,
-    receiptJson: null,
-    blockedCode: null,
-    destinationLifecycleRevision:
-      (await chats.readEntry(authority, chatId)).lifecycleRevision ?? null,
-  };
-  const heldReply = holdNextNativeAppendReply(t, chatId);
-  const delivering = conversations.deliver(authority, { alert, text: alertText });
-  const releaseReply = await Promise.race([
-    heldReply,
-    delivering.then(() => assert.fail("Expected the real native commit reply")),
-  ]);
-  const signal = new AbortController().signal;
-  let drained = false;
-  const closing = chats.disclosures.closeTrackedAdmission(target, signal).then((closure) => {
-    drained = true;
-    return closure;
-  });
-  try {
-    const otherClosed = await chats.disclosures.closeTrackedAdmission(
-      { ownerProfileId: otherAuthority.profileId, chatId: otherMain.chatId },
-      signal,
-    );
-    assert.equal(otherClosed.status, "closed");
-    otherClosed.reopen();
-    assert.equal(drained, false);
-  } finally {
-    releaseReply();
-  }
-  const closed = await closing;
-  assert.equal(closed.status, "closed");
-  try {
-    await delivering;
-    const other = await conversations.deliver(otherAuthority, { alert, text: alertText });
-    assert.equal(other.chatId, otherMain.chatId);
-    await assert.rejects(conversations.deliverResearch(authority, publication), {
-      status: 503,
-      code: "unavailable",
-    });
-  } finally {
-    closed.reopen();
-  }
-  const receipt = await conversations.deliverResearch(authority, publication);
-  assert.equal(receipt.kind, "owner_inbox");
-  assert.deepEqual(
-    (await chats.read(authority, chatId)).messages.map(({ text }) => text),
-    [alertText, publication.message],
-  );
-  const linked = await conversations.deliverResearch(
-    authority,
-    {
-      ...publication,
-      operationId: randomUUID(),
-      automationId,
-      topicId: "trail-forecast",
-      message: `[[GROGU_NOTIFICATION]]\n${publication.message}\n[[/GROGU_NOTIFICATION]]`,
-    },
-    { title: "Synthetic trail closure", shortTitle: "Trail closure" },
-  );
-  const linkedMessage = (await chats.read(authority, chatId)).messages.find(
-    ({ id }) => id === linked.messageId,
-  );
-  assert.equal(linkedMessage?.automationAlert?.topicTitle, "Synthetic trail closure");
-  assert.equal(linkedMessage?.automationAlert?.topicShortTitle, "Trail closure");
-});
-
 void test("an unconfirmed transcript write refuses an already waiting exact chat fence", async () => {
   const disclosures = createProtectedChatDisclosures();
   const target = { ownerProfileId: "reply-owner", chatId: "reply-chat" };
@@ -919,52 +809,6 @@ void test("an unconfirmed transcript write refuses an already waiting exact chat
   const otherClosed = await disclosures.closeTrackedAdmission(otherTarget, signal);
   assert.equal(otherClosed.status, "closed");
   otherClosed.reopen();
-});
-
-void test("an unknown automation save refuses to close its source Main", async (t) => {
-  const chats = await createChats(t);
-  const authority = { profileId: "creation-owner", assertCurrent() {}, async revalidate() {} };
-  const entered = Promise.withResolvers<void>();
-  const save = Promise.withResolvers<void>();
-  const conversations = createProtectedAutomationConversations({
-    chats,
-    chatDisclosures: chats.disclosures,
-    readResult: async () => assert.fail("This is an automation creation."),
-    assertPublicationSource: async () => assert.fail("This is an automation creation."),
-    withStorage: (_authority, _kind, operation) => operation(),
-    assertIdle() {},
-    creation: {
-      async save() {
-        entered.resolve();
-        await save.promise;
-      },
-      activate: async () => assert.fail("An unknown save cannot activate."),
-      read: async () => assert.fail("An unknown save cannot emit a receipt."),
-    },
-  });
-  const { chatId } = await conversations.main(authority);
-  const target = { ownerProfileId: authority.profileId, chatId };
-  const starting = conversations.start(authority, {
-    requestId: "uncertain-save",
-    start: true,
-    draft: {
-      name: "Synthetic draft",
-      instructions: "Review synthetic material.",
-      whenToNotify: "Never",
-      agentId: "grogu",
-      model: { provider: "sparky", id: "synthetic" },
-      schedule: { kind: "every", everyMs: 60_000 },
-    },
-  });
-  await Promise.race([entered.promise, starting.then(() => assert.fail("Expected save."))]);
-  const signal = AbortSignal.timeout(10_000);
-  const closing = chats.disclosures.closeTrackedAdmission(target, signal);
-  const error = new SqliteWorkerError("Synthetic lost automation save outcome", "outcome-unknown");
-  const result = assert.rejects(starting, (cause) => cause === error);
-  const refused = assert.rejects(closing, { status: 503, code: "unavailable" });
-  save.reject(error);
-  await Promise.all([result, refused]);
-  await assert.rejects(chats.disclosures.closeTrackedAdmission(target, signal), { status: 503 });
 });
 
 void test("a retained callback can refuse close after its turn has finished", async () => {
@@ -1027,192 +871,14 @@ void test("a chat saved with the removed Travel agent opens as Grogu", async (t)
   assert.equal((await chats.reopen().read(authority, chat.id)).title, "My travel plan");
 });
 
-test("automation conversations use private native Main anchors", async (t) => {
-  const chats = await createChats(t);
-  const member = { profileId: randomUUID(), assertCurrent() {}, async revalidate() {} };
-  const follower = { ...member, profileId: randomUUID() };
-  const automationId = randomUUID();
-  const resultId = randomUUID();
-  const runId = randomUUID();
-  const invalidNotices = new Map<string, string>([
-    [
-      randomUUID(),
-      "✅ Done: The member has received the morning Seattle weather briefing. — paused. Current NWS Seattle forecast and KBFI observation checked; briefing includes a source link and notify:true decision.\n\nRain is likely in Seattle this morning.",
-    ],
-    [randomUUID(), "A report with no notification markers."],
-    [randomUUID(), "[[GROGU_NOTIFICATION]]\n \n[[/GROGU_NOTIFICATION]]\nPrivate note."],
-    [
-      randomUUID(),
-      "[[GROGU_NOTIFICATION]]\nFirst report.\n[[/GROGU_NOTIFICATION]]\n[[GROGU_NOTIFICATION]]\nSecond report.\n[[/GROGU_NOTIFICATION]]",
-    ],
-  ]);
-  const conversations = createProtectedAutomationConversations({
-    chats,
-    chatDisclosures: chats.disclosures,
-    async readResult(authority, _automationId, selectedResultId) {
-      if (authority.profileId !== member.profileId && authority.profileId !== follower.profileId) {
-        throw new ProtectedError(404, "not_found", "Result not found.");
-      }
-      return {
-        text:
-          invalidNotices.get(selectedResultId) ??
-          [
-            "Private run note not for Main.",
-            "[[GROGU_NOTIFICATION]]",
-            "✅ Done: The class spot is booked.",
-            "",
-            "- The event moved to Tuesday, but no post was delivered.",
-            "- Main delivery was blocked because no authorized destination was available; a **20-minute** recheck was proposed.",
-            "- I logged the uncertainty; no source provider was budgeted, and the Main post couldn’t be staged without a host-authorized session reference.",
-            "- No research providers were available in `source_list`, so I made no fresh web checks.",
-            "- Consolidation was blocked by missing retirement authorization.",
-            "- Couldn't post to Main: the authorized reference was missing.",
-            "- No fresh fetch was possible, as the source list had no entries.",
-            "- Next check proposed in 15m.",
-            "- Neither source nor provider budget was available this run.",
-            "- No post was delivered.",
-            "- Proposed the next check in 20 minutes.",
-            "- Recorded the notify:true decision.",
-            "**Run summary:** the internal source check finished.",
-            "Paused: completion condition met.",
-            "[[/GROGU_NOTIFICATION]]",
-            "Private tail not for Main.",
-          ].join("\n"),
-        alert: {
-          automationId,
-          resultId,
-          runId,
-          audience: authority.profileId === member.profileId ? "owner" : "follower",
-        },
-      };
-    },
-    async assertPublicationSource(authority, publication) {
-      const selectedAutomationId = publication.automationId;
-      if (authority.profileId !== member.profileId || selectedAutomationId !== automationId) {
-        throw new ProtectedError(403, "forbidden", "Research delivery requires member ownership.");
-      }
-      return { automationName: "Synthetic watch" };
-    },
-    withStorage: (_authority, _kind, operation) => operation(),
-    assertIdle() {},
-  });
-  const main = await conversations.main(member);
-  assert.deepEqual(await conversations.main(member), main);
-  const followerMain = await conversations.main(follower);
-  assert.notEqual(followerMain.chatId, main.chatId);
-  const delivered = await conversations.deliver(member, {
-    text: "Never trust supplied delivery text",
-    alert: {
-      automationId,
-      resultId,
-      runId,
-      audience: "owner",
-      automationName: "Course watch [winter]",
-    },
-  });
-  assert.deepEqual(
-    await conversations.deliver(member, {
-      text: "Retry",
-      alert: { automationId, resultId, runId, audience: "owner" },
-    }),
-    delivered,
-  );
-  const messages = (await chats.read(member, main.chatId)).messages;
-  assert.equal(messages.length, 1);
-  assert.equal(messages[0]?.id, delivered.messageId);
-  assert.equal(delivered.text, messages[0]?.text);
-  assert.equal(
-    messages[0]?.text,
-    "**From Course watch \\[winter\\]**\n\n✅ Done: The class spot is booked.\n\n- The event moved to Tuesday.",
-  );
-  assert.equal(messages[0]?.automationAlert?.runId, runId);
-  const initial = await chats.readForTurn(member, main.chatId);
-  assert.deepEqual(initial.messages, messages);
-  assert.deepEqual(initial.modelHistory, []);
-  for (const invalidResult of invalidNotices.keys()) {
-    await assert.rejects(
-      conversations.deliver(member, {
-        text: "",
-        alert: { automationId, resultId: invalidResult, runId: randomUUID(), audience: "owner" },
-      }),
-      /There is no member-facing Main update/u,
-    );
-  }
-  assert.equal((await chats.read(member, main.chatId)).messages.length, 1);
-  assert.equal((await chats.read(follower, followerMain.chatId)).messages.length, 0);
-  await assert.rejects(chats.read(follower, main.chatId), /Chat not found/);
-  const post = (n: number) =>
-    chats.appendConversationMessage(member, main.chatId, {
-      operationId: randomUUID(),
-      text: `[[GROGU_NOTIFICATION]]\nFixture notification [${n}] reports a material event.\n[[/GROGU_NOTIFICATION]]`,
-      alert: {
-        automationId,
-        resultId: randomUUID(),
-        runId: randomUUID(),
-        audience: "owner",
-      },
-    });
-  for (let n = 1; n <= 12; n++) {
-    await post(n);
-  }
-  const selectedPosts = (await chats.readForTurn(member, main.chatId, "send")).automationPosts;
-  assert.ok(selectedPosts);
-  const noticeNumbers = (posts: readonly { text: string }[]) =>
-    posts.map(({ text }) => Number(/notification \[(\d+)\]/u.exec(text)?.[1]));
-  assert.deepEqual(noticeNumbers(selectedPosts.posts), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-
-  // A post after the snapshot stays new even when it precedes the saved user row.
-  await post(13);
-  const entry = await chats.readEntry(member, main.chatId);
-  const save = (text: string, through: string | null, context: string) =>
-    chats.saveUserMessage(member, main.chatId, {
-      text,
-      mainAutomationPosts: { through, context },
-      runId: randomUUID(),
-      timestamp: Date.now(),
-      parentLifecycleRevision: entry.lifecycleRevision ?? null,
-    });
-  const firstContext = selectedPosts.posts.map(({ text }) => text).join("\n\n");
-  await save("First user turn", selectedPosts.through, firstContext);
-
-  const reopened = chats.reopen();
-  const reply = (await reopened.readForTurn(member, main.chatId, "reply")).automationPosts;
-  assert.deepEqual(reply, { through: selectedPosts.through, posts: [] });
-  await save("Reply to an earlier post", selectedPosts.through, "");
-  const second = await reopened.readForTurn(member, main.chatId, "send");
-  assert.ok(second.automationPosts);
-  assert.deepEqual(noticeNumbers(second.automationPosts.posts), [13]);
-  assert.equal(second.modelHistory.at(-2)?.text, `First user turn\n\n${firstContext}`);
-  assert.equal(second.messages.at(-2)?.text, "First user turn");
-
-  const secondContext = second.automationPosts.posts[0]!.text;
-  await save("Second user turn", second.automationPosts.through, secondContext);
-  const third = await reopened.readForTurn(member, main.chatId, "send");
-  assert.deepEqual(third.automationPosts?.posts, []);
-  assert.equal(third.messages.filter((message) => message.automationAlert).length, 14);
-  assert.equal(third.modelHistory.at(-1)?.text, `Second user turn\n\n${secondContext}`);
-});
-
-async function seedTransientChild(t: TestContext, inSideChat = false) {
-  const {
-    chats,
-    authority: member,
-    parent: main,
-    append,
-    user,
-    assistant,
-  } = await seedSideParent(t);
+async function seedTransientChild(t: TestContext) {
+  const { chats, authority: member, parent: main } = await seedSideParent(t);
   const owner = await acquireProtectedStateOwner(chats.env.OPENCLAW_STATE_DIR);
   assert.ok(owner);
   t.after(() => owner.release());
   const { profileId } = member;
   const authority = { profileId, assertCurrent: owner.assertCurrent };
-  if (inSideChat) {
-    await append(main.id, [user("Question"), assistant("Answer")]);
-  }
-  const parent = inSideChat
-    ? (await chats.createSide(authority, main.id, { requestId: randomUUID() })).chat
-    : main;
+  const parent = main;
   const scope = chats.scope(authority, parent.id);
   const childScope = { ...scope, sessionKey: `agent:protected:subagent:${randomUUID()}` };
   const result = await createInitialSubagentSession({
@@ -1249,37 +915,6 @@ async function seedTransientChild(t: TestContext, inSideChat = false) {
     readChild,
   };
 }
-
-void test("chat deletion keeps the parent and its files until its transient child settles", async (t) => {
-  const { chats, authority, main, parent, childId, readChild } = await seedTransientChild(t, true);
-  let filesRemoved = false;
-  const remove = () =>
-    chats.delete(authority, parent.id, parent.version, async () => {
-      filesRemoved = true;
-    });
-  await assert.rejects(remove(), { code: "busy" });
-  const mainVersion = String((await chats.readEntry(authority, main.id)).updatedAt);
-  await assert.rejects(
-    chats.delete(authority, main.id, mainVersion, async () => assert.fail("Removed parent files"), [
-      parent.id,
-    ]),
-    { code: "busy" },
-  );
-  assert.equal(filesRemoved, false);
-  assert.equal((await chats.readEntry(authority, parent.id)).sessionId, parent.id);
-  assert.equal((await readChild())?.sessionId, childId);
-  assert.deepEqual(await chats.recoverTransient(authority.assertCurrent), {
-    deleted: 1,
-    skipped: 0,
-  });
-  await remove();
-  assert.equal(filesRemoved, true);
-  assert.deepEqual(
-    (await chats.list(authority)).map(({ id }) => id),
-    [main.id],
-  );
-  assert.equal(await readChild(), undefined);
-});
 
 void test("startup retires an orphaned transient child only with unambiguous ownership", async (t) => {
   const { chats, authority, parent, scope, childScope, childId, readChild } =
@@ -1773,66 +1408,6 @@ void test("latest run input includes cached prompt reads and writes", async (t) 
   }
 });
 
-void test("chat publication recovers only its committed native run, excluding inherited side replies", async (t) => {
-  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
-  await append(parent.id, [user("Parent question"), assistant("Parent answer")]);
-  const parentResponse = (await chats.read(authority, parent.id)).messages.at(-1);
-  assert.ok(parentResponse);
-  await chats.saveRunUsage(authority, parent.id, {
-    runId: "parent-run",
-    responseId: parentResponse.id,
-    parentLifecycleRevision:
-      (await chats.readEntry(authority, parent.id)).lifecycleRevision ?? null,
-    requests: [],
-  });
-  const { chat: side } = await chats.createSide(authority, parent.id, { requestId: randomUUID() });
-  const source = {
-    ...chats.scope(authority, side.id),
-    sessionId: side.id,
-    lifecycleRevision: (await chats.readEntry(authority, side.id)).lifecycleRevision ?? null,
-    runId: "parent-run",
-  };
-  assert.equal(await chats.readRunSource(authority, source), undefined);
-  await append(side.id, [
-    user("Side question"),
-    { ...assistant("Side answer"), usage: { input: 8, output: 3 } },
-  ]);
-  const response = (await chats.read(authority, side.id)).messages.at(-1);
-  assert.ok(response);
-  const sideSource = { ...source, runId: "side-run" };
-  assert.equal(await chats.readRunSource(authority, sideSource), undefined);
-  assert.deepEqual(
-    await chats.readRunSource(authority, { ...sideSource, boundResponseId: response.id }),
-    { responseId: response.id },
-  );
-  await assert.rejects(
-    chats.readRunSource(authority, { ...sideSource, boundResponseId: parentResponse.id }),
-    /reply is unavailable/,
-  );
-  await chats.saveRunUsage(authority, side.id, {
-    runId: sideSource.runId,
-    responseId: response.id,
-    parentLifecycleRevision: source.lifecycleRevision,
-    requests: [],
-  });
-  assert.deepEqual((await chats.readWithUsage(authority, side.id)).usage, {
-    contextTokens: 8,
-    inputTokens: 8,
-    outputTokens: 3,
-    provider: "sparky",
-    model: "synthetic",
-  });
-  assert.deepEqual(await chats.readRunSource(authority, sideSource), { responseId: response.id });
-  await assert.rejects(
-    chats.readRunSource(authority, { ...sideSource, boundResponseId: parentResponse.id }),
-    /association changed/,
-  );
-  await assert.rejects(
-    chats.readRunSource(authority, { ...sideSource, lifecycleRevision: "replacement" }),
-    /replaced/,
-  );
-});
-
 void test("latest run tokens sum model requests without counting tools, receipts or earlier turns", async (t) => {
   const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
   await append(parent.id, [
@@ -1961,88 +1536,18 @@ void test("Copilot tool calls without reasoning keep distinct live and saved act
   assert.equal(saved?.reasoning, undefined);
 });
 
-void test("a side chat forks the parent's completed prefix and projects only its own messages", async (t) => {
-  const { chats, authority, parent, append, user, assistant, rawEvents } = await seedSideParent(t);
-  await append(parent.id, [
-    user("First question"),
-    assistant("First answer"),
-    user("Second question"),
-    assistant("Second answer"),
-    user("An unfinished question"),
-  ]);
-  const requestId = randomUUID();
-  const { chat: side, created } = await chats.createSide(authority, parent.id, {
-    requestId,
-    title: "Detour",
-  });
-  assert.equal(created, true);
-  const parentMessages = (await chats.read(authority, parent.id)).messages;
-  assert.equal(side.title, "Detour");
-  assert.equal(side.side?.parentId, parent.id);
-  assert.deepEqual(side.side?.forkedAt, { messageId: parentMessages[3]?.id, messageCount: 4 });
-  assert.equal((await chats.read(authority, side.id)).messages.length, 0);
-
-  const parentEvents = await rawEvents(parent.id);
-  const sideEvents = await rawEvents(side.id);
-  const messageEvents = (events: unknown[]) =>
-    events.filter((event) => (event as { type?: string }).type === "message");
-  // The inherited prefix is copied unchanged, including its entry ids, and stops before the open turn.
-  assert.deepEqual(messageEvents(sideEvents), messageEvents(parentEvents).slice(0, 4));
-  assert.deepEqual(
-    (await chats.readReportChatSource(authority, side.id)).events,
-    [],
-    "report evidence for a side chat excludes the inherited parent prefix",
-  );
-
-  await append(side.id, [user("A side question"), assistant("A side answer")]);
-  assert.deepEqual(
-    (await chats.read(authority, side.id)).messages.map(({ role, text }) => ({ role, text })),
-    [
-      { role: "user", text: "A side question" },
-      { role: "assistant", text: "A side answer" },
-    ],
-  );
-  const report = await chats.readReportChatSource(authority, side.id);
-  assert.deepEqual(
-    messageEvents(report.events).map(
-      (event) => (event as { message: { role: string } }).message.role,
-    ),
-    ["user", "assistant"],
-  );
-  assert.deepEqual(
-    (
-      await chats.readRetainedReportChatSource(
-        authority,
-        side.id,
-        captureProtectedReportChatReference(report.events.slice(0, 1), [], 0, "Detour"),
-      )
-    )?.chat.messages.map(({ text }) => text),
-    ["A side question"],
-    "a retained report bound counts only the side chat's own events",
-  );
-  assert.equal((await chats.read(authority, parent.id)).messages.length, 5);
-  assert.equal(
-    messageEvents(await rawEvents(parent.id)).length,
-    5,
-    "the parent transcript does not receive side chat messages",
-  );
-  assert.deepEqual(
-    (await chats.list(authority))
-      .map(({ id, side: link }) => ({ id, parentId: link?.parentId }))
-      .toSorted((a, b) => a.id.localeCompare(b.id)),
-    [
-      { id: parent.id, parentId: undefined },
-      { id: side.id, parentId: parent.id },
-    ].toSorted((a, b) => a.id.localeCompare(b.id)),
-  );
-});
-
 void test("a retained chat projection excludes an overlapping append and refuses a rewritten prefix", async (t) => {
   const { chats, authority, parent, append, user, assistant, rawEvents } = await seedSideParent(t);
   await append(parent.id, [user("Original question"), assistant("Original answer")]);
-  const source = await chats.readReportChatSource(authority, parent.id);
-  const reference = captureProtectedReportChatReference(source.events, [], 0, source.chat.title);
-  await chats.rename(authority, parent.id, source.chat.version, "Later title");
+  const source = (await chats.list(authority)).find(({ id }) => id === parent.id);
+  assert.ok(source);
+  const reference = captureProtectedReportChatReference(
+    await rawEvents(parent.id),
+    [],
+    0,
+    source.title,
+  );
+  await chats.rename(authority, parent.id, source.version, "Later title");
   const heldReply = holdNextNativeAppendReply(t, parent.id);
   const writing = append(parent.id, [user("Later question"), assistant("Later derived answer")]);
   const releaseReply = await Promise.race([
@@ -2057,11 +1562,7 @@ void test("a retained chat projection excludes an overlapping append and refuses
       retained?.chat.messages.map(({ text }) => text),
       ["Original question", "Original answer"],
     );
-    assert.equal(retained?.chat.title, source.chat.title);
-    assert.equal(
-      (await chats.read(authority, parent.id)).messages.at(-1)?.text,
-      "Later derived answer",
-    );
+    assert.equal(retained?.chat.title, source.title);
   } finally {
     releaseReply();
     await writing;
@@ -2109,8 +1610,13 @@ void test("a pinned shared chat reads only the verified native history, without 
     }),
     assistant("A shared answer"),
   ]);
-  const original = await chats.read(authority, parent.id);
+  const original = (await chats.list(authority)).find(({ id }) => id === parent.id);
+  assert.ok(original);
   const events = await rawEvents(parent.id);
+  const [questionId, answerId] = events.flatMap((event) =>
+    isRecord(event) && event.type === "message" && typeof event.id === "string" ? [event.id] : [],
+  );
+  assert.ok(questionId && answerId);
   const { generation } = await readSessionTranscriptWatermarkAsync(scope);
   assert.ok(generation);
   const epoch = randomUUID();
@@ -2125,7 +1631,7 @@ void test("a pinned shared chat reads only the verified native history, without 
     title: original.title,
     updatedAt: original.updatedAt,
   };
-  assert.deepEqual(original.messages[0]?.attachments, [attachment]);
+  await assert.rejects(chats.read(authority, parent.id), { code: "chat_conflict" });
   await chats.rename(authority, parent.id, original.version, "Later title");
   await append(parent.id, [user("Later question"), assistant("Later private answer")]);
 
@@ -2136,544 +1642,24 @@ void test("a pinned shared chat reads only the verified native history, without 
     updatedAt: original.updatedAt,
     version: original.version,
     messages: [
-      { id: original.messages[0]?.id, role: "user", text: "A shared question" },
+      { id: questionId, role: "user", text: "A shared question" },
       {
-        id: original.messages[1]?.id,
+        id: answerId,
         role: "assistant",
         text: "A shared answer",
         status: "complete",
       },
     ],
   });
-  const live = await chats.read(authority, parent.id);
-  assert.equal(live.title, "Later title");
-  assert.equal(live.messages.at(-1)?.text, "Later private answer");
+  assert.equal(
+    (await chats.list(authority)).find(({ id }) => id === parent.id)?.title,
+    "Later title",
+  );
   assert.equal(await read({ ...reference, digest: "0".repeat(64) }), undefined);
   assert.equal(await read({ ...reference, eventCount: 0 }), undefined);
 
   await replaceTranscriptEvents(scope, events);
   assert.equal(await read(), undefined, "the same digest does not authorize a replaced history");
-});
-
-void test("a side chat forked over hidden retry prompts keeps its own messages", async (t) => {
-  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
-  await append(parent.id, [
-    user("Not just overnight"),
-    {
-      ...user("Continue the current task."),
-      provenance: { kind: "internal_system" },
-      display: false,
-    },
-    assistant("Updated the draft."),
-  ]);
-  const { chat: side } = await chats.createSide(authority, parent.id, { requestId: randomUUID() });
-  assert.equal(side.side?.forkedAt.messageCount, 2);
-  // Forks saved before hidden prompts were filtered counted the hidden row as a message.
-  const scope = { ...chats.scope(authority, side.id), sessionId: side.id };
-  const current = await readSessionEntryReadOnlyInWorker({ ...scope, projection: "full" });
-  assert.ok(current?.protectedSideForkedAt);
-  await applySessionEntryOperation(
-    scope,
-    {
-      kind: "fields",
-      expected: { sessionId: side.id, updatedAt: current.updatedAt },
-      patch: { protectedSideForkedAt: { ...current.protectedSideForkedAt, messageCount: 3 } },
-    },
-    { requireWriteSuccess: true },
-  );
-  await append(side.id, [user("A side question"), assistant("A side answer")]);
-  assert.deepEqual(
-    (await chats.read(authority, side.id)).messages.map(({ text }) => text),
-    ["A side question", "A side answer"],
-  );
-  await append(parent.id, [user("A later parent question"), assistant("A later parent answer")]);
-  const { messages, modelHistory } = await chats.readForTurn(authority, side.id);
-  assert.deepEqual(
-    messages.map(({ text }) => text),
-    ["A side question", "A side answer"],
-  );
-  assert.deepEqual(
-    modelHistory.map(({ text }) => text),
-    ["Not just overnight", "Updated the draft.", "A side question", "A side answer"],
-  );
-});
-
-void test("a fork replays the frozen parent compaction without exposing retired text", async (t) => {
-  const { chats, authority, parent, append, user, assistant, rawEvents } = await seedSideParent(t);
-  await append(parent.id, [
-    user("Retired raw question"),
-    assistant("Retired raw answer"),
-    user("Retained question"),
-    assistant("Retained answer"),
-  ]);
-  const events = await rawEvents(parent.id);
-  const kept = events.find(
-    (entry) =>
-      isRecord(entry) && isRecord(entry.message) && entry.message.content === "Retained question",
-  );
-  const last = events.at(-1);
-  assert.ok(isRecord(kept) && typeof kept.id === "string");
-  assert.ok(isRecord(last) && typeof last.id === "string");
-  await replaceTranscriptEvents({ ...chats.scope(authority, parent.id), sessionId: parent.id }, [
-    ...events,
-    {
-      type: "compaction",
-      id: randomUUID(),
-      parentId: last.id,
-      timestamp: new Date().toISOString(),
-      summary: "Frozen summary of earlier turns.",
-      firstKeptEntryId: kept.id,
-      tokensBefore: 100,
-    },
-  ]);
-  await append(parent.id, [user("After summary"), assistant("Parent reply before fork")]);
-  const { chat: side } = await chats.createSide(authority, parent.id, { requestId: randomUUID() });
-  await append(parent.id, [user("Later parent turn"), assistant("Later private reply")]);
-  const { messages, modelHistory } = await chats.readForTurn(authority, side.id);
-  assert.deepEqual(messages, []);
-  assert.deepEqual(
-    modelHistory.map(({ text }) => text),
-    [
-      "Summary of earlier conversation:\nFrozen summary of earlier turns.",
-      "Retained question",
-      "Retained answer",
-      "After summary",
-      "Parent reply before fork",
-    ],
-  );
-});
-
-void test("a chat with more than 2 MiB of transcript opens and starts a side chat", async (t) => {
-  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
-  // Tool results fill real transcripts, but the chat shows only the questions and replies.
-  const fetched = "x".repeat(800 * 1024);
-  for (const turn of [1, 2, 3]) {
-    const id = `call_${turn}`;
-    await append(parent.id, [
-      user(`Question ${turn}`),
-      {
-        ...assistant(""),
-        stopReason: "toolUse",
-        content: [{ type: "toolCall", id, name: "web_fetch", arguments: {} }],
-      },
-      {
-        role: "toolResult",
-        toolCallId: id,
-        toolName: "web_fetch",
-        content: [{ type: "text", text: fetched }],
-        isError: false,
-        timestamp: Date.now(),
-      },
-      assistant(`Answer ${turn}`),
-    ]);
-  }
-  const { sessionKey } = chats.scope(authority, parent.id);
-  assert.ok((await chats.transcriptBytes(parent.id, sessionKey)) > 2 * 1024 * 1024);
-  assert.deepEqual(
-    (await chats.read(authority, parent.id)).messages.map(({ text }) => text),
-    ["Question 1", "Answer 1", "Question 2", "Answer 2", "Question 3", "Answer 3"],
-  );
-  const { chat: side } = await chats.createSide(authority, parent.id, { requestId: randomUUID() });
-  assert.equal(side.side?.forkedAt?.messageCount, 6);
-});
-
-void test("a widget replaces the newest earlier widget of the same title in its own chat", async (t) => {
-  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
-  const widgetId = (letter: string) => `cv_${letter.repeat(32)}`;
-  const widgetTurn = (question: string, id: string, title: string) => [
-    user(question),
-    {
-      ...assistant(""),
-      stopReason: "toolUse",
-      content: [
-        { type: "toolCall", id, name: "show_widget", arguments: { title, html: "<p>x</p>" } },
-      ],
-    },
-    {
-      role: "toolResult",
-      toolCallId: id,
-      toolName: "show_widget",
-      content: [{ type: "text", text: "Saved" }],
-      details: { kind: "canvas", view: { id: widgetId(id) }, presentation: { title } },
-      isError: false,
-      timestamp: Date.now(),
-    },
-    assistant(`Shown ${title}`),
-  ];
-  const widgetsOf = async (chatId: string) =>
-    (await chats.read(authority, chatId)).messages.flatMap(({ widgets }) => widgets ?? []);
-  await append(parent.id, [
-    ...widgetTurn("One", "a", "Plan"),
-    ...widgetTurn("Two", "b", "Other"),
-    ...widgetTurn("Three", "c", "Plan"),
-  ]);
-  assert.deepEqual(await widgetsOf(parent.id), [
-    { id: widgetId("a"), title: "Plan" },
-    { id: widgetId("b"), title: "Other" },
-    { id: widgetId("c"), title: "Plan", replaces: widgetId("a") },
-  ]);
-
-  const { chat: side } = await chats.createSide(authority, parent.id, { requestId: randomUUID() });
-  await append(side.id, [
-    ...widgetTurn("Side one", "d", "Plan"),
-    ...widgetTurn("Side two", "e", "Plan"),
-  ]);
-  assert.deepEqual(
-    await widgetsOf(side.id),
-    [
-      { id: widgetId("d"), title: "Plan" },
-      { id: widgetId("e"), title: "Plan", replaces: widgetId("d") },
-    ],
-    "a side chat never replaces the parent's widget",
-  );
-  assert.equal((await widgetsOf(parent.id)).length, 3);
-});
-
-void test("side chat creation is idempotent, one level deep and limited to eligible chats", async (t) => {
-  const { chats, authority, parent, append, user, assistant } = await seedSideParent(t);
-  await append(parent.id, [user("Question"), assistant("Answer")]);
-  const requestId = randomUUID();
-  const { chat: side } = await chats.createSide(authority, parent.id, { requestId });
-  assert.equal(side.title, "Side chat");
-  assert.deepEqual(await chats.createSide(authority, parent.id, { requestId }), {
-    chat: side,
-    created: false,
-  });
-  assert.equal((await chats.list(authority)).length, 2);
-
-  // A side chat's own side chat branches from the same parent, at the parent's current state.
-  const { chat: sibling } = await chats.createSide(authority, side.id, {
-    requestId: randomUUID(),
-  });
-  assert.equal(sibling.side?.parentId, parent.id);
-  await assert.rejects(chats.createSide(authority, parent.id, { requestId: randomUUID() }), {
-    status: 422,
-    code: "chat_limit_reached",
-  });
-  assert.equal((await chats.createSide(authority, parent.id, { requestId })).created, false);
-
-  // A retry key never links to a different chat.
-  await chats.delete(authority, sibling.id, sibling.version, async () => {});
-  const other = await chats.create(authority);
-  await append(other.id, [user("Another question"), assistant("Another answer")]);
-  await assert.rejects(chats.createSide(authority, other.id, { requestId }), {
-    status: 409,
-    code: "request_conflict",
-  });
-  await chats.delete(authority, side.id, side.version, async () => {});
-  await assert.rejects(
-    chats.createSide(authority, other.id, {
-      requestId: randomUUID(),
-      selectedAgentId: "missing-agent",
-    }),
-    { status: 422, code: "agent_unavailable" },
-  );
-});
-
-void test("side chats are refused without history, for run and authoring chats, and across profiles", async (t) => {
-  const { chats, authority, parent } = await seedSideParent(t);
-  await assert.rejects(chats.createSide(authority, parent.id, { requestId: randomUUID() }), {
-    status: 422,
-    code: "side_unavailable",
-  });
-  const authoring = await chats.create(authority, "Authoring", undefined, { kind: "automation" });
-  await assert.rejects(chats.createSide(authority, authoring.id, { requestId: randomUUID() }), {
-    status: 422,
-    code: "side_unavailable",
-  });
-  const run = await chats.create(authority, "Run", undefined, undefined, {
-    chatId: randomUUID(),
-    automationId: randomUUID(),
-  });
-  await assert.rejects(chats.createSide(authority, run.id, { requestId: randomUUID() }), {
-    status: 422,
-    code: "side_unavailable",
-  });
-  const stranger = { profileId: randomUUID(), assertCurrent() {} };
-  await assert.rejects(chats.createSide(stranger, parent.id, { requestId: randomUUID() }), {
-    status: 404,
-  });
-  await assert.rejects(chats.createSide(authority, randomUUID(), { requestId: randomUUID() }), {
-    status: 404,
-  });
-});
-
-async function seedSideReturn(t: TestContext) {
-  const seeded = await seedSideParent(t);
-  const { chats, authority, parent, append, user, assistant } = seeded;
-  const widgetId = (letter: string) => `cv_${letter.repeat(32)}`;
-  const widgetTurn = (id: string, title: string, answer: string) => [
-    user(`Show ${title}`),
-    {
-      ...assistant(""),
-      stopReason: "toolUse",
-      content: [
-        { type: "toolCall", id, name: "show_widget", arguments: { title, html: "<p>x</p>" } },
-      ],
-    },
-    {
-      role: "toolResult",
-      toolCallId: id,
-      toolName: "show_widget",
-      content: [{ type: "text", text: "Saved" }],
-      details: { kind: "canvas", view: { id: widgetId(id) }, presentation: { title } },
-      isError: false,
-      timestamp: Date.now(),
-    },
-    assistant(answer),
-  ];
-  await append(parent.id, [...widgetTurn("a", "Plan", "Parent plan"), user("Q"), assistant("A")]);
-  const { chat: side } = await chats.createSide(authority, parent.id, { requestId: randomUUID() });
-  await append(side.id, [
-    user("Side one"),
-    assistant("First side reply"),
-    ...widgetTurn("b", "Plan", "Second side reply"),
-    user("Side three"),
-    assistant("Third side reply"),
-  ]);
-  const replies = (await chats.read(authority, side.id)).messages.filter(
-    (message) => message.role === "assistant",
-  );
-  return { ...seeded, side, replies, widgetId };
-}
-
-void test("ordinary parent close drains a native side return and refuses new side transfers", async (t) => {
-  const { chats, authority, parent, side, replies } = await seedSideReturn(t);
-  const heldReply = holdNextNativeAppendReply(t, parent.id);
-  const input = { requestId: randomUUID(), messageIds: [replies[0]!.id] };
-  const returning = chats.returnSide(authority, side.id, input);
-  const releaseReply = await Promise.race([
-    heldReply,
-    returning.then(() => assert.fail("Expected the real native side return")),
-  ]);
-  const target = { ownerProfileId: authority.profileId, chatId: parent.id };
-  let drained = false;
-  const closing = chats.disclosures.closeTrackedAdmission(target, t.signal).then((closure) => {
-    drained = true;
-    return closure;
-  });
-  try {
-    const unrelated = await chats.disclosures.closeTrackedAdmission(
-      { ...target, chatId: side.id },
-      t.signal,
-    );
-    assert.equal(unrelated.status, "closed");
-    unrelated.reopen();
-    assert.equal(drained, false);
-  } finally {
-    releaseReply();
-  }
-  const closed = await closing;
-  assert.equal(closed.status, "closed");
-  try {
-    assert.equal((await returning).message.text, "First side reply");
-    await assert.rejects(chats.createSide(authority, parent.id, { requestId: randomUUID() }), {
-      status: 503,
-    });
-    await assert.rejects(chats.returnSide(authority, side.id, input), { status: 503 });
-    assert.equal(
-      (await chats.read(authority, parent.id)).messages.at(-1)?.text,
-      "First side reply",
-    );
-  } finally {
-    closed.reopen();
-  }
-});
-
-void test("sending side replies adds one cited message to the parent without a model call", async (t) => {
-  const { chats, authority, parent, side, replies, rawEvents, widgetId } = await seedSideReturn(t);
-  const before = await chats.read(authority, parent.id);
-  const sideBefore = await chats.read(authority, side.id);
-  const requestId = randomUUID();
-  const sent = await chats.returnSide(authority, side.id, {
-    requestId,
-    messageIds: [replies[0]!.id, replies[1]!.id],
-    note: "  Use these.  ",
-  });
-
-  const after = await chats.read(authority, parent.id);
-  assert.equal(after.messages.length, before.messages.length + 1);
-  assert.deepEqual(after.messages.at(-1), sent.message);
-  assert.equal(sent.message.role, "assistant");
-  assert.equal(sent.message.status, "complete");
-  assert.equal(sent.message.text, "Use these.\n\nFirst side reply\n\nSecond side reply");
-  assert.deepEqual(sent.message.sideNote, { chatId: side.id, title: "Side chat" });
-  assert.deepEqual(sent.message.widgets, [{ id: widgetId("b"), title: "Plan" }]);
-  assert.deepEqual(sent.parent, { id: parent.id, version: after.version });
-  assert.notEqual(after.version, before.version);
-
-  // The parent's own history keeps its widgets: a returned widget is a reference, never a replacement.
-  assert.deepEqual(
-    after.messages.slice(0, -1).flatMap(({ widgets }) => widgets ?? []),
-    before.messages.flatMap(({ widgets }) => widgets ?? []),
-  );
-  assert.deepEqual(await chats.read(authority, side.id), sideBefore, "the side chat is unchanged");
-
-  // The next parent turn replays the copied text as an assistant message.
-  const stored = (await rawEvents(parent.id)).filter(
-    (event) => (event as { message?: { idempotencyKey?: string } }).message?.idempotencyKey,
-  ) as { message: Record<string, unknown> }[];
-  assert.equal(stored.length, 1);
-  assert.equal(isTranscriptOnlyOpenClawAssistantMessage(stored[0]!.message), false);
-});
-
-void test("sending side replies again with the same request returns the same message", async (t) => {
-  const { chats, authority, parent, side, replies } = await seedSideReturn(t);
-  const requestId = randomUUID();
-  const admitted: string[] = [];
-  const withStorage = async <T>(append: () => Promise<T>) => {
-    admitted.push("admit");
-    return await append();
-  };
-  const first = await chats.returnSide(
-    authority,
-    side.id,
-    { requestId, messageIds: [replies[0]!.id] },
-    withStorage,
-  );
-  assert.deepEqual(admitted, ["admit"]);
-  const count = (await chats.read(authority, parent.id)).messages.length;
-  assert.deepEqual(
-    await chats.returnSide(
-      authority,
-      side.id,
-      { requestId, messageIds: [replies[2]!.id] },
-      withStorage,
-    ),
-    first,
-  );
-  assert.deepEqual(admitted, ["admit"]);
-  assert.equal((await chats.read(authority, parent.id)).messages.length, count);
-
-  // A refused admission leaves the parent unchanged.
-  await assert.rejects(
-    chats.returnSide(
-      authority,
-      side.id,
-      { requestId: randomUUID(), messageIds: [replies[1]!.id] },
-      async () => {
-        throw new ProtectedError(413, "quota_exceeded", "Full.");
-      },
-    ),
-    { status: 413, code: "quota_exceeded" },
-  );
-  assert.equal((await chats.read(authority, parent.id)).messages.length, count);
-
-  // A retry key never sends from a different side chat.
-  const { chat: sibling } = await chats.createSide(authority, parent.id, {
-    requestId: randomUUID(),
-  });
-  await assert.rejects(
-    chats.returnSide(authority, sibling.id, { requestId, messageIds: [replies[0]!.id] }),
-    { status: 409, code: "request_conflict" },
-  );
-});
-
-void test("only finished replies of this side chat can be sent, and only from side chats", async (t) => {
-  const { chats, authority, parent, side, replies } = await seedSideReturn(t);
-  const own = (await chats.read(authority, side.id)).messages;
-  const question = own.find((message) => message.role === "user")!;
-  const parentReply = (await chats.read(authority, parent.id)).messages.find(
-    (message) => message.role === "assistant",
-  )!;
-  for (const messageIds of [
-    [question.id],
-    [randomUUID()],
-    [parentReply.id],
-    [replies[0]!.id, randomUUID()],
-  ]) {
-    await assert.rejects(
-      chats.returnSide(authority, side.id, { requestId: randomUUID(), messageIds }),
-      { status: 422, code: "invalid_message" },
-    );
-  }
-  // A main chat has no side chat to send from.
-  await assert.rejects(
-    chats.returnSide(authority, parent.id, {
-      requestId: randomUUID(),
-      messageIds: [replies[0]!.id],
-    }),
-    { status: 422, code: "side_unavailable" },
-  );
-  const stranger = { profileId: randomUUID(), assertCurrent() {} };
-  await assert.rejects(
-    chats.returnSide(stranger, side.id, { requestId: randomUUID(), messageIds: [replies[0]!.id] }),
-    { status: 404 },
-  );
-  await assert.rejects(
-    chats.returnSide(authority, randomUUID(), {
-      requestId: randomUUID(),
-      messageIds: [replies[0]!.id],
-    }),
-    { status: 404 },
-  );
-  assert.equal(
-    (await chats.read(authority, parent.id)).messages.some((message) => message.sideNote),
-    false,
-    "a refused request adds nothing to the parent",
-  );
-});
-
-void test("a sent reply is capped, keeps the note first and never splits a character", async (t) => {
-  const { chats, authority, side, append, assistant } = await seedSideReturn(t);
-  await append(side.id, [
-    assistant(`${"a".repeat(sideReturnTextLimit - 1)}😀${"b".repeat(50)}`),
-    assistant("x".repeat(sideReturnTextLimit + 500)),
-  ]);
-  const [long, longer] = (await chats.read(authority, side.id)).messages.slice(-2);
-  const surrogate = await chats.returnSide(authority, side.id, {
-    requestId: randomUUID(),
-    messageIds: [long!.id],
-    note: "Note",
-  });
-  assert.equal(
-    surrogate.message.text,
-    `Note\n\n${"a".repeat(sideReturnTextLimit - 1)}${sideReturnTruncationMarker}`,
-  );
-  const capped = await chats.returnSide(authority, side.id, {
-    requestId: randomUUID(),
-    messageIds: [longer!.id],
-  });
-  assert.equal(
-    capped.message.text,
-    `${"x".repeat(sideReturnTextLimit)}${sideReturnTruncationMarker}`,
-  );
-});
-
-void test("a widget-only side reply is sent with a line naming its widget", async (t) => {
-  const { chats, authority, side, append, user, assistant, widgetId } = await seedSideReturn(t);
-  await append(side.id, [
-    user("Chart it"),
-    {
-      ...assistant(""),
-      stopReason: "toolUse",
-      content: [
-        {
-          type: "toolCall",
-          id: "c",
-          name: "show_widget",
-          arguments: { title: "Chart", html: "<p>x</p>" },
-        },
-      ],
-    },
-    {
-      role: "toolResult",
-      toolCallId: "c",
-      toolName: "show_widget",
-      content: [{ type: "text", text: "Saved" }],
-      details: { kind: "canvas", view: { id: widgetId("c") }, presentation: { title: "Chart" } },
-      isError: false,
-      timestamp: Date.now(),
-    },
-    assistant(""),
-  ]);
-  const widgetReply = (await chats.read(authority, side.id)).messages.at(-1)!;
-  const sent = await chats.returnSide(authority, side.id, {
-    requestId: randomUUID(),
-    messageIds: [widgetReply.id],
-  });
-  assert.equal(sent.message.text, "Shared from a side chat: Chart");
-  assert.deepEqual(sent.message.widgets, [{ id: widgetId("c"), title: "Chart" }]);
 });
 
 void test("refusing a missing or foreign chat keeps the session read workers running", async (t) => {

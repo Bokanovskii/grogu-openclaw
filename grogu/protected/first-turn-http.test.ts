@@ -7,7 +7,6 @@ import path from "node:path";
 import { test } from "node:test";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
-import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
 import { authorizedUserFilesDirectory } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { isRecord } from "../../src/utils.js";
@@ -20,6 +19,7 @@ import { firstTurnChatId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { protectedMaxFileBytes } from "./settings.js";
+import { admitSyntheticReply } from "./sharing-fixture.test-support.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { projectToolResult } from "./tool-events.js";
@@ -42,6 +42,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   const detachedReply = createDeferred();
   const detachedSaved = createDeferred();
   const spendRemainder = createDeferred<number | undefined>();
+  let quotaProbePassed = false;
   const draftFile = Buffer.from("Retry these same bytes.");
   const requestedFile = "Requested first-turn result.";
   let expireAfterUpload: string | undefined;
@@ -94,59 +95,24 @@ void test("first turn admission at the member storage limit", async (t) => {
           assert.ok(
             await turn.memoryFiles!.removeFileIfBytesMatch(file, contents, turn.revalidate),
           );
-          await turn.saveUserMessage();
-          await appendTranscriptMessage(
-            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-            {
-              message: {
-                role: "assistant",
-                content: "Saved",
-                stopReason: "stop",
-                timestamp: Date.now(),
-              },
-            },
-          );
+          quotaProbePassed = true;
           return;
         }
+        const publish = await admitSyntheticReply(turn);
         dispatches++;
         if (turn.input.text === "Model failure") {
           throw new Error("Synthetic model failure.");
         }
         if (turn.input.text === "Detached") {
           await detachedReply.promise;
-          await appendTranscriptMessage(
-            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-            {
-              message: {
-                role: "assistant",
-                content: "Still saved",
-                stopReason: "stop",
-                timestamp: Date.now(),
-              },
-            },
-          );
+          await publish("Still saved");
           detachedSaved.resolve();
           return;
         }
         if (turn.input.text === "Unrelated during close") {
-          await turn.saveUserMessage();
-          await appendTranscriptMessage(
-            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-            {
-              message: {
-                role: "assistant",
-                content: "Unrelated answer",
-                stopReason: "stop",
-                timestamp: Date.now(),
-              },
-            },
-          );
+          await publish("Unrelated answer");
           return;
         }
-        assert.ok(turn.userTurnTranscriptRecorder);
-        assert.ok(turn.userTurnTranscriptRecorder.hasPersisted());
-        assert.ok(turn.userTurnTranscriptRecorder.getAdmissionReceipt());
-        await turn.saveUserMessage();
         const [attachment, ...others] = turn.availableAttachments ?? [];
         assert.ok(attachment);
         assert.equal(others.length, 0);
@@ -163,17 +129,7 @@ void test("first turn admission at the member storage limit", async (t) => {
         const [file] = projectToolResult("file", committed).files ?? [];
         assert.ok(file);
         await turn.file(file);
-        await appendTranscriptMessage(
-          { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-          {
-            message: {
-              role: "assistant",
-              content: "Synthetic answer",
-              stopReason: "stop",
-              timestamp: Date.now(),
-            },
-          },
-        );
+        await publish("Synthetic answer");
       },
       async steer() {
         assert.fail("No steering in this fixture.");
@@ -257,7 +213,7 @@ void test("first turn admission at the member storage limit", async (t) => {
   assert.deepEqual(reloaded.messages, []);
   assert.equal(dispatches, 0);
   assert.deepEqual(await readBobsChat(), bobsChat);
-  // The attachment fits, but the transcript does not. No unowned file can survive rollback.
+  // The attachment fits, but the first journal generation does not.
   await truncate(fill, 128);
   const usage = await (await call("alice", "/storage/chats", alice)).json();
   await truncate(fill, 128 + usage.limitBytes - usage.usedBytes - availableAfterHold - 16 * 1024);
@@ -288,8 +244,8 @@ void test("first turn admission at the member storage limit", async (t) => {
     ...draft,
     text: "x".repeat(12 * 1024),
   });
-  assert.equal(rollback.status, 413, await rollback.clone().text());
-  assert.equal((await rollback.json()).error.code, "quota_exceeded");
+  assert.equal(rollback.status, 200, await rollback.clone().text());
+  assert.match(await rollback.text(), /"type":"error","code":"quota_exceeded"/u);
   assert.equal((await call("alice", recovery, alice)).status, 404);
   assert.deepEqual(await readdir(path.dirname(dir)), directories);
   const invalidAttachment = await call("alice", "/first-turns", alice, {
@@ -300,7 +256,8 @@ void test("first turn admission at the member storage limit", async (t) => {
   // Only durable diagnostics, not the rolled-back reservations, reduce the active turn's budget.
   const diagnosticsBytes = (await usedWhileHeld()) - beforeFailures;
   spendRemainder.resolve(availableAfterHold - diagnosticsBytes);
-  assert.match(await held.text(), /"type":"done"/u);
+  const quotaProbeStream = await held.text();
+  assert.ok(quotaProbePassed, quotaProbeStream);
   await rm(fill);
   const competing = await Promise.all([
     call("alice", "/first-turns", alice, draft),
@@ -389,10 +346,16 @@ void test("first turn admission at the member storage limit", async (t) => {
           const command: unknown = deserialize(workerRequest.input);
           if (
             isRecord(command) &&
-            command.type === "session.turn.commit" &&
+            command.type === "session.entries.replace" &&
             isRecord(command.input) &&
-            isRecord(command.input.options) &&
-            command.input.options.expectedSessionId === lostTarget.chatId
+            Array.isArray(command.input.replacements) &&
+            command.input.replacements.some(
+              (replacement: unknown) =>
+                isRecord(replacement) &&
+                isRecord(replacement.entry) &&
+                replacement.entry.sessionId === lostTarget.chatId &&
+                isRecord(replacement.entry.protectedSdkJournal),
+            )
           ) {
             intercepted = true;
             heldReply.resolve(() => EventEmitter.prototype.emit.call(this, workerEvent, ...args));

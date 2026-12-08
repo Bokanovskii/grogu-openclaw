@@ -129,7 +129,6 @@ test("the protected host sends its real automation tool catalog through the disp
     "active",
     (_body, respond) => respond({ role: "assistant", content: expectedReply }, true),
     false,
-    undefined,
     false,
     { scripts, nativeDispatcher: "public" },
     "owner-proof",

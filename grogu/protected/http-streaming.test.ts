@@ -14,10 +14,6 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
-import {
-  appendTranscriptMessage,
-  loadTranscriptEvents,
-} from "../../src/config/sessions/session-accessor.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { createStorageValueEncryption } from "../../src/storage/encryption.js";
@@ -25,6 +21,7 @@ import { addProtectedSubject } from "./admission-store.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { processLoadNotes } from "./process-load.js";
+import { admitSyntheticReply, publishSyntheticReply } from "./sharing-fixture.test-support.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import type { ProtectedTurn } from "./turns.js";
 
@@ -145,7 +142,7 @@ void test("protected chunks publish without remote access work and stop at local
     );
   };
   const setup = async (subject: string) => {
-    // A human member's first /me opens their private Main, which needs an approved admission.
+    // Admit the member before creating their chat.
     await addProtectedSubject(stateDir, { issuer: origin, subject });
     const me = await (await call(subject, "/me")).json();
     const created = await call(subject, "/chats", { method: "POST", body: "{}" });
@@ -188,6 +185,7 @@ void test("protected chunks publish without remote access work and stop at local
   let streamingAccessMs = 0;
   let streamingWallMs = 0;
   run = async (turn) => {
+    const publish = await admitSyntheticReply(turn);
     await turn.revalidate();
     turn.markStep("runnerStarting");
     turn.markTiming("providerRequestStartMs");
@@ -236,20 +234,7 @@ void test("protected chunks publish without remote access work and stop at local
     streamingChecks = remoteChecks - before;
     streamingAccessMs = accessElapsedMs - beforeMs;
     streamingWallMs = performance.now() - beforeTime;
-    for (const message of [
-      { role: "user", content: turn.input.text },
-      {
-        role: "assistant",
-        content: Array.from({ length: 12 }, (_, i) => `chunk-${i}`).join(""),
-        stopReason: "stop",
-      },
-    ]) {
-      turn.assertCurrent();
-      await appendTranscriptMessage(
-        { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-        { message },
-      );
-    }
+    await publish(Array.from({ length: 12 }, (_, i) => `chunk-${i}`).join(""));
   };
   const response = await start("smooth", smooth.profileId, smooth.route);
   assert.equal(response.status, 200);
@@ -416,15 +401,7 @@ void test("protected chunks publish without remote access work and stop at local
         retryInMs: 15_000,
       });
       turn.progress?.({ type: "progress", phase: "responding" });
-      for (const message of [
-        { role: "user", content: turn.input.text },
-        { role: "assistant", content: "Synthetic reply", stopReason: "stop" },
-      ]) {
-        await appendTranscriptMessage(
-          { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-          { message },
-        );
-      }
+      await publishSyntheticReply(turn, "Synthetic reply");
     };
     for (const capabilities of [undefined, "files-v1,turn-progress-v1"]) {
       const turnResponse = await call("load-progress", `${member.route}/turns`, {
@@ -476,14 +453,9 @@ void test("protected chunks publish without remote access work and stop at local
     let turnCount = 0;
     run = async (turn) => {
       turnCount++;
+      const publish = await admitSyntheticReply(turn);
       const searchId = `call_search_${turnCount}`;
       const fetchId = `call_fetch_${turnCount}`;
-      const append = (message: object) =>
-        appendTranscriptMessage(
-          { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-          { message },
-        );
-      await append({ role: "user", content: turn.input.text, timestamp: Date.now() });
       await turn.activity({
         id: searchId,
         kind: "search",
@@ -492,7 +464,7 @@ void test("protected chunks publish without remote access work and stop at local
         tool: "Web search",
         detail: { query: "weather in Seattle" },
       });
-      await turn.activity({
+      const search = {
         id: searchId,
         kind: "search",
         label: "Searching the web",
@@ -500,62 +472,20 @@ void test("protected chunks publish without remote access work and stop at local
         tool: "Web search",
         finishedAt,
         detail: { query: "weather in Seattle", count: 2 },
-      });
-      await append({
-        role: "assistant",
-        provider: "sparky",
-        model: "synthetic",
-        api: "openai-completions",
-        content: [
+      } satisfies ProtectedActivity;
+      await turn.activity(search);
+      await publish("Synthetic reply", {
+        activity: [
+          search,
           {
-            type: "toolCall",
-            id: searchId,
-            name: "web_search",
-            arguments: { query: "weather in Seattle" },
-          },
-          {
-            type: "toolCall",
+            kind: "fetch",
             id: fetchId,
-            name: "web_fetch",
-            arguments: { url: "https://docs.example.com/private/path?token=synthetic" },
+            label: "Fetching a source",
+            status: "failed",
+            tool: "Web page",
+            detail: { target: "docs.example.com", failure: "interrupted" },
           },
         ],
-        usage: { input: 10, output: 2 },
-        stopReason: "toolUse",
-        timestamp: Date.now(),
-      });
-      await append({
-        role: "toolResult",
-        toolCallId: searchId,
-        toolName: "web_search",
-        content: [],
-        details: {
-          results: [
-            { title: "One", url: "https://example.com/one" },
-            { title: "Two", url: "https://example.com/two" },
-          ],
-        },
-        isError: false,
-        timestamp: finishedAt,
-      });
-      await append({
-        role: "toolResult",
-        toolCallId: fetchId,
-        toolName: "web_fetch",
-        content: [{ type: "text", text: "Tool result missing." }],
-        details: { openclawSyntheticMissingToolResult: true },
-        isError: true,
-        timestamp: finishedAt + 5,
-      });
-      await append({
-        role: "assistant",
-        provider: "sparky",
-        model: "synthetic",
-        api: "openai-completions",
-        content: "Synthetic reply",
-        usage: { input: 12, output: 3 },
-        stopReason: "stop",
-        timestamp: Date.now(),
       });
     };
     for (const negotiated of [false, true]) {
@@ -607,7 +537,6 @@ void test("protected chunks publish without remote access work and stop at local
       ).chat.messages.flatMap(
         (message: { activity?: ProtectedActivity[] }) => message.activity ?? [],
       ) as ProtectedActivity[];
-    // Saved rows are rebuilt from the transcript, so details need no receipt or new storage.
     const owned = await read("activity-details-v1");
     assert.equal(owned.length, 4);
     for (const turn of [1, 2]) {
@@ -635,7 +564,6 @@ void test("protected chunks publish without remote access work and stop at local
         },
       );
     }
-    assert.doesNotMatch(JSON.stringify(owned), /private|token/u);
     const legacy = await read();
     assert.equal(legacy.length, 4);
     assert.ok(legacy.every((item) => Value.Check(preDetailsActivity, item)));
@@ -644,11 +572,7 @@ void test("protected chunks publish without remote access work and stop at local
     const member = await setup("activity-file");
     let created: { id: string; version: string } | undefined;
     run = async (turn) => {
-      const append = (message: object) =>
-        appendTranscriptMessage(
-          { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-          { message },
-        );
+      const publish = await admitSyntheticReply(turn);
       const action = created
         ? { action: "delete" as const, id: created.id, expectedVersion: created.version }
         : {
@@ -659,48 +583,26 @@ void test("protected chunks publish without remote access work and stop at local
           };
       const callId = created ? "call_file_delete" : "call_file_create";
       const result = await turn.fileActions?.execute(action);
-      await turn.activity({
+      const activity = {
         id: callId,
         kind: "tool",
         label: "Working on a file",
         status: "done",
         tool: "File",
         detail: created ? { action: "delete" } : { action: "create", file: "report.pdf" },
-      });
+      } satisfies ProtectedActivity;
+      await turn.activity(activity);
       if (!created) {
         assert.ok(Value.Check(ProtectedFileMutationResponseSchema, result));
         created = { id: result.artifact.id, version: result.artifact.version };
       }
-      await append({ role: "user", content: turn.input.text, timestamp: Date.now() });
-      await append({
-        role: "assistant",
-        provider: "sparky",
-        model: "synthetic",
-        api: "openai-completions",
-        content: [{ type: "toolCall", id: callId, name: "file", arguments: action }],
-        usage: { input: 1, output: 1 },
-        stopReason: "toolUse",
-        timestamp: Date.now(),
-      });
-      await append({
-        role: "toolResult",
-        toolCallId: callId,
-        toolName: "file",
-        content: [],
-        details: result,
-        isError: false,
-        timestamp: Date.now(),
-      });
-      await append({
-        role: "assistant",
-        provider: "sparky",
-        model: "synthetic",
-        api: "openai-completions",
-        content: "Synthetic reply",
-        usage: { input: 1, output: 1 },
-        stopReason: "stop",
-        timestamp: Date.now(),
-      });
+      await publish(
+        "Synthetic reply",
+        { activity: [activity] },
+        {
+          activityFileIds: action.action === "create" && created ? [[callId, created.id]] : [],
+        },
+      );
     };
     const turn = (capabilities: string) =>
       call("activity-file", `${member.route}/turns`, {
@@ -758,81 +660,26 @@ void test("protected chunks publish without remote access work and stop at local
         ),
         { additionalProperties: false },
       );
-      let target: (ProtectedTurn["target"] & { sessionId: string }) | undefined;
       let turnCount = 0;
       run = async (turn) => {
         turnCount++;
-        target = { ...turn.target, sessionId: turn.id };
+        const publish = await admitSyntheticReply(turn);
         const callId = `call_${turnCount}`;
-        const append = (message: object) =>
-          appendTranscriptMessage(
-            { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-            { message },
-          );
-        await append({ role: "user", content: turn.input.text, timestamp: Date.now() });
         await turn.activity({
           id: callId,
           kind: "search",
           label: "Searching the web",
           status: "running",
         });
-        await turn.activity({
+        const activity = {
           id: callId,
           kind: "search",
           label: "Searching the web",
           status: "done",
           durationMs: 1840,
-        });
-        turn.activityTimed(callId, 1840);
-        await append({
-          role: "assistant",
-          provider: "sparky",
-          model: "synthetic",
-          api: "openai-completions",
-          content: [{ type: "toolCall", id: callId, name: "web_search", arguments: {} }],
-          usage: { input: 10, output: 2 },
-          stopReason: "toolUse",
-          timestamp: Date.now(),
-        });
-        await append({
-          role: "toolResult",
-          toolCallId: callId,
-          toolName: "web_search",
-          content: [],
-          details: {},
-          isError: false,
-          timestamp: Date.now(),
-        });
-        turn.modelRequest({
-          requestId: randomUUID(),
-          provider: "sparky",
-          model: "synthetic",
-          workClass: null,
-          outcome: "completed",
-          usageSource: "native_terminal",
-          wallDurationMs: null,
-          queueWaitMs: null,
-          timeToHeadersMs: null,
-          timeToFirstByteMs: null,
-          timeToFirstOutputMs: null,
-          timeToFirstTextMs: null,
-          timeToFirstReasoningMs: null,
-          inputTokens: 10,
-          outputTokens: 2,
-          cacheReadTokens: null,
-          cacheWriteTokens: null,
-          reasoningTokens: null,
-        });
-        await append({
-          role: "assistant",
-          provider: "sparky",
-          model: "synthetic",
-          api: "openai-completions",
-          content: "Synthetic reply",
-          usage: { input: 12, output: 3 },
-          stopReason: "stop",
-          timestamp: Date.now(),
-        });
+        } satisfies ProtectedActivity;
+        await turn.activity(activity);
+        await publish("Synthetic reply", { activity: [activity] });
       };
       const capabilities = "activity-timing-v1";
       for (const negotiated of [false, true]) {
@@ -880,120 +727,27 @@ void test("protected chunks publish without remote access work and stop at local
       );
       assert.ok(legacy.every((item) => !("durationMs" in item)));
       assert.ok(legacy.every((item) => Value.Check(legacyActivity, item)));
-      assert.ok(target);
-      const stored = (
-        await loadTranscriptEvents({ ...target, env: { OPENCLAW_STATE_DIR: stateDir } })
-      ).flatMap((event) => (isRecord(event) && isRecord(event.message) ? [event.message] : []));
-      const receipts = stored.flatMap((message) =>
-        isRecord(message.protectedRunUsage) ? [message.protectedRunUsage] : [],
-      );
-      assert.equal(receipts.length, 2);
-      for (const receipt of receipts) {
-        assert.equal(typeof receipt.inputTokens, "number");
-        assert.ok(isRecord(receipt.activityDurations));
-        assert.deepEqual(Object.values(receipt.activityDurations), [1840]);
-      }
     },
   );
-  await t.test("last query totals include steering in both stream and saved chat", async () => {
+  await t.test("journal usage agrees in the stream and saved chat", async () => {
     const query = await setup("query-tokens");
-    const request = (turn: ProtectedTurn, inputTokens: number, outputTokens: number | null) =>
-      turn.modelRequest({
-        requestId: randomUUID(),
-        provider: "sparky",
-        model: "synthetic",
-        workClass: null,
-        outcome: "completed",
-        usageSource: "native_terminal",
-        wallDurationMs: null,
-        queueWaitMs: null,
-        timeToHeadersMs: null,
-        timeToFirstByteMs: null,
-        timeToFirstOutputMs: null,
-        timeToFirstTextMs: null,
-        timeToFirstReasoningMs: null,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens: null,
-        cacheWriteTokens: null,
-        reasoningTokens: null,
-      });
-    const append = async (turn: ProtectedTurn, message: object) => {
-      await appendTranscriptMessage(
-        { ...turn.target, sessionId: turn.id, env: { OPENCLAW_STATE_DIR: stateDir } },
-        { message },
-      );
-    };
-    const reply = (input: number, output: number) => ({
-      role: "assistant",
-      provider: "sparky",
-      model: "synthetic",
-      api: "openai-completions",
-      content: "Synthetic reply",
-      usage: { input, output },
-      stopReason: "stop",
-      timestamp: Date.now(),
-    });
-    run = async (turn) => {
-      await turn.saveUserMessage();
-      request(turn, 1_000, 100);
-      await append(turn, reply(1_000, 100));
-    };
-    assert.match(
-      await (await start("query-tokens", query.profileId, query.route)).text(),
-      /"type":"done"/u,
-    );
-    run = async (turn) => {
-      await turn.saveUserMessage();
-      request(turn, 100, 10);
-      await append(turn, {
-        ...reply(3, 10),
-        usage: { input: 3, cacheRead: 97, output: 10 },
-        stopReason: "toolUse",
-      });
-      // Accepted steering is a user row inside this same run, not a new HTTP turn.
-      await append(turn, { role: "user", content: "A steering addition", timestamp: Date.now() });
-      request(turn, 200, 20);
-      await append(turn, reply(200, 20));
-    };
-    const result = await start("query-tokens", query.profileId, query.route);
-    const events = (await result.text())
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-    assert.equal(events.at(-1)?.type, "done");
-    assert.deepEqual(events.at(-2), {
-      type: "usage",
-      contextTokens: 200,
-      inputTokens: 300,
-      outputTokens: 30,
-    });
-    const completed = await (await call("query-tokens", query.route)).json();
-    assert.deepEqual(completed.usage, {
-      contextTokens: 200,
-      inputTokens: 300,
-      outputTokens: 30,
-      provider: "sparky",
-      model: "synthetic",
-    });
-    for (const incomplete of [false, true]) {
+    for (const usage of [
+      { contextTokens: 200, inputTokens: 300, outputTokens: 30 },
+      { contextTokens: 50, inputTokens: 100 },
+    ]) {
+      const replyUsage = { ...usage, provider: "sparky" as const, model: "synthetic" };
       run = async (turn) => {
-        await turn.saveUserMessage();
-        request(turn, 50, 5);
-        if (incomplete) {
-          request(turn, 50, null);
-        }
-        await append(turn, reply(50, 5));
+        const publish = await admitSyntheticReply(turn);
+        await publish("Synthetic reply", undefined, { replyUsage });
       };
       const next = await start("query-tokens", query.profileId, query.route);
-      assert.match(await next.text(), /"type":"done"/u);
-      assert.deepEqual((await (await call("query-tokens", query.route)).json()).usage, {
-        contextTokens: 50,
-        inputTokens: incomplete ? 100 : 50,
-        ...(incomplete ? {} : { outputTokens: 5 }),
-        provider: "sparky",
-        model: "synthetic",
-      });
+      const events = (await next.text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.equal(events.at(-1)?.type, "done");
+      assert.deepEqual(events.at(-2), { type: "usage", ...usage });
+      assert.deepEqual((await (await call("query-tokens", query.route)).json()).usage, replyUsage);
     }
   });
   for (const kind of ["expiry", "logout", "revoke", "stop"] as const) {
@@ -1103,10 +857,11 @@ void test("protected chunks publish without remote access work and stop at local
     const hold = Promise.withResolvers<void>();
     releaseHeld = hold.resolve;
     run = async (turn) => {
-      await turn.saveUserMessage();
+      const publish = await admitSyntheticReply(turn);
       accepted.resolve();
       await hold.promise;
       await turn.delta("accepted response");
+      await publish("accepted response");
     };
     const acceptedResponse = await start("maintenance", active.profileId, active.route);
     await accepted.promise;

@@ -18,7 +18,6 @@ import { runEmbeddedAgent } from "../../src/agents/embedded-agent-runner/run.js"
 import { queueGuardedEmbeddedAgentMessageWithOutcomeAsync } from "../../src/agents/embedded-agent-runner/runs.js";
 import { FailoverError } from "../../src/agents/failover/error.js";
 import { withoutModelRequestTelemetry } from "../../src/agents/model-request-telemetry.js";
-import { withPreparedModelRuntimePluginGenerationScope } from "../../src/agents/prepared-model-runtime-generation-scope.js";
 import {
   createRequestModelCredential,
   withRequestModelDestination,
@@ -31,10 +30,8 @@ import {
 import { withHostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
 import { makeZeroUsageSnapshot, type NormalizedUsage } from "../../src/agents/usage.js";
 import { getReplyPayloadMetadata } from "../../src/auto-reply/reply-payload.js";
-import type { FollowupRun } from "../../src/auto-reply/reply/queue.js";
 import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
 import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
-import { readSessionEntryReadOnlyInWorker } from "../../src/config/sessions/session-entry-read-runtime.js";
 import {
   appendExactAssistantMessageToSessionTranscript,
   type SessionTranscriptAssistantMessage,
@@ -48,7 +45,6 @@ import {
   parseGithubCopilotBoundToken,
 } from "../../src/plugin-sdk/github-copilot-domain.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
-import { withPluginRuntimeGenerationScope } from "../../src/plugins/runtime/generation-scope.js";
 import { setCommandLaneConcurrency } from "../../src/process/command-queue.js";
 import { createUserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
 import {
@@ -122,10 +118,7 @@ import {
   scriptInputs,
   openScriptSession,
 } from "./turn-runner-context.js";
-import {
-  protectedTurnRuntimeInput,
-  type createProtectedSharedTurnRuntime,
-} from "./turn-runtime.js";
+import type { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 import type { ProtectedTurnMark } from "./turn-timing.js";
 import type { ProtectedTurn, ProtectedTurns, TurnInput } from "./turns.js";
 const protectedTurnExecutionLane = "protected-turns";
@@ -760,7 +753,6 @@ async function runOwnerCopilotChat(
             turn.assertCurrent();
             const elapsed = Math.max(0, Math.round(performance.now() - startedAt));
             turn.toolTiming("search", elapsed);
-            turn.activityTimed(activity.id, elapsed);
             await turn.activity({
               ...running,
               ...(outcome && { detail: outcome }),
@@ -1065,7 +1057,6 @@ export function createCanonicalProtectedTurns(options: {
           );
           if (activity && durationMs !== undefined) {
             activity.durationMs = durationMs;
-            turn.activityTimed(activity.id, durationMs);
           }
           if (activity) {
             const tool = activityToolName(data.name);
@@ -1314,141 +1305,6 @@ export function createCanonicalProtectedTurns(options: {
           revalidateProviderRetry: turn.revalidate,
         });
         credential = requestCredential;
-        let beforeCompaction: (() => Promise<void>) | undefined;
-        if (memberMemory && turn.sessionEntry) {
-          const memory = memberMemory;
-          const sessionFile = formatSqliteSessionFileMarker({
-            ...turn.target,
-            sessionId: turn.id,
-          });
-          const followupRun: FollowupRun = {
-            prompt: turn.input.text,
-            enqueuedAt: Date.now(),
-            abortSignal: turn.signal,
-            run: {
-              agentId: turn.target.agentId,
-              agentDir: options.agentDir,
-              sessionId: turn.id,
-              sessionKey: turn.target.sessionKey,
-              sessionFile,
-              workspaceDir: options.workspaceDir,
-              config,
-              provider,
-              model,
-              ...(accountModel
-                ? { thinkingCatalog: [{ ...accountModel.definition, provider }] }
-                : {}),
-              modelSelectionLocked: true,
-              timeoutMs: MAX_TIMER_TIMEOUT_MS,
-              blockReplyBreak: "text_end",
-              extraSystemPrompt: systemPrompt,
-              skillsSnapshot: turn.agent.skillsSnapshot,
-            },
-          };
-          const flushMemberMemory = async (forceMemberFlush: boolean) => {
-            const currentEntry = forceMemberFlush
-              ? await readSessionEntryReadOnlyInWorker(
-                  {
-                    agentId: turn.target.agentId,
-                    sessionKey: turn.target.sessionKey,
-                    storePath: turn.target.storePath,
-                    readConsistency: "latest",
-                  },
-                  turn.assertCurrent,
-                )
-              : turn.sessionEntry;
-            if (
-              !currentEntry ||
-              currentEntry.sessionId !== turn.sessionEntry?.sessionId ||
-              currentEntry.lifecycleRevision !== turn.sessionEntry.lifecycleRevision
-            ) {
-              throw new Error("Member memory flush session changed.");
-            }
-            const [{ acquireAgentRunPreparedModelRuntime }, { runMemoryFlushIfNeeded }] =
-              await Promise.all([
-                import("../../src/agents/prepared-model-runtime.js"),
-                import("../../src/auto-reply/reply/agent-runner-memory.js"),
-              ]);
-            await using runtime = await acquireAgentRunPreparedModelRuntime(
-              protectedTurnRuntimeInput(
-                {
-                  config,
-                  agentId: turn.target.agentId,
-                  agentDir: options.agentDir,
-                  workspaceDir: options.workspaceDir,
-                },
-                provider,
-                model,
-              ),
-              { catalogMode: "static", abortSignal: turn.signal },
-            );
-            let runtimeActive = true;
-            const flushed = await (async () => {
-              try {
-                return await withPreparedModelRuntimePluginGenerationScope(
-                  runtime.pluginGeneration,
-                  () => {
-                    const runFlush = () =>
-                      withoutModelRequestTelemetry(
-                        () =>
-                          withPluginRuntimeGenerationScope(runtime.snapshot, () =>
-                            withHostSessionAccess(turn.sessionAccess, () =>
-                              runMemoryFlushIfNeeded({
-                                cfg: config,
-                                followupRun,
-                                promptForEstimate: turn.input.text,
-                                defaultModel: model,
-                                resolvedVerboseLevel: "off",
-                                sessionEntry: currentEntry,
-                                sessionKey: turn.target.sessionKey,
-                                storePath: turn.target.storePath,
-                                isHeartbeat: false,
-                                abortSignal: turn.signal,
-                                forceMemberFlush,
-                                memberMemory: {
-                                  audience: memory.binding.audience,
-                                  assertCurrent: turn.assertCurrent,
-                                  requestModelCredential: requestCredential.handle,
-                                  executionLane: protectedTurnExecutionLane,
-                                  userFileScope,
-                                  bindDelegated: memory.bindDelegated,
-                                },
-                              }),
-                            ),
-                          ),
-                        undefined,
-                        turn.modelRequest,
-                      );
-                    return forceMemberFlush
-                      ? runFlush()
-                      : withProtectedGatewayAuthority(config, turn, runFlush);
-                  },
-                  () => (runtimeActive ? runtime.snapshot : undefined),
-                );
-              } finally {
-                runtimeActive = false;
-              }
-            })();
-            await turn.revalidate();
-            if (
-              flushed.outcome === "failed" ||
-              flushed.outcome === "exhausted" ||
-              (forceMemberFlush && flushed.outcome !== "completed")
-            ) {
-              throw new ProtectedError(
-                503,
-                "unavailable",
-                "Memory could not be saved before compaction. Please try again.",
-              );
-            }
-          };
-          await flushMemberMemory(false);
-          beforeCompaction = () => {
-            replaySafe = false;
-            progress?.savingMemory();
-            return flushMemberMemory(true);
-          };
-        }
         turn.markStep("runnerStarting");
         const researchSession = turn.researchPass
           ? SessionManager.inMemory(options.workspaceDir)
@@ -1598,7 +1454,6 @@ export function createCanonicalProtectedTurns(options: {
                     ...(turn.automationContextAccess === "isolated"
                       ? { contextIsolation: "isolated" as const }
                       : {}),
-                    beforeCompaction,
                     ...(attachmentBindings ||
                     memberMemory ||
                     researchTopics ||

@@ -4,6 +4,8 @@ import type {
   ProtectedAutomationStartRequest,
   ProtectedAutomationCreationReceipt,
   ProtectedAutomationProposal,
+  ProtectedAutomationReplyContext,
+  ProtectedAutomationReplyRequest,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import type {
@@ -32,6 +34,21 @@ export type ConversationAdmission = ProtectedChatAuthority & {
   managedAutomation?: true;
 };
 type Result = { alert: Omit<ProtectedAutomationAlert, "runId">; text: string };
+type ConversationPost = {
+  operationId: string;
+  text: string;
+  expectedLifecycleRevision?: string | null;
+  allowRoutineAlert?: true;
+  alert?: ProtectedAutomationAlert;
+  creationIntent?: ProtectedAutomationStartRequest;
+  creationReceipt?: ProtectedAutomationCreationReceipt;
+  automationProposal?: ProtectedAutomationProposal;
+  binding?: {
+    requestId: string;
+    request: ProtectedAutomationReplyRequest;
+    context: ProtectedAutomationReplyContext;
+  };
+};
 
 export function createProtectedAutomationConversations(input: {
   chats: Chats;
@@ -48,17 +65,16 @@ export function createProtectedAutomationConversations(input: {
   ): Promise<{ automationName: string } | undefined>;
   withStorage<T>(
     authority: ConversationAdmission,
-    kind: "create" | "turn" | "journal",
-    operation: (storage?: StorageAdmission) => Promise<T>,
+    kind: "create" | "journal",
+    operation: (storage: StorageAdmission) => Promise<T>,
     chatId: string,
   ): Promise<T>;
-  appendJournal?(
+  appendJournal(
     authority: ConversationAdmission,
     chatId: string,
-    message: Parameters<Chats["appendConversationMessage"]>[2],
+    message: ConversationPost,
     storage: StorageAdmission,
   ): Promise<{ messageId: string; completedAtMs: number; text: string }>;
-  requiresMainJournal?(): boolean;
   assertIdle(profileId: string, chatId: string, turnRunId?: string): void;
   creation?: {
     assertRequest?(
@@ -164,46 +180,21 @@ export function createProtectedAutomationConversations(input: {
   const append = async (
     authority: ConversationAdmission,
     chatId: string,
-    message:
-      | Parameters<Chats["appendConversationMessage"]>[2]
-      | ((
-          authority: ConversationAdmission,
-        ) => Promise<Parameters<Chats["appendConversationMessage"]>[2]>),
+    message: ConversationPost | ((authority: ConversationAdmission) => Promise<ConversationPost>),
   ) => {
     const assertCurrent = () => {
       authority.assertCurrent();
       input.assertIdle(authority.profileId, chatId, authority.turnRunId);
     };
     assertCurrent();
-    const entry = await input.chats.readEntry({ ...authority, assertCurrent }, chatId);
-    const native = input.requiresMainJournal?.();
-    const journal = entry.protectedSdkJournal || (native && entry.protectedSdkJournalPending);
-    if (native && !journal) {
-      throw new ProtectedError(
-        409,
-        "delivery_pending",
-        "The chat history is not ready for delivery.",
-      );
-    }
     return input.withStorage(
       authority,
-      journal ? "journal" : "turn",
+      "journal",
       async (storage) => {
         const admission = { ...authority, assertCurrent };
         const prepared = typeof message === "function" ? await message(admission) : message;
         assertCurrent();
-        if (journal) {
-          if (!storage || !input.appendJournal) {
-            throw new ProtectedError(503, "unavailable", "Main journal storage is unavailable.");
-          }
-          return input.appendJournal(admission, chatId, prepared, storage);
-        }
-        return input.chats.appendConversationMessage(
-          admission,
-          chatId,
-          prepared,
-          authority.chatWrite,
-        );
+        return input.appendJournal(admission, chatId, prepared, storage);
       },
       chatId,
     );
@@ -429,7 +420,7 @@ export function createProtectedAutomationConversations(input: {
     ) {
       return serial(authority, async () => {
         // A saved inbox/result is not current read authority. Publication and follow are checked
-        // again before every actual transcript append, including a retry.
+        // again before every journal append, including a retry.
         const admitted = await input.readResult(
           authority,
           result.alert.automationId,

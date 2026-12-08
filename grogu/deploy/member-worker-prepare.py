@@ -39,6 +39,7 @@ RELAY_FILES = (
     "member_worker_relay_ipc.py", "member_worker_relay_proof.py",
 )
 OWNER_RELAY_FILES = RELAY_FILES + ("member_worker_owner_inference.py",)
+RELAY_SOURCE_BUDGET = 512 * 1024
 
 
 def source_owner(name):
@@ -222,18 +223,19 @@ def relay_seed_files(sources, revision, *, owner_copilot=False):
     total = 0
     for name in sorted(expected):
         source = sources[name]
-        if not isinstance(source, str) or not 0 < len(source.encode()) <= 65536:
-            raise ValueError("Relay proof source exceeds its per-file code budget.")
-        total += len(source.encode())
-        contents = base64.b64encode(source.encode()).decode("ascii")
+        if not isinstance(source, str) or not source:
+            raise ValueError("Relay proof source must be nonempty text.")
+        content_bytes = source.encode()
+        total += len(content_bytes)
+        if total > RELAY_SOURCE_BUDGET:
+            raise ValueError("Relay proof source exceeds its combined code budget.")
+        contents = base64.b64encode(content_bytes).decode("ascii")
         result += f"""  - path: /usr/local/lib/{name}
     owner: root:root
     permissions: '0600'
     encoding: b64
     content: {contents}
 """
-    if total > 512 * 1024:
-        raise ValueError("Relay proof source exceeds its combined code budget.")
     return result
 
 

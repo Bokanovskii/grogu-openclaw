@@ -36,6 +36,10 @@ import {
   protectedUserModelText,
   renderMainAutomationPostContext,
 } from "./automation-notification-text.js";
+import {
+  AUTOMATIONS_PROPOSE_TOOL_NAME,
+  isAutomationsChatProposeParameters,
+} from "./automations-chat/contract.js";
 import { projectAutomationValidationFields } from "./automations.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { nativePublicationBuffers } from "./member-script-buffers.js";
@@ -760,7 +764,11 @@ export async function runNativeProtectedTurn(options: {
     const toolName = readWorkspaceFile ? "file" : event.name;
     const tool = tools.get(toolName);
     const parameters = readWorkspaceFile ? workspacePublication.parameters : tool?.parameters;
-    if (!tool || !parameters || !Value.Check(parameters, event.arguments)) {
+    const admittedArguments =
+      toolName === AUTOMATIONS_PROPOSE_TOOL_NAME
+        ? isAutomationsChatProposeParameters(event.arguments)
+        : parameters && Value.Check(parameters, event.arguments);
+    if (!tool || !admittedArguments) {
       noteFailure();
       if (automation) {
         return automationOutcome(

@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { ProtectedAutomationProposal } from "../../packages/gateway-protocol/src/protected-conversations.js";
-import type { ProtectedAutomationRecord } from "../../packages/gateway-protocol/src/protected.js";
+import type {
+  ProtectedAutomationModelDefault,
+  ProtectedAutomationRecord,
+  ProtectedModel,
+} from "../../packages/gateway-protocol/src/protected.js";
 import {
   isAutomationsChatProposalPatch,
   type AutomationsChatBindings,
@@ -20,6 +24,37 @@ import { isManagedResearchAutomation } from "./managed-research.js";
 
 type Authority = Parameters<typeof listProtectedAutomationRecords>[1];
 
+export type AutomationProposalModelIdentity = Pick<
+  ProtectedModel,
+  "id" | "provider" | "accountGrantId"
+>;
+
+function proposalModels<Model extends AutomationProposalModelIdentity>(catalog: readonly Model[]) {
+  const models = new Map<string, Model>();
+  const ambiguous = new Set<string>();
+  for (const model of catalog) {
+    const prior = models.get(model.id);
+    if (
+      prior &&
+      (prior.accountGrantId !== model.accountGrantId || prior.provider !== model.provider)
+    ) {
+      ambiguous.add(model.id);
+    } else {
+      models.set(model.id, model);
+    }
+  }
+  for (const id of ambiguous) {
+    models.delete(id);
+  }
+  return models;
+}
+
+export function automationProposalModelIds(
+  catalog: readonly AutomationProposalModelIdentity[],
+): string[] {
+  return [...proposalModels(catalog).keys()].toSorted();
+}
+
 function invalidProposal(errors: AutomationProposalValidationErrors) {
   return {
     status: "invalid" as const,
@@ -32,6 +67,8 @@ function invalidProposal(errors: AutomationProposalValidationErrors) {
 export function createProtectedAutomationsChatBindings(input: {
   stateDir: string;
   validationCatalog: () => Promise<AutomationValidationCatalog>;
+  proposalModelIds: readonly string[];
+  modelDefault: () => Promise<ProtectedAutomationModelDefault | undefined>;
   defaultContextAccess: "isolated" | "member";
   authority: Authority;
   revalidate: () => Promise<void>;
@@ -56,6 +93,7 @@ export function createProtectedAutomationsChatBindings(input: {
           input.authority,
         );
   return {
+    proposalModelIds: input.proposalModelIds,
     async list(params) {
       const limit = params.limit ?? 20;
       const offset = params.offset ?? 0;
@@ -85,9 +123,57 @@ export function createProtectedAutomationsChatBindings(input: {
     },
     async proposeCreate({ draft }) {
       return runCurrent(async () => {
+        const preferred = draft.model === undefined ? await input.modelDefault() : undefined;
+        const catalog = await input.validationCatalog();
+        const choices = proposalModels(catalog.models);
+        const eligibleDefault =
+          preferred &&
+          catalog.models.find(
+            ({ provider, id, accountGrantId }) =>
+              provider === preferred.provider &&
+              id === preferred.id &&
+              accountGrantId === preferred.accountGrantId,
+          );
+        const selected =
+          draft.model === undefined
+            ? preferred
+              ? eligibleDefault
+              : catalog.models[0]
+            : choices.get(draft.model);
+        if (!selected) {
+          const ids = [...choices.keys()].toSorted().join(", ");
+          return invalidProposal([
+            {
+              field: "model",
+              code: "unsupported_model",
+              message: [
+                draft.model === undefined && preferred
+                  ? "The member's saved automation default is no longer eligible."
+                  : undefined,
+                ids
+                  ? `Choose an eligible scheduled model ID: ${ids}.`
+                  : "No explicit scheduled model ID is available.",
+                draft.model !== undefined ? "Or omit model to use the member default." : undefined,
+              ]
+                .filter(Boolean)
+                .join(" "),
+            },
+          ]);
+        }
+        const { provider, id, accountGrantId } = selected;
+        const defaultThinking = preferred?.thinking;
+        const thinking =
+          draft.thinking ??
+          (defaultThinking && eligibleDefault?.thinking?.levels.includes(defaultThinking)
+            ? defaultThinking
+            : undefined);
         const validation = validateProtectedAutomationDraft(
-          draft,
-          await input.validationCatalog(),
+          {
+            ...draft,
+            model: { provider, id, ...(accountGrantId && { accountGrantId }) },
+            ...(thinking && { thinking }),
+          },
+          catalog,
           undefined,
           { defaultContextAccess: input.defaultContextAccess },
         );

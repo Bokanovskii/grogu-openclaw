@@ -10,8 +10,14 @@ import {
 } from "../../packages/gateway-protocol/src/protected.js";
 import { createGatewaySchedulerClock } from "../../src/test-utils/gateway-scheduler-clock.js";
 import { createProtectedAutomationScheduler } from "./automation-scheduler.js";
-import { createProtectedAutomationsChatBindings } from "./automations-chat.js";
-import { isAutomationsChatProposeParameters } from "./automations-chat/contract.js";
+import {
+  automationProposalModelIds,
+  createProtectedAutomationsChatBindings,
+} from "./automations-chat.js";
+import {
+  automationProposalParameters,
+  isAutomationsChatProposeParameters,
+} from "./automations-chat/contract.js";
 import {
   createProtectedAutomationCatalog,
   applyProtectedAutomationPatch,
@@ -203,7 +209,9 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   const proposals: ProtectedAutomationProposal[] = [];
   const tool = createProtectedAutomationsChatBindings({
     stateDir: "unused",
+    proposalModelIds: automationProposalModelIds(catalog.models),
     validationCatalog: async () => catalog,
+    modelDefault: async () => ({ provider: "github-copilot", id: luna.id, thinking: "medium" }),
     defaultContextAccess: "isolated",
     authority: { profileId: "fixture-owner", assertCurrent: () => {} },
     revalidate: async () => {},
@@ -217,7 +225,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
       name: "Museum hours",
       instructions: "Check the Seattle Art Museum's official opening hours.",
       whenToNotify: "Notify only when the hours change.",
-      model: { provider: luna.provider, id: luna.id },
+      model: "claude-haiku-5.5",
       thinking: "medium",
       fallbackModel: { ...baseDraft.model, thinking: "ultra" },
       schedule: { kind: "cron", expr: "0 9 * * 1", tz: "US/Pacific" },
@@ -237,9 +245,18 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
     false,
   );
   const invalid = await propose(fixture);
+  const schema = automationProposalParameters(tool.proposalModelIds);
+  assert.equal(Value.Check(schema, fixture), false);
   assert.equal(invalid.status, "invalid");
-  assert.match(invalid.message, /call automations_propose again/u);
-  assert.deepEqual(invalid.errors, [
+  assert.equal(invalid.errors[0]?.field, "model");
+  assert.equal(invalid.errors[0]?.code, "unsupported_model");
+  assert.match(invalid.errors[0]?.message ?? "", /gpt-6-luna/u);
+  const { model: _chatModel, ...defaultDraft } = fixture.draft;
+  assert.equal(Value.Check(schema, { draft: defaultDraft }), true);
+  const invalidSchedule = await propose({ draft: defaultDraft });
+  assert.equal(invalidSchedule.status, "invalid");
+  assert.match(invalidSchedule.message, /call automations_propose again/u);
+  assert.deepEqual(invalidSchedule.errors, [
     {
       field: "schedule.tz",
       code: "unsupported_schedule",
@@ -248,14 +265,14 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   ]);
   assert.deepEqual(
     projectAutomationValidationFields([
-      ...invalid.errors,
+      ...invalidSchedule.errors,
       { field: "private-value", code: "invalid_value" },
     ]),
     [{ field: "schedule.tz", code: "unsupported_schedule" }],
   );
   assert.equal(proposals.length, 0);
   fixture.draft.schedule.tz = "America/Los_Angeles";
-  const corrected = await propose(fixture);
+  const corrected = await propose({ draft: defaultDraft });
   assert.equal(corrected.status, "proposed");
   assert.equal(corrected.writeApplied, false);
   assert.equal(proposals.length, 1);
@@ -263,6 +280,7 @@ void test("a chat proposal can repair a rejected calendar time zone and publish 
   assert.deepEqual(proposals[0]?.draft.schedule, fixture.draft.schedule);
   assert.deepEqual(proposals[0]?.draft.fallbackModel, fixture.draft.fallbackModel);
   assert.equal(proposals[0]?.draft.agentId, "grogu");
+  assert.deepEqual(proposals[0]?.draft.model, { provider: luna.provider, id: luna.id });
 });
 
 void test("five-field cron validation returns schedules the protected scheduler can run", async (t) => {

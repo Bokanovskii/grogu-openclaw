@@ -281,7 +281,7 @@ export function createStorageAdmission(
   type Reservation = { profileId: string };
   type Ledger = StoredDataLedger & {
     measuredAt: number;
-    generation: number;
+    generation: number | undefined;
     reusable: boolean;
     active: Set<Reservation>;
     baseline: Map<string, { profileId: string; id: string; bytes: number }>;
@@ -364,7 +364,8 @@ export function createStorageAdmission(
       deletedAutomations: new Map<string, ProtectedAutomationStorageUsage["entries"][number]>(),
       storedDataChanges: new Array<StoredDataScanChange>(),
     };
-    const scanGeneration = generation;
+    // An open mutation can commit after its files have already been read.
+    const scanGeneration = mutations === 0 ? generation : undefined;
     scans.add(scan);
     const foreground = mode === "request" ? Promise.withResolvers<void>() : undefined;
     if (foreground) {
@@ -876,21 +877,42 @@ export function createStorageAdmission(
             }
             const settle = async () => {
               const after = await pathSize(name);
-              const growth = Math.max(0, after - before);
-              refund(bytes - Math.min(bytes, growth));
+              const delta = after - before;
               const [kind, chatId] = name.split("/");
-              if (kind === "chats" && chatId && growth) {
+              let accountedDelta = Math.max(0, delta);
+              const measuredShrink =
+                delta < 0 && mutations === 0 && account.generation === generation;
+              if (kind === memberMemoryDirectory && measuredShrink) {
+                accountedDelta = delta;
+              } else if (kind === "chats" && chatId && (delta > 0 || measuredShrink)) {
                 // A rejected upload has no chat to credit on a later deletion.
                 if (stagedFirstTurnFileBytes !== undefined) {
-                  stagedFirstTurnFileBytes += growth;
-                  return;
+                  accountedDelta = Math.max(delta, -stagedFirstTurnFileBytes);
+                  stagedFirstTurnFileBytes += accountedDelta;
+                } else {
+                  const key = chatKey(profileId, chatId);
+                  const fresh = account.postMeasurementChatFiles.get(key) ?? 0;
+                  if (fresh + delta < 0) {
+                    // Deletion also credits the baseline. Debit measured bytes here first.
+                    const baseline = [...account.baseline.values()].find(
+                      (entry) => entry.profileId === profileId && entry.id === chatId,
+                    );
+                    if (baseline && baseline.bytes >= -(fresh + delta)) {
+                      baseline.bytes += fresh + delta;
+                      accountedDelta = delta;
+                    } else {
+                      accountedDelta = -fresh;
+                    }
+                  } else {
+                    accountedDelta = delta;
+                  }
+                  account.postMeasurementChatFiles.set(key, Math.max(0, fresh + accountedDelta));
                 }
-                const key = chatKey(profileId, chatId);
-                account.postMeasurementChatFiles.set(
-                  key,
-                  (account.postMeasurementChatFiles.get(key) ?? 0) + growth,
-                );
               }
+              if (accountedDelta > delta) {
+                account.reusable = false;
+              }
+              refund(bytes - Math.min(bytes, accountedDelta));
             };
             try {
               await write();

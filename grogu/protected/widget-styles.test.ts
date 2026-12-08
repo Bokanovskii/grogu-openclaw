@@ -129,6 +129,21 @@ void test(
               <svg width="360" height="155" style="position:absolute"><rect width="360" height="155" fill="teal"/></svg>
               <p style="position:absolute;top:20px;left:20px;color:white">Play with clay</p>
             </div>
+            <div class="gift" style="max-width:520px;aspect-ratio:1.6/1;overflow:hidden;position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:14px;padding:28px;border-radius:16px">
+              <div style="position:absolute;top:-50px;right:-50px;width:200px;height:200px;background:#eee;border-radius:50%"></div>
+              <div style="position:absolute;bottom:-44px;left:-44px;width:170px;height:170px;background:#eee;border-radius:50%"></div>
+              <div>Gift card</div>
+              <div style="position:relative">
+                <div style="font-size:32px">A night at the pottery studio</div>
+                <div>Spend an evening making something together.</div>
+                <div>Start with a demonstration from the studio instructor.</div>
+                <div>Pick a color and collect your finished piece once it is fired.</div>
+                <div>Check the studio calendar for dates and pickup times.</div>
+              </div>
+              <div style="display:flex;justify-content:space-between">
+                <div>Two guests</div><div>See times</div>
+              </div>
+            </div>
           </main>`,
         ),
         "light",
@@ -145,6 +160,20 @@ void test(
       assert.ok(fixed && fixed.clippedHeight <= 1 && fixed.radius === "14px");
       assert.ok(media && media.clippedHeight > 0 && media.radius === "14px");
       assert.ok(overlay && overlay.height === media.height && overlay.clippedHeight > 0);
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 844 });
+        const gift = await card.locator(".gift").evaluate((element) => ({
+          textBottom: element.lastElementChild?.getBoundingClientRect().bottom,
+          frameBottom: element.getBoundingClientRect().bottom,
+          radius: getComputedStyle(element).borderRadius,
+        }));
+        assert.ok(
+          gift.textBottom !== undefined && gift.textBottom <= gift.frameBottom,
+          `Gift card clips its text at ${width}px`,
+        );
+        assert.equal(gift.radius, "16px");
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
     });
     await t.test(
       "a saved artifact reports when its own viewport leaves and returns to the top",

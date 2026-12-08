@@ -41,7 +41,6 @@ import {
 import { describeStartupFailure } from "./startup-failure.js";
 import { traceProtectedStartupImport } from "./startup-module-trace.js";
 import {
-  readOptionalProtectedBraveSearchKey,
   requireProtectedStorageEncryption,
   resolveProtectedStorageKeyFile,
 } from "./storage-key.js";
@@ -135,13 +134,6 @@ async function startProtectedRuntimeWithEntries({
   startupTrace: ReturnType<typeof createGatewayStartupTrace>;
 }) {
   const storageKeyPath = resolveProtectedStorageKeyFile();
-  const braveSearchKey = await readOptionalProtectedBraveSearchKey(storageKeyPath);
-  if (braveSearchKey === undefined) {
-    delete process.env.BRAVE_API_KEY;
-  } else {
-    process.env.BRAVE_API_KEY = braveSearchKey;
-  }
-  const searchProvider = braveSearchKey === undefined ? undefined : "brave";
   const { acquireProtectedStateOwner } = await import("./state-owner.js");
   const stateOwner = await acquireProtectedStateOwner(stateDir);
   if (!stateOwner) {
@@ -288,12 +280,7 @@ async function startProtectedRuntimeWithEntries({
   const admissions = await admissionStore.listProtectedAdmissions(stateDir);
   startupTrace.mark("protected.member-admission");
   const runtimeLifetime = new AbortController();
-  const baseConfig = protectedOpenClawConfig(
-    stateRoot.rootReal,
-    serviceRoot,
-    false,
-    searchProvider,
-  );
+  const baseConfig = protectedOpenClawConfig(stateRoot.rootReal, serviceRoot);
   const personalConnection = settings.localPersonalConnections
     ? await (
         await import("./installed-seaglass.js")
@@ -308,7 +295,7 @@ async function startProtectedRuntimeWithEntries({
     : undefined;
   const config =
     personalConnection || (behindReleaseEntry && settings.ownerGmail)
-      ? protectedOpenClawConfig(stateRoot.rootReal, serviceRoot, true, searchProvider)
+      ? protectedOpenClawConfig(stateRoot.rootReal, serviceRoot, true)
       : baseConfig;
   const { publishConfiguredModelRuntimeSnapshots } =
     await import("../../src/gateway/server-startup-model-runtime.js");

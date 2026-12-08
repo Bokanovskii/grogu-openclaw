@@ -87,49 +87,6 @@ export function requireProtectedStorageEncryption() {
   }
 }
 
-export async function readOptionalProtectedBraveSearchKey(
-  storageKeyPath: string,
-): Promise<string | undefined> {
-  assertProtectedStorageKeyDirectory(storageKeyPath);
-  const filename = path.join(path.dirname(storageKeyPath), "brave-search-key");
-  const refusal = () =>
-    new Error(
-      "The protected Brave Search key must be a service-owned 0600 file containing one API key.",
-    );
-  try {
-    const handle = await open(
-      filename,
-      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-    );
-    try {
-      const info = await handle.stat();
-      if (
-        !info.isFile() ||
-        info.nlink !== 1 ||
-        info.uid !== process.getuid?.() ||
-        (info.mode & 0o7777) !== 0o600 ||
-        info.size > 513
-      ) {
-        throw refusal();
-      }
-      const buffer = Buffer.alloc(514);
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      const key = buffer.toString("utf8", 0, bytesRead).replace(/\n$/u, "");
-      if (bytesRead !== info.size || !key || key.length > 512 || /[^\x21-\x7e]/u.test(key)) {
-        throw refusal();
-      }
-      return key;
-    } finally {
-      await handle.close();
-    }
-  } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
-      return undefined;
-    }
-    throw refusal();
-  }
-}
-
 async function assertDatabaseMayReceiveNewKey(
   databasePath: string,
   label: string,

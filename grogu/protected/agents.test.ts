@@ -11,6 +11,16 @@ void test("every agent reports only actions a tool result confirmed", () => {
   }
 });
 
+void test("the modern catalog advertises native web search without a host search key", () => {
+  const catalog = createProtectedAgentCatalog([protectedResearchAgent]);
+  for (const agent of catalog.listV1()) {
+    assert.ok(agent.tools.includes("web_search"), agent.id);
+  }
+  assert.ok(
+    catalog.list().every((agent) => !Array.from<string>(agent.tools).includes("web_search")),
+  );
+});
+
 void test("the host skill reader offers Travel only outside the native plugin path", () => {
   const catalog = createProtectedAgentCatalog([
     { ...protectedResearchAgent, skills: ["travel-dashboard"] },

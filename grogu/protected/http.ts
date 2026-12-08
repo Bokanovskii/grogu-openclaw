@@ -948,7 +948,7 @@ export function createProtectedHttp(options: {
   let ownerPushTestPending = false;
   let nextOwnerPushTestAt = 0;
   const agentCatalog = createProtectedAgentCatalog(options.agentExtensions);
-  const listAgentsV1 = () => agentCatalog.listV1(options.turns.webSearchAvailable === true);
+  const listAgentsV1 = () => agentCatalog.listV1();
   const fetchProtectedCopilotModels = createProtectedCopilotModelLookup();
   const chatDisclosures = createProtectedChatDisclosures();
   const mainMessagesConsent = createMainMessagesConsent(options.stateDir);
@@ -11178,7 +11178,7 @@ export function createProtectedHttp(options: {
           }
         }
         const disclosure =
-          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. When Brave Search is configured, Brave receives the search words.";
+          "Encrypted on Grogu's server. The server admin can read your chats. Your chats and generated files are stored on the server until you delete them, with no backups, so a disk failure can lose your history. The server records your last app activity, including automatic refreshes. Daily message counts, token totals, model names, and error counts do not expire. Device and visit provider credentials are used only for the current request. With your explicit Model accounts consent, the server stores your provider credential encrypted for new requests across signed-in clients and your automations. Host administrators can access server-held credentials. Agents can fetch public URLs. GitHub Copilot or a public search site receives the words used for web searches.";
         return profileJson({
           user: profileCapability
             ? accountUser(profile.displayName, await readAccountIcon())

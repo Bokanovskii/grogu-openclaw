@@ -5,7 +5,9 @@ import { parseArgs } from "node:util";
 const service = "ai.grogu.alcove-report-reader";
 const usage =
   "Usage: node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN " +
-  "[--all | REPORT_ID | --resolve REPORT_ID | --chat-id CHAT_ID | --run-id RUN_ID | --from START_MS --to END_MS] [--cursor CURSOR]";
+  "[--all | REPORT_ID | --resolve REPORT_ID | --chat-id CHAT_ID | --run-id RUN_ID | --from START_MS --to END_MS] [--cursor CURSOR]\n" +
+  "       node scripts/alcove-reports.mjs --origin HTTPS_ORIGIN " +
+  "(--health [--from START_MS] [--to END_MS] | --request ID)";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 
 async function main() {
@@ -17,6 +19,8 @@ async function main() {
       resolve: { type: "string" },
       "chat-id": { type: "string" },
       "run-id": { type: "string" },
+      health: { type: "boolean" },
+      request: { type: "string" },
       from: { type: "string" },
       to: { type: "string" },
       cursor: { type: "string" },
@@ -28,6 +32,7 @@ async function main() {
       `${usage}\n` +
         "Lists open reports across members. Use --all to include reviewed reports.\n" +
         "Use REPORT_ID for saved evidence. Use --run-id, --chat-id, or --from and --to for telemetry.\n" +
+        "Use --health for recent failures or --request ID for one run or request.\n" +
         "Use --resolve REPORT_ID to mark a report as reviewed.\n" +
         "Times are Unix milliseconds, including --from and excluding --to. Keep the output private.\n",
     );
@@ -38,8 +43,12 @@ async function main() {
   const origin = new URL(values.origin ?? "");
   const chatId = values["chat-id"];
   const runId = values["run-id"];
+  const requestId = values.request;
   const windowRequested = values.from !== undefined || values.to !== undefined;
-  const telemetry = chatId !== undefined || runId !== undefined || windowRequested;
+  const health = values.health || requestId !== undefined;
+  const telemetry = chatId !== undefined || runId !== undefined || (!health && windowRequested);
+  const from = values.from === undefined ? undefined : Number(values.from);
+  const to = values.to === undefined ? undefined : Number(values.to);
   if (
     origin.protocol !== "https:" ||
     origin.href !== `${origin.origin}/` ||
@@ -50,14 +59,16 @@ async function main() {
     (chatId !== undefined && !uuid.test(chatId)) ||
     (runId !== undefined && !uuid.test(runId)) ||
     (telemetry && values.all) ||
-    (windowRequested &&
-      (!/^\d+$/u.test(values.from ?? "") ||
-        !/^\d+$/u.test(values.to ?? "") ||
-        !Number.isSafeInteger(Number(values.from)) ||
-        !Number.isSafeInteger(Number(values.to)) ||
-        Number(values.from) >= Number(values.to)))
+    (health && (id !== undefined || values.all || telemetry || values.cursor !== undefined)) ||
+    (requestId !== undefined && (!uuid.test(requestId) || values.health || windowRequested)) ||
+    (from !== undefined && (!/^\d+$/u.test(values.from) || !Number.isSafeInteger(from))) ||
+    (to !== undefined && (!/^\d+$/u.test(values.to) || !Number.isSafeInteger(to))) ||
+    (windowRequested && !health && (from === undefined || to === undefined)) ||
+    (from !== undefined && to !== undefined && from >= to)
   ) {
-    throw new Error(usage);
+    process.stderr.write(`${usage}\n`);
+    process.exitCode = 1;
+    return;
   }
   const clientId = process.env.CF_ACCESS_CLIENT_ID;
   const clientSecret = process.env.CF_ACCESS_CLIENT_SECRET;
@@ -72,7 +83,7 @@ async function main() {
   if (!/^alcove_reports_[A-Za-z0-9_-]{43}$/u.test(token)) {
     throw new Error("The matching Keychain item does not contain a reports token.");
   }
-  const route = telemetry ? "telemetry" : `reports${id ? `/${id}` : ""}`;
+  const route = health ? "health" : telemetry ? "telemetry" : `reports${id ? `/${id}` : ""}`;
   const url = new URL(`/api/protected/v1/report-reader/${route}`, origin);
   if (values.all) {
     url.searchParams.set("status", "all");
@@ -80,6 +91,7 @@ async function main() {
   for (const [key, value] of Object.entries({
     chatId,
     runId,
+    requestId,
     from: values.from,
     to: values.to,
     cursor: values.cursor,
@@ -101,7 +113,7 @@ async function main() {
       ...(resolving ? { Origin: origin.origin, "Content-Type": "application/json" } : {}),
     },
     redirect: "error",
-    signal: AbortSignal.timeout(id || telemetry ? 60_000 : 15_000),
+    signal: AbortSignal.timeout(id || telemetry || health ? 60_000 : 15_000),
   });
   if (!response.ok || !response.headers.get("content-type")?.startsWith("application/json")) {
     process.stderr.write(

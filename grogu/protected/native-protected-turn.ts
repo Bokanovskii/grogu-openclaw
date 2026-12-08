@@ -75,6 +75,16 @@ import { providerTurnIssue, turnErrorIssue } from "./turn-diagnostics.js";
 import type { ProtectedTurn, TurnInput } from "./turns.js";
 
 type Send = Parameters<NativeSession["send"]>[0];
+const seatsDiscoveryReason = {
+  authorization_required: "Sign-in required",
+  credential_unavailable: "Could not load the connection",
+  http_error: "Seats.aero rejected the request",
+  response_too_large: "Response exceeded the relay limit",
+  unsafe_response: "Response was blocked by the relay",
+  transport_error: "Network error",
+  timeout: "Request timed out",
+} satisfies Record<NonNullable<SeatsAeroDiscovery["reason"]>, string>;
+
 const workspacePublication = {
   name: NATIVE_WORKSPACE_PUBLICATION_TOOL,
   description:
@@ -1169,20 +1179,44 @@ export async function runNativeProtectedTurn(options: {
           turn: request,
           images: turnImages,
           authority: attemptAuthority,
-          onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
+          async onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
+            const travelFailed =
+              event.phase === "settled" &&
+              event.status === "connector_failed" &&
+              event.plugin === "travel";
+            const discovery = travelFailed ? lastSeatsDiscovery : undefined;
             console.info(
               "[protected-plugin-load]",
               JSON.stringify({
                 requestId: turn.input.requestId ?? turn.runId,
                 ...event,
-                ...(event.phase === "settled" &&
-                  event.status === "connector_failed" &&
-                  event.plugin === "travel" && {
-                    connector: "seats-aero",
-                    lastDiscovery: lastSeatsDiscovery ?? null,
-                  }),
+                ...(travelFailed && { connector: "seats-aero", lastDiscovery: discovery ?? null }),
               }),
             );
+            if (travelFailed) {
+              turn.assertCurrent();
+              const id = randomUUID();
+              const discoveryReason = discovery?.reason;
+              const stage = discovery?.phase === "connect" ? "connect" : "list tools";
+              const status = discovery?.relayStatus ?? discovery?.httpStatus;
+              const label = discoveryReason
+                ? `Seats.aero could not ${stage}: ${seatsDiscoveryReason[discoveryReason]}`
+                : "Seats.aero tools could not load";
+              const activity: ProtectedActivity = {
+                id,
+                kind: "tool",
+                status: "failed",
+                label: status && status >= 400 ? `${label} (HTTP ${status})` : label,
+                ...(status && status >= 400 && { detail: { httpStatus: status } }),
+              };
+              if (activityOrder.size < 128) {
+                activityOrder.set(id, reasoningOffset);
+              }
+              await turn.activity(activity);
+              if (journalRequestId) {
+                journalActivity.set(id, activity);
+              }
+            }
           },
           ...(seatsAero && {
             onSeatsAeroDiscovery(result) {

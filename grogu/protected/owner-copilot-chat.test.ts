@@ -167,6 +167,25 @@ test("only the owner can persist the platform chat fallback; members can use it 
   const rateLimit = { reason: "rate_limit", status: 429 } as const;
   const outage = { reason: "server_error", status: 530 } as const;
   let refusal: typeof rateLimit | typeof outage | undefined;
+  let travelTurnId: string | undefined;
+  t.mock.module("./seats-aero-mcp.js", {
+    namedExports: {
+      relaySeatsAeroMcp: async (
+        ...args: Parameters<typeof import("./seats-aero-mcp.js").relaySeatsAeroMcp>
+      ) => {
+        assert.equal(JSON.parse(args[0].body ?? "").method, "initialize");
+        args[4]?.({
+          phase: "connect",
+          httpStatus: 429,
+          latencyMs: 2,
+          credentialMs: 0,
+          responseHeadersMs: 1,
+          reason: "http_error",
+        });
+        return { status: 429 };
+      },
+    },
+  });
   const scripts = createProtectedScriptBroker({
     enabled: true,
     onCleanupError: (error) => assert.fail(String(error)),
@@ -213,6 +232,20 @@ test("only the owner can persist the platform chat fallback; members can use it 
               assert.ok(
                 Buffer.byteLength(JSON.stringify(request)) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES,
               );
+              if (frame.seatsAero && !refusal) {
+                travelTurnId = frame.turnId;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "seatsRequest",
+                    turnId: frame.turnId,
+                    requestId: randomUUID(),
+                    method: "POST",
+                    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+                  },
+                };
+              }
               return {
                 ...base,
                 admitted: true,
@@ -227,7 +260,34 @@ test("only the owner can persist the platform chat fallback; members can use it 
                     : { type: "complete", turnId: frame.turnId, text: `${frame.model} reply.` },
               };
             }
+            if (frame?.type === "seatsResponse") {
+              assert.equal(frame.status, 429);
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "pluginLoad",
+                  turnId: frame.turnId,
+                  plugin: "travel",
+                  phase: "settled",
+                  status: "connector_failed",
+                  loadMs: 3,
+                  connectMs: 2,
+                  listMs: null,
+                  toolCount: 0,
+                },
+              };
+            }
             assert.ok(frame === null || frame.type === "close", frame?.type ?? "missing frame");
+            if (frame === null && travelTurnId) {
+              const turnId = travelTurnId;
+              travelTurnId = undefined;
+              return {
+                ...base,
+                admitted: true,
+                frame: { type: "complete", turnId, text: `${sparkySdkModel} reply.` },
+              };
+            }
             return { ...base, admitted: true, frame: null };
           }
           default:
@@ -242,7 +302,10 @@ test("only the owner can persist the platform chat fallback; members can use it 
     async run(turn) {
       assert.ok(turn.nativeHistory);
       return runNativeProtectedTurn({
-        turn,
+        turn: {
+          ...turn,
+          seatsAeroEligible: !refusal && turn.input.text === "Synthetic outage question.",
+        },
         scriptBroker: scripts,
         history: turn.nativeHistory,
         tools: [],
@@ -320,6 +383,17 @@ test("only the owner can persist the platform chat fallback; members can use it 
       .split("\n")
       .map((line) => JSON.parse(line));
     assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
+    if (!failure) {
+      assert.ok(
+        events.some(
+          (event) =>
+            event.type === "activity" &&
+            event.status === "failed" &&
+            event.label ===
+              "Seats.aero could not connect: Seats.aero rejected the request (HTTP 429)",
+        ),
+      );
+    }
     assert.deepEqual(events.at(-1)?.modelFallback, refusal ? marker : undefined);
     if (refusal === rateLimit) {
       assert.equal(events.at(-1)?.diagnostics?.attempts[0]?.issue?.reason, "rate_limit");

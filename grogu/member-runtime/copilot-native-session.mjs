@@ -355,19 +355,21 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sou
   const calls = new Map();
   const browserCalls = new Map();
   const hostedSearches = new Map();
+  const missingPages = new Set();
   let navigation;
-  const addSource = (value) => {
-    if (sources.size >= 20) {
-      return;
-    }
-    const url = webActivityUrl(value?.url);
+  const sourceUrl = (value) => {
+    const url = webActivityUrl(value);
     if (!url || url.username || url.password) {
       return;
     }
     url.search = "";
     url.hash = "";
-    if (url.href.length <= 1536) {
-      sources.add(url.href);
+    return url.href.length <= 1536 ? url.href : undefined;
+  };
+  const addSource = (value) => {
+    const url = sourceUrl(value?.url);
+    if (url && !missingPages.has(url) && sources.size < 20) {
+      sources.add(url);
     }
   };
   const addSources = (values) => {
@@ -505,6 +507,15 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sou
         navigation = undefined;
       }
       const httpStatus = call.nativeFetch ? data.toolTelemetry?.metrics?.httpStatusCode : undefined;
+      if (call.nativeFetch && (httpStatus === 404 || httpStatus === 200)) {
+        const page = sourceUrl(call.url);
+        if (page && httpStatus === 404) {
+          missingPages.add(page);
+          sources.delete(page);
+        } else if (page && success) {
+          missingPages.delete(page);
+        }
+      }
       if (
         success &&
         (call.webSearch ||

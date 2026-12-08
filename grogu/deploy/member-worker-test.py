@@ -761,7 +761,7 @@ else:
             (True, True, None), (True, True, "import-error"), (True, True, "space-floor"),
             (True, True, "import-headroom"), (True, True, "retained-image"),
             (True, True, "recover-then-import"), (True, True, "no-reclaim"),
-            (True, True, "unsettled-native-warmup"),
+            (True, True, "unsettled-native-warmup"), (True, True, "member-files"),
         ):
             with self.subTest(seed=seed, media_owner=media_owner, scenario=scenario), \
                     tempfile.TemporaryDirectory() as directory:
@@ -819,6 +819,8 @@ else:
                     return SimpleNamespace(free=1024**3)
 
                 def run(args, **_):
+                    if scenario == "member-files" and args[:3] == ["mount", "-t", "virtiofs"]:
+                        raise ValueError("Synthetic mount refusal.")
                     if args == control.docker("ps", "--all", "--quiet") and retained_container:
                         return 0, b"interrupted-container\n"
                     if args == control.ctr("images", "list", "--quiet"):
@@ -836,6 +838,10 @@ else:
                         patch.object(control.shutil, "disk_usage", side_effect=disk_usage), \
                         patch.multiple(control, execute=MagicMock(side_effect=run),
                                        bootstrap=MagicMock(return_value=live_ref), IMAGE_DIGEST=image,
+                                       member_files_requested=MagicMock(
+                                           return_value=scenario == "member-files"),
+                                       MEMBER_FILES_MOUNT=media_dir / "member-files",
+                                       require_root_path=MagicMock(),
                                        native_network_requested=MagicMock(return_value=True),
                                        install_native_job_network=MagicMock(return_value="grogu-native-jobs"),
                                        COPILOT_CONTROL_PROOF=True, OWNER_COPILOT=media_owner,
@@ -847,23 +853,30 @@ else:
                         control.import_runtime.assert_not_called()
                     if scenario in ("recover-then-import", "no-reclaim"):
                         self.assertEqual(refs, {live_ref.encode()})
+                    if scenario == "member-files":
+                        control.execute.assert_any_call(
+                            ["mount", "-t", "virtiofs", "-o", "nosuid,nodev", "grogu-member-files",
+                             str(media_dir / "member-files")], seconds=10)
                 if scenario in ("media", "import-error", "space-floor", "import-headroom", "no-reclaim",
-                                "unsettled-native-warmup"):
+                                "unsettled-native-warmup", "member-files"):
                     self.assertEqual(boot.phase, "failed")
                     relay.assert_not_called()
                     if scenario == "unsettled-native-warmup":
                         engine.warm_native_runtime.assert_called_once()
                     else:
                         engine.warm_native_runtime.assert_not_called()
+                    if scenario == "member-files":
+                        create_engine.assert_not_called()
                     ready = {"version": "member-worker-boot-v1", "op": "ready",
                              "bootId": boot.boot_id, "guestBootId": boot.guest_id, "control": False}
                     with patch.object(control.os, "geteuid", return_value=0):
                         result = boot.reply(ready)
                         self.assertIs(result["ready"], False)
                         self.assertEqual(result["failure"], {
-                            "phase": {"media": "media", "unsettled-native-warmup": "engine"}.get(
-                                scenario, "image-import"),
-                            "reason": "refused" if scenario in ("media", "unsettled-native-warmup")
+                            "phase": {"media": "media", "member-files": "member-files",
+                                      "unsettled-native-warmup": "engine"}.get(scenario, "image-import"),
+                            "reason": "refused" if scenario in (
+                                "media", "member-files", "unsettled-native-warmup")
                             else "no-space",
                         })
                         with self.assertRaisesRegex(ValueError, "custody is unavailable"):

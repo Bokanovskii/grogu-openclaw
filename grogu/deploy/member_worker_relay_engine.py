@@ -29,6 +29,7 @@ from member_worker_relay_protocol import COPILOT_EVENT_LIMIT, COPILOT_TEXT_BYTES
 from member_worker_relay_network import JobNetwork
 from member_worker_resources import (
     AGGREGATE_LIMITS, CGROUP, GUEST_ROOT, EXECUTION_SECONDS,
+    MEMBER_FILES_TAG, MEMBER_FILES_MOUNT,
     container_args, create_leaf, docker, verify_aggregate,
     TaskBudgetRefused, task_budget_custody, set_browser_task_budget,
 )
@@ -1128,26 +1129,37 @@ class MemoryAdmission:
 
 class Engine:
     def __init__(self, image, seccomp, seccomp_sha256, *, native_network=None, prepare_image=None,
-                 disk_reserve=None):
+                 disk_reserve=None, member_files=False):
         self.control_fd = None
         try:
             self.admit(image, seccomp, seccomp_sha256, native_network=native_network,
-                       prepare_image=prepare_image, disk_reserve=disk_reserve)
+                       prepare_image=prepare_image, disk_reserve=disk_reserve,
+                       member_files=member_files)
         except (OSError, ValueError, RuntimeError, Refused):
             self.release()
             raise
 
     def admit(self, image, seccomp, seccomp_sha256, *, native_network=None, prepare_image=None,
-              disk_reserve=None):
+              disk_reserve=None, member_files=False):
         self.image = image
         self.seccomp = Path(seccomp)
         self.available = False
         self.native_network = native_network
         network_devices = {"lo", "eth0", "grogu-native0"} if native_network else {"lo"}
+        shared = []
+        for line in Path("/proc/self/mountinfo").read_text().splitlines():
+            mount, _, filesystem = line.partition(" - ")
+            fields = filesystem.split()
+            if fields and fields[0] in ("virtiofs", "9p"):
+                _, _, _, root, target, options, *_ = mount.split()
+                shared.append((fields[:2], root, target, set(options.split(","))))
+        share_admitted = not shared if not member_files else (
+            len(shared) == 1
+            and shared[0][:3] == (["virtiofs", MEMBER_FILES_TAG], "/", str(MEMBER_FILES_MOUNT))
+            and {"rw", "nosuid", "nodev"} <= shared[0][3])
         if (os.geteuid() != 0 or os.uname().machine != "aarch64"
                 or {p.name for p in Path("/sys/class/net").iterdir()} != network_devices
-                or any(" - virtiofs " in line or " - 9p " in line for line in
-                       Path("/proc/self/mountinfo").read_text().splitlines())):
+                or not share_admitted):
             raise Refused("not-ready")
         if not re.fullmatch(r"docker.io/library/grogu-runtime@sha256:[0-9a-f]{64}", image):
             raise Refused("not-ready")

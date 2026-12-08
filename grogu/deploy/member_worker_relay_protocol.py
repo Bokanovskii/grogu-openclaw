@@ -413,7 +413,7 @@ def validate_boot_request(value):
     return value
 
 
-BOOT_FAILURE_PHASES = {"bootstrap", "media", "image-import", "engine"}
+BOOT_FAILURE_PHASES = {"bootstrap", "media", "member-files", "image-import", "engine"}
 BOOT_FAILURE_REASONS = {"refused", "no-space"}
 
 

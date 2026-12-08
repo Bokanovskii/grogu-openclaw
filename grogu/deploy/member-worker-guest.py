@@ -29,6 +29,7 @@ if __name__ == "__main__":
 
 from member_worker_resources import (
     CGROUP, GUEST_ROOT as ROOT, TEXT_BYTES as TEXT_LIMIT, EXECUTION_SECONDS,
+    MEMBER_FILES_TAG, MEMBER_FILES_MOUNT,
     install_aggregate, create_leaf, container_args, job_policy, docker,
 )
 
@@ -427,6 +428,20 @@ def ctr(*args):
 def native_network_requested():
     return ("grogu.member_network=nat" in Path("/proc/cmdline").read_text().split()
             and globals().get("OPERATION") == "service")
+
+
+def member_files_requested():
+    return f"grogu.member_files={MEMBER_FILES_TAG}" in Path("/proc/cmdline").read_text().split()
+
+
+def mount_member_files():
+    started = time.monotonic()
+    MEMBER_FILES_MOUNT.mkdir(mode=0o700, exist_ok=True)
+    require_root_path(MEMBER_FILES_MOUNT, directory=True, mode=0o700)
+    execute(["mount", "-t", "virtiofs", "-o", "nosuid,nodev", MEMBER_FILES_TAG,
+             str(MEMBER_FILES_MOUNT)], seconds=10)
+    print(f"Member files mounted: freeBytes={shutil.disk_usage(MEMBER_FILES_MOUNT).free} "
+          f"elapsedMs={round((time.monotonic() - started) * 1000)}", flush=True)
 
 
 def install_native_job_network():
@@ -1328,6 +1343,11 @@ class GuestBoot:
             require(OWNER_COPILOT == (self.pins.get("ownerCopilot") is True),
                     "The production seed and control media disagree about owner Copilot.")
             require(self.initializing(), "Guest initialization lost its boot authority.")
+            member_files = member_files_requested()
+            if member_files:
+                phase = "member-files"
+                mount_member_files()
+                phase = "media"
             archive = MEDIA / "inputs.tar"
             inspect_service_oci(archive, IMAGE_DIGEST)
             require(self.initializing(), "Guest initialization lost its boot authority.")
@@ -1353,6 +1373,7 @@ class GuestBoot:
             native_network = install_native_job_network() if native_network_requested() else None
             engine = Engine(image, ROOT / "seccomp.json", self.pins["seccompSha256"],
                             prepare_image=prepare_image,
+                            member_files=member_files,
                             disk_reserve=SERVICE_FREE_BYTES if OWNER_COPILOT else None,
                             **({"native_network": native_network} if native_network else {}))
             if OWNER_COPILOT and native_network:

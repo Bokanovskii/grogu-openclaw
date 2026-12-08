@@ -52,6 +52,8 @@ RELEASE_ROLES = (
     ("predecessor", PROTECTED / "releases/previous"),
     ("candidate", PROTECTED / "releases/candidate"),
 )
+RELEASE_COMMIT = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
+MEDIA_PINS = "grogu/deploy/member-worker-media.py"
 RELEASE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
 CACHE_TOOLS = (
     ("node-v26.12.1/bin/node",
@@ -227,19 +229,30 @@ def release_lock(apply):
 
 
 def release_commits():
-    """Read the keep set from the installed release manifests."""
+    """Read the keep set: every full commit each installed release names.
+
+    A release names its host commit in its manifest and its guest, relay and seal
+    commits in the worker media pins it ships. Host-only releases move the host
+    commit without moving the guest, so both sources count.
+    """
     commits = {}
     for role, directory in RELEASE_ROLES:
         try:
-            manifest = json.loads((directory / "grogu-release.json").read_bytes())
+            raw = (directory / "grogu-release.json").read_bytes()
         except FileNotFoundError:
             if role == "live":
                 raise ValueError("The installed release manifest is missing.")
             continue
+        manifest = json.loads(raw)
         commit = manifest.get("sourceCommit") if isinstance(manifest, dict) else None
         if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
             raise ValueError(f"The {role} release manifest has no full source commit.")
-        commits[role] = commit
+        named = set(RELEASE_COMMIT.findall(raw.decode()))
+        try:
+            named |= set(RELEASE_COMMIT.findall((directory / MEDIA_PINS).read_text()))
+        except FileNotFoundError:
+            pass
+        commits[role] = sorted(named)
     return commits
 
 
@@ -278,7 +291,8 @@ def retire_media(apply, retiring):
                     or original.st_dev != device):
                 raise ValueError("Media must be a root-owned directory on the host volume.")
             if release:
-                roles = [role for role, commit in commits.items() if commit.startswith(release[1])]
+                roles = [role for role, named in commits.items()
+                         if any(commit.startswith(release[1]) for commit in named)]
                 if roles:
                     result["kept"].append(entry(name, f"{'+'.join(roles)} release media"))
                     continue

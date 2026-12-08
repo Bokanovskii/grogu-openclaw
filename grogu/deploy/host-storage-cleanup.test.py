@@ -1,5 +1,5 @@
 import errno
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
 import io
@@ -122,7 +122,7 @@ class HostStorageCleanup(unittest.TestCase):
     def test_release_media_retention_follows_the_installed_manifests(self):
         db, state, retiring, roles = self.media_fixture("a" * 40, "b" * 40)
         result = self.retire(db, state, retiring, roles, held={f"ai.grogu.aiare-timeout-{'d' * 8}"})
-        self.assertEqual(result["releases"], {"live": "a" * 40, "predecessor": "b" * 40})
+        self.assertEqual(result["releases"], {"live": ["a" * 40], "predecessor": ["b" * 40]})
         self.assertEqual({item["path"] for item in result["removed"]},
                          {f"ai.grogu.matched-{'c' * 8}-measurement"})
         kept = {item["path"]: item["reason"] for item in result["kept"]}
@@ -135,6 +135,55 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertIn("ai.grogu.personal-reader", result["unmanaged"])
         self.assertTrue((db / "ai.grogu.personal-reader").exists())
         self.assertEqual(list(retiring.iterdir()), [])
+
+    def test_todays_grogubot_layout_keeps_every_commit_a_release_names_and_leased_media(self):
+        # Host-only releases moved the host commit; the guest and relay stayed on b7b242a4.
+        # The active routing release holds its candidate seal and readiness proof by lease.
+        db = self.home / "db"
+        retiring = db / "ai.grogu.host-storage" / "retiring"
+        retiring.mkdir(parents=True)
+        protected = self.home / "protected"
+        pins = ('RELAY_SOURCE_REVISION = "7e5be083fae124fabd0c41922b9fa8a8bd8b1722"\n'
+                'OWNER_SERVICE_RELAY_SOURCE = ("b7b242a497f3780dd4f6ffa8442eda522239bd52", {})\n'
+                'ARCHIVE = "71e5ba797d5dfdacef415ff05d261cb70aef1bab3aedc515fe5eff680a5fc0cd"\n')
+        for directory, commit in (("service", "d309c956e94a5bad817adf45cb702f50b9c8c664"),
+                                  ("releases/previous", "d6901ffd08e65abe1a343317ab159fc558a3d22e")):
+            (protected / directory / "grogu/deploy").mkdir(parents=True)
+            (protected / directory / "grogu-release.json").write_text(
+                json.dumps({"kind": "backend", "sourceCommit": commit}))
+            (protected / directory / cleanup.MEDIA_PINS).write_text(pins)
+        roles = (("live", protected / "service"), ("predecessor", protected / "releases/previous"),
+                 ("candidate", protected / "releases/candidate"))
+        names = ["ai.grogu.member-worker", "ai.grogu.member-worker-payload",
+                 "ai.grogu.matched-26d78044-final", "ai.grogu.matched-26d78044-measurement",
+                 "ai.grogu.matched-b7b242a4-final", "ai.grogu.matched-b7b242a4-measurement",
+                 "ai.grogu.matched-e1b87c5d-final", "ai.grogu.matched-e1b87c5d-measurement",
+                 "ai.grogu.matched-release-067cb71b", "ai.grogu.aiare-timeout-a5f84e99",
+                 "ai.grogu.aiare-browser-source-18c00ae0"]
+        for name in names:
+            (db / name).mkdir()
+            (db / name / "disk.img").write_bytes(b"x" * 4096)
+        held = ("ai.grogu.matched-26d78044-final", "ai.grogu.matched-26d78044-measurement",
+                "ai.grogu.matched-release-067cb71b")
+        with ExitStack() as stack:
+            for name in held:
+                stack.enter_context(cleanup.lease(db / name / cleanup.MEDIA_LEASE,
+                                                  os.O_RDWR | os.O_CREAT))
+            result = self.retire(db, retiring.parent, retiring, roles)
+        self.assertEqual(result["failures"], [])
+        kept = {item["path"]: item["reason"] for item in result["kept"]}
+        self.assertEqual(kept, {
+            "ai.grogu.member-worker": "live worker",
+            "ai.grogu.member-worker-payload": "live worker",
+            "ai.grogu.matched-b7b242a4-final": "live+predecessor release media",
+            "ai.grogu.matched-b7b242a4-measurement": "live+predecessor release media",
+            **{name: "lease held by a running proof" for name in held},
+        })
+        self.assertEqual(sorted(item["path"] for item in result["removed"]), [
+            "ai.grogu.aiare-browser-source-18c00ae0", "ai.grogu.aiare-timeout-a5f84e99",
+            "ai.grogu.matched-e1b87c5d-final", "ai.grogu.matched-e1b87c5d-measurement"])
+        self.assertEqual(sorted(p.name for p in db.iterdir()),
+                         sorted(["ai.grogu.host-storage", *kept]))
 
     def test_media_holders_come_from_the_lsof_listing_not_its_exit_status(self):
         def probe(returncode, stdout, stderr=b""):

@@ -710,16 +710,27 @@ lease, and exports it as `GROGU_MEDIA`. When the command exits for any reason,
 the helper removes the directory. If a process still has it open, the
 five-minute job removes it later.
 
-The job keeps release media only for the commits named by the installed
-release manifests: `/Users/groguProtected/service` (live),
-`releases/previous` (predecessor), and `releases/candidate`. It reads
-`sourceCommit` from each `grogu-release.json`. Commit-keyed media from older
-proofs (`ai.grogu.matched-*`, `ai.grogu.aiare-timeout-*`,
-`ai.grogu.aiare-browser-source-*`, `ai.grogu.member-worker-cap-*`) outside that
-set is removed when no process has it open. The live worker disk
-(`ai.grogu.member-worker`) and payload are always kept. Other names are
-reported as unmanaged and left alone. If the live manifest is missing or
-invalid, the job removes no release media and records a failure.
+The job keeps release media for every commit that an installed release names:
+`/Users/groguProtected/service` (live), `releases/previous` (predecessor), and
+`releases/candidate`. A release names its host commit in `grogu-release.json`
+and its guest, relay and seal commits in the worker media pins it ships
+(`grogu/deploy/member-worker-media.py`). Host-only releases move the host commit
+but not the guest, so the job reads every full commit from both files. It also
+keeps any media whose `.grogu-media-lease` a running process holds. A release
+that stages media before it installs a candidate holds that lease for its whole
+run, for example:
+
+```sh
+sudo /usr/bin/lockf -k /private/var/db/ai.grogu.matched-<commit>-final/.grogu-media-lease \
+  RELEASE_COMMAND...
+```
+
+Commit-keyed media from older proofs (`ai.grogu.matched-*`,
+`ai.grogu.aiare-timeout-*`, `ai.grogu.aiare-browser-source-*`,
+`ai.grogu.member-worker-cap-*`) outside that set is removed when no process has
+it open. The live worker disk (`ai.grogu.member-worker`) and payload are always
+kept. Other names are reported as unmanaged and left alone. If the live manifest
+is missing or invalid, the job removes no release media and records a failure.
 
 The guest worker prunes its own OCI image cache to the live and predecessor
 images at boot and during maintenance.

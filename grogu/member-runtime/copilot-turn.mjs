@@ -437,6 +437,7 @@ async function sendTurn(
   let continuationError;
   let firstModelTurnId;
   let sawText = false;
+  let streamedMessageId;
   let idleTimer;
   const activeTools = new Set();
   const stalled = native || timeoutMs === undefined ? Promise.withResolvers() : undefined;
@@ -512,7 +513,19 @@ async function sendTurn(
         }
       }
       if (event.type === "assistant.message_delta") {
-        const text = event.data.deltaContent;
+        const { messageId, deltaContent } = event.data;
+        // Match the journal projection's paragraph break between SDK messages.
+        const text =
+          native &&
+          deltaContent &&
+          streamedMessageId &&
+          messageId &&
+          streamedMessageId !== messageId
+            ? `\n\n${deltaContent}`
+            : deltaContent;
+        if (native && deltaContent && messageId) {
+          streamedMessageId = messageId;
+        }
         if (native && !sawText && text) {
           sawText = true;
           const elapsed = Math.round(performance.now() - startedAt);

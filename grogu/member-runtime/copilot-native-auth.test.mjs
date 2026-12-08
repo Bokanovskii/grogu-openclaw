@@ -1771,7 +1771,10 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   for (const text of ["First", " second", " third"]) {
     t.mock.timers.tick(120_000);
     // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
-    session._dispatchEvent({ type: "assistant.message_delta", data: { deltaContent: text } });
+    session._dispatchEvent({
+      type: "assistant.message_delta",
+      data: { messageId: "first-message", deltaContent: text },
+    });
     const frame = await receive();
     assert.equal(frame.type, "delta");
     assert.equal(frame.text, text);
@@ -1793,8 +1796,16 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   await toolActivity("short-fetch", false);
   t.mock.timers.tick(360_000);
   await toolActivity("long-fetch", false);
+  // oxlint-disable-next-line eslint/no-underscore-dangle -- Inject a transport event into the real SDK session.
+  session._dispatchEvent({
+    type: "assistant.message_delta",
+    data: { messageId: "second-message", deltaContent: "Final answer." },
+  });
+  const paragraph = await receive();
+  assert.equal(paragraph.type, "delta");
+  assert.equal(paragraph.text, "\n\nFinal answer.");
   finish[0].resolve({
-    response: { type: "assistant.message", data: { content: "First second third" } },
+    response: { type: "assistant.message", data: { content: "Final answer." } },
   });
   await attributionRequested.promise;
   t.mock.timers.tick(100);
@@ -1802,7 +1813,7 @@ test("native Copilot keeps progressing turns and quiet tools alive, then retires
   assert.deepEqual(completion, {
     type: "complete",
     turnId: "progressing",
-    text: "First second third",
+    text: "Final answer.",
   });
   const [dispatch, firstResponse] = sdkToolExposure;
   assert.deepEqual(dispatch, { phase: "dispatch", tools: null });

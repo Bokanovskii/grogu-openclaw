@@ -196,7 +196,9 @@ const browserGuidance =
 const memberMemoryToolNames = ["memory_search", "memory_get", "memory_store"] as const;
 const researchToolNames = ["research_topics"] as const;
 const memberMemoryGuidance =
-  "Use memory_search before answering questions about the member's prior preferences or decisions. Use memory_get to read relevant excerpts. Usually save nothing. Use memory_store only for a short explicit or well-supported durable personal preference that helps future conversations. Search first and do not duplicate existing memories. Do not save chat summaries, itineraries, automation instructions, or run details. This memory belongs only to the current member.";
+  "When an answer depends on a member fact you do not already know, use memory_search with short keywords and memory_get for relevant excerpts. When the member states a durable fact useful in future chats, such as their home area, partner, or lasting preference, search for it first and use memory_store if it is new. Save only the relevant fact in a short note; for a home area, keep the city or region, not the address. Do not treat a temporary location as home or save chat summaries, itineraries, automation instructions, or run details. This memory belongs only to the current member.";
+const memberHistoryRecallGuidance =
+  "If memory does not resolve a needed member fact, use sessions_search without a sessionKey to look in the member's other chats. Use words the member might have written, such as 'I live in' or \"I'm in\" for location. Prefer the member's own recent statements over earlier assistant guesses. If the evidence is missing or conflicting, ask rather than guess.";
 export type TurnInput = {
   text: string;
   timeZone?: string;
@@ -1877,7 +1879,7 @@ export function createCanonicalProtectedTurns(options: {
           native &&
           [
             homeLocation ? `The member's saved home area is ${JSON.stringify(homeLocation)}.` : "",
-            "For an ambiguous place name, use the location in the request or conversation first.",
+            "For a local recommendation or ambiguous place name, use the location in the request or conversation first.",
             homeLocation
               ? "Otherwise start with the member's saved home area when it fits the request."
               : memberMemory
@@ -1885,9 +1887,7 @@ export function createCanonicalProtectedTurns(options: {
                 : "",
             "A time zone is only a weak search hint. Do not treat it as evidence that the member or a place is in a particular city.",
             "Confirm the place and the requested fact on its official site. If the place is still ambiguous, distinguish the matches or ask which one the member means.",
-            memberMemory
-              ? "If the member explicitly states their home area, use memory_search to avoid duplicates and memory_store to save only the coarse area, not an address or a temporary location."
-              : "",
+            "If you still don't know the area for a local recommendation, ask where to start instead of choosing an unrelated region.",
           ]
             .filter(Boolean)
             .join(" ");
@@ -1897,6 +1897,9 @@ export function createCanonicalProtectedTurns(options: {
           ...(automationTools && turn.automationChat ? [automationsChatInstructions] : []),
           ...(automationTools && turn.automationDraft ? [automationsAuthoringInstructions] : []),
           ...(memberMemory ? [memberMemoryGuidance] : []),
+          ...(memberMemory && executionTools.includes("sessions_search")
+            ? [memberHistoryRecallGuidance]
+            : []),
           ...(nativePlaceGuidance ? [nativePlaceGuidance] : []),
           ...(browserSession ? [browserGuidance] : []),
           attachmentBindings ? attachmentGuidance(turn.availableAttachments ?? []) : "",

@@ -2355,9 +2355,10 @@ runs, so chats that never use memory do not wait for it. Existing chats are not
 backfilled.
 
 Ordinary chats, itineraries, automation instructions, and run details do not
-need memory notes. Grogu saves short personal context only when it can help
-future chats. The memory tool rejects entries over 500 characters and skips
-exact duplicates. Existing notes remain unchanged.
+need memory notes. When a member states a durable fact that can help future
+chats, such as a home area or lasting preference, Grogu searches for an existing
+note before saving the new fact. The memory tool rejects entries over 500
+characters and skips exact duplicates. Existing notes remain unchanged.
 
 Before compaction, member memory examines the conversation with the selected
 model and request credential. Long conversations use consecutive bounded
@@ -2378,9 +2379,10 @@ returns 503 `unavailable`.
 For a native turn with member memory enabled, Alcove can read a coarse
 `Home location:` or `Home city:` from that member's private `USER.md`. If
 the field is absent, Alcove checks the imported personal profile and can
-search the member's saved notes when a request needs a location. A time
-zone is only a search hint. If official sources leave several places
-plausible, Alcove distinguishes them or asks which place the member means.
+search the member's saved notes when a request needs a location. If memory does
+not answer the question, Alcove can search the member's other chats for their
+own statements. A time zone is only a search hint. If the area remains unknown,
+Alcove asks where to start rather than choosing an unrelated region.
 
 Clients that support deletion opt in with `memory-v2`. The memory capability
 also includes `delete`, and note reads include an opaque `revision`. Send that

@@ -1,10 +1,15 @@
+import { randomUUID } from "node:crypto";
+import type { ProtectedChatModelFallbackStatus } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { ProtectedError } from "./errors.js";
+import { readResponseWithLimit } from "../../src/infra/http-body.js";
+import { ProtectedError, publicError } from "./errors.js";
+import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   decodeMemberWorkerChunk,
   isNativeToolNames,
   MEMBER_WORKER_CHUNK_BYTES,
   MemberWorkerFailure,
+  MemberWorkerRetirementError,
   type NativeSessionFrame,
 } from "./member-worker-contract.js";
 
@@ -25,7 +30,8 @@ function parseSparkyRequest(body: string, model: string) {
   if (!isRecord(input) || input.model !== model || !Array.isArray(input.messages)) {
     throw new ProtectedError(400, "invalid_request", "Invalid native Sparky request.");
   }
-  return { input, wireBody: JSON.stringify(input) };
+  const messages: unknown[] = input.messages;
+  return { input, messages };
 }
 
 export class NativeSparkyIdleTimeout extends Error {
@@ -38,7 +44,146 @@ export type NativeSparkyRoute = {
   baseUrl: string;
   model: string;
   resolveCredential(): Promise<string>;
+  heartbeat?: true;
 };
+
+type HeartbeatEvidence = {
+  httpStatus: number | null;
+  reason:
+    | "completed"
+    | "http_error"
+    | "invalid_completion"
+    | "transport_error"
+    | "credential_required";
+  requestMs: number;
+  cacheReadTokens?: number;
+};
+class OversizedHeartbeatResponse extends Error {}
+
+// The worker builds the real request, but never sees the heartbeat reply or runs its tools.
+class NativeSparkyHeartbeatResult extends Error {
+  constructor(readonly evidence: HeartbeatEvidence) {
+    super(evidence.reason);
+  }
+}
+
+export function prepareNativeSparkyHeartbeat(
+  route: NativeSparkyRoute,
+  scripts: Pick<ProtectedScriptBroker, "openNativeCopilot">,
+  assertCurrent: () => void,
+) {
+  const model = `sparky/${route.model}`;
+  return async (
+    lifetime: AbortSignal,
+  ): Promise<ProtectedChatModelFallbackStatus["sparkyHealth"] | null> => {
+    const started = performance.now();
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(10_000)]);
+    const authority = {
+      signal,
+      assertCurrent,
+      async revalidate() {
+        assertCurrent();
+        signal.throwIfAborted();
+      },
+    };
+    const sessionId = randomUUID();
+    let phase = "sdk_session";
+    const report = (fields: object) =>
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "protected.sparky-heartbeat",
+          at: Date.now(),
+          elapsedMs: Math.round(performance.now() - started),
+          ...fields,
+        })}\n`,
+      );
+    try {
+      // A synthetic workspace gives the ordinary new-chat SDK builder no member data.
+      const session = await scripts.openNativeCopilot(
+        { ...authority, memberId: "sparky-heartbeat", sessionId },
+        {
+          type: "open",
+          sessionId,
+          model,
+          github: null,
+          sparky: { model: route.model },
+          prepareSdk: true,
+        },
+        { ...route, heartbeat: true },
+        undefined,
+        randomUUID(),
+      );
+      try {
+        if (!(await session.claim(authority))) {
+          await session.close();
+          report({
+            phase,
+            reason: "worker_preempted",
+            httpStatus: null,
+            error: null,
+          });
+          return null;
+        }
+        phase = "provider_request";
+        await session.send({
+          authority,
+          turn: { model, prompt: "Reply with OK.", tools: [] },
+          onEvent() {},
+          async onTool() {
+            return { type: "retire" };
+          },
+        });
+        throw new Error("The SDK did not send a Sparky heartbeat request.");
+      } catch (error) {
+        try {
+          await session.close();
+        } catch (settlementError) {
+          if (!(error instanceof MemberWorkerRetirementError)) {
+            throw new MemberWorkerRetirementError(error, settlementError);
+          }
+        }
+        throw error;
+      }
+    } catch (error) {
+      if (error instanceof MemberWorkerRetirementError) {
+        report({
+          phase: "worker_cleanup",
+          reason: "heartbeat_retirement_unconfirmed",
+          httpStatus: null,
+          error: publicError(error.cause).code,
+        });
+      }
+      if (lifetime.aborted) {
+        return null;
+      }
+      const result = error instanceof MemberWorkerRetirementError ? error.primary : error;
+      if (result instanceof NativeSparkyHeartbeatResult) {
+        const available = result.evidence.reason === "completed";
+        report({
+          phase,
+          ...result.evidence,
+          error: available ? null : result.evidence.reason,
+        });
+        if (available) {
+          return "up";
+        }
+        const status = result.evidence.httpStatus;
+        return result.evidence.reason === "credential_required" ||
+          (status !== null && status >= 400 && status < 500 && status !== 429)
+          ? "unknown"
+          : "down";
+      }
+      const reason =
+        error instanceof MemberWorkerFailure && error.reason === "capacity"
+          ? "worker_capacity"
+          : signal.aborted
+            ? "timeout"
+            : "heartbeat_unavailable";
+      report({ phase, reason, httpStatus: null, error: publicError(error).code });
+      return null;
+    }
+  };
+}
 
 type RequestAuthority = {
   assertCurrent(): void;
@@ -61,36 +206,52 @@ function sparkyDestination(route: NativeSparkyRoute, path: string) {
   return destination;
 }
 
-export function prepareNativeSparkyProbe(route: NativeSparkyRoute) {
-  const destination = sparkyDestination(route, "models");
-  return async (lifetime: AbortSignal) => {
-    const credential = await route.resolveCredential();
-    if (!credential) {
-      return 401;
+async function readHeartbeatCompletion(response: Response, signal: AbortSignal) {
+  if (!response.ok) {
+    await response.body?.cancel();
+    return { reason: "http_error" } as const;
+  }
+  try {
+    const value: unknown = JSON.parse(
+      (
+        await readResponseWithLimit(response, 64 * 1024, {
+          signal,
+          onOverflow: () => new OversizedHeartbeatResponse(),
+        })
+      ).toString("utf8"),
+    );
+    const choice = isRecord(value) && Array.isArray(value.choices) ? value.choices[0] : null;
+    const message = isRecord(choice) && isRecord(choice.message) ? choice.message : null;
+    const usage = isRecord(value) && isRecord(value.usage) ? value.usage : null;
+    const hasOutput =
+      (typeof message?.content === "string" && message.content.trim().length > 0) ||
+      (typeof usage?.completion_tokens === "number" && usage.completion_tokens > 0);
+    if (
+      !isRecord(choice) ||
+      (choice.finish_reason !== "stop" && choice.finish_reason !== "length") ||
+      message?.role !== "assistant" ||
+      !hasOutput
+    ) {
+      return { reason: "invalid_completion" } as const;
     }
-    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(5000)]);
-    try {
-      const response = await fetch(destination, {
-        headers: { authorization: `Bearer ${credential}`, accept: "application/json" },
-        redirect: "error",
-        signal,
-      });
-      await response.body?.cancel();
-      return response.ok && !response.headers.get("content-type")?.includes("application/json")
-        ? 502
-        : response.status;
-    } catch (error) {
-      lifetime.throwIfAborted();
-      if (signal.aborted || error instanceof TypeError) {
-        return 502;
-      }
+    const details = isRecord(usage?.prompt_tokens_details) ? usage.prompt_tokens_details : null;
+    const cached = details?.cached_tokens;
+    return {
+      reason: "completed",
+      ...(typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0
+        ? { cacheReadTokens: cached }
+        : {}),
+    } as const;
+  } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof OversizedHeartbeatResponse)) {
       throw error;
     }
-  };
+    return { reason: "invalid_completion" } as const;
+  }
 }
 
 export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
-  const { model, resolveCredential } = route;
+  const { model, resolveCredential, heartbeat } = route;
   const destination = sparkyDestination(route, "chat/completions");
 
   return async function request(
@@ -99,7 +260,13 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
     signal: AbortSignal,
     observeTools?: ObserveTools,
   ) {
-    const { input, wireBody } = parseSparkyRequest(body, model);
+    const started = performance.now();
+    const heartbeatResult = (evidence: Omit<HeartbeatEvidence, "requestMs">) =>
+      new NativeSparkyHeartbeatResult({
+        ...evidence,
+        requestMs: Math.round(performance.now() - started),
+      });
+    const { input, messages } = parseSparkyRequest(body, model);
     signal.throwIfAborted();
     await authority.revalidate();
     signal.throwIfAborted();
@@ -109,7 +276,54 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
     signal.throwIfAborted();
     authority.assertCurrent();
     if (!credential) {
+      if (heartbeat) {
+        throw heartbeatResult({ reason: "credential_required", httpStatus: null });
+      }
       throw new ProtectedError(401, "provider_credential_required", "Connect this provider first.");
+    }
+    const post = (payload: object, requestSignal: AbortSignal, accept: string) =>
+      fetch(destination, {
+        method: "POST",
+        headers: {
+          accept,
+          authorization: `Bearer ${credential}`,
+          "content-type": "application/json",
+        },
+        redirect: "error",
+        body: JSON.stringify(payload),
+        signal: requestSignal,
+      });
+    if (heartbeat) {
+      if (
+        !messages.some(
+          (message) =>
+            isRecord(message) && (message.role === "system" || message.role === "developer"),
+        )
+      ) {
+        throw new ProtectedError(502, "invalid_request", "The SDK did not build a system prompt.");
+      }
+      // Preserve the SDK's messages and tools; only change generation controls.
+      const heartbeatBody: Record<string, unknown> = {
+        ...input,
+        stream: false,
+        tool_choice: "none",
+        max_tokens: 64,
+      };
+      delete heartbeatBody.stream_options;
+      delete heartbeatBody.max_completion_tokens;
+      let httpStatus: number | null = null;
+      let evidence: Awaited<ReturnType<typeof readHeartbeatCompletion>>;
+      try {
+        const response = await post(heartbeatBody, signal, "application/json");
+        httpStatus = response.status;
+        evidence = await readHeartbeatCompletion(response, signal);
+      } catch (error) {
+        if (!(error instanceof TypeError) && !signal.aborted) {
+          throw error;
+        }
+        throw heartbeatResult({ reason: "transport_error", httpStatus });
+      }
+      throw heartbeatResult({ httpStatus, ...evidence });
     }
     const idle = new AbortController();
     const timer = setTimeout(() => {
@@ -130,17 +344,11 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
             : null;
         observeTools(isNativeToolNames(names) ? names : null);
       }
-      const response = await fetch(destination, {
-        method: "POST",
-        headers: {
-          accept: "text/event-stream, application/json",
-          authorization: `Bearer ${credential}`,
-          "content-type": "application/json",
-        },
-        redirect: "error",
-        body: wireBody,
-        signal: AbortSignal.any([signal, idle.signal]),
-      });
+      const response = await post(
+        input,
+        AbortSignal.any([signal, idle.signal]),
+        "text/event-stream, application/json",
+      );
       progress();
       return { response, idle: idle.signal, progress, dispose };
     } catch (error) {

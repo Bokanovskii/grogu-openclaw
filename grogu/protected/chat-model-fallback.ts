@@ -17,40 +17,63 @@ export function isChatModelFallbackSettings(
   );
 }
 
-export function isSparkyOutage(failure: { reason: string; status: number | null }) {
-  return failure.status === null
-    ? failure.reason === "server_error" || failure.reason === "overloaded"
-    : failure.status >= 500;
+export function canFallbackSparkyChat({
+  reason,
+  status,
+}: {
+  reason: string;
+  status: number | null;
+}) {
+  return (
+    status === 429 ||
+    (status !== null && status >= 500) ||
+    (status === null && (reason === "server_error" || reason === "overloaded"))
+  );
 }
 
-export function canFallbackSparkyChat(failure: Parameters<typeof isSparkyOutage>[0]) {
-  return failure.status === 429 || isSparkyOutage(failure);
-}
+type SparkyHealth = ProtectedChatModelFallbackStatus["sparkyHealth"];
+const recentChatMs = 2 * 60_000;
+const latestHealthMs = 3 * 60_000;
 
 export function createSparkyHealth() {
-  let status: ProtectedChatModelFallbackStatus["sparkyHealth"] = "unknown";
-  let previous: boolean | null = null;
+  let status: SparkyHealth = "unknown";
+  let lastChatAt = -Infinity;
+  let lastHeartbeatAt = -Infinity;
+  let lastObservedAt = -Infinity;
+  let recovering = false;
   let revision = 0;
-  const observe = (available: boolean | null) => {
-    if (available !== null && available === previous) {
-      status = available ? "up" : "down";
+  const observe = (observation: SparkyHealth, now: number) => {
+    if (observation !== "up") {
+      status = observation;
+      recovering = false;
+    } else if (status !== "down" || recovering || now - lastObservedAt >= latestHealthMs) {
+      status = "up";
+      recovering = false;
+    } else {
+      recovering = true;
     }
-    previous = available;
+    lastObservedAt = now;
   };
   return {
-    status: () => status,
-    turn(available: boolean) {
-      revision++;
-      if (!available) {
-        status = "down";
+    status: () => (Date.now() - lastObservedAt >= latestHealthMs ? "unknown" : status),
+    turn(observation: SparkyHealth, observedAt = Date.now()) {
+      if (observedAt < lastObservedAt) {
+        return;
       }
-      observe(available);
+      revision++;
+      lastChatAt = observedAt;
+      observe(observation, observedAt);
     },
-    async refresh(probe: () => Promise<number>) {
+    async refresh(heartbeat: () => Promise<SparkyHealth | null>) {
+      const now = Date.now();
+      if (now - lastChatAt < recentChatMs || now - lastHeartbeatAt < recentChatMs) {
+        return;
+      }
       const started = revision;
-      const response = await probe();
-      if (revision === started) {
-        observe(response >= 200 && response < 300 ? true : response >= 500 ? false : null);
+      lastHeartbeatAt = now;
+      const observation = await heartbeat();
+      if (observation !== null && revision === started) {
+        observe(observation, now);
       }
     },
   };

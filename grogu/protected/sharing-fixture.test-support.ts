@@ -301,6 +301,7 @@ export async function createSharingFixture(
         | "ownerTestStorageSubject"
         | "readPersonalConnectionsStatus"
         | "ownerGmail"
+        | "heartbeatSparky"
         | "localForegroundCalendarList"
         | "localForegroundRecentMessages"
         | "syntheticForegroundRecentMessages"

@@ -5,6 +5,7 @@ export class ProtectedError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly providerRefusal?: { reason: "rate_limit"; status: number | null },
   ) {
     super(message);
   }
@@ -29,7 +30,8 @@ export const copilotRateLimited = () =>
 
 // Codes stay outside 401/409/412 so clients never read a provider failure as a session or chat
 // conflict. Client copy treats rate_limit and plan_limit codes as personal plan limits.
-function providerFailure({ reason, provider }: FailoverError): ProtectedError {
+function providerFailure(error: FailoverError): ProtectedError {
+  const { reason, provider } = error;
   const sparky = provider === "sparky";
   switch (reason) {
     case "rate_limit":
@@ -41,7 +43,17 @@ function providerFailure({ reason, provider }: FailoverError): ProtectedError {
         ? new ProtectedError(
             503,
             "provider_busy",
-            "Sparky could not accept this request. Try again later or choose another model.",
+            "Sparky reached its rate limit. Try again later or choose another model.",
+            {
+              reason: "rate_limit",
+              status:
+                typeof error.status === "number" &&
+                Number.isInteger(error.status) &&
+                error.status >= 400 &&
+                error.status <= 599
+                  ? error.status
+                  : null,
+            },
           )
         : new ProtectedError(
             429,

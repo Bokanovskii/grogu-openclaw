@@ -606,6 +606,54 @@ test("a new focus hint prepares a lease after the worker recovers without a fore
   assert.notEqual(starts[0], starts[1]);
 });
 
+test("a refused warm SDK exchange replaces its closed worker without another hint", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { scope } = invocation();
+  const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  let refuse = true;
+  const { broker, calls } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return { ready: true, warmAdmission: true };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op === "native.exchange") {
+      if (request.frame?.type === "open") {
+        if (refuse) {
+          refuse = false;
+          return { error: "not-ready" };
+        }
+        return { admitted: true, frame: { type: "ready", prepareSdk: true } };
+      }
+      assert.equal(request.frame, null, "Preparing a spare must not send a model turn.");
+      return { admitted: true, frame: null };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  broker.requestHot(scope, "binding", "fixture", github);
+  await setImmediate();
+  t.mock.timers.tick(250);
+  await setImmediate();
+  const recovered = await broker.takeReadyHot(scope, "binding", "fixture", github);
+  assert.equal(recovered.outcome, "ready");
+  const starts = calls.filter((request) => request.op === "native.start");
+  assert.equal(starts.length, 2);
+  const [first, replacement] = starts;
+  assert(first && replacement);
+  assert.notEqual(first.workspaceId, replacement.workspaceId);
+  assert(
+    calls.some(
+      (request, index) =>
+        request.op === "workspace.close" &&
+        request.workspaceId === first.workspaceId &&
+        index < calls.indexOf(replacement),
+    ),
+  );
+  await recovered.session.close();
+});
+
 test("interactive spare claims skip unadmitted work and refill after a guest claim", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { scope } = invocation();

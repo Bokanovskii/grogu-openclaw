@@ -1600,7 +1600,7 @@ export function createProtectedScriptBroker(options: {
         .catch(async (error: unknown) => {
           if (
             !(error instanceof MemberWorkerFailure) ||
-            error.operation !== "workspace.open" ||
+            (error.operation !== "workspace.open" && error.operation !== "native.exchange") ||
             (error.reason !== "capacity" && error.reason !== "not-ready")
           ) {
             throw error;

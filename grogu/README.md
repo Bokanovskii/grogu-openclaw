@@ -708,12 +708,23 @@ state disks in this directory. The image retirement queue owns those files.
 
 ### Retire settled worker images
 
-The general scratch sweep keeps all disk images. Use the image retirement
+The general scratch sweep keeps state disks and unknown images. In managed
+scratch, it can remove a copy of the pinned, immutable worker boot template.
+Store that copy as `runtime/root.img`, `qualified-runtime/root.img`, or
+`measurement-inputs/baseline/root.img`, at the stage root or under `work/`.
+Only a managed release stage can also settle `final-service/root.img`.
+Legacy folders do not get this exception. The sweep does not add a missing
+settlement receipt. For old stages without a receipt, establish closure and
+retire each exact stage separately.
+
+Use the image retirement
 queue for a superseded Alcove proof or recovery image under `/private/var/db`.
 You can also queue `root.img`, `control.iso`, and `seed.iso` from a named
 retired worker payload directory. The active and incoming payloads stay out
-of the queue. For old AIARE timeout and worker capacity releases, you can
-queue control and seed images from the predecessor or displaced inputs.
+of the queue. You can queue control and seed copies from closed matched measurements.
+The queue does not admit the matched releases' production media or inputs.
+For old AIARE timeout and worker capacity releases, you can queue control and
+seed images from the predecessor or displaced inputs.
 The release owner must verify that the producer stopped and released the
 image. A directory name, file age, or lack of an open file does not prove that.
 

@@ -242,6 +242,52 @@ class HostStorageCleanup(unittest.TestCase):
         self.assertEqual(self.sweep(), 1)
         self.assertFalse(stage.exists())
 
+    def test_managed_sweep_only_retires_exact_immutable_boot_templates(self):
+        root = cleanup.managed_root(self.home, os.getuid(), create=True)
+        template = b"synthetic immutable boot template"
+        cases = (
+            (root, "grogu-build-00000001", "work/runtime/root.img", template),
+            (root, "grogu-build-00000002", "work/runtime/root.img", b"x" * len(template)),
+            (root, "grogu-build-00000003", "work/runtime/disk.img", template),
+            (root, "grogu-build-00000004", "work/final-service/root.img", template),
+            (self.home, "grogu-build-00000005", "work/runtime/root.img", template),
+            (root, "grogu-build-00000006", "work/runtime/root.img", template),
+        )
+        stages = []
+        for parent, name, relative, content in cases:
+            stage = self.stage(name).rename(root / name) if parent == root else self.stage(name)
+            image = stage / relative
+            image.parent.mkdir(parents=True)
+            image.write_bytes(content)
+            os.utime(stage, (self.now - cleanup.DAY, self.now - cleanup.DAY))
+            stages.append(stage)
+        (stages[-1] / cleanup.STATE).unlink()
+        os.utime(stages[-1], (self.now - cleanup.DAY, self.now - cleanup.DAY))
+        with (patch.object(cleanup, "WORKER_BOOT_TEMPLATE_SHA256", hashlib.sha256(template).hexdigest()),
+              patch.object(cleanup, "WORKER_BOOT_TEMPLATE_BYTES", len(template))):
+            self.assertEqual(self.sweep(), 1)
+        self.assertFalse(stages[0].exists())
+        self.assertTrue(all(stage.exists() for stage in stages[1:]))
+
+    def test_root_queue_accepts_only_named_sealed_media_layouts(self):
+        for relative in (
+            "ai.grogu.matched-1008d953-measurement/measure/next/control.iso",
+            "ai.grogu.matched-1008d953-measurement/baseline/old/seed.iso",
+        ):
+            path = self.home / relative
+            path.parent.mkdir(parents=True)
+            with patch.object(cleanup, "HOST_DB", self.home):
+                self.assertEqual(cleanup.image_path(relative), path)
+        with patch.object(cleanup, "HOST_DB", self.home):
+            for relative in (
+                "ai.grogu.matched-1008d953-final/forward/next/control.iso",
+                "ai.grogu.matched-1008d953-measurement/measure/next/root.img",
+                "ai.grogu.matched-release-1ad66bf1/worker-input/control.iso",
+                "ai.grogu.matched-release-1ad66bf1/predecessor-input/control.iso",
+            ):
+                with self.assertRaisesRegex(ValueError, "outside known"):
+                    cleanup.image_path(relative)
+
     def test_p0_stages_require_producer_settlement_and_no_disk_custody(self):
         self.assertEqual(cleanup.run_stage(self.home, "p0-overlay", ["/usr/bin/true"],
                                            keep_completed=True), 0)
@@ -259,9 +305,17 @@ class HostStorageCleanup(unittest.TestCase):
 
     def test_release_finish_keeps_three_distinct_completed_revisions(self):
         root = self.home / cleanup.MANAGED
-        for digit in "abcdc":
-            self.assertEqual(cleanup.run_stage(
-                self.home, "release", ["/usr/bin/true"], revision=digit * 40), 0)
+        template = b"synthetic immutable boot template"
+        command = [sys.executable, "-c",
+                   "import os, sys; from pathlib import Path; "
+                   "path = Path(os.environ['GROGU_STAGE']) / 'work/final-service/root.img'; "
+                   "path.parent.mkdir(parents=True); path.write_bytes(sys.argv[1].encode())",
+                   template.decode()]
+        with (patch.object(cleanup, "WORKER_BOOT_TEMPLATE_SHA256", hashlib.sha256(template).hexdigest()),
+              patch.object(cleanup, "WORKER_BOOT_TEMPLATE_BYTES", len(template))):
+            for digit in "abcdc":
+                self.assertEqual(cleanup.run_stage(
+                    self.home, "release", command, revision=digit * 40), 0)
         self.assertCountEqual([cleanup.RELEASE_STAGE.fullmatch(path.name)[1][0]
                                for path in root.iterdir()], ["b", "c", "d"])
 

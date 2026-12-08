@@ -3519,6 +3519,23 @@ export function createProtectedHttp(options: {
         if (storage) {
           timing.note("storageQueueMs", storage.queueMs);
           timing.note("storageScanMs", storage.scanMs);
+          if (storage.scanReason) {
+            timing.at(
+              (
+                {
+                  unprepared: "storageScanUnprepared",
+                  nonreusable: "storageScanNonreusable",
+                  "untracked-mutation": "storageScanUntrackedMutation",
+                  "artifact-recovery": "storageScanArtifactRecovery",
+                  "accounting-change": "storageScanAccountingChange",
+                  expired: "storageScanExpired",
+                  headroom: "storageScanHeadroom",
+                  "exact-required": "storageScanExactRequired",
+                  "ledger-released": "storageScanLedgerReleased",
+                } as const
+              )[storage.scanReason],
+            );
+          }
         }
         timing.at("storageAdmitted");
         if (shutdown.signal.aborted || runs.has(id)) {

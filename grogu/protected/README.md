@@ -3773,6 +3773,9 @@ time the turn waited behind other storage admissions, which share one queue, and
 `storageScanMs` is the time it spent measuring stored data (zero when it reused
 another admission's measurement); both fall between the `aliasesPrepared` and
 `storageAdmitted` steps. They are present only when storage limits are configured.
+A `storageScan*` mark records why admission needed a full scan, such as an
+expired measurement, an untracked write, or insufficient quota for the
+reservation. The mark contains no member or storage entry identifiers.
 An idle storage refresh does not occupy the admission queue. A new chat turn,
 follow-up, or bounded storage write can use the previous measurement plus
 settled charges while the refresh runs. This requires a current measurement and

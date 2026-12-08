@@ -2409,6 +2409,10 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         next = loader;
         args = { name: "travel", skill: "award-flights" };
       } else if (seesAwardSkill && providerReady) {
+        assert.match(toolResult, /Cached Seats\.aero availability/u);
+        assert.match(toolResult, /may be out of date/u);
+        assert.match(toolResult, /live search can confirm/u);
+        assert.doesNotMatch(toolResult, /\bsample\b/iu);
         assert.doesNotMatch(toolResult, /```html/u);
         assert.equal(seats, undefined, "Seats schemas must not be loaded with the skill.");
         assert.ok(lookup, "Tool search must be available for live award lookup.");

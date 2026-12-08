@@ -161,6 +161,11 @@ precedence. Neither read waits for the spare. Both Send routes can claim a
 compatible spare even if the client did not advertise `chat-warm-v1`. If no
 compatible spare is ready, the cold path still works.
 
+An interactive turn with a server Copilot account reuses a confirmed host
+catalog for that member and credential. Catalog age starts a background refresh
+instead of delaying Send. A first lookup still needs provider confirmation
+when no snapshot exists. Account and grant checks still apply to every turn.
+
 The private turn timing report uses a bounded trace window with content capture
 disabled. The worker does not stop the SDK or wait for a trace flush. A
 `boundaries` report means that no SDK phase spans were available for that turn.

@@ -212,21 +212,74 @@ void test("composer warming fills a cold catalog and refreshes it before the nex
   await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
 });
 
-void test("a late composer warm cannot restore a catalog after Send receives a provider denial", async () => {
+void test("a turn reuses a confirmed catalog while its overdue refresh is pending", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const { lookup, state, calls } = fixture();
+  await lookup(credential, member);
+  calls.length = 0;
+  t.mock.timers.tick(60_001);
   const hold = Promise.withResolvers<void>();
-  state.catalogReplies.push(hold.promise);
-  const warm = lookup.warm(credential, member);
+  state.accountReady = hold.promise;
+  state.model = "second";
+  const refreshes: Promise<void>[] = [];
+  const turn = {
+    backgroundRefresh: {
+      signal: member.signal,
+      track: (refresh: Promise<void>) => refreshes.push(refresh),
+    },
+  };
   try {
-    await setImmediate();
-    assert.deepEqual(calls, ["account", individual]);
-    state.denyAccount = true;
-    await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
+    assert.equal(
+      await Promise.race([
+        lookup(credential, member, turn).then((rows) => rows[0]?.model.id),
+        setImmediate("blocked"),
+      ]),
+      "first",
+    );
+    assert.equal((await lookup(credential, member, turn))[0]?.model.id, "first");
+    assert.deepEqual(calls.toSorted(), [individual, "account"].toSorted());
   } finally {
     hold.resolve();
-    await warm;
+    await Promise.all(refreshes);
   }
-  await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
+  assert.equal((await lookup(credential, member, turn))[0]?.model.id, "second");
+  assert.equal(calls.length, 2, "the refresh supplied the new snapshot without a foreground read");
+  await assert.rejects(
+    lookup(
+      credential,
+      {
+        ...member,
+        revalidate: async () => {
+          throw new Error("revoked");
+        },
+      },
+      turn,
+    ),
+    /revoked/,
+  );
+});
+
+void test("a late composer warm cannot restore a catalog after Send receives a provider denial", async () => {
+  for (const deniedBy of ["catalog", "inference"] as const) {
+    const { lookup, state, calls } = fixture();
+    const hold = Promise.withResolvers<void>();
+    state.catalogReplies.push(hold.promise);
+    const warm = lookup.warm(credential, member);
+    try {
+      await setImmediate();
+      assert.deepEqual(calls, ["account", individual]);
+      state.denyAccount = true;
+      if (deniedBy === "inference") {
+        lookup.invalidate(credential.accessToken, member.profileId);
+      } else {
+        await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
+      }
+    } finally {
+      hold.resolve();
+      await warm;
+    }
+    await assert.rejects(lookup(credential, member), { code: "provider_auth_failed" });
+  }
 });
 
 void test("route hints never cross profiles, credentials, ambient tenants, or a deadline", async (t) => {

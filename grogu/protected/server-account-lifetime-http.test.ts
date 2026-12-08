@@ -4,6 +4,7 @@ import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { CopilotRuntimeAuthError } from "../../extensions/github-copilot/runtime-auth-error.js";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { appendTranscriptMessage } from "../../src/config/sessions/session-accessor.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
@@ -32,7 +33,11 @@ import type { ProtectedTurns } from "./turns.js";
 
 const modelId = "gpt-6-luna";
 const secondModelId = "gpt-6-sol";
-const contextSizes = { options: [32_000, 128_000], default: 32_000, longContextSurcharge: true };
+const contextSizes = {
+  options: [32_000, 128_000] satisfies [number, number],
+  default: 32_000,
+  longContextSurcharge: true,
+};
 
 test("native send diagnostics retain useful metadata without copying input or stack paths", () => {
   const message = "Private prompt text.\n    at spoof (/tmp/dist/http.js:17:42)";
@@ -91,6 +96,7 @@ async function serverAccountFixture(
 ) {
   t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
   const account = { revoked: false };
+  let catalogReads = 0;
   let catalogWarm: () => Promise<void> = async () => {};
   t.mock.module(new URL("./model-accounts.ts", import.meta.url).href, {
     namedExports: {
@@ -137,21 +143,16 @@ async function serverAccountFixture(
     namedExports: {
       ...models,
       createProtectedCopilotModelLookup() {
-        const lookup = async (
-          _credential: unknown,
-          authority: { signal: AbortSignal; revalidate: () => Promise<void> },
-        ): Promise<models.ProtectedCopilotModel[]> => {
-          authority.signal.throwIfAborted();
-          await authority.revalidate();
-          return [modelId, secondModelId].map((id) => ({
-            model: {
-              provider: "github-copilot",
-              id,
-              label: id,
-              contextSizes,
-              thinking: { levels: ["low", "medium"], default: "medium" },
-            },
-            definition: {
+        const lookup = models.createProtectedCopilotModelLookup(async () => ({
+          CopilotRuntimeAuthError,
+          resolveCopilotRuntimeAuth: async ({ githubToken }) => ({
+            apiKey: githubToken,
+            baseUrl: "https://api.individual.githubcopilot.com",
+            source: "synthetic",
+          }),
+          async fetchCopilotModelCatalog() {
+            catalogReads++;
+            return [modelId, secondModelId].map((id) => ({
               id,
               name: id,
               api: "openai-responses",
@@ -160,11 +161,18 @@ async function serverAccountFixture(
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               contextWindow: 32_000,
               maxTokens: 1024,
-            },
-            baseUrl: "https://copilot.synthetic.example",
-          }));
-        };
-        return Object.assign(lookup, { warm: () => catalogWarm() });
+            }));
+          },
+          isCopilotCatalogModelVisible: () => true,
+          getCopilotCatalogVendor: () => undefined,
+          getCopilotCatalogContextSizes: () => contextSizes,
+        }));
+        const warm = lookup.warm;
+        return Object.assign(lookup, {
+          async warm(...args: Parameters<typeof warm>) {
+            await Promise.all([warm(...args), catalogWarm()]);
+          },
+        });
       },
     },
   });
@@ -271,6 +279,7 @@ async function serverAccountFixture(
   return {
     stateDir,
     account,
+    catalogReads: () => catalogReads,
     onCatalogWarm: (warm: () => Promise<void>) => {
       catalogWarm = warm;
     },
@@ -310,6 +319,7 @@ void test("server-account first turns preserve warm routing and account lifetime
   let lastEffort: string | undefined;
   let lastModel: string | undefined;
   let lastContextTier: string | undefined;
+  let rejectCopilotAuth = false;
   const parked = new Set<string>();
   const closeDisconnected = new MemberWorkerConnectionLost("Resident close disconnected.");
   let disconnectCloseFor: string | undefined;
@@ -424,7 +434,15 @@ void test("server-account first turns preserve warm routing and account lifetime
               return {
                 ...base,
                 admitted: true,
-                frame: { type: "complete", turnId: frame.turnId, text: "Exact local reply." },
+                frame: rejectCopilotAuth
+                  ? {
+                      type: "requestFailed",
+                      turnId: frame.turnId,
+                      reason: "auth",
+                      status: 401,
+                      replaySafe: false,
+                    }
+                  : { type: "complete", turnId: frame.turnId, text: "Exact local reply." },
               };
             }
             if (frame?.type === "park") {
@@ -798,6 +816,28 @@ void test("server-account first turns preserve warm routing and account lifetime
       assert.equal(claims.at(-1), offeredWorkspace);
       assert.equal(sends.at(-1), offeredWorkspace);
       assert.equal(lastModel, secondModelId);
+      const readsBeforeDenial = fixture.catalogReads();
+      const sendAgain = (text: string) =>
+        fixture.memberRequest(`/chats/${chat.id}/turns`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            provider: "github-copilot",
+            model: secondModelId,
+            account: "server",
+            text,
+          }),
+        });
+      rejectCopilotAuth = true;
+      try {
+        assert.match(await (await sendAgain("Synthetic auth denial.")).text(), /"type":"error"/u);
+      } finally {
+        rejectCopilotAuth = false;
+      }
+      assert.equal(fixture.catalogReads(), readsBeforeDenial);
+      const retried = await (await sendAgain("Retry after auth denial.")).text();
+      assert.match(retried, /"type":"done"/u);
+      assert.equal(fixture.catalogReads(), readsBeforeDenial + 1);
     },
   );
   nativeDraftProof = false;

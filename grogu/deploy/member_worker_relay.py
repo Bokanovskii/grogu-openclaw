@@ -150,8 +150,7 @@ class Relay:
                 raise Refused("not-found")
             warm = self.warm.get(identity)
             if warm is not None and op not in ("workspace.close", "workspace.cancel", "workspace.status"):
-                starting = (op == "native.start" and request.get("sdkCache") in (None, "seed")
-                            and request.get("journal", {}).get("restore", True))
+                starting = op == "native.start" and request.get("sdkCache") in (None, "seed")
                 restoring = op == "native.journal.restore" and not warm.opening_sdk
                 if (not (starting or restoring)
                         or time.monotonic() >= workspace.last_used + IDLE_SECONDS):
@@ -353,6 +352,13 @@ class Relay:
                     return {"admitted": False, "frame": None}
                 outbound = request["frame"]
                 warm = self.warm.get(workspace.identity)
+                if warm is not None:
+                    if time.monotonic() >= workspace.last_used + IDLE_SECONDS:
+                        raise Refused("not-ready")
+                    if outbound is not None and (
+                            outbound["type"] != "open" or outbound.get("prepareSdk") is not True
+                            or warm.opening_sdk):
+                        raise Refused("not-ready")
                 if (job.journal is None and outbound is not None and
                         (outbound["type"] in ("historyImport", "historyImportChunk",
                                               "historyCompact", "historyTruncate", "historyFork",
@@ -393,12 +399,7 @@ class Relay:
                     raise Refused("not-ready")
                 if job.sdk_park_turn is not None and not job.sdk_parked and outbound is not None:
                     raise Refused("not-ready")
-                if warm is not None and time.monotonic() >= workspace.last_used + IDLE_SECONDS:
-                    raise Refused("not-ready")
                 if warm is not None and outbound is not None:
-                    if (outbound["type"] != "open" or outbound.get("prepareSdk") is not True
-                            or warm.opening_sdk):
-                        raise Refused("not-ready")
                     warm.opening_sdk = True
                 if outbound is not None and outbound["type"] == "park":
                     resident = outbound.get("resident") is True

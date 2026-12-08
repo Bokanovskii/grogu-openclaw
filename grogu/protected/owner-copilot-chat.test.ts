@@ -1581,6 +1581,7 @@ test("native idle cache uses only exact saved chat history and falls back before
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {
   const copilotModel = "gpt-6-luna";
+  const otherCopilotModel = "claude-haiku-4.5";
   const delegationPat = "github_pat_syntheticDedicated";
   let catalogLookups = 0;
   let expectPreparedProposalModels = false;
@@ -1611,20 +1612,22 @@ test("native turns preserve chat history and read owner connectors as ordinary t
         };
       },
       async fetchCopilotModelCatalog() {
-        return [
-          {
-            id: copilotModel,
-            name: "Luna",
-            api: "openai-responses",
-            reasoning: true,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 1024,
-          },
-        ];
+        return [copilotModel, otherCopilotModel].map((id) => ({
+          id,
+          name: id,
+          api: "openai-responses",
+          reasoning: true,
+          input: ["text"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          maxTokens: 1024,
+        }));
       },
       isCopilotCatalogModelVisible: () => true,
+      getCopilotCatalogContextSizes: (definition: { id: string }) =>
+        definition.id === copilotModel
+          ? { options: [128_000, 256_000], default: 128_000, longContextSurcharge: true }
+          : undefined,
     },
   });
   const stateDir = path.resolve(".artifacts", `protected-native-chat-test-${randomUUID()}`);
@@ -1884,6 +1887,9 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   };
   const bootGeneration = randomUUID();
   type WorkerTurn = Extract<NativeSessionFrame, { type: "turn" }>;
+  const sentWarmSettings = new Map<string, WorkerTurn>();
+  const claimedJobs = new Set<string>();
+  const turnsOnClaimedJobs = new Set<string>();
   type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
   const journalJobs = new Map<
     string,
@@ -1915,7 +1921,13 @@ test("native turns preserve chat history and read owner connectors as ordinary t
           case "readiness.networkless":
             return { ...base, ready: true };
           case "readiness.native":
-            return { ...base, ready: true, bootGeneration };
+            return {
+              ...base,
+              ready: true,
+              bootGeneration,
+              warmAdmission: true,
+              contextTiers: true,
+            };
           case "readiness.nativeJournal":
             assert.equal(request.journalRouting, true);
             return { ...base, ready: true, bootGeneration, journalRouting: true };
@@ -1934,6 +1946,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             });
             return { ...base, accepted: true };
           }
+          case "native.claim":
+            assert.ok(journalJobs.has(request.jobId));
+            claimedJobs.add(request.jobId);
+            return { ...base, claimed: true };
           case "native.journal.restore": {
             const job = journalJobs.get(request.jobId);
             assert.ok(job?.journal.restore);
@@ -2054,6 +2070,12 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             let admittedFrame = received;
             if (received?.type === "turn") {
               assert.ok(received.clientTurnId);
+              if (claimedJobs.has(request.jobId)) {
+                turnsOnClaimedJobs.add(received.clientTurnId);
+              }
+              if (received.prompt.startsWith("Check warm settings:")) {
+                sentWarmSettings.set(received.clientTurnId, received);
+              }
               assert.ok(!job.input);
               if (job.journal.restore) {
                 restoredHistories.push(job.files["events.jsonl"].toString("utf8"));
@@ -2109,13 +2131,18 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   admitted: true,
                   frame: {
                     type: "ready",
+                    ...(frame.prepareSdk && { prepareSdk: true }),
                     reasoningSummaries: true,
                     streamReasoning: true,
+                    contextTiers: true,
                     retainedState: true,
                   },
                 };
               }
-              if (frame?.type === "turn" && frame.model === copilotModel) {
+              if (
+                frame?.type === "turn" &&
+                (frame.model === copilotModel || frame.model === otherCopilotModel)
+              ) {
                 if (onCopilotTurn) {
                   assert.ok(delegatedGithubToolJobs.has(request.jobId));
                   assert.equal(githubToolJobs.has(request.jobId), false);
@@ -2222,7 +2249,11 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   const proposal = frame.tools.find(({ name }) => name === "automations_propose");
                   assert.partialDeepStrictEqual(proposal?.parameters, {
                     properties: {
-                      draft: { properties: { model: { enum: [copilotModel, model.id] } } },
+                      draft: {
+                        properties: {
+                          model: { enum: [otherCopilotModel, copilotModel, model.id] },
+                        },
+                      },
                     },
                   });
                 }
@@ -2914,6 +2945,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const warm = turns.requestNativeChatWarm;
   assert.ok(warm);
   const warmedTargets: string[] = [];
+  const claimedRequests = new Set<string>();
   let failure: unknown;
   fixture.useCanonicalTurns({
     ...turns,
@@ -2922,9 +2954,22 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       warm(...args);
     },
     async run(turn) {
+      if (turn.input.text.startsWith("Check warm settings: traced")) {
+        assert.equal(turn.traceNativeSdk, true);
+      }
       activeResearchPass = turn.researchPass !== undefined;
       try {
-        const result = await turns.run(turn);
+        const result = await turns.run({
+          ...turn,
+          markStep(step) {
+            if (step === "nativeHotClaimed") {
+              assert.equal(turn.automationContextAccess, undefined);
+              assert.ok(turn.input.requestId);
+              claimedRequests.add(turn.input.requestId);
+            }
+            turn.markStep(step);
+          },
+        });
         if (activeResearchPass) {
           managedResearchCalls = turn.toolCalls?.snapshot();
         }
@@ -3275,6 +3320,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     const chatId = events.find(({ type }) => type === "start")?.chatId;
     assert.ok(chatId);
     assert.equal(warmedTargets.at(-1), chatId);
+    assert.ok(claimedRequests.has(requestId), "First Send must claim its prepared worker.");
+    assert.ok(turnsOnClaimedJobs.has(requestId), "First Send must use the claimed job.");
     assert.deepEqual(
       authoringRecords.filter((record) => record.requestId === requestId),
       setup ? [{ requestId, finalKind: "tool_call" }] : [],
@@ -3729,9 +3776,25 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   );
   const isolatedRun = scheduled.get(`protected-automation:${isolated.id}`);
   assert.ok(isolatedRun && "atMs" in isolatedRun);
+  const beforeAutomationClaims = claimedJobs.size;
+  assert.equal(
+    (
+      await call(
+        "admin",
+        "/chat-warm",
+        {
+          method: "POST",
+          body: { provider: model.provider, model: model.id, chatId: chat.id },
+        },
+        setupCaps,
+      )
+    ).status,
+    204,
+  );
   await isolatedRun.run();
   assert.ifError(failure);
   assert.equal(sawIsolatedTurn, true);
+  assert.equal(claimedJobs.size, beforeAutomationClaims, "Scheduled runs never claim a spare.");
   assert.deepEqual(parityLanes, new Set(["owner", "guest", "isolated"]));
   const { chat: researchSide } = await ok(
     await call(
@@ -3742,6 +3805,21 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     ),
     201,
   );
+  const sideRequestId = randomUUID();
+  assert.equal(
+    (
+      await call(
+        "admin",
+        "/chat-warm",
+        {
+          method: "POST",
+          body: { provider: model.provider, model: model.id, chatId: researchSide.id },
+        },
+        setupCaps,
+      )
+    ).status,
+    204,
+  );
   const sideTurn = await call(
     "admin",
     `/chats/${researchSide.id}/turns`,
@@ -3751,6 +3829,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
         provider: model.provider,
         model: model.id,
         text: "Add a research topic in this side chat.",
+        requestId: sideRequestId,
       },
     },
     "side-chats-v1",
@@ -3759,6 +3838,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const sideStream = await sideTurn.text();
   assert.ifError(failure);
   assert.match(sideStream, /"type":"done"/u);
+  assert.ok(claimedRequests.has(sideRequestId), "Side chat must claim its restored worker.");
+  assert.ok(turnsOnClaimedJobs.has(sideRequestId), "Side chat must use the claimed job.");
   const {
     automationId,
     version: researchVersion,
@@ -3883,6 +3964,163 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     ),
   );
   assert.equal(restartedGrant.grant.id, grant.id);
+
+  const warmCaps = `${setupCaps},${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},model-context-v1,automation-conversations-v1`;
+  for (const { label, chatId, selectedModel, thinking, contextSize } of [
+    { label: "resumed", chatId: chat.id, selectedModel: copilotModel },
+    { label: "model", chatId: chat.id, selectedModel: otherCopilotModel },
+    { label: "reasoning", chatId: chat.id, selectedModel: copilotModel, thinking: "medium" },
+    { label: "context", chatId: chat.id, selectedModel: copilotModel, contextSize: 256_000 },
+  ] satisfies {
+    label: string;
+    chatId: string;
+    selectedModel: string;
+    thinking?: string;
+    contextSize?: number;
+  }[]) {
+    const requestId = randomUUID();
+    const warmed = await call(
+      "admin",
+      "/chat-warm",
+      {
+        method: "POST",
+        body: { provider: "github-copilot", model: copilotModel, chatId },
+      },
+      warmCaps,
+    );
+    assert.equal(warmed.status, 204, await warmed.text());
+    const response = await call(
+      "admin",
+      `/chats/${chatId}/turns`,
+      {
+        method: "POST",
+        body: {
+          provider: "github-copilot",
+          model: selectedModel,
+          account: "server",
+          requestId,
+          text: `Check warm settings: ${label}.`,
+          ...(thinking && { thinking }),
+          ...(contextSize && { contextSize }),
+        },
+      },
+      warmCaps,
+    );
+    const stream = await response.text();
+    assert.equal(failure, undefined, `${label} Send failed: ${String(failure)}`);
+    assert.equal(response.status, 200, stream);
+    assert.match(stream, /"type":"done"/u);
+    assert.ok(claimedRequests.has(requestId), `${label} Send must claim its prepared worker.`);
+    assert.ok(turnsOnClaimedJobs.has(requestId), `${label} Send must use the claimed job.`);
+    const frame = sentWarmSettings.get(requestId);
+    assert.equal(frame?.model, selectedModel);
+    if (thinking) {
+      assert.equal(frame?.reasoningEffort, thinking);
+    }
+    if (contextSize) {
+      assert.equal(frame?.contextTier, "long_context");
+    }
+  }
+
+  const traceHeaders = {
+    "x-test-login": "owner-test",
+    "x-grogu-profile": fixture.id("development"),
+    "x-alcove-native-sdk-timing": "1",
+  };
+  const { models: traceModels } = await ok(
+    await call(
+      "admin",
+      "/providers/github-copilot/models",
+      { method: "POST", headers: traceHeaders, body: { account: "server" } },
+      warmCaps,
+    ),
+  );
+  assert.ok(traceModels.some(({ id }: { id: string }) => id === copilotModel));
+  const traceId = randomUUID();
+  const traceWarm = await call(
+    "admin",
+    "/chat-warm",
+    {
+      method: "POST",
+      headers: traceHeaders,
+      body: { provider: "github-copilot", model: copilotModel, draftRequestId: traceId },
+    },
+    warmCaps,
+  );
+  assert.equal(traceWarm.status, 204, await traceWarm.text());
+  const traced = await call(
+    "admin",
+    "/first-turns",
+    {
+      method: "POST",
+      headers: traceHeaders,
+      body: {
+        provider: "github-copilot",
+        model: copilotModel,
+        account: "server",
+        requestId: traceId,
+        text: "Check warm settings: traced.",
+      },
+    },
+    warmCaps,
+  );
+  const traceStream = await traced.text();
+  assert.ifError(failure);
+  assert.equal(traced.status, 200, traceStream);
+  assert.match(traceStream, /"type":"done"/u);
+  assert.ok(claimedRequests.has(traceId), "Traced Send must claim its prepared worker.");
+  assert.ok(turnsOnClaimedJobs.has(traceId), "Traced Send must use the claimed job.");
+  const tracedChatId = warmedTargets.at(-1);
+  assert.ok(tracedChatId);
+  assert.equal((await call("admin", `/chats/${tracedChatId}`)).status, 404);
+  assert.equal(
+    (await call("admin", `/chats/${tracedChatId}`, { headers: traceHeaders })).status,
+    200,
+  );
+  const { chatId: mainId } = await ok(
+    await call("admin", "/conversations/main", { headers: traceHeaders }, warmCaps),
+  );
+  for (const [label, chatId] of [
+    ["traced resume", tracedChatId],
+    ["traced Main", mainId],
+  ] as const) {
+    const requestId = randomUUID();
+    await ok(
+      await call(
+        "admin",
+        "/chat-warm",
+        {
+          method: "POST",
+          headers: traceHeaders,
+          body: { provider: "github-copilot", model: copilotModel, chatId },
+        },
+        warmCaps,
+      ),
+      204,
+    );
+    const response = await call(
+      "admin",
+      `/chats/${chatId}/turns`,
+      {
+        method: "POST",
+        headers: traceHeaders,
+        body: {
+          provider: "github-copilot",
+          model: copilotModel,
+          account: "server",
+          requestId,
+          text: `Check warm settings: ${label}.`,
+        },
+      },
+      warmCaps,
+    );
+    const stream = await response.text();
+    assert.equal(failure, undefined, `${label} Send failed: ${String(failure)}`);
+    assert.equal(response.status, 200, stream);
+    assert.match(stream, /"type":"done"/u);
+    assert.ok(claimedRequests.has(requestId), `${label} Send must claim its prepared worker.`);
+    assert.ok(turnsOnClaimedJobs.has(requestId), `${label} Send must use the claimed job.`);
+  }
 });
 
 test("the configured owner chat uses the worker for Sparky and its own Copilot account", async (t) => {

@@ -662,7 +662,12 @@ class FramingTest(unittest.TestCase):
             **start, "op": "native.exchange", "jobId": TRANSFER_ID, "frame": None,
         })["error"], "not-ready")
 
-    def test_warm_main_restores_exact_journal_before_single_claim(self):
+    def test_warm_journal_claims_fresh_or_restored_state_once(self):
+        for restore in (False, True):
+            with self.subTest(restore=restore):
+                self._assert_warm_journal_claim(restore)
+
+    def _assert_warm_journal_claim(self, restore):
         with tempfile.TemporaryDirectory() as temp, \
                 patch.object(files_module, "UID", os.getuid()), \
                 patch.object(files_module, "GID", os.getgid()), \
@@ -680,19 +685,20 @@ class FramingTest(unittest.TestCase):
                 self.assertTrue(relay.dispatch(request("workspace.open", workspaceId=WORKSPACE_ID,
                                                        memberKey=REQUEST_ID, priority="warm"))["opened"])
             scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
-            journal = {"sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": True}
-            self.assertEqual(relay.dispatch(request("native.start", **scope,
-                                                   journal={**journal, "restore": False}))["error"],
-                             "not-ready")
+            journal = {"sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": restore}
             self.assertTrue(relay.dispatch(request("native.start", **scope, journal=journal))["accepted"])
             self.assertFalse(relay.dispatch(request("native.claim", **scope))["claimed"])
             for name in ("events.jsonl", "workspace.yaml"):
                 chunk = {"data": "YWJj", "totalBytes": 3, "eof": True}
-                restore = request("native.journal.restore", **scope, leaseId=TRANSFER_ID,
-                                  offset=0, name=name, chunk=chunk)
-                self.assertEqual(relay.dispatch({**restore, "leaseId": WORKSPACE_ID})["error"],
+                restore_request = request("native.journal.restore", **scope, leaseId=TRANSFER_ID,
+                                          offset=0, name=name, chunk=chunk)
+                self.assertEqual(relay.dispatch({**restore_request, "leaseId": WORKSPACE_ID})["error"],
                                  "not-ready")
-                self.assertEqual(relay.dispatch(restore)["nextOffset"], 3)
+                restored = relay.dispatch(restore_request)
+                if restore:
+                    self.assertEqual(restored["nextOffset"], 3)
+                else:
+                    self.assertEqual(restored["error"], "not-ready")
             job = workspace.job
             self.assertTrue(job.journal_ready.is_set())
             job.journal.begin()
@@ -704,6 +710,8 @@ class FramingTest(unittest.TestCase):
                        "github": None, "sparky": None, "prepareSdk": True}
             turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "gpt-6-luna", "prompt": "fixture",
                     "tools": [], "clientTurnId": TRANSFER_ID}
+            if not restore:
+                turn["commitFirstMessage"] = True
             self.assertEqual(relay.dispatch(request("native.exchange", **scope,
                                                     frame={**opening, "sessionId": REQUEST_ID}))["error"],
                              "not-ready")

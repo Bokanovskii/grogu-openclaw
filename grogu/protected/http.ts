@@ -348,7 +348,6 @@ import {
   createProtectedChats,
   firstTurnChatId,
   hasMemberFacingMainAlert,
-  isExactProtectedMainChat,
   isOrdinaryProtectedChat,
   isProtectedMainChat,
   mainJournalPost,
@@ -4643,8 +4642,7 @@ export function createProtectedHttp(options: {
                     }),
                     nativeOwner: context.interactiveOwner ?? context.automationOwner,
                     traceNativeSdk: context.traceNativeSdk,
-                    ...(!sessionEntry.protectedSideForkedAt &&
-                      context.allowNativeHot &&
+                    ...(context.allowNativeHot &&
                       run.sessionHash &&
                       (serverAccount || input.provider === "sparky") &&
                       !sessionEntry.protectedAutomationRunId && {
@@ -4654,8 +4652,7 @@ export function createProtectedHttp(options: {
                           serverAccount?.grant?.id,
                         ),
                         ...(serverAccount &&
-                          !serverAccount.grant &&
-                          !isExactProtectedMainChat(sessionEntry, profile.id) && {
+                          !serverAccount.grant && {
                             nativeHotStartupBinding: ownCopilotSpareBinding(
                               serverAccount.authProfileId,
                             ),
@@ -13132,7 +13129,7 @@ export function createProtectedHttp(options: {
         const models = server
           ? await memberCopilotCatalog(
               request,
-              { profileId: profile.id, assertCurrent, revalidate },
+              { profileId: principal.id, assertCurrent, revalidate },
               {
                 accountGrantId: data.accountGrantId,
                 required: true,
@@ -13251,12 +13248,7 @@ export function createProtectedHttp(options: {
           return invalid();
         }
         const entry = "chatId" in input ? await chats.readEntry(authority, input.chatId) : null;
-        if (
-          entry &&
-          (entry.archivedAt !== undefined ||
-            entry.protectedSideForkedAt ||
-            entry.protectedAutomationRunId)
-        ) {
+        if (entry && (entry.archivedAt !== undefined || entry.protectedAutomationRunId)) {
           return notFound();
         }
         const id =
@@ -13264,10 +13256,6 @@ export function createProtectedHttp(options: {
             ? input.chatId
             : firstTurnChatId(authorizedUserFilesDirectory(profile.id), input.draftRequestId);
         const journalGeneration = entry?.protectedSdkJournal?.generation;
-        if (journalGeneration && traceNativeSdk) {
-          await (proposalModelKey ? warmAutomationModels() : warmOwnCopilotCatalog());
-          return noContent();
-        }
         await Promise.all([
           warmAutomationModels(),
           prepareChatWarm(
@@ -13318,7 +13306,7 @@ export function createProtectedHttp(options: {
         return track(
           (async () => {
             const account = await prepareOwnCopilotWarmAccount({
-              profileId: profile.id,
+              profileId: principal.id,
               assertCurrent: assertGrant,
               revalidate: checkGrant,
             });
@@ -13342,7 +13330,7 @@ export function createProtectedHttp(options: {
           return;
         }
         const warmAuthority = {
-          profileId: profile.id,
+          profileId: principal.id,
           assertCurrent: assertGrant,
           revalidate: () => checkGrant(),
         };
@@ -13415,7 +13403,7 @@ export function createProtectedHttp(options: {
             ),
             model,
             github,
-            traceNativeSdk,
+            undefined,
             input.provider,
             journalGeneration
               ? {
@@ -13442,7 +13430,7 @@ export function createProtectedHttp(options: {
           );
         }
       }
-      function primeChatDefault(id: string) {
+      function primeChatDefault(id: string, generation?: string) {
         const canPrime = () =>
           usesNativeChatWarm && options.turns.canPrimeNativeChatWarm?.(profile.id);
         if (!canPrime()) {
@@ -13472,7 +13460,7 @@ export function createProtectedHttp(options: {
               { provider: selected.provider },
               id,
               selected.id,
-              undefined,
+              generation,
               true,
             );
           })(),
@@ -14151,14 +14139,12 @@ export function createProtectedHttp(options: {
         void (proposalModelKey ? warmAutomationModels() : warmOwnCopilotCatalog());
         if (
           entry.archivedAt === undefined &&
-          !isProtectedMainChat(entry) &&
-          !entry.protectedSideForkedAt &&
           !entry.protectedAutomationRunId &&
           !entry.protectedAuthoringKind &&
           !wasBusy &&
           !active
         ) {
-          primeChatDefault(id);
+          primeChatDefault(id, entry.protectedSdkJournal?.generation);
         }
         return profileJson({
           chat,

@@ -1711,12 +1711,7 @@ export async function runNativeProtectedTurn(options: {
       }
     }
     retirePrevious();
-    const hotBinding =
-      selected === selection &&
-      turn.prepareMainJournal?.generation !== null &&
-      !(journalRequestId && turn.traceNativeSdk)
-        ? turn.nativeHotBinding
-        : undefined;
+    const hotBinding = selected === selection ? turn.nativeHotBinding : undefined;
     if (hotBinding) {
       turn.markStep("nativeHotLookupStarted");
     }
@@ -1771,10 +1766,14 @@ export async function runNativeProtectedTurn(options: {
       const session = claimed ?? (await openSession(randomUUID()));
       if (claimed) {
         try {
-          if (!prepareJournal || !claimed.restoredJournal) {
-            throw new Error("The worker did not claim a restored SDK journal.");
+          const prepared =
+            turn.prepareMainJournal?.generation === null
+              ? claimed.freshJournal
+              : claimed.restoredJournal;
+          if (!prepareJournal || !prepared) {
+            throw new Error("The worker did not claim the admitted SDK journal.");
           }
-          journal = await prepareJournal(claimed.restoredJournal);
+          journal = await prepareJournal(prepared, resumeFirstGeneration);
         } catch (error) {
           await claimed.close();
           throw error;

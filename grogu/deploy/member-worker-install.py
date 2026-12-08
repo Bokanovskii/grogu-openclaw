@@ -36,19 +36,19 @@ CONTRACT = "member-worker-service-v1"
 # Final service bytes after maintained signing and independent artifact admission.
 # A caller digest, prototype, receipt, or native approval cannot supply this contract.
 PRODUCTION_PINS = {
+    "worker": "8f39b9cc4bdd389d8257bfbb5eefb3a330c3a2d285d71a55f92471f4333a5cc1",
+    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
+    "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
+    "seed.iso": "702b42f27e523f6096728b15ae1e2be6aae1f5f3e67252028e98cd472832eb3d",
+    "control.iso": "db0385c1e82d4ecac5820cfe8955be6881201facf8ba54e720e7adf4ba74b7ce",
+    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
+}
+MEDIA_REPLACEMENT_FROM_PINS = {
     "worker": "4896eafb13147694728684df1dc028b8bafa12db76a5ed9eb5d85bbe1f65a712",
     "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
     "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
     "seed.iso": "db1203eaea7966897520cb861390537a0eea08002235ba5b31246846f3b34f70",
     "control.iso": "f4f9ab9f21258f4c0ed050b93ced7f9cb15d3bb08b12d6d650c2765bd58316a4",
-    "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
-}
-MEDIA_REPLACEMENT_FROM_PINS = {
-    "worker": "766c7cd6be0e842e254d361235ad4e2ea9ae0e0849953abbba881aae2d85da9b",
-    "kernel": "ce78832564a2705c98d474fe487f11dbd6823eb0c5f5c162ebf1e760089b504f",
-    "initrd": "5c2a284947bfe5bd358e5e6286656ab55fd932ce5745558569a25e3e09335abc",
-    "seed.iso": "8af4095a56d309cf9c44ea356d47d800fb2043efc39706b236b1b97191dcae26",
-    "control.iso": "69bda42fb761adca3e5ef603e2fad6129746175a042568a61e6ebcce68b542ea",
     "root.img": "798ed3718b55590241cd1fd609d028cf50d58df513d832e46733d941f87641b4",
 }
 MEDIA_ROLLBACK_INSTALLER = "member-worker-install.py"

@@ -669,6 +669,21 @@ test("native idle cache uses only exact saved chat history and falls back before
               Buffer.byteLength(JSON.stringify(request)) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES,
             );
             prompts.push(frame.prompt);
+            if (frame.prompt.includes("Read the missing synthetic page.")) {
+              job.sourceTurn = frame.turnId;
+              return {
+                admitted: true,
+                frame: {
+                  type: "activity",
+                  turnId: frame.turnId,
+                  callId: "missing-page",
+                  name: "web_fetch",
+                  status: "failed",
+                  target: "https://studio.example",
+                  httpStatus: 404,
+                },
+              };
+            }
             if (frame.prompt.includes("Synthetic fork image budget.")) {
               forkImageCount = frame.imageCount;
             }
@@ -1349,6 +1364,21 @@ test("native idle cache uses only exact saved chat history and falls back before
   assert.match(prompts.at(-1) ?? "", /Keep going\./u);
   assert.doesNotMatch(prompts.at(-1) ?? "", /Large post \[0\]/u);
   assert.ok((prompts.at(-1) ?? "").split("Large post [5]").length <= 2);
+  const failedFetch = (await send("Read the missing synthetic page."))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const failedFetchRunId = failedFetch.find(({ type }) => type === "start")?.runId;
+  const issue = failedFetch.at(-1)?.diagnostics?.issue;
+  assert.equal(issue?.toolName, "web_fetch");
+  assert.equal(issue?.httpStatus, 404);
+  const { diagnostics: savedDiagnostics } = await ok(
+    await call("admin", `/chats/${chat.id}/turn-diagnostics`),
+  );
+  assert.deepEqual(
+    savedDiagnostics.find((entry: { runId: string }) => entry.runId === failedFetchRunId)?.issue,
+    issue,
+  );
 });
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {

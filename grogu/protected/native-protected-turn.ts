@@ -992,9 +992,14 @@ export async function runNativeProtectedTurn(options: {
           ...(event.outputBytes !== undefined && { outputBytes: event.outputBytes }),
           ...(httpStatus !== undefined && { httpStatus }),
         });
-      }
-      if ((event.status === "failed" || enriched?.status === "failed") && tools.has(toolName)) {
-        turn.toolFailure?.(toolName, enriched?.detail?.httpStatus);
+        if (
+          (event.status === "failed" ||
+            enriched?.status === "failed" ||
+            (httpStatus ?? 0) >= 400) &&
+          (tools.has(toolName) || toolName === "web_fetch")
+        ) {
+          turn.toolFailure?.(toolName, httpStatus);
+        }
       }
       const previousActivity = retainedActivity.get(event.callId);
       const target =

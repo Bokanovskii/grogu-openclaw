@@ -3744,6 +3744,12 @@ the provider. Native Copilot uses the same builtin allow-list across inference
 sessions, skips SDK instruction-file discovery, and keeps infrequent tool
 schemas behind SDK Tool Search.
 
+Completed native authoring turns also log `[protected-automation-authoring]`.
+It contains the request ID and a final kind, not reply text or tool arguments.
+`tool_call` means a proposal tool was invoked, not that it issued a card or
+saved anything. Otherwise `clarification` means the text ended in a question;
+this is a diagnostic hint. Other replies are `narration` or `empty`.
+
 The first-response snapshot also carries `promptProfile`, without a trace or
 sampling flag. It counts Alcove's UTF-8 prompt inputs (the plugin catalog is
 included in `toolInstructions`), SDK-attributed context tokens, and each

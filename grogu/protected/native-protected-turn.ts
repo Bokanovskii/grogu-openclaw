@@ -505,6 +505,8 @@ export async function runNativeProtectedTurn(options: {
   let started = 0;
   let recorded = false;
   let metered = false;
+  let automationGuidanceLoaded = Boolean(turn.preloadSkill);
+  let automationProposalCalled = false;
   let firstModelOutputMs: number | null = null;
   let emittedAnswer = false;
   let lastNativeEvent: NativeSendEvent | undefined;
@@ -900,6 +902,9 @@ export async function runNativeProtectedTurn(options: {
   };
   const dispatch: Send["onTool"] = async (...args) => {
     const [event] = args;
+    if (event.name === "automations_propose_create" || event.name === "automations_propose_patch") {
+      automationProposalCalled = true;
+    }
     const id = `${event.turnId}:${event.callId}`;
     turn.toolCalls?.start(
       id,
@@ -1209,6 +1214,13 @@ export async function runNativeProtectedTurn(options: {
           images: turnImages,
           authority: attemptAuthority,
           async onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
+            if (
+              event.plugin === "automations" &&
+              event.phase === "settled" &&
+              event.status === "loaded"
+            ) {
+              automationGuidanceLoaded = true;
+            }
             const travelFailed =
               event.phase === "settled" &&
               event.status === "connector_failed" &&
@@ -1659,6 +1671,8 @@ export async function runNativeProtectedTurn(options: {
               reason = modelFallback ? undefined : event.reason;
               recorded = false;
               metered = false;
+              automationGuidanceLoaded = Boolean(turn.preloadSkill);
+              automationProposalCalled = false;
               firstModelOutputMs = null;
               lastNativeEvent = undefined;
               lastNativeTool = undefined;
@@ -1759,6 +1773,21 @@ export async function runNativeProtectedTurn(options: {
       throw new Error("Unexpected native worker retirement.");
     }
     await turn.revalidate();
+    if (automationGuidanceLoaded || automationProposalCalled) {
+      const text = reply.text.trimEnd();
+      // A terminal question is a diagnostic hint, not an intent decision.
+      const finalKind = automationProposalCalled
+        ? "tool_call"
+        : text.endsWith("?")
+          ? "clarification"
+          : text
+            ? "narration"
+            : "empty";
+      console.info(
+        "[protected-automation-authoring]",
+        JSON.stringify({ requestId: turn.input.requestId ?? turn.runId, finalKind }),
+      );
+    }
     if (!journalRequestId) {
       await publishSources(projectReplySources(reply.text, missingPages));
     }

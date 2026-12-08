@@ -3073,6 +3073,11 @@ source budgets, or retire topics themselves.
 The host binds automation origin without inventing an originating conversation.
 Both the tool schema and runtime enforce the same action ceiling.
 
+To change topic links from a chat, read the automation, then send its version
+and the full `researchTopicIds` list with `automations_update`. An empty list
+removes all links. When creating a member-context automation, look for an
+existing topic before adding one, and put relevant topic IDs in the draft.
+
 After both the native result and successful lifecycle outcome commit, the
 automation owner associates staged operations with that saved result. Association
 uses bounded cursor pages and separate destination admissions. A quota-denied

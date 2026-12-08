@@ -1722,14 +1722,17 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   assert.equal(provider.mock.callCount(), 2);
 });
 
-test("a complete native reply survives an unconfirmed close without releasing workspace custody", async (t) => {
+test("native foreground open waits for old cleanup only under legacy host admission", async (t) => {
   const { scope } = invocation();
   const cleanupError = new Error("Synthetic worker close receipt lost.");
+  const closeRetryStarted = Promise.withResolvers<void>();
+  const releaseCloseRetry = Promise.withResolvers<void>();
   let workspaceId: string | undefined;
   let allowClose = false;
+  let memoryAdmission = false;
   const { broker, calls, errors } = fixture(async (request) => {
     if (request.op === "readiness.native") {
-      return { ready: true };
+      return { ready: true, ...(memoryAdmission && { memoryAdmission: true }) };
     }
     if (request.op === "native.start") {
       workspaceId ??= request.workspaceId;
@@ -1748,12 +1751,18 @@ test("a complete native reply survives an unconfirmed close without releasing wo
       return { admitted: true, frame: null };
     }
     if (request.op === "workspace.close" && request.workspaceId === workspaceId && !allowClose) {
+      if (memoryAdmission) {
+        closeRetryStarted.resolve();
+        await releaseCloseRetry.promise;
+        return { closing: true, settled: true };
+      }
       throw cleanupError;
     }
     return undefined;
   });
   t.after(async () => {
     allowClose = true;
+    releaseCloseRetry.resolve();
     await broker.shutdown();
   });
   const open = () =>
@@ -1776,8 +1785,29 @@ test("a complete native reply survives an unconfirmed close without releasing wo
   assert.deepEqual(errors, [cleanupError]);
   await assert.rejects(open(), cleanupError);
   assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
+
   allowClose = true;
-  await (await open()).close();
+  const previous = await open();
+  const previousWorkspace = calls.findLast((request) => request.op === "workspace.open");
+  assert.ok(previousWorkspace);
+  workspaceId = previousWorkspace.workspaceId;
+  allowClose = false;
+  memoryAdmission = true;
+  const retiring = previous.close();
+  await closeRetryStarted.promise;
+  const next = open();
+  try {
+    await setImmediate();
+    assert.equal(
+      calls.filter(({ op }) => op === "workspace.open").length,
+      3,
+      "The capacity-admitting guest gets the request while the old workspace is still owned.",
+    );
+  } finally {
+    releaseCloseRetry.resolve();
+    await retiring;
+    await (await next).close();
+  }
 });
 
 test("a stopped native worker cannot strand foreground admissions on its old workspace", async (t) => {

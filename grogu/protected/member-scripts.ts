@@ -495,6 +495,10 @@ export function createProtectedScriptBroker(options: {
       // Retry the bound close, not the uncertain open or native start.
       for (const item of scopes) {
         if (item.native && !item.warm && item.closed && (item.opened || item.opening)) {
+          if (scope.native && scope.memoryAdmission && item.closing) {
+            // The guest still charges the old workspace until its close settles.
+            continue;
+          }
           await close(item);
           await check(scope);
         }

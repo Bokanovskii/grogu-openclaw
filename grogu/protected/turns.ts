@@ -306,6 +306,7 @@ export type ProtectedTurn = {
   noteNativeToolExposure?: ProtectedTurnTimer["nativeToolExposure"];
   /** Reports one finished tool call of the turn. */
   toolTiming: (kind: ProtectedActivity["kind"], durationMs: number) => void;
+  toolCalls?: import("./turn-timing.js").ProtectedTurnTimer["toolCalls"];
   scriptEvidence?: Pick<
     import("./turn-timing.js").ProtectedTurnTimer["scripts"],
     "offered" | "tool"

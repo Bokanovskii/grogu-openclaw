@@ -83,6 +83,7 @@ type TurnInput = {
   onSeatsAeroCall?(call: import("./seats-aero-mcp.js").SeatsAeroCall): void;
   onPluginLoad?(event: Extract<NativeSessionEvent, { type: "pluginLoad" }>): void;
   onFrame?(type: NativeSessionEvent["type"], tool?: string): void;
+  onToolEvidenceTruncated?(): void;
   onToolExposure?(
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
   ): void;
@@ -888,6 +889,9 @@ export async function openMemberWorkerNativeSession(options: {
             const name =
               event.type === "tool" || event.type === "activity" ? event.name : undefined;
             input.onFrame?.(event.type, name && tools.has(name) ? name : undefined);
+            if ("toolEvidenceTruncated" in event && event.toolEvidenceTruncated) {
+              input.onToolEvidenceTruncated?.();
+            }
             if (
               (event.type === "complete" || event.type === "requestFailed") &&
               event.sdkToolExposure

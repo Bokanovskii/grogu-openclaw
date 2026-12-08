@@ -1934,6 +1934,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
         data: {
           toolCallId: "fetch-verified",
           success: true,
+          result: { textResultForLlm: "synthetic public result" },
           toolTelemetry: { metrics: { httpStatusCode: 200 } },
         },
       });
@@ -2101,28 +2102,58 @@ test("native web and Playwright activity crosses the socket without host wrapper
     name: "web_search",
     status: "running",
   });
-  assert.deepEqual(await receive(), { ...first, status: "done" });
+  const receiveActivity = async (status) => {
+    const { inputBytes, outputBytes, durationMs, ...event } = await receive();
+    if (status === "running") {
+      assert.ok(Number.isSafeInteger(inputBytes) && inputBytes > 0);
+      assert.equal(durationMs, undefined);
+    } else {
+      assert.ok(Number.isSafeInteger(durationMs) && durationMs >= 0);
+    }
+    return { event, inputBytes, outputBytes };
+  };
+  assert.deepEqual((await receiveActivity("done")).event, { ...first, status: "done" });
   const fetch = { type: "activity", turnId, callId: "fetch-call", name: "web_fetch" };
-  assert.deepEqual(await receive(), {
+  assert.deepEqual((await receiveActivity("running")).event, {
     ...fetch,
     status: "running",
     target: "https://example.test",
   });
-  assert.deepEqual(await receive(), { ...fetch, status: "failed", httpStatus: 403 });
+  assert.deepEqual((await receiveActivity("failed")).event, {
+    ...fetch,
+    status: "failed",
+    httpStatus: 403,
+  });
   const verified = { ...fetch, callId: "fetch-verified" };
-  assert.deepEqual(await receive(), {
+  const verifiedStart = await receiveActivity("running");
+  assert.deepEqual(verifiedStart.event, {
     ...verified,
     status: "running",
     target: "https://example.test",
   });
-  assert.deepEqual(await receive(), { ...verified, status: "done", httpStatus: 200 });
+  assert.equal(
+    verifiedStart.inputBytes,
+    Buffer.byteLength(
+      JSON.stringify({ url: "https://example.test/verified?token=secret#private" }),
+    ),
+  );
+  const verifiedEnd = await receiveActivity("done");
+  assert.deepEqual(verifiedEnd.event, { ...verified, status: "done", httpStatus: 200 });
+  assert.equal(
+    verifiedEnd.outputBytes,
+    Buffer.byteLength(JSON.stringify({ textResultForLlm: "synthetic public result" })),
+  );
   const missing = { ...fetch, callId: "fetch-missing" };
-  assert.deepEqual(await receive(), {
+  assert.deepEqual((await receiveActivity("running")).event, {
     ...missing,
     status: "running",
     target: "https://example.test",
   });
-  assert.deepEqual(await receive(), { ...missing, status: "failed", httpStatus: 404 });
+  assert.deepEqual((await receiveActivity("failed")).event, {
+    ...missing,
+    status: "failed",
+    httpStatus: 404,
+  });
   for (const [index, [name, target]] of [
     ["browser_click", "Log in"],
     ["browser_navigate", "example.test"],
@@ -2132,8 +2163,12 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ["browser_snapshot", undefined],
   ].entries()) {
     const browser = { type: "activity", turnId, callId: `${name}-${index}`, name };
-    assert.deepEqual(await receive(), { ...browser, status: "running", ...(target && { target }) });
-    assert.deepEqual(await receive(), {
+    assert.deepEqual((await receiveActivity("running")).event, {
+      ...browser,
+      status: "running",
+      ...(target && { target }),
+    });
+    assert.deepEqual((await receiveActivity(name === "browser_type" ? "failed" : "done")).event, {
       ...browser,
       status: name === "browser_type" ? "failed" : "done",
     });

@@ -29,6 +29,7 @@ import {
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
+  PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
@@ -128,7 +129,8 @@ export function migrateExistingProtectedSharedStateInTransaction(
     | typeof PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION
     | typeof PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION
     | typeof PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION
-    | typeof PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
+    | typeof PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION
+    | typeof PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
 ): void {
   if (
     !db.isTransaction ||
@@ -211,32 +213,35 @@ function publishProtectedSharedStateSchema(db: DatabaseSync, previousVersion: nu
     "Protected Copilot token alerts",
     PROTECTED_COPILOT_TOKEN_ALERTS_TABLE_SCHEMA,
   );
-  // The schema owner authenticates the key marker before ordinary reads enable strict mode.
-  const wasStrict = isSqliteStorageValueEncryptionStrict(db);
-  setSqliteStorageValueEncryptionStrict(db, true);
-  try {
-    detachProtectedModelGrantCredentialsInTransaction(
-      db,
-      now,
-      (grantorId, recipientId, accountId) => {
-        if (!isActiveMember(db, grantorId) || !isActiveMember(db, recipientId)) {
-          return false;
-        }
-        const selected = readSelectedUserModelAccountInDatabase(db, grantorId, "github-copilot");
-        return (
-          selected?.id === accountId &&
-          selected.credential.type === "token" &&
-          Boolean(selected.credential.token) &&
-          (selected.credential.expires === undefined || selected.credential.expires > now)
-        );
-      },
-    );
-  } finally {
-    setSqliteStorageValueEncryptionStrict(db, wasStrict);
+  if (previousVersion < PROTECTED_MODEL_GRANTS_SCHEMA_VERSION) {
+    // The schema owner authenticates the key marker before ordinary reads enable strict mode.
+    const wasStrict = isSqliteStorageValueEncryptionStrict(db);
+    setSqliteStorageValueEncryptionStrict(db, true);
+    try {
+      detachProtectedModelGrantCredentialsInTransaction(
+        db,
+        now,
+        (grantorId, recipientId, accountId) => {
+          if (!isActiveMember(db, grantorId) || !isActiveMember(db, recipientId)) {
+            return false;
+          }
+          const selected = readSelectedUserModelAccountInDatabase(db, grantorId, "github-copilot");
+          return (
+            selected?.id === accountId &&
+            selected.credential.type === "token" &&
+            Boolean(selected.credential.token) &&
+            (selected.credential.expires === undefined || selected.credential.expires > now)
+          );
+        },
+      );
+    } finally {
+      setSqliteStorageValueEncryptionStrict(db, wasStrict);
+    }
   }
   ensureFirstUseStateColumns(db, [
     "protected_automation_owner_inbox",
     "protected_feedback_reports",
+    "protected_feedback_runs",
   ]);
   const updated = db
     .prepare(

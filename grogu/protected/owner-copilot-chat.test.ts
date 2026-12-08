@@ -811,6 +811,25 @@ test("native idle cache uses only exact saved chat history and falls back before
     .split("\n")
     .map((line) => JSON.parse(line));
   assert.deepEqual(seedFrames.find(({ type }) => type === "sources")?.sources, fixtureSources);
+  const seedRunId = seedFrames.find(({ type }) => type === "start")?.runId;
+  assert.equal(typeof seedRunId, "string");
+  const seedTelemetry = await ok(
+    await call("development", `/report-reader/telemetry?runId=${seedRunId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  );
+  const evidence = seedTelemetry.runs[0]?.toolCalls;
+  assert.equal(evidence?.truncated, false);
+  assert.equal(evidence?.calls.length, 1);
+  const { durationMs, outputBytes, ...callEvidence } = evidence.calls[0];
+  assert.ok(Number.isSafeInteger(durationMs) && durationMs >= 0);
+  assert.ok(Number.isSafeInteger(outputBytes) && outputBytes > 0);
+  assert.deepEqual(callEvidence, {
+    tool: "publish_workspace_file",
+    operation: "publish_workspace_file",
+    status: "done",
+    inputBytes: Buffer.byteLength(JSON.stringify({ path: "output/studio.png", filename })),
+  });
   const savedFile = seedFrames.find(({ type }) => type === "file")?.file;
   assert.equal(savedFile?.name, filename);
   const { chat: savedSeed } = await ok(
@@ -1381,6 +1400,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   let sawIsolatedTurn = false;
   let activeResearchPass = false;
   let sawManagedResearchTurn = false;
+  let managedResearchDueCount: number | undefined;
+  let managedResearchCalls:
+    | import("../../src/state/protected-tool-telemetry.js").ProtectedToolEvidence
+    | undefined;
   let expectDelegatedGithub = false;
   const scriptOutput = "42\n";
   const oversizedScriptMessage =
@@ -1676,9 +1699,11 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   ...base,
                   admitted: true,
                   frame: {
-                    type: "complete",
+                    type: "tool",
                     turnId: frame.turnId,
-                    text: "Synthetic research reply.",
+                    callId: "managed-research-due",
+                    name: "research_topics",
+                    arguments: { action: "due", limit: 3 },
                   },
                 };
               }
@@ -1813,6 +1838,20 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   type: "complete",
                   turnId: frame.turnId,
                   text: "Added the research topic.",
+                },
+              };
+            }
+            if (frame?.type === "toolResult" && frame.callId === "managed-research-due") {
+              const { topics } = JSON.parse(frame.text);
+              assert.ok(Array.isArray(topics));
+              managedResearchDueCount = topics.length;
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "complete",
+                  turnId: frame.turnId,
+                  text: "Synthetic research reply.",
                 },
               };
             }
@@ -2102,7 +2141,11 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     async run(turn) {
       activeResearchPass = turn.researchPass !== undefined;
       try {
-        return await turns.run(turn);
+        const result = await turns.run(turn);
+        if (activeResearchPass) {
+          managedResearchCalls = turn.toolCalls?.snapshot();
+        }
+        return result;
       } catch (error) {
         failure = error;
         throw error;
@@ -2817,6 +2860,12 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     );
     assert.fail(`Research did not reach the worker: ${JSON.stringify(runs)}`);
   }
+  const dueCall = managedResearchCalls?.calls.find(({ operation }) => operation === "due");
+  assert.notEqual(managedResearchDueCount, undefined);
+  assert.equal(dueCall?.requestedLimit, 3);
+  assert.equal(dueCall?.returnedCount, managedResearchDueCount);
+  assert.equal(dueCall?.status, "done");
+  assert.doesNotMatch(JSON.stringify(dueCall), /native-research|Synthetic native research/u);
 
   const partialRunId = randomUUID();
   const { chat: partialChat } = await ok(

@@ -19,6 +19,7 @@ import {
   PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION,
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
+  PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
   PROTECTED_RUN_FAILURE_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION,
@@ -161,6 +162,10 @@ export const PROTECTED_SHARED_STATE_SCHEMA_SQL = copilotTokenAlertsSchema.replac
   tokenBoundModelGrants,
   modelOnlyGrants,
 );
+const modelGrantsSchema = PROTECTED_SHARED_STATE_SCHEMA_SQL.replace(
+  ",\n  tool_calls_json TEXT",
+  "",
+);
 
 export function detachProtectedModelGrantCredentialsInTransaction(
   db: DatabaseSync,
@@ -246,6 +251,9 @@ export function getAdmittedSharedStateSchema(db: DatabaseSync): string {
   if (version === PROTECTED_SHARED_STATE_SCHEMA_VERSION) {
     return PROTECTED_SHARED_STATE_SCHEMA_SQL;
   }
+  if (version === PROTECTED_MODEL_GRANTS_SCHEMA_VERSION) {
+    return modelGrantsSchema;
+  }
   if (version === PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION) {
     return copilotTokenAlertsSchema;
   }
@@ -274,6 +282,7 @@ export function hasProtectedScheduledDisclosure(db: DatabaseSync): boolean {
     version === PROTECTED_CHAT_SHARE_PINS_SCHEMA_VERSION ||
     version === PROTECTED_SEATS_AERO_USAGE_SCHEMA_VERSION ||
     version === PROTECTED_COPILOT_TOKEN_ALERTS_SCHEMA_VERSION ||
+    version === PROTECTED_MODEL_GRANTS_SCHEMA_VERSION ||
     version === PROTECTED_SHARED_STATE_SCHEMA_VERSION
   );
 }

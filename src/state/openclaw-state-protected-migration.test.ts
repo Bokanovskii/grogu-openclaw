@@ -10,8 +10,10 @@ import {
   disposeSqliteStorageValueEncryption,
   isSqliteStorageValueEncryptionStrict,
   registerSqliteStorageValueEncryption,
+  setSqliteStorageValueEncryptionStrict,
 } from "../storage/sqlite-encryption.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { assertCurrentStateRuntimeSchema } from "./openclaw-state-db-fast-path.js";
 import { repairStateSchema } from "./openclaw-state-db-repair.js";
 import { assertSupportedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
@@ -30,6 +32,7 @@ import {
   PROTECTED_FEEDBACK_AUTOMATION_SCHEMA_VERSION,
   PROTECTED_INBOX_READ_SCHEMA_VERSION,
   PROTECTED_MAIN_MESSAGES_CONSENT_SCHEMA_VERSION,
+  PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
   PROTECTED_SCHEDULED_DISCLOSURE_SCHEMA_VERSION,
   PROTECTED_OWNER_PRIVATE_CHAT_SCHEMA_VERSION,
   PROTECTED_USAGE_RETENTION_SCHEMA_VERSION,
@@ -72,6 +75,7 @@ it.each([
                 origin: _origin,
                 error_diagnostic: _diagnostic,
                 diagnostics_json: _diagnostics,
+                tool_calls_json: _toolCalls,
                 ...existing
               } = row;
               return existing;
@@ -104,6 +108,40 @@ it.each([
       migrateProtectedSharedStateInTransaction(previous);
       previous.exec("COMMIT");
       cleanupProtectedSharedStateAfterMigration(previous, () => {});
+      previous.exec("ALTER TABLE protected_feedback_runs DROP COLUMN tool_calls_json");
+      if (!driftedIndex) {
+        previous.exec(`
+          PRAGMA user_version = ${PROTECTED_MODEL_GRANTS_SCHEMA_VERSION};
+          UPDATE schema_meta SET schema_version = ${PROTECTED_MODEL_GRANTS_SCHEMA_VERSION};
+          UPDATE config_machine_state SET value_json = '${PROTECTED_MODEL_GRANTS_SCHEMA_VERSION}'
+           WHERE state_key = 'state.schema.contentVersion';
+        `);
+        using reader = new DatabaseSync(pathname, { readOnly: true });
+        registerSqliteStorageValueEncryption(
+          reader,
+          createStorageValueEncryption(Buffer.alloc(32, 7)),
+        );
+        try {
+          setSqliteStorageValueEncryptionStrict(reader, true);
+          const inspection = inspectStateDatabaseSchema(reader, {
+            pathname,
+            supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+            inspectOwnProtectedFormats: true,
+            scope: "state",
+            purpose: "runtime",
+          });
+          expect(inspection.inspectionErrors).toEqual([]);
+          expect(inspection.schemas.incompatible).toEqual([]);
+          expect(inspection.schemas.pendingMigrations).toEqual([
+            expect.objectContaining({
+              foundVersion: PROTECTED_MODEL_GRANTS_SCHEMA_VERSION,
+              supportedVersion: PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+            }),
+          ]);
+        } finally {
+          disposeSqliteStorageValueEncryption(reader);
+        }
+      }
       previous.exec("DROP TABLE protected_report_chat_evidence");
       previous.exec(`
         DROP INDEX idx_protected_feedback_reports_created;
@@ -162,12 +200,22 @@ it.each([
       expect(first.status, first.stderr).toBe(0);
       const opened = openOpenClawStateDatabase({ env: process.env, path: pathname });
       expect(isSqliteStorageValueEncryptionStrict(opened.db)).toBe(true);
+      expect(opened.db.prepare("PRAGMA user_version").get()?.user_version).toBe(
+        PROTECTED_SHARED_STATE_SCHEMA_VERSION,
+      );
       expect(readFeedback(opened.db)).toEqual(feedbackRows);
       expect(
         opened.db
-          .prepare("SELECT origin, error_diagnostic, diagnostics_json FROM protected_feedback_runs")
+          .prepare(
+            "SELECT origin, error_diagnostic, diagnostics_json, tool_calls_json FROM protected_feedback_runs",
+          )
           .get(),
-      ).toEqual({ origin: null, error_diagnostic: null, diagnostics_json: null });
+      ).toEqual({
+        origin: null,
+        error_diagnostic: null,
+        diagnostics_json: null,
+        tool_calls_json: null,
+      });
       expect(
         opened.db
           .prepare("PRAGMA index_info(idx_protected_feedback_reports_created)")

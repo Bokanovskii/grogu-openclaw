@@ -15,6 +15,10 @@ import {
   isNotProtectedOwnerPrivateChat,
   isProtectedChatOwnerPrivate,
 } from "./protected-sharing.js";
+import {
+  encodeProtectedToolEvidence,
+  type ProtectedToolEvidence,
+} from "./protected-tool-telemetry.js";
 
 export type ProtectedFeedbackRating = "up" | "down";
 export type ProtectedFeedbackCategory =
@@ -45,6 +49,7 @@ export type FeedbackDatabase = {
     error_code: string | null;
     error_diagnostic: string | null;
     diagnostics_json: string | null;
+    tool_calls_json: string | null;
     input_tokens: number | null;
     output_tokens: number | null;
     cache_read_tokens: number | null;
@@ -178,6 +183,7 @@ export type ProtectedTurnTelemetryInput = {
   errorCode: string | null;
   errorDiagnostic?: string;
   diagnostics?: ProtectedTurnDiagnostics;
+  toolCalls?: ProtectedToolEvidence;
   reasoningSummaryChars: number | null;
   admissionMs: number | null;
   providerStartMs: number | null;
@@ -260,6 +266,7 @@ export const clearedProtectedRunEvidence = {
   files_json: "[]",
   error_diagnostic: null,
   diagnostics_json: null,
+  tool_calls_json: null,
 };
 
 export const protectedFeedbackDayMs = 24 * 60 * 60_000;
@@ -356,6 +363,7 @@ export function insertProtectedTurnTelemetry(
   const attribution = uniqueAttribution(input.requests);
   const filesJson = JSON.stringify(input.files);
   const diagnosticsJson = input.diagnostics ? JSON.stringify(input.diagnostics) : null;
+  const toolCallsJson = encodeProtectedToolEvidence(input.toolCalls);
   executeSqliteQuerySync(
     db,
     queries.insertInto("protected_feedback_runs").values({
@@ -374,6 +382,7 @@ export function insertProtectedTurnTelemetry(
       error_code: input.errorCode,
       error_diagnostic: input.errorDiagnostic ?? null,
       diagnostics_json: diagnosticsJson,
+      tool_calls_json: toolCallsJson,
       input_tokens: inputTokens,
       output_tokens: outputTokens,
       cache_read_tokens: cacheReadTokens,
@@ -441,6 +450,7 @@ export function insertProtectedTurnTelemetry(
         Buffer.byteLength(input.memberLabel, "utf8") +
         Buffer.byteLength(input.errorDiagnostic ?? "", "utf8") +
         Buffer.byteLength(diagnosticsJson ?? "", "utf8") +
+        Buffer.byteLength(toolCallsJson ?? "", "utf8") +
         input.id.length,
     },
     ...requestEntries,
@@ -488,6 +498,7 @@ export function readProtectedStoredTurnDiagnostics(
       "files_json",
       "member_label",
       "error_diagnostic",
+      "tool_calls_json",
     ]),
   ).rows[0];
   const diagnostics = row ? parseProtectedTurnDiagnostics(row.diagnostics_json) : undefined;
@@ -520,6 +531,7 @@ export function readProtectedStoredTurnDiagnostics(
             Buffer.byteLength(row.member_label) +
             Buffer.byteLength(row.error_diagnostic ?? "") +
             Buffer.byteLength(row.diagnostics_json ?? "") +
+            Buffer.byteLength(row.tool_calls_json ?? "") +
             input.runId.length,
         },
       }

@@ -14,7 +14,7 @@ import {
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { getAdmittedStateSchemaVersion } from "./openclaw-state-db-schema-version.js";
-import { PROTECTED_SHARED_STATE_SCHEMA_VERSION } from "./openclaw-state-protected-marker.js";
+import { PROTECTED_MODEL_GRANTS_SCHEMA_VERSION } from "./openclaw-state-protected-marker.js";
 
 export type ProtectedChatRef = { ownerProfileId: string; chatId: string };
 
@@ -113,7 +113,7 @@ export function readProtectedChatShareView(
   if (!tableExists(db, "protected_chat_share_pins")) {
     return {
       kind:
-        getAdmittedStateSchemaVersion(db) === PROTECTED_SHARED_STATE_SCHEMA_VERSION
+        getAdmittedStateSchemaVersion(db) >= PROTECTED_MODEL_GRANTS_SCHEMA_VERSION
           ? "invalid"
           : "live",
     };

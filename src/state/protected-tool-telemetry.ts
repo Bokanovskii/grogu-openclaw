@@ -1,0 +1,77 @@
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
+
+export const protectedToolCallLimit = 128;
+
+const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const name = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]+$" });
+const call = Type.Object(
+  {
+    tool: name,
+    operation: name,
+    status: Type.Union([Type.Literal("done"), Type.Literal("failed"), Type.Literal("interrupted")]),
+    durationMs: count,
+    inputBytes: Type.Optional(count),
+    outputBytes: Type.Optional(count),
+    httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
+    failure: Type.Optional(
+      Type.Union([
+        Type.Literal("sdk_error"),
+        Type.Literal("tool_error"),
+        Type.Literal("http_error"),
+      ]),
+    ),
+    requestedLimit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+    returnedCount: Type.Optional(Type.Integer({ minimum: 0, maximum: 50 })),
+  },
+  { additionalProperties: false },
+);
+const evidence = Type.Object(
+  {
+    calls: Type.Array(call, { maxItems: protectedToolCallLimit }),
+    truncated: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+
+export type ProtectedToolCall = Static<typeof call>;
+export type ProtectedToolEvidence = Static<typeof evidence>;
+
+function isProtectedToolEvidence(input: unknown): input is ProtectedToolEvidence {
+  return (
+    Value.Check(evidence, input) &&
+    input.calls.every(({ tool, operation, requestedLimit, returnedCount }) => {
+      if (requestedLimit === undefined && returnedCount === undefined) {
+        return true;
+      }
+      if (tool !== "research_topics" || !["due", "list", "lookup"].includes(operation)) {
+        return false;
+      }
+      const maximum = operation === "lookup" ? 20 : 50;
+      return (
+        (requestedLimit ?? 0) <= maximum && (returnedCount ?? 0) <= (requestedLimit ?? maximum)
+      );
+    })
+  );
+}
+
+export function encodeProtectedToolEvidence(input: ProtectedToolEvidence | undefined) {
+  if (!input) {
+    return null;
+  }
+  if (!isProtectedToolEvidence(input)) {
+    throw new Error("Protected tool call evidence is invalid.");
+  }
+  return JSON.stringify(input);
+}
+
+export function parseProtectedToolEvidence(raw: string | null): ProtectedToolEvidence | undefined {
+  if (raw === null) {
+    return undefined;
+  }
+  const value: unknown = JSON.parse(raw);
+  if (!isProtectedToolEvidence(value)) {
+    throw new Error("Stored protected tool call evidence is invalid.");
+  }
+  return value;
+}

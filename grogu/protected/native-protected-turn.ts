@@ -59,6 +59,7 @@ import {
 import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import {
   mergeActivityDetail,
+  projectConnectorFailure,
   projectNativeToolActivity,
   projectToolInput,
   projectToolOutcome,
@@ -560,7 +561,10 @@ export async function runNativeProtectedTurn(options: {
     );
     return issue;
   };
-  const dispatch: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
+  const dispatchHost: Send["onTool"] = async (event, signal, _custody, readWorkspaceFile) => {
+    const evidenceId = `${event.turnId}:${event.callId}`;
+    const toolEvidence = turn.toolCalls;
+    const noteFailure = () => toolEvidence?.note(evidenceId, { failure: "tool_error" });
     if (event.name === "script_execute") {
       // A launch can replace the broker job even when it returns a refusal.
       currentScriptRows.clear();
@@ -603,6 +607,7 @@ export async function runNativeProtectedTurn(options: {
       }
     }
     const failResearch = (text: string) => {
+      noteFailure();
       if (trace) {
         trace.result = text;
       }
@@ -618,6 +623,7 @@ export async function runNativeProtectedTurn(options: {
         trace.result = JSON.stringify({ status, ...(code && { code }) });
       }
       if (["invalid", "failed", "unavailable", "not_found", "version_mismatch"].includes(status)) {
+        noteFailure();
         const activity = visibleTool(event.name, event.callId, "failed");
         if (activity) {
           hostActivity.set(event.callId, activity);
@@ -640,6 +646,7 @@ export async function runNativeProtectedTurn(options: {
     const tool = tools.get(toolName);
     const parameters = readWorkspaceFile ? workspacePublication.parameters : tool?.parameters;
     if (!tool || !parameters || !Value.Check(parameters, event.arguments)) {
+      noteFailure();
       if (automation) {
         return automationOutcome(
           "invalid",
@@ -659,6 +666,20 @@ export async function runNativeProtectedTurn(options: {
           "Invalid temporary script request. Check the required arguments and limits.",
         ) ?? "Invalid arguments for this tool.";
       return { type: "reply", text };
+    }
+    let researchPage = false;
+    if (
+      (research || event.name === "file") &&
+      isRecord(event.arguments) &&
+      typeof event.arguments.action === "string" &&
+      /^[a-z_]{1,40}$/u.test(event.arguments.action)
+    ) {
+      const { action, limit } = event.arguments;
+      researchPage = research && (action === "due" || action === "list" || action === "lookup");
+      toolEvidence?.note(evidenceId, {
+        operation: action,
+        ...(researchPage && typeof limit === "number" && { requestedLimit: limit }),
+      });
     }
     await turn.revalidate();
     signal.throwIfAborted();
@@ -715,6 +736,7 @@ export async function runNativeProtectedTurn(options: {
       await turn.revalidate();
       signal.throwIfAborted();
       turn.assertCurrent();
+      noteFailure();
       turn.nativeErrorDiagnostic?.(nativeSendErrorDiagnostic(error, "tool", event.name));
       if (
         readWorkspaceFile &&
@@ -761,6 +783,9 @@ export async function runNativeProtectedTurn(options: {
     }
     await turn.revalidate();
     signal.throwIfAborted();
+    if (researchPage && isRecord(result.details) && Array.isArray(result.details.topics)) {
+      toolEvidence?.note(evidenceId, { returnedCount: result.details.topics.length });
+    }
     const text = result.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
@@ -786,6 +811,7 @@ export async function runNativeProtectedTurn(options: {
       });
     }
     if (Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
+      noteFailure();
       if (research) {
         return failResearch(
           "The Research result is too large to return. Read a smaller page. If this was a write, reread before retrying it.",
@@ -797,6 +823,23 @@ export async function runNativeProtectedTurn(options: {
       };
     }
     const projection = projectToolResult(toolName, result.details);
+    const toolOutcome = projectToolOutcome(toolName, result.details);
+    if (toolOutcome?.httpStatus !== undefined) {
+      toolEvidence?.note(evidenceId, { httpStatus: toolOutcome.httpStatus });
+    }
+    if (
+      projectConnectorFailure(event.name, result.details) ||
+      (isRecord(result.details) &&
+        (result.details.status === "error" || result.details.kind === "error"))
+    ) {
+      noteFailure();
+    } else if (
+      event.name === "web_fetch" &&
+      toolOutcome?.httpStatus !== undefined &&
+      (toolOutcome.httpStatus < 200 || toolOutcome.httpStatus >= 300)
+    ) {
+      toolEvidence?.note(evidenceId, { failure: "http_error" });
+    }
     await publishSources(projection.sources);
     for (const widget of projection.widgets) {
       await turn.widget(widget);
@@ -810,7 +853,7 @@ export async function runNativeProtectedTurn(options: {
     if (activity) {
       activity.detail = mergeActivityDetail(
         projectToolInput(event.name, event.arguments),
-        projectToolOutcome(toolName, result.details),
+        toolOutcome,
       );
       withActivityFile(activity, projectFileOutcome(toolName, result.details));
       const script = projectScriptActivity(event.name, result.details);
@@ -820,12 +863,30 @@ export async function runNativeProtectedTurn(options: {
           currentScriptRows.add(event.callId);
         }
         if (script.kind === "error") {
+          noteFailure();
           activity.status = "failed";
         }
       }
       hostActivity.set(event.callId, activity);
     }
     return { type: "reply", text };
+  };
+  const dispatch: Send["onTool"] = async (...args) => {
+    const [event] = args;
+    const id = `${event.turnId}:${event.callId}`;
+    turn.toolCalls?.start(
+      id,
+      event.name,
+      Buffer.byteLength(JSON.stringify(event.arguments ?? null)),
+    );
+    const result = await dispatchHost(...args);
+    turn.toolCalls?.finish(
+      id,
+      result.type === "reply"
+        ? { status: "done", outputBytes: Buffer.byteLength(result.text) }
+        : { status: "done" },
+    );
+    return result;
   };
   const onEvent: Send["onEvent"] = async (event) => {
     turn.assertCurrent();
@@ -880,8 +941,29 @@ export async function runNativeProtectedTurn(options: {
     } else {
       const toolName = event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL ? "file" : event.name;
       const enriched = event.status !== "running" ? hostActivity.get(event.callId) : undefined;
+      const evidenceId = `${event.turnId}:${event.callId}`;
+      if (event.status === "running") {
+        turn.toolCalls?.start(evidenceId, event.name, event.inputBytes);
+      } else {
+        const httpStatus = event.httpStatus ?? enriched?.detail?.httpStatus;
+        const failure =
+          httpStatus !== undefined && (httpStatus < 200 || httpStatus >= 300)
+            ? ("http_error" as const)
+            : enriched?.status === "failed"
+              ? ("tool_error" as const)
+              : event.status === "failed"
+                ? ("sdk_error" as const)
+                : undefined;
+        turn.toolCalls?.finish(evidenceId, {
+          status: failure ? "failed" : "done",
+          ...(failure && { failure }),
+          durationMs: event.durationMs,
+          ...(event.outputBytes !== undefined && { outputBytes: event.outputBytes }),
+          ...(httpStatus !== undefined && { httpStatus }),
+        });
+      }
       if ((event.status === "failed" || enriched?.status === "failed") && tools.has(toolName)) {
-        turn.toolFailure?.(event.name, enriched?.detail?.httpStatus);
+        turn.toolFailure?.(toolName, enriched?.detail?.httpStatus);
       }
       const previousActivity = retainedActivity.get(event.callId);
       const target =
@@ -1114,6 +1196,7 @@ export async function runNativeProtectedTurn(options: {
             travelLoaderOffered =
               dispatchCatalog?.tools?.some(({ name }) => name === "load_plugin") ?? null;
           },
+          onToolEvidenceTruncated: turn.toolCalls?.truncate,
           onFrame(type, tool) {
             lastNativeEvent = type;
             if (tool) {

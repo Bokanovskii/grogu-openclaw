@@ -351,7 +351,7 @@ function browserTimeout(stage, args, timeouts) {
   return undefined;
 }
 
-function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sources) {
+function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sources, overflow) {
   const calls = new Map();
   const browserCalls = new Map();
   const hostedSearches = new Map();
@@ -416,6 +416,7 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sou
       let callId = searches?.get(outputIndex);
       if (callId === undefined) {
         if (calls.size >= maxActivity) {
+          overflow();
           return;
         }
         if (!searches) {
@@ -424,12 +425,20 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sou
         }
         callId = randomUUID();
         searches.set(outputIndex, callId);
-        calls.set(callId, { name: kind });
+        calls.set(callId, { name: kind, started: performance.now() });
         publish({ type: "activity", turnId, callId, name: kind, status: "running" });
       }
       if (status === "completed" && calls.get(callId)?.name === kind) {
+        const call = calls.get(callId);
         calls.set(callId, undefined);
-        publish({ type: "activity", turnId, callId, name: kind, status: "done" });
+        publish({
+          type: "activity",
+          turnId,
+          callId,
+          name: kind,
+          status: "done",
+          durationMs: Math.round(performance.now() - call.started),
+        });
       }
     } else if (type === "tool.execution_start") {
       const { toolCallId: callId } = data;
@@ -443,9 +452,12 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sou
         !isId(callId) ||
         typeof name !== "string" ||
         !toolNamePattern.test(name) ||
-        calls.has(callId) ||
-        calls.size >= maxActivity
+        calls.has(callId)
       ) {
+        return;
+      }
+      if (calls.size >= maxActivity) {
+        overflow();
         return;
       }
       const nativeFetch =
@@ -454,6 +466,7 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sou
       const webSearch = name === "web_search" && (!server || server === "github");
       calls.set(callId, {
         name,
+        started: performance.now(),
         nativeFetch,
         webSearch,
         ...(nativeFetch && { url: data.arguments?.url }),
@@ -488,6 +501,9 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sou
         callId,
         name,
         status: "running",
+        ...(data.arguments !== undefined && {
+          inputBytes: Buffer.byteLength(JSON.stringify(data.arguments)),
+        }),
         ...(target && { target }),
       });
     } else if (type === "tool.execution_complete") {
@@ -533,6 +549,10 @@ function observeTools(turnId, nativeBrowserServer, browserTimeouts, publish, sou
         callId,
         name: call.name,
         status: success ? "done" : "failed",
+        durationMs: Math.round(performance.now() - call.started),
+        ...(data.result !== undefined && {
+          outputBytes: Buffer.byteLength(JSON.stringify(data.result)),
+        }),
         ...(error && {
           browserFailure: {
             ...browserCall,
@@ -981,14 +1001,16 @@ export async function runNativeCopilotSocket(
         seatsAero: frame.seatsAero,
       };
       const exposure = [];
+      let toolEvidenceTruncated = false;
       const withExposure = (event) => {
+        const terminal = toolEvidenceTruncated ? { ...event, toolEvidenceTruncated: true } : event;
         for (let count = exposure.length; count > 0; count--) {
-          const extended = { ...event, sdkToolExposure: exposure.slice(0, count) };
+          const extended = { ...terminal, sdkToolExposure: exposure.slice(0, count) };
           if (fitsExposureFrame(socket, extended)) {
             return extended;
           }
         }
-        return event;
+        return terminal;
       };
       completedTurnId = undefined;
       const attachments = pendingImages?.blobs;
@@ -1039,6 +1061,9 @@ export async function runNativeCopilotSocket(
         nativeBrowserTimeouts,
         (event) => writeFrame(socket, event),
         sources,
+        () => {
+          toolEvidenceTruncated = true;
+        },
       );
       active = Promise.resolve()
         .then(async () => {

@@ -448,6 +448,19 @@ _ = try nativeExchange([
   "type": "seatsResponse", "turnId": requestID, "requestId": jobID,
   "status": 200, "contentType": "application/json", "data": "e30=",
 ])
+let seatsReply: [String: Any] = ["type": "seatsResponse", "turnId": requestID, "requestId": jobID]
+let seatsPhases: [[String: Any]] = [
+  ["phase": "status", "status": 200, "contentType": "application/json"],
+  ["phase": "data", "data": "e30="],
+  ["phase": "end"],
+  ["phase": "error"],
+]
+for phase in seatsPhases {
+  _ = try nativeExchange(seatsReply.merging(phase) { _, value in value })
+}
+expectRefusal {
+  _ = try nativeExchange(seatsReply.merging(["phase": "end", "data": "e30="]) { _, value in value })
+}
 expectRefusal {
   _ = try nativeExchange([
     "type": "seatsResponse", "turnId": requestID, "requestId": "bad-id", "status": 200,

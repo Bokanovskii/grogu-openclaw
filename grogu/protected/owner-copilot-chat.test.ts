@@ -170,9 +170,9 @@ test("only the owner can persist the platform chat fallback; members can use it 
   let travelTurnId: string | undefined;
   t.mock.module("./seats-aero-mcp.js", {
     namedExports: {
-      relaySeatsAeroMcp: async (
+      async *relaySeatsAeroMcp(
         ...args: Parameters<typeof import("./seats-aero-mcp.js").relaySeatsAeroMcp>
-      ) => {
+      ) {
         assert.equal(JSON.parse(args[0].body ?? "").method, "initialize");
         args[4]?.({
           phase: "connect",
@@ -180,9 +180,11 @@ test("only the owner can persist the platform chat fallback; members can use it 
           latencyMs: 2,
           credentialMs: 0,
           responseHeadersMs: 1,
+          responseBytes: 0,
           reason: "http_error",
         });
-        return { status: 429 };
+        yield { phase: "status", status: 429 };
+        yield { phase: "end" };
       },
     },
   });
@@ -261,7 +263,11 @@ test("only the owner can persist the platform chat fallback; members can use it 
               };
             }
             if (frame?.type === "seatsResponse") {
-              assert.equal(frame.status, 429);
+              if (frame.phase === "status") {
+                assert.equal(frame.status, 429);
+                return { ...base, admitted: true, frame: null };
+              }
+              assert.equal(frame.phase, "end");
               return {
                 ...base,
                 admitted: true,

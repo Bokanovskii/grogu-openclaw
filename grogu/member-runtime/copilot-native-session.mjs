@@ -1066,7 +1066,7 @@ export async function runNativeCopilotSocket(
         continue;
       }
       if (frame.type === "seatsResponse" && seatsEndpoint) {
-        seatsEndpoint.accept(frame);
+        await seatsEndpoint.accept(frame);
         continue;
       }
       if (
@@ -1307,6 +1307,7 @@ export async function runNativeCopilotSocket(
             accepted.acceptingTools = false;
             // The SDK can finish at [DONE] before the host ends its bound response.
             await sparky?.waitForEnd(accepted.id);
+            await seatsEndpoint?.waitForEnd(accepted.id);
             if (traceSdk) {
               await finishOwnerTiming();
             } else if (sdkTiming) {

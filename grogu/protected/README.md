@@ -5893,6 +5893,11 @@ The protected listener logs Seats.aero connection and tool-list results under
 Use the turn request ID to match a failed plugin load to its discovery records.
 `httpStatus` is the provider's response, or `null` if no response arrived;
 `relayStatus` is present when the relay returned a different status.
+`responseBytes` counts decoded upstream body bytes read by the relay, including
+bytes examined but withheld on a failed stream. The relay limits each private
+frame, not the total MCP response size. If a failure happens after the relay
+starts the response, it breaks the SDK's HTTP stream rather than returning a
+successful partial response.
 Older saved replies and their files stay in chat history.
 
 ### Private browser

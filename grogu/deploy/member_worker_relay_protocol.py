@@ -281,7 +281,7 @@ def validate_request(value):
                 "turn": {"turnId", "model", "prompt", "tools"},
                 "imageChunk": {"turnId", "mimeType", "data", "last"},
                 "sparkyResponse": {"turnId", "requestId", "phase"},
-                "seatsResponse": {"turnId", "requestId", "status"},
+                "seatsResponse": {"turnId", "requestId"},
                 "toolResult": {"turnId", "callId", "text"},
                 "workspaceFileRead": {"turnId", "callId", "offset"},
                 "historyImport": {"turnId", "text", "message"},
@@ -320,13 +320,31 @@ def validate_request(value):
                     raise Refused("invalid-request")
                 handle(frame.get("requestId"))
             if frame["type"] == "seatsResponse":
-                optional = {"contentType", "sessionId", "protocolVersion", "data"}
-                integer(frame.get("status"), 200, 599)
                 handle(frame.get("requestId"))
-                for key in ("contentType", "sessionId", "protocolVersion"):
-                    if key in frame and (not isinstance(frame[key], str) or len(frame[key]) > 256):
+                legacy = "phase" not in frame
+                phase = frame.get("phase")
+                if not legacy:
+                    fields.add("phase")
+                if legacy or phase == "status":
+                    fields.add("status")
+                    optional = {"contentType", "sessionId", "protocolVersion"}
+                    integer(frame.get("status"), 200, 599)
+                    for key in optional:
+                        if key in frame:
+                            try:
+                                if not isinstance(frame[key], str) or len(frame[key].encode()) > 256:
+                                    raise Refused("invalid-request")
+                            except UnicodeEncodeError:
+                                raise Refused("invalid-request") from None
+                    if legacy and "data" in frame:
+                        optional.add("data")
+                        if not decode_chunk(frame["data"]):
+                            raise Refused("invalid-request")
+                elif phase == "data":
+                    fields.add("data")
+                    if not decode_chunk(frame.get("data")):
                         raise Refused("invalid-request")
-                if "data" in frame and not decode_chunk(frame["data"]):
+                elif phase not in ("end", "error"):
                     raise Refused("invalid-request")
             required = {"type"} | (fields or set())
             if fields is None or not required <= set(frame) <= required | optional:

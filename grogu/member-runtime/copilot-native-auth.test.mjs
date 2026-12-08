@@ -2256,7 +2256,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
         data: {
           toolCallId: "fetch-verified",
           success: true,
-          result: { textResultForLlm: "synthetic public result" },
+          result: { content: "You need to enable JavaScript to run this app." },
           toolTelemetry: { metrics: { httpStatusCode: 200 } },
         },
       });
@@ -2474,10 +2474,17 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ),
   );
   const verifiedEnd = await receiveActivity("done");
-  assert.deepEqual(verifiedEnd.event, { ...verified, status: "done", httpStatus: 200 });
+  assert.deepEqual(verifiedEnd.event, {
+    ...verified,
+    status: "done",
+    httpStatus: 200,
+    fetchOutcome: "javascript_shell",
+  });
   assert.equal(
     verifiedEnd.outputBytes,
-    Buffer.byteLength(JSON.stringify({ textResultForLlm: "synthetic public result" })),
+    Buffer.byteLength(
+      JSON.stringify({ content: "You need to enable JavaScript to run this app." }),
+    ),
   );
   const missing = { ...fetch, callId: "fetch-missing" };
   assert.deepEqual((await receiveActivity("running")).event, {

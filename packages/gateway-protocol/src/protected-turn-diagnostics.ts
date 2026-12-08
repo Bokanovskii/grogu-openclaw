@@ -2,6 +2,14 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { id, node } from "./protected-fields.js";
 
+export const ProtectedFetchOutcomeSchema = Type.Union([
+  Type.Literal("blocked"),
+  Type.Literal("not_found"),
+  Type.Literal("empty"),
+  Type.Literal("javascript_shell"),
+  Type.Literal("raw_html"),
+]);
+
 export const ProtectedWorkerRefusalSchema = Type.Union([
   Type.Literal("invalid-request"),
   Type.Literal("capacity"),

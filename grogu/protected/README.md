@@ -1824,10 +1824,11 @@ responses.
 New native turns also retain bounded `toolCalls` evidence on the run. Each
 call records its tool and operation, outcome, elapsed time, and measured
 argument and result byte counts when the worker reports them. An interrupted
-call has no assumed result. Fetch evidence can include the HTTP status, not
-the requested URL, the resolved URL, or SDK citations.
+call has no assumed result. Fetch evidence can include the HTTP status and a
+fixed outcome such as `javascript_shell`, not the result text, requested URL,
+resolved URL, or SDK citations.
 Older workers do not provide argument and result sizes for SDK tools. Deploy
-the accepting host before workers that emit those additional fields.
+the accepting host before workers that emit new evidence fields.
 `truncated` indicates that the turn exceeded the retained call limit. This
 evidence does not contain raw arguments or results and expires with existing
 chat evidence. Research `due`, `list`, and `lookup` calls record their requested

@@ -482,6 +482,7 @@ function observeTools(
   missingPages,
   overflow,
   credentials,
+  classifyNativeFetchText,
 ) {
   const calls = new Map();
   const browserCalls = new Map();
@@ -690,6 +691,9 @@ function observeTools(
       }
       const httpStatus =
         call.nativeFetch || browserCall ? data.toolTelemetry?.metrics?.httpStatusCode : undefined;
+      const fetchOutcome = call.nativeFetch
+        ? classifyNativeFetchText(data.result?.content ?? data.error?.message)
+        : undefined;
       if (call.nativeFetch && (httpStatus === 404 || httpStatus === 200)) {
         const page = sourceUrl(call.url);
         if (page && httpStatus === 404) {
@@ -716,6 +720,7 @@ function observeTools(
         callId,
         name: call.name,
         status: success ? "done" : "failed",
+        ...(fetchOutcome && { fetchOutcome }),
         durationMs: Math.round(performance.now() - call.started),
         ...(data.result !== undefined && {
           outputBytes: Buffer.byteLength(JSON.stringify(data.result)),
@@ -776,6 +781,7 @@ export async function runNativeCopilotSocket(
     await once(socket, "connect");
     // The relay authenticates this process before the SDK can delay startup.
     const {
+      classifyNativeFetchText,
       createNativeCopilotSession,
       nativeBrowserServer,
       nativeBrowserTimeouts,
@@ -1253,6 +1259,7 @@ export async function runNativeCopilotSocket(
           toolEvidenceTruncated = true;
         },
         [githubToken, sparky?.key, seatsEndpoint?.config.headers.authorization],
+        classifyNativeFetchText,
       );
       active = Promise.resolve()
         .then(async () => {

@@ -498,6 +498,7 @@ test("native idle cache uses only exact saved chat history and falls back before
       memberKey: string;
       receipt?: string;
       sourceTurn?: string;
+      missingFetchPending?: boolean;
       linkFixture?: boolean;
     }
   >();
@@ -646,6 +647,7 @@ test("native idle cache uses only exact saved chat history and falls back before
             }
             if (frame.prompt.includes("Read the missing synthetic page.")) {
               job.sourceTurn = frame.turnId;
+              job.missingFetchPending = true;
               return {
                 admitted: true,
                 frame: {
@@ -653,9 +655,8 @@ test("native idle cache uses only exact saved chat history and falls back before
                   turnId: frame.turnId,
                   callId: "missing-page",
                   name: "web_fetch",
-                  status: "failed",
+                  status: "running",
                   target: "https://studio.example",
-                  httpStatus: 404,
                 },
               };
             }
@@ -701,6 +702,21 @@ test("native idle cache uses only exact saved chat history and falls back before
             const turnId = job.sourceTurn;
             if (!turnId) {
               return { admitted: true, frame: null };
+            }
+            if (job.missingFetchPending) {
+              delete job.missingFetchPending;
+              return {
+                admitted: true,
+                frame: {
+                  type: "activity",
+                  turnId,
+                  callId: "missing-page",
+                  name: "web_fetch",
+                  status: "failed",
+                  httpStatus: 404,
+                  fetchOutcome: "not_found",
+                },
+              };
             }
             delete job.sourceTurn;
             return {
@@ -1347,6 +1363,11 @@ test("native idle cache uses only exact saved chat history and falls back before
   const issue = failedFetch.at(-1)?.diagnostics?.issue;
   assert.equal(issue?.toolName, "web_fetch");
   assert.equal(issue?.httpStatus, 404);
+  const failedFetchTelemetry = await telemetry(`runId=${failedFetchRunId}`);
+  const missingPage = failedFetchTelemetry.runs[0]?.toolCalls?.calls.find(
+    (receipt: { tool: string }) => receipt.tool === "web_fetch",
+  );
+  assert.equal(missingPage?.fetchOutcome, "not_found");
   const { diagnostics: savedDiagnostics } = await ok(
     await call("admin", `/chats/${chat.id}/turn-diagnostics`),
   );

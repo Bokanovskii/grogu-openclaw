@@ -4,6 +4,7 @@ import { Value } from "typebox/value";
 import { ProtectedProviderFailureReasonSchema } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import {
   ProtectedBrowserFailureEvidenceSchema,
+  ProtectedFetchOutcomeSchema,
   ProtectedWorkerAdmissionTerminationSchema,
   ProtectedWorkerRefusalSchema,
   ProtectedWorkerTerminationSchema,
@@ -421,6 +422,7 @@ const nativeEvent = Type.Union([
       status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
       target: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
       browserFailure: Type.Optional(NativeBrowserFailureSchema),
+      fetchOutcome: Type.Optional(ProtectedFetchOutcomeSchema),
       httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
       durationMs: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
       inputBytes: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),

@@ -1811,6 +1811,10 @@ Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` through the operator's
 credential helper. The command lists open reports from all members. Add `--all`
 to include reviewed reports. Use `--cursor` with `nextCursor` to read the next page.
 
+Use `--health` to summarize recent failures and Sparky status. Add `--from` or
+`--to` in Unix milliseconds to set the window. Use `--request RUN_OR_REQUEST_ID`
+to read one record with the same grant. These modes require the Health API.
+
 Pass a report ID to read its description and retained evidence. The owner gets
 the full saved transcript and linked automation result for their own reports.
 For other members, the response includes the transcript only if the member

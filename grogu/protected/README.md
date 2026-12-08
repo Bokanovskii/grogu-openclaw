@@ -133,9 +133,9 @@ old account binding. An older backend cannot read the migrated database.
 
 Clients that negotiate `chat-warm-v1` and receive `/me.capabilities.chatWarm`
 can `POST /chat-warm` with `chatId` or `draftRequestId` and the same `provider`
-and `model` fields as Send. Send this on composer focus or typing, not on chat
-open. Use the same draft ID as the later first-turn `requestId`. Include
-`accountGrantId` for a delegated server Copilot account. Server Copilot and
+and `model` fields as Send. Send this on composer focus or typing. Use the same
+draft ID as the later first-turn `requestId`. Include `accountGrantId` for a
+delegated server Copilot account. Server Copilot and
 Sparky can warm. Sparky defaults to the configured model if the client omits it.
 Native Sparky chats and automations use the member's own permitted server
 GitHub account or the default owner delegation. Extra Copilot models require
@@ -154,12 +154,18 @@ spares do not load a transcript. The spare checks the model catalog and prepares
 host and tool catalog for the admitted GitHub account. Send binds the tools
 authorized for the current turn.
 
-The private turn timing report keeps native SDK phases for worker turns whose
-first visible output takes at least 1.5 seconds. The worker reads a bounded,
-content-disabled trace window. It does not stop the SDK or wait for a trace
-flush, so the workspace can still serve the next turn. A `boundaries` report
-means that no SDK phase spans were available for that turn. The report
-does not infer raw first-byte time or hidden retries from first output.
+After member admission, `/me` and an ordinary chat open can prepare an empty
+spare slot in the background using the member's saved chat model. This does not
+guess a model or use a delegated account. An explicit composer hint takes
+precedence. Neither read waits for the spare. Both Send routes can claim a
+compatible spare even if the client did not advertise `chat-warm-v1`. If no
+compatible spare is ready, the cold path still works.
+
+The private turn timing report uses a bounded trace window with content capture
+disabled. The worker does not stop the SDK or wait for a trace flush. A
+`boundaries` report means that no SDK phase spans were available for that turn.
+The report does not infer raw first-byte time or hidden retries from first output.
+
 Only interactive Send may claim the spare. A compatible new or returning
 chat can claim the ready session after the guest confirms custody. A returning
 chat without resident state uses the same authorized history and attachments as

@@ -662,12 +662,12 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
   const warmStarted = Promise.withResolvers<void>();
   const finishWarmOpen = Promise.withResolvers<void>();
-  const warmPreparing = Promise.withResolvers<void>();
-  const finishWarmPreparation = Promise.withResolvers<void>();
+  let warmPreparing = Promise.withResolvers<void>();
+  let finishWarmPreparation = Promise.withResolvers<void>();
   const warmStarting = Promise.withResolvers<void>();
   const finishWarmStart = Promise.withResolvers<void>();
-  const foregroundReadiness = Promise.withResolvers<void>();
-  const releaseForegroundReadiness = Promise.withResolvers<void>();
+  let foregroundReadiness = Promise.withResolvers<void>();
+  let releaseForegroundReadiness = Promise.withResolvers<void>();
   let holdForegroundReadiness = false;
   let holdWarmOpen = true;
   let holdWarmPreparation = false;
@@ -936,6 +936,50 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
     frames.map((request) => request.frame?.type),
     [undefined, "open", "turn"],
   );
+
+  holdWarmPreparation = true;
+  warmPreparing = Promise.withResolvers<void>();
+  finishWarmPreparation = Promise.withResolvers<void>();
+  holdForegroundReadiness = true;
+  foregroundReadiness = Promise.withResolvers<void>();
+  releaseForegroundReadiness = Promise.withResolvers<void>();
+  const foregroundOpen = broker.openNativeCopilot(scope, opening);
+  await foregroundReadiness.promise;
+  broker.requestHot(scope, "default", opening.model, github, undefined, undefined, undefined, true);
+  holdForegroundReadiness = false;
+  releaseForegroundReadiness.resolve();
+  await (await foregroundOpen).close();
+  await warmPreparing.promise;
+  broker.requestHot(scope, "explicit", opening.model, github);
+  holdWarmPreparation = false;
+  finishWarmPreparation.resolve();
+  await setImmediate();
+  broker.requestHot(scope, "default", opening.model, github, undefined, undefined, undefined, true);
+  const explicit = await broker.takeReadyHot(scope, "explicit", opening.model, github);
+  assert.equal(
+    explicit.outcome,
+    "ready",
+    "A background default must not displace an explicit hint.",
+  );
+  await explicit.session.close();
+
+  broker.requestHot(scope, "default", opening.model, github, undefined, undefined, undefined, true);
+  await setImmediate();
+  const primed = await broker.takeReadyHot(scope, "default", opening.model, github);
+  assert.equal(primed.outcome, "ready");
+  holdWarmPreparation = true;
+  warmPreparing = Promise.withResolvers<void>();
+  finishWarmPreparation = Promise.withResolvers<void>();
+  assert.equal(await primed.session.claim(scope), true);
+  await warmPreparing.promise;
+  broker.requestHot(scope, "explicit", opening.model, github);
+  holdWarmPreparation = false;
+  finishWarmPreparation.resolve();
+  await primed.session.close();
+  await setImmediate();
+  const afterRefill = await broker.takeReadyHot(scope, "explicit", opening.model, github);
+  assert.equal(afterRefill.outcome, "ready", "A refill keeps its background priority.");
+  await afterRefill.session.close();
 
   for (const result of ["unready", "disconnected"] as const) {
     claimResult = result;

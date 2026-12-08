@@ -1302,6 +1302,7 @@ export function createCanonicalProtectedTurns(options: {
             const { retireIdleNativeChat } = await import("./native-protected-turn.js");
             await retireIdleNativeChat(warmBroker, profileId, chatId);
           },
+          canPrimeNativeChatWarm: warmBroker.canPrimeHot,
           requestNativeChatWarm(
             invocation: Parameters<typeof warmBroker.requestHot>[0],
             binding: string,
@@ -1310,6 +1311,7 @@ export function createCanonicalProtectedTurns(options: {
             traceSdk: true | undefined,
             provider: "github-copilot" | "sparky",
             journal?: Parameters<typeof warmBroker.requestHot>[6],
+            prime?: true,
           ) {
             if (provider === "github-copilot" && github) {
               warmBroker.requestHot(
@@ -1320,6 +1322,7 @@ export function createCanonicalProtectedTurns(options: {
                 traceSdk,
                 undefined,
                 journal,
+                prime,
               );
             } else if (provider === "sparky" && sparkyBaseUrl) {
               warmBroker.requestHot(
@@ -1334,6 +1337,7 @@ export function createCanonicalProtectedTurns(options: {
                   resolveCredential: options.resolveSparkyKey,
                 },
                 journal,
+                prime,
               );
             }
           },

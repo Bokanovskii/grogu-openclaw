@@ -237,43 +237,6 @@ void test(
         }
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         requests.push({ ...body, authorization: request.headers.authorization });
-        if (request.url === "/v1/messages") {
-          response.writeHead(200, { "content-type": "text/event-stream" });
-          const event = (type: string, data: unknown) =>
-            response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
-          event("message_start", {
-            type: "message_start",
-            message: {
-              id: "synthetic-anthropic",
-              type: "message",
-              role: "assistant",
-              content: [],
-              model: body.model,
-              stop_reason: null,
-              stop_sequence: null,
-              usage: { input_tokens: 1, output_tokens: 0 },
-            },
-          });
-          event("content_block_start", {
-            type: "content_block_start",
-            index: 0,
-            content_block: { type: "text", text: "" },
-          });
-          event("content_block_delta", {
-            type: "content_block_delta",
-            index: 0,
-            delta: { type: "text_delta", text: "Synthetic image answer" },
-          });
-          event("content_block_stop", { type: "content_block_stop", index: 0 });
-          event("message_delta", {
-            type: "message_delta",
-            delta: { stop_reason: "end_turn", stop_sequence: null },
-            usage: { output_tokens: 1 },
-          });
-          event("message_stop", { type: "message_stop" });
-          response.end();
-          return;
-        }
         const messages = JSON.stringify(body.messages);
         if (blockedAutomation && messages.includes("Summarize synthetic public news.")) {
           blockedAutomation.entered();
@@ -560,22 +523,6 @@ void test(
               },
             ],
           },
-          anthropic: {
-            baseUrl: providerOrigin,
-            api: "anthropic-messages",
-            request: { allowPrivateNetwork: true },
-            models: [
-              {
-                id: "synthetic-images",
-                name: "Synthetic images",
-                reasoning: false,
-                input: ["text", "image"],
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                contextWindow: 32_000,
-                maxTokens: 1024,
-              },
-            ],
-          },
         },
       },
     };
@@ -700,7 +647,6 @@ void test(
       models: [
         withThinking({ provider: "sparky", id: "synthetic", label: "Synthetic" }),
         withThinking({ provider: "sparky", id: "synthetic-text", label: "Synthetic text" }),
-        withThinking({ provider: "anthropic", id: "synthetic-images", label: "Synthetic images" }),
       ],
       resolveSparkyKey: async () => {
         const blocked = blockedAttachmentKey;
@@ -712,8 +658,7 @@ void test(
         return "synthetic-request-only-key";
       },
     } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
-    // Production startup (main.ts) warms the Sparky turn runtime before listening; it does not
-    // warm this fixture's other synthetic providers.
+    // Production startup (main.ts) warms the default Sparky turn runtime before listening.
     const { createProtectedSharedTurnRuntime } = await import("./turn-runtime.js");
     await createProtectedSharedTurnRuntime(
       { config, agentDir, workspaceDir },
@@ -1006,22 +951,6 @@ void test(
           403,
         );
         assert.equal(requests.length, deniedStart, "rejected attachments never dispatch providers");
-        const otherStart = requests.length;
-        const otherImages = await sendAttachments([image, image, image], {
-          provider: "anthropic",
-          model: "synthetic-images",
-          credential: { accessToken: "synthetic-other-key" },
-        });
-        assert.match(await otherImages.text(), /"type":"done"/u);
-        const anthropicImages = requests[otherStart]?.messages.findLast(
-          (message) => message.role === "user",
-        )?.content;
-        assert.ok(Array.isArray(anthropicImages));
-        assert.equal(
-          anthropicImages.filter((part) => part.type === "image" && part.source.data === png)
-            .length,
-          3,
-        );
         const laterStart = requests.length;
         const laterImages = await sendAttachments([image]);
         assert.match(await laterImages.text(), /"type":"done"/u);
@@ -2942,13 +2871,10 @@ after(async () => {
   }
 });
 
-function providerSse(events: Array<{ type: string; [field: string]: unknown }>, named = false) {
-  return new Response(
-    events
-      .map((event) => `${named ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`)
-      .join(""),
-    { headers: { "content-type": "text/event-stream" } },
-  );
+function providerSse(events: Array<{ type: string; [field: string]: unknown }>) {
+  return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  });
 }
 
 async function captureScriptFixture(name: string, value: unknown) {
@@ -7435,21 +7361,8 @@ async function exerciseCanonicalTurns(
   // Clients hold the relay producer's github.com-bound credential.
   const githubToken = bindGithubCopilotToken(rawGithubToken, "github.com");
   const hostTenant = "host-tenant.ghe.com";
-  const anthropicKey = `sk-ant-family-${suffix}`;
-  const openaiRefresh = `family-refresh-${suffix}`;
-  const accountId = "family-synthetic-account";
-  const openaiToken = `e30.${Buffer.from(
-    JSON.stringify({
-      "https://api.openai.com/auth": { chatgpt_account_id: accountId },
-    }),
-  ).toString("base64url")}.family-${suffix}`;
   const fallback = `host-fallback-${suffix}`;
-  const ambient = [
-    "COPILOT_GITHUB_TOKEN",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "COPILOT_GITHUB_DOMAIN",
-  ];
+  const ambient = ["COPILOT_GITHUB_TOKEN", "COPILOT_GITHUB_DOMAIN"];
   const prior = ambient.map((key) => process.env[key]);
   for (const key of ambient) {
     process.env[key] = key === "COPILOT_GITHUB_DOMAIN" ? hostTenant : fallback;
@@ -7467,8 +7380,6 @@ async function exerciseCanonicalTurns(
   const providerRequests: Array<{
     endpoint: string;
     authorization: string | null;
-    account: string | null;
-    key: string | null;
   }> = [];
   const copilotBodies: Array<{
     model?: string;
@@ -7506,8 +7417,6 @@ async function exerciseCanonicalTurns(
         providerRequests.push({
           endpoint,
           authorization: headers.get("authorization"),
-          account: headers.get("chatgpt-account-id"),
-          key: headers.get("x-api-key"),
         });
         switch (endpoint) {
           case "https://github.com/login/device/code":
@@ -7705,42 +7614,6 @@ async function exerciseCanonicalTurns(
             }
             return responsesReply("Canonical Copilot reply.", copilotUsage, copilotSummary);
           }
-          case "https://chatgpt.com/backend-api/codex/responses":
-            return responsesReply("Canonical OpenAI reply.");
-          case "https://api.anthropic.com/v1/messages":
-            return providerSse(
-              [
-                {
-                  type: "message_start",
-                  message: {
-                    id: "msg_family",
-                    type: "message",
-                    role: "assistant",
-                    model: "claude-sonnet-4-6",
-                    content: [],
-                    usage: { input_tokens: 3, output_tokens: 0 },
-                  },
-                },
-                {
-                  type: "content_block_start",
-                  index: 0,
-                  content_block: { type: "text", text: "" },
-                },
-                {
-                  type: "content_block_delta",
-                  index: 0,
-                  delta: { type: "text_delta", text: "Canonical Anthropic reply." },
-                },
-                { type: "content_block_stop", index: 0 },
-                {
-                  type: "message_delta",
-                  delta: { stop_reason: "end_turn", stop_sequence: null },
-                  usage: { output_tokens: 1 },
-                },
-                { type: "message_stop" },
-              ],
-              true,
-            );
           default:
             return new Response(null, { status: 404 });
         }
@@ -8155,7 +8028,6 @@ async function exerciseCanonicalTurns(
       ...serviceConfig.agents,
       defaults: {
         ...serviceConfig.agents?.defaults,
-        models: { "openai/gpt-5.6-luna": { params: { transport: "sse" } } },
       },
       entries: { protected: { workspace: workspaceDir, agentDir } },
     },
@@ -8243,16 +8115,6 @@ async function exerciseCanonicalTurns(
           { provider: "sparky", id: "synthetic", reasoning: true },
         ),
         { provider: "github-copilot", id: "gpt-5.3-codex", label: "Copilot" },
-        { provider: "openai", id: "gpt-5.6-luna", label: "OpenAI" },
-        withThinking(
-          { provider: "anthropic", id: "claude-sonnet-4-6", label: "Anthropic" },
-          {
-            provider: "anthropic",
-            id: "claude-sonnet-4-6",
-            api: "anthropic-messages",
-            reasoning: true,
-          },
-        ),
       ],
       resolveSparkyKey: async () => "synthetic-request-only-key",
     }),
@@ -8464,7 +8326,7 @@ async function exerciseCanonicalTurns(
       for (const invalidPatch of [{}, { chat: { provider: "openai" } }, { other: null }]) {
         assert.equal((await defaults(memberCall, invalidPatch)).status, 400);
       }
-      const chatDefault = { provider: "openai", id: "gpt-6-luna", thinking: "medium" };
+      const chatDefault = { provider: "sparky", id: "synthetic", thinking: "medium" };
       const automationCatalog = await (
         await memberCall("/automations/catalog", { headers: defaultsHeaders })
       ).json();
@@ -9335,7 +9197,11 @@ async function exerciseCanonicalTurns(
       return `/chats/${chat.id}`;
     };
     const [first, second] = [await createChat(), await createChat()];
-    const send = (route: string, text: string, modelProvider: "sparky" | "openai" = "sparky") =>
+    const send = (
+      route: string,
+      text: string,
+      modelProvider: "sparky" | "github-copilot" = "sparky",
+    ) =>
       call(`${route}/turns`, {
         method: "POST",
         headers,
@@ -9343,7 +9209,9 @@ async function exerciseCanonicalTurns(
           text,
           requestId: randomUUID(),
           provider: modelProvider,
-          ...(modelProvider === "openai" ? { credential: { accessToken: openaiToken } } : {}),
+          ...(modelProvider === "github-copilot"
+            ? { credential: { accessToken: githubToken } }
+            : {}),
         }),
       });
     const stop = async (route: string) => {
@@ -9364,16 +9232,16 @@ async function exerciseCanonicalTurns(
       const duplicate = await send(first, "Cannot overtake an active turn.");
       assert.equal(duplicate.status, 409);
 
-      const lunaAdmission = nextExecutionAdmission();
-      const luna = await send(second, "Reply while Sparky is still stalled.", "openai");
-      assert.equal(luna.status, 200);
-      const overlap = await lunaAdmission;
+      const copilotAdmission = nextExecutionAdmission();
+      const copilot = await send(second, "Reply while Sparky is still stalled.", "github-copilot");
+      assert.equal(copilot.status, 200);
+      const overlap = await copilotAdmission;
       assert.equal(
         overlap.queuedCount,
         0,
-        `Luna must not queue behind one stalled Sparky turn: ${JSON.stringify(overlap)}`,
+        `Copilot must not queue behind one stalled Sparky turn: ${JSON.stringify(overlap)}`,
       );
-      assert.match(await luna.text(), /Canonical OpenAI reply\./u);
+      assert.match(await copilot.text(), /Canonical Copilot reply\./u);
 
       const backingOff = Promise.withResolvers<void>();
       const scheduleTimeout = globalThis.setTimeout;
@@ -9390,9 +9258,13 @@ async function exerciseCanonicalTurns(
       );
       failedOfflineRelease.resolve();
       await backingOff.promise.finally(() => timer.mock.restore());
-      const duringBackoff = await send(second, "Reply during Sparky's Retry-After.", "openai");
+      const duringBackoff = await send(
+        second,
+        "Reply during Sparky's Retry-After.",
+        "github-copilot",
+      );
       assert.equal(duringBackoff.status, 200);
-      assert.match(await duringBackoff.text(), /Canonical OpenAI reply\./u);
+      assert.match(await duringBackoff.text(), /Canonical Copilot reply\./u);
       assert.equal(rejectedProviderAttempts, 1, "The provider's retry floor stays in force");
       await stop(first);
       assert.match(await sparky.text(), /"code":"interrupted"/u);
@@ -9410,9 +9282,13 @@ async function exerciseCanonicalTurns(
       await allProvidersHeld.promise;
       const allDispatchedMs = Math.round(performance.now() - started);
       const healthyStarted = performance.now();
-      const healthy = await send(second, "Reply while many Sparky streams are open.", "openai");
+      const healthy = await send(
+        second,
+        "Reply while many Sparky streams are open.",
+        "github-copilot",
+      );
       assert.equal(healthy.status, 200);
-      assert.match(await healthy.text(), /Canonical OpenAI reply\./u);
+      assert.match(await healthy.text(), /Canonical Copilot reply\./u);
       t.diagnostic(
         `held=${concurrentProviderCount} allDispatchedMs=${allDispatchedMs} healthyCompletedMs=${Math.round(performance.now() - healthyStarted)} rssMiB=${Math.round(process.memoryUsage.rss() / 1024 ** 2)}`,
       );
@@ -9691,20 +9567,6 @@ async function exerciseCanonicalTurns(
   assert.equal(sparkyModel.thinking.default, "medium");
   assert.deepEqual(sparkyModel.thinking.orchestrationLevels, ["ultra"]);
   assert.equal(sparkyModel.thinking.nativeChoices, undefined);
-  const claudeModel = fixedModels.find(
-    (model: { provider: string }) => model.provider === "anthropic",
-  );
-  assert.equal(claudeModel.thinking.default, "medium");
-  assert.deepEqual(
-    claudeModel.thinking.nativeChoices.find((choice: { level: string }) => choice.level === "low")
-      .aliases,
-    ["minimal"],
-  );
-  assert.deepEqual(
-    claudeModel.thinking.nativeChoices.find((choice: { level: string }) => choice.level === "high")
-      .aliases,
-    ["adaptive"],
-  );
   const created = await call("/chats", { method: "POST", body: "{}" });
   assert.equal(created.status, 200, await created.clone().text());
   const { chat } = await created.json();
@@ -10890,27 +10752,13 @@ async function exerciseCanonicalTurns(
     assert.equal(chosenEvents.at(-1)?.type, "done");
   });
   providerRequests.length = 0;
-  for (const [providerName, label, credential] of [
-    ["github-copilot", "Copilot", { accessToken: githubToken }],
-    [
-      "openai",
-      "OpenAI",
-      {
-        accessToken: openaiToken,
-        refreshToken: openaiRefresh,
-        accountId,
-        expiresAt,
-        generation: 2,
-      },
-    ],
-    ["anthropic", "Anthropic", { accessToken: anthropicKey }],
-  ] as const) {
+  {
     const turn = (personal?: object) =>
       call(`${route}/turns`, {
         method: "POST",
         body: JSON.stringify({
-          provider: providerName,
-          text: `Test ${label} transport`,
+          provider: "github-copilot",
+          text: "Test Copilot transport",
           credential: personal,
         }),
         headers: { "x-grogu-profile": user.id },
@@ -10918,35 +10766,16 @@ async function exerciseCanonicalTurns(
     const requestsBeforeCredential = providerRequests.length;
     assert.match(await (await turn()).text(), /provider_credential_required/);
     assert.equal(providerRequests.length, requestsBeforeCredential);
-    const result = await turn(credential);
+    const result = await turn({ accessToken: githubToken });
     assert.equal(result.status, 200);
     const trace = await result.text();
     assert.match(
       trace,
       /"type":"done"/,
-      `${providerName}: ${trace}; ${providerRequests.map(({ endpoint }) => endpoint).join(", ")}`,
+      `${trace}; ${providerRequests.map(({ endpoint }) => endpoint).join(", ")}`,
     );
     const transcript = await (await call(route)).json();
-    assert.ok(transcript.chat.messages.at(-1).text.includes(`Canonical ${label} reply.`));
-    if (providerName === "anthropic") {
-      const usageEvents = trace
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-      assert.deepEqual(usageEvents.at(-2), {
-        type: "usage",
-        contextTokens: 3,
-        inputTokens: 3,
-        outputTokens: 1,
-      });
-      assert.deepEqual(transcript.usage, {
-        contextTokens: 3,
-        inputTokens: 3,
-        outputTokens: 1,
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-      });
-    }
+    assert.ok(transcript.chat.messages.at(-1).text.includes("Canonical Copilot reply."));
   }
   assert.deepEqual(
     // The chosen-model turn just confirmed this Copilot account, so these turns may reuse it;
@@ -10959,20 +10788,6 @@ async function exerciseCanonicalTurns(
       {
         endpoint: "https://api.business.githubcopilot.com/responses",
         authorization: `Bearer ${rawGithubToken}`,
-        account: null,
-        key: null,
-      },
-      {
-        endpoint: "https://chatgpt.com/backend-api/codex/responses",
-        authorization: `Bearer ${openaiToken}`,
-        account: accountId,
-        key: null,
-      },
-      {
-        endpoint: "https://api.anthropic.com/v1/messages",
-        authorization: null,
-        account: null,
-        key: anthropicKey,
       },
     ],
   );

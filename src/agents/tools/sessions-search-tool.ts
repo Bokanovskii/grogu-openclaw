@@ -540,6 +540,50 @@ export function createSessionsSearchTool(opts?: {
           offset += SESSIONS_SEARCH_MAX_SESSION_KEYS
         ) {
           const chunk = candidates.slice(offset, offset + SESSIONS_SEARCH_MAX_SESSION_KEYS);
+          const hosted = hostScope?.transcript;
+          const hostedCandidate = hosted && chunk.find(({ key }) => key === hosted.sessionKey);
+          const hostedSessionId = hostedCandidate?.expectedSessionId;
+          const transcript =
+            hosted && hostedCandidate && hostedSessionId
+              ? await runWithScopedSessionAccess({
+                  cfg,
+                  agentId,
+                  expectedSessionId: hostedSessionId,
+                  targetSessionKey: hostedCandidate.key,
+                  run: () => hosted.read(hostedSessionId),
+                })
+              : undefined;
+          const hits: GatewaySearchHit[] = [];
+          if (transcript && hostedCandidate && hostedSessionId) {
+            const { prepareTranscriptSearchSnippet } =
+              await import("../../config/sessions/session-transcript-search.js");
+            const findSnippet = prepareTranscriptSearchSnippet(
+              query,
+              hostScope?.transcriptSearchMatch,
+            );
+            for (const { id, role, text, timestamp } of transcript.toReversed()) {
+              const snippet = findSnippet(redactToolPayloadText(text));
+              if (snippet === undefined) {
+                continue;
+              }
+              if (hits.length === SESSIONS_SEARCH_MAX_LIMIT) {
+                backendTruncated = true;
+                break;
+              }
+              hits.push({
+                sessionKey: hostedCandidate.key,
+                sessionId: hostedSessionId,
+                messageId: id,
+                role,
+                timestamp: timestamp ?? 0,
+                snippet,
+                score: 0,
+              });
+            }
+          }
+          const storedCandidates = transcript
+            ? chunk.filter((candidate) => candidate !== hostedCandidate)
+            : chunk;
           const runSearch = () =>
             gatewayCall<{
               results?: GatewaySearchHit[];
@@ -552,23 +596,27 @@ export function createSessionsSearchTool(opts?: {
                 agentId,
                 query,
                 limit: SESSIONS_SEARCH_MAX_LIMIT,
-                sessionKeys: chunk.map((candidate) => candidate.key),
+                sessionKeys: storedCandidates.map((candidate) => candidate.key),
               },
             });
-          const scopedCandidate = chunk.length === 1 ? chunk[0] : undefined;
-          const result = scopedCandidate?.expectedSessionId
-            ? await runWithScopedSessionAccess({
-                cfg,
-                agentId,
-                expectedSessionId: scopedCandidate.expectedSessionId,
-                targetSessionKey: scopedCandidate.key,
-                run: runSearch,
-              })
-            : await runSearch();
-          indexing ||= result.indexing === true;
-          archivedTranscriptsExcluded += result.archivedTranscriptsExcluded ?? 0;
-          backendTruncated ||= result.truncated === true;
-          const hits = Array.isArray(result.results) ? result.results : [];
+          if (storedCandidates.length > 0) {
+            const scopedCandidate = storedCandidates.length === 1 ? storedCandidates[0] : undefined;
+            const result = scopedCandidate?.expectedSessionId
+              ? await runWithScopedSessionAccess({
+                  cfg,
+                  agentId,
+                  expectedSessionId: scopedCandidate.expectedSessionId,
+                  targetSessionKey: scopedCandidate.key,
+                  run: runSearch,
+                })
+              : await runSearch();
+            indexing ||= result.indexing === true;
+            archivedTranscriptsExcluded += result.archivedTranscriptsExcluded ?? 0;
+            backendTruncated ||= result.truncated === true;
+            if (Array.isArray(result.results)) {
+              hits.push(...result.results);
+            }
+          }
           if (hits.length === 0) {
             continue;
           }

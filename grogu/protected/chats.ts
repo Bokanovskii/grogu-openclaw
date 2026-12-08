@@ -1818,6 +1818,7 @@ export function createProtectedChats(options: {
         }
         return {
           chat: { ...summary(entry), messages: projection.messages },
+          journalMessageTimes: projection.messageTimes,
           usage: undefined,
           entry,
         };
@@ -2072,6 +2073,32 @@ export function createProtectedChats(options: {
       return { messages: chat.messages, modelHistory: effectiveHistory };
     },
     readWithUsage: (authority: ProtectedChatAuthority, id: string) => readWithUsage(authority, id),
+    async readCommittedMainToolTranscript(
+      authority: ProtectedChatAuthority,
+      id: string,
+      expectedSessionId: string,
+    ) {
+      const main = await readEntry(authority, id);
+      if (
+        main.sessionId !== expectedSessionId ||
+        !isExactProtectedMainChat(main, authority.profileId)
+      ) {
+        throw new Error("Main changed after session access was granted.");
+      }
+      if (!main.protectedSdkJournal) {
+        return undefined;
+      }
+      const { chat, journalMessageTimes } = await readWithUsage(authority, id, main);
+      if (!journalMessageTimes) {
+        throw new Error("Main journal changed during session access.");
+      }
+      return chat.messages.map(({ id: messageId, role, text }) => ({
+        id: messageId,
+        role,
+        text,
+        timestamp: journalMessageTimes.get(messageId),
+      }));
+    },
     async readMainJournalReceipt(
       authority: ProtectedChatAuthority,
       id: string,

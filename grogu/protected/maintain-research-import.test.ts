@@ -20,6 +20,7 @@ import {
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import {
   backfillProtectedResearchTopicEnds,
+  backfillProtectedResearchTopicTitles,
   importProtectedResearchTopics,
 } from "./maintain-research-import.js";
 import {
@@ -241,6 +242,26 @@ void test("personal Research import copies only the owner's topics into their me
     dryRun: false,
     topics: [{ lane: "member", id: "delta", expectedRevision: 1 }],
   });
+  const rename = {
+    email: input.email,
+    titles: [{ lane: "member", id: "alpha", expectedRevision: 1, title: "Alpha research lead" }],
+  };
+  await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(environment));
+  await closeOpenClawAgentDatabasesAsync(stateDir);
+  await assert.rejects(
+    backfillProtectedResearchTopicTitles(settings, {
+      ...rename,
+      titles: [{ ...rename.titles[0]!, title: "A title with too many words" }],
+      dryRun: true,
+    }),
+    /2–5 words/u,
+  );
+  await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(environment));
+  await closeOpenClawAgentDatabasesAsync(stateDir);
+  assert.deepEqual(await backfillProtectedResearchTopicTitles(settings, rename), {
+    dryRun: false,
+    topics: [{ lane: "member", id: "alpha", expectedRevision: 1 }],
+  });
 
   const readOwner = await acquireProtectedStateOwner(stateDir);
   assert.ok(readOwner);
@@ -275,16 +296,19 @@ void test("personal Research import copies only the owner's topics into their me
     assert.deepEqual(
       listed.topics.map((topic) => [topic.id, topic.revision, topic.status]),
       [
-        ["alpha", 1, "active"],
+        ["alpha", 2, "active"],
         ["beta", 1, "active"],
         ["delta", 2, "active"],
       ],
     );
     const imported = await get("alpha");
-    assert.ok(imported && typeof imported === "object");
+    assert.ok(imported && typeof imported === "object" && "brief" in imported);
+    assert.equal(imported.brief, `${alpha.brief}\n\n## Original topic title\n\n${alpha.title}`);
     assert.deepEqual(imported, {
       ...imported,
       ...alpha,
+      title: "Alpha research lead",
+      brief: imported.brief,
       status: "active",
       sessionRefs: [],
       sources: [],

@@ -717,12 +717,13 @@ and its guest, relay and seal commits in the worker media pins it ships
 (`grogu/deploy/member-worker-media.py`). Host-only releases move the host commit
 but not the guest, so the job reads every full commit from both files.
 
-The release owns one more keep source, `/Users/groguProtected/releases/media.json`:
+The release owns one more keep source, `/Users/groguProtected/release-media.json`:
 a JSON list of full commits and nothing else, for example
 `["26d780445949c5e447099cf3cb0f7b5523ec05ba"]`. The release writes it before it
 builds any media and rewrites it after cutover, so a sealed candidate and its
-readiness witness stay protected across every release step. Do not pre-create
-`releases/candidate` for this; prepare owns that directory. If `media.json` is
+readiness witness stay protected across every release step. Keep it outside
+`releases/`: the entry rejects unknown files there, and prepare owns
+`releases/candidate`. If `release-media.json` is
 missing or malformed, the job removes no release media, keeps finishing run
 media, and records the reason as a failure.
 

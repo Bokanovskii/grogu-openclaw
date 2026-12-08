@@ -114,7 +114,7 @@ class HostStorageCleanup(unittest.TestCase):
         return db, state, retiring, roles
 
     def retire(self, db, state, retiring, roles, apply=True, held=(), keep="[]"):
-        keep_list = self.home / "media.json"
+        keep_list = self.home / "release-media.json"
         if keep is None:
             keep_list.unlink(missing_ok=True)
         else:
@@ -127,7 +127,7 @@ class HostStorageCleanup(unittest.TestCase):
     def test_release_media_retention_follows_the_installed_manifests(self):
         db, state, retiring, roles = self.media_fixture("a" * 40, "b" * 40)
         result = self.retire(db, state, retiring, roles, held={f"ai.grogu.aiare-timeout-{'d' * 8}"})
-        self.assertEqual(result["releases"], {"live": ["a" * 40], "predecessor": ["b" * 40], "media.json": []})
+        self.assertEqual(result["releases"], {"live": ["a" * 40], "predecessor": ["b" * 40], "release-media.json": []})
         self.assertEqual({item["path"] for item in result["removed"]},
                          {f"ai.grogu.matched-{'c' * 8}-measurement"})
         kept = {item["path"]: item["reason"] for item in result["kept"]}
@@ -143,7 +143,7 @@ class HostStorageCleanup(unittest.TestCase):
 
     def test_todays_grogubot_layout_keeps_every_commit_a_release_names(self):
         # Host-only releases moved the host commit; the guest and relay stayed on b7b242a4.
-        # The active routing release lists its candidate seal and readiness proof in media.json.
+        # The active routing release lists its candidate seal and readiness proof in release-media.json.
         db = self.home / "db"
         retiring = db / "ai.grogu.host-storage" / "retiring"
         retiring.mkdir(parents=True)
@@ -178,9 +178,9 @@ class HostStorageCleanup(unittest.TestCase):
             "ai.grogu.member-worker-payload": "live worker",
             "ai.grogu.matched-b7b242a4-final": "live+predecessor release media",
             "ai.grogu.matched-b7b242a4-measurement": "live+predecessor release media",
-            "ai.grogu.matched-26d78044-final": "media.json release media",
-            "ai.grogu.matched-26d78044-measurement": "media.json release media",
-            "ai.grogu.matched-release-067cb71b": "media.json release media",
+            "ai.grogu.matched-26d78044-final": "release-media.json release media",
+            "ai.grogu.matched-26d78044-measurement": "release-media.json release media",
+            "ai.grogu.matched-release-067cb71b": "release-media.json release media",
         })
         self.assertEqual(sorted(item["path"] for item in result["removed"]), [
             "ai.grogu.aiare-browser-source-18c00ae0", "ai.grogu.aiare-timeout-a5f84e99",
@@ -197,7 +197,7 @@ class HostStorageCleanup(unittest.TestCase):
             result = self.retire(db, state, retiring, roles, keep=keep)
             self.assertEqual([item["path"] for item in result["removed"]], [abandoned.name])
             self.assertEqual(len(result["failures"]), 1)
-            self.assertEqual(result["failures"][0]["path"], "releases/media.json")
+            self.assertEqual(result["failures"][0]["path"], "release-media.json")
             self.assertTrue(result["failures"][0]["reason"].startswith(reason))
             self.assertIn(cleanup.entry(f"ai.grogu.matched-{'c' * 8}-measurement",
                                         "release keep list unavailable"), result["kept"])

@@ -54,7 +54,7 @@ RELEASE_ROLES = (
 )
 RELEASE_COMMIT = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 MEDIA_PINS = "grogu/deploy/member-worker-media.py"
-KEEP_LIST = PROTECTED / "releases/media.json"
+KEEP_LIST = PROTECTED / "release-media.json"
 RELEASE_LOCK = Path("/private/var/run/ai.grogu.protected.release")
 CACHE_TOOLS = (
     ("node-v26.12.1/bin/node",
@@ -302,9 +302,9 @@ def retire_media(apply, retiring):
     result["releases"] = commits
     held, keep_error = release_keep_list()
     if keep_error:
-        result["failures"].append(entry("releases/media.json", keep_error))
+        result["failures"].append(entry("release-media.json", keep_error))
     else:
-        commits = {**commits, "media.json": held}
+        commits = {**commits, "release-media.json": held}
         result["releases"] = commits
     device = HOST_DB.stat().st_dev
     for path in sorted(HOST_DB.iterdir()):

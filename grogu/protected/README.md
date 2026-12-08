@@ -2846,8 +2846,9 @@ fails. It still rechecks membership and inbox access before sending. Closing
 admission rejects new copies without blocking another member's Main.
 
 Create-and-start holds exact Main admission from the intent read through the
-native automation save, activation, and Main receipt. Replies linked to Main
-hold the source through destination binding and Research topic linking. A turn
+native automation save, activation, and Main receipt. Reply bindings use
+chat metadata instead of appending to the active transcript. Replies linked
+to Main hold the source through binding and Research topic linking. A turn
 using that reply context keeps Main held until native work settles, even if the
 reader disconnects. Chat-result reconciliation holds an exact Main source
 through native Research binding and delivery.

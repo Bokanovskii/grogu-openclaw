@@ -2227,10 +2227,17 @@ void test("a detached Main turn keeps its exact write admission until native com
 void test("a detached automation reply holds its Main source", async (t) => {
   const entered = createDeferredCore<string | undefined>();
   const resume = createDeferredCore<void>();
+  const mainEntered = createDeferredCore<void>();
+  const mainResume = createDeferredCore<void>();
   const setupFailures = new Map<string, ProtectedError>();
   const { app, call, ok, id, chats, stateDir } = await createSharingFixture(
     t,
     async (turn) => {
+      if (turn.input.text === "Hold Main while binding a reply") {
+        mainEntered.resolve();
+        await mainResume.promise;
+        return;
+      }
       entered.resolve(turn.replyContextText);
       await resume.promise;
     },
@@ -2297,6 +2304,24 @@ void test("a detached automation reply holds its Main source", async (t) => {
   });
   const route = `/automations/${automation.id}/replies`;
   const reply = { resultId: result.id, topicId, mainMessageId: card.messageId, destination: "new" };
+  const activeMain = await invoke(`/chats/${chatId}/turns`, {
+    provider: "sparky",
+    model: "synthetic",
+    text: "Hold Main while binding a reply",
+  });
+  assert.equal(activeMain.status, 200);
+  try {
+    await mainEntered.promise;
+    const bound = await ok(
+      await invoke(route, { ...reply, destination: "main", requestId: "active-main-reply" }),
+    );
+    assert.equal(bound.chatId, chatId);
+    assert.equal(bound.context.resultId, result.id);
+    assert.equal(bound.created, false);
+  } finally {
+    mainResume.resolve();
+  }
+  assert.match(await activeMain.text(), /"type":"done"/u);
   const destination = await ok(await invoke(route, { ...reply, requestId: "main-linked" }));
   const send = () =>
     invoke(`/chats/${destination.chatId}/turns`, {

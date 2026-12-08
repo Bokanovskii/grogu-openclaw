@@ -11125,12 +11125,22 @@ export function createProtectedHttp(options: {
         if (!isProtectedAutomationReplyRequest(input)) {
           return invalid();
         }
-        const reply = await conversations.reply(
-          { ...authority, revalidate },
-          automationReply[1]!,
-          input,
-        );
-        return json(reply);
+        try {
+          const reply = await conversations.reply(
+            { ...authority, revalidate },
+            automationReply[1]!,
+            input,
+          );
+          return json(reply);
+        } catch (error) {
+          const { code, status } = publicError(error);
+          console.info("[protected-reply-rejected]", {
+            code,
+            status,
+            destination: input.destination,
+          });
+          throw error;
+        }
       }
       if (pathname === "/personal-connections/status" && method === "GET") {
         if (!readPersonalConnectionsStatus && !hasObservedForegroundStatus && !gmailStatus) {

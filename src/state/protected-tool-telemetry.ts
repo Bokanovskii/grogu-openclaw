@@ -45,12 +45,24 @@ const evidence = Type.Object(
 export type ProtectedToolCall = Static<typeof call>;
 export type ProtectedToolEvidence = Static<typeof evidence>;
 
+export function isProtectedConnectorCountTool(tool: string) {
+  return (
+    tool === "gmail_search_threads" ||
+    tool === "gmail_read_thread" ||
+    tool === "recent_messages" ||
+    tool === "search_messages"
+  );
+}
+
 export function isProtectedToolEvidence(input: unknown): input is ProtectedToolEvidence {
   return (
     Value.Check(evidence, input) &&
     input.calls.every(({ tool, operation, requestedLimit, returnedCount }) => {
       if (requestedLimit === undefined && returnedCount === undefined) {
         return true;
+      }
+      if (isProtectedConnectorCountTool(tool)) {
+        return operation === tool && requestedLimit === undefined;
       }
       if (tool !== "research_topics" || !["due", "list", "lookup"].includes(operation)) {
         return false;

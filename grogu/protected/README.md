@@ -1869,6 +1869,9 @@ evidence does not contain raw arguments or results and expires with existing
 chat evidence. Research `due`, `list`, and `lookup` calls record their requested
 page limit and returned topic count when available. They do not record topic
 IDs, queries, or result order.
+Gmail search receipts count returned thread previews. Gmail thread and
+Messages page receipts count the messages actually returned, not a provider
+total. Unavailable reads have no returned count.
 An oversized native Research list returns a shorter page that fits the worker
 reply limit. Continue with `nextCursor` even when the page has fewer rows than
 requested.

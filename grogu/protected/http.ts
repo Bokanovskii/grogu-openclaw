@@ -202,7 +202,7 @@ import {
   parseTopicDeliveryContext,
   type HostResultPost,
 } from "../plugins/research-topics/member-publication.schema.js";
-import type { ResearchPublication } from "../plugins/research-topics/schema.js";
+import type { ResearchPublication, TopicRecord } from "../plugins/research-topics/schema.js";
 import type { createProtectedAccessInvites } from "./access-invites.js";
 import {
   editProtectedAccessRequest,
@@ -2353,8 +2353,11 @@ export function createProtectedHttp(options: {
         expectedUnboundResultId,
       );
     },
-    deliver: (publication: ResearchPublication, assertCurrent: () => void, topicTitle?: string) =>
-      conversations.deliverResearch({ ...authority, assertCurrent }, publication, topicTitle),
+    deliver: (
+      publication: ResearchPublication,
+      assertCurrent: () => void,
+      topic?: Pick<TopicRecord, "title" | "shortTitle">,
+    ) => conversations.deliverResearch({ ...authority, assertCurrent }, publication, topic),
   });
   const reconcileResearchResult = (
     memberAuthority: ReturnType<typeof automationAuthority>,
@@ -7212,7 +7215,14 @@ export function createProtectedHttp(options: {
       }
       projected.push({
         ...entry,
-        ...(main ? { main, mainText, topicTitle: anchor?.topicTitle } : {}),
+        ...(main
+          ? {
+              main,
+              mainText,
+              topicTitle: anchor?.topicTitle,
+              topicShortTitle: anchor?.topicShortTitle,
+            }
+          : {}),
       });
     }
     return projected;
@@ -10760,6 +10770,7 @@ export function createProtectedHttp(options: {
             if (message.automationAlert) {
               delete message.automationAlert.automationName;
               delete message.automationAlert.topicTitle;
+              delete message.automationAlert.topicShortTitle;
             }
           }
         }
@@ -12441,7 +12452,15 @@ export function createProtectedHttp(options: {
           const entries = await syncMainInbox({ ...authority, revalidate });
           return json({
             entries: entries.map(
-              ({ main, mainText, readAtMs, automationName, topicTitle, ...entry }) =>
+              ({
+                main,
+                mainText,
+                readAtMs,
+                automationName,
+                topicTitle,
+                topicShortTitle,
+                ...entry
+              }) =>
                 Object.assign(
                   entry,
                   { push: "not-started" },
@@ -12450,6 +12469,7 @@ export function createProtectedHttp(options: {
                     ? {
                         automationName,
                         ...(topicTitle ? { topicTitle } : {}),
+                        ...(topicShortTitle ? { topicShortTitle } : {}),
                         ...(mainText ? { text: mainText } : {}),
                       }
                     : {},

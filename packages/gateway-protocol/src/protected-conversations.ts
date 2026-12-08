@@ -4,7 +4,7 @@ import {
   ProtectedAutomationDraftSchema,
   ProtectedAutomationIdSchema,
 } from "./protected-automation.js";
-import { id, node } from "./protected-fields.js";
+import { id, node, researchTopicShortTitle } from "./protected-fields.js";
 
 export const protectedConversationsCapability = "automation-conversations-v1";
 /** Negotiates `conversations.topicDetail`: GET /research/topics/:id and /research/outcomes/:id. */
@@ -31,6 +31,7 @@ export const ProtectedAutomationAlertSchema = node({
   topicId: Type.Optional(topicId),
   automationName: Type.Optional(Type.String()),
   topicTitle: Type.Optional(Type.String()),
+  topicShortTitle: Type.Optional(researchTopicShortTitle),
   audience: Type.Union([Type.Literal("owner"), Type.Literal("follower")]),
 });
 export const ProtectedAutomationReplyRequestSchema = node({
@@ -63,6 +64,7 @@ export const ProtectedResearchStateSchema = node({
 export const ProtectedResearchTopicSchema = node({
   id: topicId,
   title: Type.String({ minLength: 1, maxLength: 240 }),
+  shortTitle: Type.Optional(researchTopicShortTitle),
   revision,
   lane: Type.Union([Type.Literal("member"), Type.Literal("isolated")]),
   status: Type.Union([Type.Literal("active"), Type.Literal("completion_pending")]),
@@ -97,6 +99,7 @@ const topicHistorySource = Type.Union([
 export const ProtectedResearchTopicDetailSchema = node({
   id: topicId,
   title: Type.String({ minLength: 1, maxLength: 240 }),
+  shortTitle: Type.Optional(researchTopicShortTitle),
   revision,
   lane: Type.Union([Type.Literal("member"), Type.Literal("isolated")]),
   status: Type.Union([

@@ -1361,6 +1361,22 @@ void test("canonical Main alert and Research appends share the exact native writ
     (await chats.read(authority, chatId)).messages.map(({ text }) => text),
     [alertText, publication.message],
   );
+  const linked = await conversations.deliverResearch(
+    authority,
+    {
+      ...publication,
+      operationId: randomUUID(),
+      automationId,
+      topicId: "trail-forecast",
+      message: `[[GROGU_NOTIFICATION]]\n${publication.message}\n[[/GROGU_NOTIFICATION]]`,
+    },
+    { title: "Synthetic trail closure", shortTitle: "Trail closure" },
+  );
+  const linkedMessage = (await chats.read(authority, chatId)).messages.find(
+    ({ id }) => id === linked.messageId,
+  );
+  assert.equal(linkedMessage?.automationAlert?.topicTitle, "Synthetic trail closure");
+  assert.equal(linkedMessage?.automationAlert?.topicShortTitle, "Trail closure");
 });
 
 void test("an unconfirmed transcript write refuses an already waiting exact chat fence", async () => {

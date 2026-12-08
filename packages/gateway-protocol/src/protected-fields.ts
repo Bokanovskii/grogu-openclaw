@@ -3,6 +3,7 @@ import { Value } from "typebox/value";
 
 export const id = Type.String({ minLength: 1, maxLength: 256 });
 export const protectedAgentId = Type.String({ pattern: "^[a-z][a-z0-9-]{0,47}$" });
+export const researchTopicShortTitle = Type.String({ minLength: 1, maxLength: 40, pattern: "\\S" });
 export const node = <T extends TProperties>(properties: T) =>
   Type.Object(properties, { additionalProperties: false });
 export const ProtectedProviderSchema = Type.Union([

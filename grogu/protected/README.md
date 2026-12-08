@@ -3337,7 +3337,9 @@ The run prompt, including managed Research, asks for the final report and any
 `sessions_send mode=post` text in short Markdown. Start with one emoji and a
 headline about the actual finding or needed action. Omit process notes unless
 the automation's instructions request them. Use full Markdown links to the
-exact source pages, not bare domains or shortened addresses.
+exact source pages, not bare domains or shortened addresses. For a news
+briefing, put a link to the page read in each story. Leave briefing setup
+and comparison notes in run history, not in Main or the push preview.
 When an automation notifies, the final answer encloses one report between
 `[[GROGU_NOTIFICATION]]` and `[[/GROGU_NOTIFICATION]]`. Each marker is on its own
 line. The same rule applies to the message in an automation's staged Main post.

@@ -6214,7 +6214,7 @@ export function createProtectedHttp(options: {
             "If a background result arrives after you drafted the report, include the complete marked report again in your final answer, updated if needed. Never replace it with a status update or a reference to the earlier draft.",
           ]
         : []),
-      "Write the Main alert in short, self-contained Markdown. Start with one emoji and a short headline stating the top story, finding, or needed action. Do not put process notes in the headline, even in parentheses. Omit baseline, first-run, scope, or missing-interest commentary unless the automation asks for it. Say why the finding matters and distinguish confirmed facts from claims. Cite the exact pages you read with [source title](https://full-page-url) links. Never substitute a bare domain, homepage, or ellipsis for a source URL. The host adds the automation and topic names; do not repeat them. Keep internal budgets, schedules, access rules, staging, and delivery failures out of the alert.",
+      "Write short Markdown. Start with one emoji and a headline stating the top story, finding, or needed action. Link to exact pages read with [source title](https://full-page-url), not bare domains or homepages. A news report is only that headline and story items. Each item says what happened and carries its own source link. Put baseline, first-run, comparison or missing-interest notes outside the markers. No preamble, footer, or separate source list in news. Other alerts may include setup notes if requested. Distinguish confirmed facts from claims. Do not repeat names the host adds or include internal run details.",
       ...(definition.doneWhen
         ? [
             `Completion intent: ${definition.doneWhen}`,

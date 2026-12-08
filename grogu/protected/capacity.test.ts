@@ -985,7 +985,7 @@ void test("failed file writes do not block an already-admitted member", async (t
   }
 });
 
-void test("file replacements do not consume another member's quota twice", async (t) => {
+void test("file replacements charge only the retained bytes against shared quota", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rm(stateDir, { recursive: true, force: true }));
@@ -1028,9 +1028,71 @@ void test("file replacements do not consume another member's quota twice", async
   try {
     await first.files(files).write("chats/one/file.bin", data);
     second.charge(15_000);
+    await first.files(files).write("chats/one/file.bin", "x");
+    second.reserveStoredData(30_000).release();
+    await files.remove("chats/one");
+    admit.deletedChat("first", "one");
+    second.reserveStoredData(80_000).release();
+    assert.throws(() => second.reserveStoredData(90_000), { code: "quota_exceeded" });
   } finally {
     first.release();
     second.release();
+  }
+});
+
+void test("a scan during an untracked write cannot credit bytes it did not measure", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const usersRoot = await root(stateDir);
+  const files = await createAuthorizedUserFiles({
+    usersRoot,
+    profileId: "first",
+    maxBytes: 25_000,
+    assertCurrent() {},
+  });
+  t.after(() => files.dispose());
+  const name = "chats/one/file.bin";
+  await files.create(name, "x");
+  const scanReadFiles = Promise.withResolvers<void>();
+  const finishScan = Promise.withResolvers<void>();
+  const admit = createStorageAdmission({
+    stateDir,
+    usersRoot,
+    maxFileBytes: 25_000,
+    limits: { userBytes: 130_000, globalBytes: 130_000, freeFloorBytes: 1 },
+    chats: {
+      capacityEntries: async () => [
+        { profileId: "first", id: "one", sessionKey: "key", updatedAt: 1, transient: false },
+      ],
+      transcriptBytes: async () => 0,
+    },
+    async storedDataUsage() {
+      scanReadFiles.resolve();
+      await finishScan.promise;
+      return [];
+    },
+  });
+  const finishMutation = admit.beginUntrackedMutation();
+  const measuring = admit("first", () => {}, "turn");
+  try {
+    await scanReadFiles.promise;
+    await files.write(name, "x".repeat(20_000));
+  } finally {
+    finishMutation();
+    finishScan.resolve();
+  }
+  const first = await measuring;
+  try {
+    const second = await admit("second", () => {}, "turn");
+    try {
+      await first.files(files).write(name, "x");
+      assert.throws(() => second.reserveStoredData(60_000), { code: "quota_exceeded" });
+    } finally {
+      second.release();
+    }
+  } finally {
+    first.release();
   }
 });
 

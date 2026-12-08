@@ -1644,6 +1644,9 @@ or bounded storage write can use that measurement. An authenticated read, such a
 refreshes a missing measurement or one in its last minute in the background, so a
 member's next turn rarely waits for a full scan.
 Active requests continue to charge the same shared ledger.
+When a metered file replacement shrinks measured storage, the ledger releases
+the freed bytes without waiting for another scan. Later chat deletion credits
+only the remaining charge.
 Member requests need at least 8 MiB of measured space in both budgets to use
 the prepared total. Otherwise the listener measures again. Other mutation
 routes invalidate the prepared total. After those requests finish, the listener

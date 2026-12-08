@@ -3753,7 +3753,21 @@ system message or SDK-rendered skills list. Null fields mean unavailable, not
 zero. A diagnostic lookup can wait up to 100 ms at settlement, never before
 streaming output; if the guest cannot send a terminal frame, there is no report.
 The private `turn-timings` reader exports the validated profile without tool
-descriptions, schemas, or transcript content.
+descriptions, schemas, or transcript content. `registeredTools` lists the SDK
+dispatch catalog with deferral flags: `true` means deferred, `false` means eager,
+and `null` means the SDK did not report the flag. A null catalog means the
+dispatch snapshot did not complete. `activatedTools` lists names from the SDK's
+root Tool Search activation events, deduplicated and capped at 96 names per turn.
+An empty list means no activation was observed. These fields do not describe the
+Copilot provider request. A request UUID lookup also includes `toolEvidence` when
+the feedback store still retains it. It lists observed calls with names,
+operations, outcomes, durations and sizes. The timing log does not copy this
+evidence; chat deletion and evidence expiry still remove it.
+For Sparky, `sparkyRequestTools.requests` lists tool names for each relayed
+provider request in order. An empty list means no tools; a null list means the
+request did not have a valid, bounded list of function names. `truncated` means
+the turn exceeded the 16-request telemetry limit. Tool arguments and definitions
+are not recorded.
 Deploy the accepting host before the guest media, and roll back
 that media before rolling back the host.
 It also has `accessChecks`, `accessValidationMs`, and the fixed `complete`,
@@ -3904,8 +3918,10 @@ The field does not contain prompts, arguments, output, or user identifiers.
 
 On the macOS host, the operator can read up to 20 recent timing records with
 `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run turn-timings`.
-The command returns only numeric timing fields, fixed outcomes, and allowlisted
-step and trace names. It prints nothing when no recent records are available.
+Append a request UUID to read the latest matching record in the retained runtime
+log, including records outside the recent window. The command returns validated
+timings, request UUIDs, outcomes, tool names and bounded tool metadata. It does not
+return prompts, tool arguments or output. It prints nothing if no record matches.
 
 When the runtime fails to start, it writes two lines to its stderr log. The first is
 the fixed guidance. The second starts with `Startup failure:`. It names each error in

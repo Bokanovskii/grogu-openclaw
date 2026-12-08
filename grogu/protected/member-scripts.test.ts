@@ -1643,6 +1643,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   const secret = "synthetic-host-credential";
   let requestedModel = "fixture";
   let upstreamDisconnect = false;
+  const toolLists: (string[] | null)[] = [];
   const statuses: number[] = [];
   let response = "";
   let finishResponse: (() => void) | undefined;
@@ -1692,9 +1693,26 @@ test("native Sparky keeps authorization on the host and refuses a different upst
             type: "sparkyRequest",
             turnId: frame.turnId,
             requestId,
-            data: Buffer.from(JSON.stringify({ model: requestedModel, messages: [] })).toString(
-              "base64",
-            ),
+            data: Buffer.from(
+              JSON.stringify({
+                model: requestedModel,
+                messages: [],
+                ...(upstreamDisconnect
+                  ? {}
+                  : {
+                      tools: [
+                        {
+                          type: "function",
+                          function: {
+                            name: "web_search",
+                            description: "Synthetic private description.",
+                            parameters: { type: "object" },
+                          },
+                        },
+                      ],
+                    }),
+              }),
+            ).toString("base64"),
             last: true,
           },
         };
@@ -1761,6 +1779,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   const input: Parameters<typeof session.send>[0] = {
     authority: scope,
     turn: { model: "sparky/fixture", prompt: "Relay this.", streamReasoning: true, tools: [] },
+    onSparkyRequestTools: (names) => toolLists.push(names),
     onEvent(event) {
       if (event.type === "reasoning") {
         reasoning.push(event.text);
@@ -1785,6 +1804,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   requestedModel = "not-authorized";
   await assert.rejects(session.send(input), /Invalid native Sparky request/u);
   assert.equal(provider.mock.callCount(), 2);
+  assert.deepEqual(toolLists, [["web_search"], []]);
 });
 
 test("native workspace publication binds exact binary chunks to the active tool call", async (t) => {

@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { closeOpenClawStateDatabaseByPath } from "../../src/state/openclaw-state-db-cache.js";
+import {
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "../../src/state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { removeProtectedChatFeedbackEvidence } from "../../src/state/protected-feedback-chat.js";
+import {
+  ensureProtectedFeedbackSchema,
+  insertProtectedTurnTelemetry,
+} from "../../src/state/protected-feedback.js";
+import type { ProtectedToolEvidence } from "../../src/state/protected-tool-telemetry.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createProtectedDeploymentControl } from "./deployment-control.js";
 import { sparkyRef } from "./settings.js";
@@ -148,8 +160,25 @@ void test("worker maintenance emits bounded settlement failure evidence and refu
 void test("maintenance returns only recent timing fields and allowlisted script evidence", async (t) => {
   const home = path.resolve(".artifacts", `protected-timing-${randomUUID()}`);
   const stateDir = path.join(home, "state");
+  const requestId = randomUUID();
+  const olderRequestId = randomUUID();
+  const evidenceRunId = randomUUID();
+  const chatId = randomUUID();
+  const profileId = randomUUID();
+  const env = {
+    ...process.env,
+    HOME: home,
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_CONFIG_PATH: path.join(home, "config", "openclaw.json"),
+    OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets", "storage-key"),
+  };
   await mkdir(path.join(stateDir, "logs"), { recursive: true });
-  t.after(() => rm(home, { recursive: true, force: true }));
+  t.after(async () => {
+    closeOpenClawStateDatabaseByPath(resolveOpenClawStateSqlitePath(env));
+    await rm(home, { recursive: true, force: true });
+  });
+  await mkdir(path.dirname(env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE), { mode: 0o700 });
+  await writeFile(env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE, randomBytes(32), { mode: 0o600 });
   const nativeSdk = {
     status: "recorded",
     sendMs: 15,
@@ -169,6 +198,20 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     skillTokens: null,
     tools: [{ name: "web_fetch", descriptionBytes: 43, schemaBytes: 104, tokens: 32 }],
   };
+  const registeredTools = [
+    { name: "web_fetch", deferLoading: false },
+    { name: "automations_list", deferLoading: true },
+    { name: "github-web_search", deferLoading: null },
+  ];
+  const activatedTools = ["automations_list"];
+  const sparkyRequestTools = {
+    requests: [["web_fetch"], ["web_fetch", "automations_list"]],
+    truncated: false,
+  };
+  const toolEvidence: ProtectedToolEvidence = {
+    calls: [{ tool: "web_fetch", operation: "web_fetch", status: "done", durationMs: 2 }],
+    truncated: false,
+  };
   const records = Array.from({ length: 25 }, (_, accessChecks) =>
     JSON.stringify({
       admissionMs: 1,
@@ -181,13 +224,20 @@ void test("maintenance returns only recent timing fields and allowlisted script 
       // Every record written before the step marks existed already carried an outcome.
       outcome: "complete",
       privateText: "do-not-export",
+      ...(accessChecks === 0 ? { requestId: olderRequestId } : {}),
       ...(accessChecks === 24
         ? {
+            requestId,
+            evidenceRunId,
             turnOrdinal: 7,
             finishedAtSec: 1_800_000_000,
             activeTurns: 2,
             nativeSdk,
-            sdkToolExposure: [{ phase: "first-response", promptProfile }],
+            sdkToolExposure: [
+              { phase: "dispatch", tools: registeredTools },
+              { phase: "first-response", promptProfile, activatedTools },
+            ],
+            sparkyRequestTools,
             admissionSteps: {
               storedAccount: { wallMs: 42, loopStallMs: 9, raw: "do-not-export" },
               copilotCatalog: { wallMs: 3, loopStallMs: "private text" },
@@ -213,6 +263,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
         : {}),
       ...(accessChecks === 23
         ? {
+            requestId: "not-a-uuid",
             outcome: "private text",
             activeTurns: -1,
             marks: "private text",
@@ -222,33 +273,43 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             },
             sdkToolExposure: [
               {
+                phase: "dispatch",
+                tools: [{ ...registeredTools[0], schema: "do-not-export" }],
+              },
+              {
                 phase: "first-response",
+                activatedTools: ["unknown tool with free text"],
                 promptProfile: {
                   ...promptProfile,
                   tools: [{ ...promptProfile.tools[0], description: "do-not-export" }],
                 },
               },
             ],
+            sparkyRequestTools: { ...sparkyRequestTools, prompt: "do-not-export" },
+            toolEvidence: {
+              ...toolEvidence,
+              calls: [{ ...toolEvidence.calls[0], output: "do-not-export" }],
+            },
           }
         : {}),
     }),
   );
   await writeFile(
     path.join(stateDir, "logs", "runtime.stdout.log"),
-    `${records.map((record) => `[protected-turn-timing] ${record}`).join("\n")}\n` +
+    `[protected-turn-timing] ${records[0]}\n` +
+      `${"unrelated log padding\n".repeat(50_000)}` +
+      `${records
+        .slice(1)
+        .map((record) => `[protected-turn-timing] ${record}`)
+        .join("\n")}\n` +
       '[protected-turn-timing] {"admissionMs":"private text"}\n',
   );
-  const run = () =>
+  const run = (...args: string[]) =>
     spawnSync(
       process.execPath,
-      ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "turn-timings"],
+      ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "turn-timings", ...args],
       {
-        env: {
-          ...process.env,
-          HOME: home,
-          OPENCLAW_STATE_DIR: stateDir,
-          OPENCLAW_CONFIG_PATH: path.join(home, "config", "openclaw.json"),
-        },
+        env,
         encoding: "utf8",
       },
     );
@@ -288,6 +349,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     accessValidationMs: 4,
     completionMs: 5,
     outcome: "complete",
+    requestId,
     turnOrdinal: 7,
     admissionSteps: { storedAccount: { wallMs: 42, loopStallMs: 9 } },
     finishedAtSec: 1_800_000_000,
@@ -305,10 +367,14 @@ void test("maintenance returns only recent timing fields and allowlisted script 
       workerOutcome: "exited",
     },
     nativeSdk,
+    registeredTools,
     promptProfile,
+    activatedTools,
+    sparkyRequestTools,
   });
   assert.deepEqual(Object.keys(record(19)).slice(timingKeys.length), [
     "outcome",
+    "requestId",
     "turnOrdinal",
     "finishedAtSec",
     "activeTurns",
@@ -316,8 +382,49 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     "marks",
     "scripts",
     "nativeSdk",
+    "registeredTools",
     "promptProfile",
+    "activatedTools",
+    "sparkyRequestTools",
   ]);
+  const database = openOpenClawStateDatabase({ env });
+  ensureProtectedFeedbackSchema(database);
+  runOpenClawStateWriteTransaction(
+    ({ db }) =>
+      insertProtectedTurnTelemetry(db, {
+        id: evidenceRunId,
+        profileId,
+        memberLabel: "Synthetic",
+        chatId,
+        responseId: randomUUID(),
+        createdAt: Date.now(),
+        agentId: null,
+        status: "complete",
+        errorCode: null,
+        toolCalls: toolEvidence,
+        reasoningSummaryChars: null,
+        admissionMs: null,
+        providerStartMs: null,
+        firstOutputMs: null,
+        firstVisibleMs: null,
+        completionMs: 5,
+        files: [],
+        requests: [],
+        storageOverheadBytes: 0,
+      }),
+    { database, env },
+  );
+  const exact = run(requestId);
+  assert.equal(exact.status, 0, exact.stderr);
+  assert.deepEqual(JSON.parse(exact.stdout), { ...record(19), toolEvidence });
+  removeProtectedChatFeedbackEvidence(database, { profileId, chatId, overheadBytes: 0 });
+  const deleted = run(requestId);
+  assert.equal(deleted.status, 0, deleted.stderr);
+  assert.deepEqual(JSON.parse(deleted.stdout), record(19));
+  const older = run(olderRequestId);
+  assert.equal(older.status, 0, older.stderr);
+  assert.equal(JSON.parse(older.stdout).requestId, olderRequestId);
+  assert.equal(JSON.parse(older.stdout).accessChecks, 0);
   await writeFile(path.join(stateDir, "logs", "runtime.stdout.log"), "unrelated log text\n");
   const empty = run();
   assert.equal(empty.status, 0, empty.stderr);

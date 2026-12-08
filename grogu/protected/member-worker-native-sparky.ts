@@ -1,6 +1,8 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ProtectedError } from "./errors.js";
 import {
   decodeMemberWorkerChunk,
+  isNativeToolNames,
   MEMBER_WORKER_CHUNK_BYTES,
   MemberWorkerFailure,
   type NativeSessionFrame,
@@ -9,6 +11,7 @@ import {
 const maxRequestBytes = 4 * 1024 * 1024;
 const maxResponseBytes = 4 * 1024 * 1024;
 type ProviderFrame = Extract<NativeSessionFrame, { type: "sparkyResponse" }>;
+type ObserveTools = (names: string[] | null) => void;
 
 export class NativeSparkyIdleTimeout extends Error {
   constructor() {
@@ -75,7 +78,12 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
   const { model, resolveCredential } = route;
   const destination = sparkyDestination(route, "chat/completions");
 
-  return async function request(body: string, authority: RequestAuthority, signal: AbortSignal) {
+  return async function request(
+    body: string,
+    authority: RequestAuthority,
+    signal: AbortSignal,
+    observeTools?: ObserveTools,
+  ) {
     let input: unknown;
     try {
       input = JSON.parse(body);
@@ -113,6 +121,18 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
     const progress = () => timer.refresh();
     const dispose = () => clearTimeout(timer);
     try {
+      if (observeTools) {
+        const tools = "tools" in input ? input.tools : [];
+        const names =
+          Array.isArray(tools) && tools.length <= 96
+            ? tools.map((tool: unknown) =>
+                isRecord(tool) && tool.type === "function" && isRecord(tool.function)
+                  ? tool.function.name
+                  : undefined,
+              )
+            : null;
+        observeTools(isNativeToolNames(names) ? names : null);
+      }
       const response = await fetch(destination, {
         method: "POST",
         headers: {
@@ -152,9 +172,10 @@ export async function* exchangeNativeSparkyResponse(
   signal: AbortSignal,
   turnId: string,
   requestId: string,
+  observeTools?: ObserveTools,
 ): AsyncGenerator<ProviderFrame> {
   const envelope = { type: "sparkyResponse", turnId, requestId } as const;
-  const { response, idle, progress, dispose } = await relay(body, authority, signal);
+  const { response, idle, progress, dispose } = await relay(body, authority, signal, observeTools);
   const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
   const contentType = media === "text/event-stream" ? media : "application/json";
   const retryAfter = response.headers.get("retry-after");

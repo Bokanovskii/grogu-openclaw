@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { open, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { SessionCanonicalKeyMigrationRequiredError } from "../../src/config/sessions/session-canonical-key-error.js";
@@ -9,9 +10,19 @@ import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
 import { withFileLock } from "../../src/infra/file-lock.js";
 import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
+import {
+  readRetainedProtectedToolEvidence,
+  uuidPattern,
+} from "../../src/state/protected-feedback.js";
 import { measureStorageLimits } from "./capacity.js";
 import { parseDeploySettings, readSettingsJson } from "./deployment-settings.js";
-import { isNativePromptProfile, isNativeSdkTiming } from "./member-worker-contract.js";
+import {
+  isNativePromptProfile,
+  isNativeRegisteredTools,
+  isNativeSdkTiming,
+  isNativeSparkyRequestTools,
+  isNativeToolNames,
+} from "./member-worker-contract.js";
 import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
 import { stampReleaseTiming } from "./release-timing.js";
 import { readScriptTurnEvidence } from "./script-turn-evidence.js";
@@ -501,18 +512,33 @@ async function main() {
     }
     return;
   }
-  if (action === "turn-timings" && arg === undefined && rest.length === 0) {
+  if (action === "turn-timings" && rest.length === 0) {
+    if (arg !== undefined && !uuidPattern.test(arg)) {
+      throw new MaintenanceRefused("Pass a valid request UUID to turn-timings.");
+    }
     const file = await open(path.join(stateDir, "logs", "runtime.stdout.log"), "r");
     try {
       const size = (await file.stat()).size;
-      const length = Math.min(size, 1024 * 1024);
-      const bytes = Buffer.alloc(length);
-      const { bytesRead } = await file.read(bytes, 0, length, size - length);
-      const lines = bytes.subarray(0, bytesRead).toString("utf8").split("\n");
-      if (size > length) {
-        lines.shift();
+      if (size === 0) {
+        return;
       }
-      lines.pop();
+      let lines: Iterable<string> | AsyncIterable<string>;
+      if (arg === undefined) {
+        const length = Math.min(size, 1024 * 1024);
+        const bytes = Buffer.alloc(length);
+        const { bytesRead } = await file.read(bytes, 0, length, size - length);
+        const tail = bytes.subarray(0, bytesRead).toString("utf8").split("\n");
+        if (size > length) {
+          tail.shift();
+        }
+        tail.pop();
+        lines = tail;
+      } else {
+        lines = createInterface({
+          input: file.createReadStream({ autoClose: false, end: size - 1 }),
+          crlfDelay: Infinity,
+        });
+      }
       const fields = [
         "admissionMs",
         "providerRequestStartMs",
@@ -524,13 +550,14 @@ async function main() {
       ] as const;
       const isElapsed = (value: unknown): value is number =>
         typeof value === "number" && Number.isFinite(value) && value >= 0;
-      // Only fixed names and numbers are printed; any other field in the log is dropped.
+      // Print only the validated diagnostic fields; drop unrelated log content.
       const knownMarks = new Set<string>(protectedTurnMarks);
       const outcomes = new Set<unknown>(["complete", "failed", "interrupted"]);
       const records: string[] = [];
-      for (const line of lines) {
+      let exact: { printed: Record<string, unknown>; evidenceRunId: string } | undefined;
+      for await (const line of lines) {
         const prefix = "[protected-turn-timing] ";
-        if (!line.startsWith(prefix)) {
+        if (!line.startsWith(prefix) || (arg !== undefined && !line.includes(arg))) {
           continue;
         }
         let value: unknown;
@@ -546,7 +573,10 @@ async function main() {
           continue;
         }
         const record = value as Record<string, unknown>;
-        if (!fields.every((field) => record[field] === null || isElapsed(record[field]))) {
+        if (
+          (arg !== undefined && record.requestId !== arg) ||
+          !fields.every((field) => record[field] === null || isElapsed(record[field]))
+        ) {
           continue;
         }
         const printed: Record<string, unknown> = Object.fromEntries(
@@ -554,6 +584,9 @@ async function main() {
         );
         if (outcomes.has(record.outcome)) {
           printed.outcome = record.outcome;
+        }
+        if (typeof record.requestId === "string" && uuidPattern.test(record.requestId)) {
+          printed.requestId = record.requestId;
         }
         for (const extra of protectedTurnExtras) {
           if (isElapsed(record[extra])) {
@@ -587,16 +620,51 @@ async function main() {
           printed.nativeSdk = record.nativeSdk;
         }
         if (Array.isArray(record.sdkToolExposure)) {
+          const dispatch = record.sdkToolExposure.find(
+            (sample: unknown) => isRecord(sample) && sample.phase === "dispatch",
+          );
+          if (isRecord(dispatch) && isNativeRegisteredTools(dispatch.tools)) {
+            printed.registeredTools = dispatch.tools;
+          }
           const first = record.sdkToolExposure.find(
             (sample: unknown) => isRecord(sample) && sample.phase === "first-response",
           );
-          if (isRecord(first) && isNativePromptProfile(first.promptProfile)) {
-            printed.promptProfile = first.promptProfile;
+          if (isRecord(first)) {
+            if (isNativePromptProfile(first.promptProfile)) {
+              printed.promptProfile = first.promptProfile;
+            }
+            if (isNativeToolNames(first.activatedTools)) {
+              printed.activatedTools = first.activatedTools;
+            }
           }
         }
-        records.push(JSON.stringify(printed));
+        if (isNativeSparkyRequestTools(record.sparkyRequestTools)) {
+          printed.sparkyRequestTools = record.sparkyRequestTools;
+        }
+        if (arg === undefined) {
+          records.push(JSON.stringify(printed));
+        } else {
+          exact = {
+            printed,
+            evidenceRunId:
+              typeof record.evidenceRunId === "string" && uuidPattern.test(record.evidenceRunId)
+                ? record.evidenceRunId
+                : arg,
+          };
+        }
       }
-      if (records.length > 0) {
+      if (exact) {
+        const { evidenceRunId, printed } = exact;
+        const { withExistingOpenClawStateDatabaseReadOnly } =
+          await import("../../src/state/openclaw-state-db-readonly.js");
+        const evidence = withExistingOpenClawStateDatabaseReadOnly(({ db }) =>
+          readRetainedProtectedToolEvidence(db, evidenceRunId),
+        );
+        if (evidence) {
+          printed.toolEvidence = evidence;
+        }
+        process.stdout.write(`${JSON.stringify(printed)}\n`);
+      } else if (records.length > 0) {
         process.stdout.write(`${records.slice(-20).join("\n")}\n`);
       }
     } finally {

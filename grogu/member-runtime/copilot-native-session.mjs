@@ -1114,10 +1114,19 @@ export async function runNativeCopilotSocket(
         seatsAero: frame.seatsAero,
       };
       const exposure = [];
+      const activatedToolNames = new Set();
       let toolEvidenceTruncated = false;
       const withExposure = (event) => {
         const terminal = toolEvidenceTruncated ? { ...event, toolEvidenceTruncated: true } : event;
         const retained = exposure.slice();
+        const first = retained.findIndex(({ phase }) => phase === "first-response");
+        if (first >= 0 || activatedToolNames.size) {
+          const sample = retained[first] ?? { phase: "first-response", tools: null };
+          retained[first < 0 ? retained.length : first] = {
+            ...sample,
+            activatedTools: [...activatedToolNames],
+          };
+        }
         while (retained.length > 0) {
           const extended = { ...terminal, sdkToolExposure: retained.slice() };
           if (fitsExposureFrame(socket, extended)) {
@@ -1272,6 +1281,16 @@ export async function runNativeCopilotSocket(
             onUsage: (usage) =>
               writeFrame(socket, { type: "usage", turnId: accepted.id, ...usage }),
             onEvent(event) {
+              if (!event.checkpoint && !event.agentId && event.type === "tool_search.activated") {
+                for (const name of event.data.toolNames) {
+                  if (activatedToolNames.size >= 96) {
+                    break;
+                  }
+                  if (typeof name === "string" && /^[A-Za-z0-9_./:-]{1,128}$/u.test(name)) {
+                    activatedToolNames.add(name);
+                  }
+                }
+              }
               if (
                 event.type === "tool.execution_start" ||
                 event.type === "assistant.server_tool_progress" ||

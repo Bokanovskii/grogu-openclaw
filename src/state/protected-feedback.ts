@@ -5,6 +5,7 @@ import {
   type ProtectedTurnDiagnostics,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabase,
@@ -17,6 +18,7 @@ import {
 } from "./protected-sharing.js";
 import {
   encodeProtectedToolEvidence,
+  parseProtectedToolEvidence,
   type ProtectedToolEvidence,
 } from "./protected-tool-telemetry.js";
 
@@ -291,6 +293,24 @@ export const protectedFeedbackRetentionDays = 90;
 export const protectedFeedbackRetentionMs = protectedFeedbackRetentionDays * protectedFeedbackDayMs;
 export const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+
+export function readRetainedProtectedToolEvidence(db: DatabaseSync, runId: string) {
+  const schema = getAdmittedSqliteSchemaFacts(db);
+  if (!schema) {
+    throw new Error("Protected tool evidence requires an admitted database.");
+  }
+  if (!schema.tables.has("protected_feedback_runs")) {
+    return undefined;
+  }
+  const row = executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<FeedbackDatabase>(db)
+      .selectFrom("protected_feedback_runs")
+      .select("tool_calls_json")
+      .where("id", "=", runId),
+  ).rows[0];
+  return parseProtectedToolEvidence(row?.tool_calls_json ?? null);
+}
 const nonNegativeInteger = (value: number | null) =>
   value === null || (Number.isSafeInteger(value) && value >= 0);
 

@@ -3815,8 +3815,9 @@ reservation. The mark contains no member or storage entry identifiers.
 An idle storage refresh does not occupy the admission queue. A new chat turn,
 follow-up, or bounded storage write can use the previous measurement plus
 settled charges while the refresh runs. Confirmed chat and automation
-deletions and cleanup of attachments created by the same turn update that
-measurement instead of discarding it. Reuse requires a
+deletions, confirmed removal of an unchanged memory note, and cleanup of
+attachments created by the same turn update that measurement instead of
+discarding it. Reuse requires a
 current measurement and enough quota for the full reservation. A turn still checks live free space and
 measures storage directly
 if it cannot reuse the previous measurement, such as after a file removal that

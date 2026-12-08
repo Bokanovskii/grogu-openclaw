@@ -8362,6 +8362,14 @@ export function createProtectedHttp(options: {
         method === "GET" && pathname === "/personal-connections/messages-conversation/choices";
       const gmailRoute = method === "POST" && pathname === "/personal-connections/gmail-search";
       const automationMatch = /^\/automations\/([^/]+)$/u.exec(pathname);
+      const memoryReference =
+        method === "GET" || method === "DELETE"
+          ? /^\/memory\/([A-Za-z0-9_-]{43})$/u.exec(pathname)
+          : null;
+      const deletesMemory =
+        method === "DELETE" &&
+        memoryReference !== null &&
+        hasClientCapability(request.headers, "memory-v2");
       const automationDeleteOptions =
         automationMatch && method === "DELETE"
           ? new URL(request.url).searchParams.getAll("deleteRunChats")
@@ -8375,6 +8383,7 @@ export function createProtectedHttp(options: {
         const meteredOrReadOnly =
           (connection !== null && (method === "POST" || method === "DELETE")) ||
           Boolean(calendarRoute || gmailRoute || messagesRoute || conversationRoute) ||
+          deletesMemory ||
           (method === "POST" &&
             (pathname === "/chats" ||
               pathname === "/first-turns" ||
@@ -11676,11 +11685,7 @@ export function createProtectedHttp(options: {
         }
         return profileJson(status);
       }
-      const memoryReference = pathname.match(/^\/memory\/([A-Za-z0-9_-]{43})$/u);
-      if (
-        (method === "GET" && (pathname === "/memory" || memoryReference)) ||
-        (method === "DELETE" && memoryReference && memoryV2)
-      ) {
+      if ((method === "GET" && (pathname === "/memory" || memoryReference)) || deletesMemory) {
         const requireMemoryProfile = () =>
           requireProfile("Reload before viewing the current account's memory.");
         requireMemoryProfile();
@@ -11700,7 +11705,7 @@ export function createProtectedHttp(options: {
           requireMemoryProfile();
         };
         assertMemoryCurrent();
-        if (method === "DELETE" && memoryReference) {
+        if (deletesMemory) {
           if (!options.memberMemory) {
             throw new ProtectedError(503, "unavailable", "Member memory is not available.");
           }
@@ -11727,7 +11732,7 @@ export function createProtectedHttp(options: {
                   const storage = await admitStorage?.(
                     profile.id,
                     assertMemoryCurrent,
-                    "delete",
+                    "delete-memory",
                     await storageLimit(assertMemoryCurrent),
                   );
                   try {

@@ -452,7 +452,8 @@ export function createStorageAdmission(
       | "automation"
       | "stored-data"
       | "artifact"
-      | "delete",
+      | "delete"
+      | "delete-memory",
     // null exempts the caller (the owner) from member and shared budgets, not the disk floor.
     userLimitBytes: number | null = options.limits.userBytes,
   ): Promise<StorageAdmission> => {
@@ -513,8 +514,9 @@ export function createStorageAdmission(
         );
       }
     };
+    const deletesMemory = operation === "delete-memory";
     try {
-      if (operation === "delete") {
+      if (operation === "delete" || deletesMemory) {
         assertCurrent();
       } else {
         assertDisk();
@@ -531,7 +533,10 @@ export function createStorageAdmission(
       // Require space for the whole reservation before using the prepared upper bound.
       const prepared = idle?.account;
       const reusableAdmission =
-        operation === "turn" || operation === "first-turn" || operation === "stored-data";
+        operation === "turn" ||
+        operation === "first-turn" ||
+        operation === "stored-data" ||
+        deletesMemory;
       const canUsePrepared = idle?.measured || reusableAdmission;
       idle = undefined;
       const initial =
@@ -551,6 +556,7 @@ export function createStorageAdmission(
           options.idleMeasurement?.assertCurrent();
           accountMemory(prepared, profileId);
           if (
+            deletesMemory ||
             userLimitBytes === null ||
             (prepared.globalBytes + admissionByteLimit <= options.limits.globalBytes &&
               (prepared.users.get(profileId) ?? 0) + admissionByteLimit <= userLimitBytes)
@@ -565,6 +571,7 @@ export function createStorageAdmission(
       if (ledger && !scanReason) {
         accountMemory(ledger, profileId);
         if (
+          !deletesMemory &&
           pendingFileWrites === 0 &&
           (ledger.globalBytes + initial > options.limits.globalBytes ||
             (userLimitBytes !== null &&
@@ -1037,9 +1044,26 @@ export function createStorageAdmission(
                   return;
                 }
                 const bytes = await size(name);
-                await files.removeFile(name);
-                refund(bytes);
-                account.reusable = false;
+                try {
+                  await files.removeFile(name);
+                } catch (error) {
+                  account.reusable = false;
+                  throw error;
+                }
+                if (
+                  deletesMemory &&
+                  name.startsWith(`${memberMemoryDirectory}/`) &&
+                  account.reusable &&
+                  mutations === 0 &&
+                  account.generation === generation
+                ) {
+                  refund(bytes);
+                } else {
+                  account.reusable = false;
+                  if (!deletesMemory) {
+                    refund(bytes);
+                  }
+                }
                 removed = true;
               });
               return removed;

@@ -104,6 +104,72 @@ void test("retained member memory counts against global and owner storage withou
   }
 });
 
+void test("deleting an unchanged memory note preserves the prepared quota for the next send", async (t) => {
+  const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const usersRoot = await root(stateDir);
+  const files = await createAuthorizedUserFiles({
+    usersRoot,
+    profileId: "first",
+    assertCurrent: () => {},
+    maxBytes: 1024,
+  });
+  t.after(() => files.dispose());
+  const name = "member-memory/memory/note.md";
+  const note = Buffer.from("Memory to delete.");
+  await files.write(name, note);
+  let background = Promise.resolve();
+  let measurements = 0;
+  const admit = createStorageAdmission({
+    stateDir,
+    usersRoot,
+    maxFileBytes: 1024,
+    limits: { userBytes: 16 * 1024 * 1024, globalBytes: 32 * 1024 * 1024, freeFloorBytes: 1 },
+    chats: {
+      async capacityEntries() {
+        measurements++;
+        return [];
+      },
+      async transcriptBytes() {
+        return 0;
+      },
+    },
+    idleMeasurement: {
+      assertCurrent() {},
+      track(work) {
+        background = work;
+      },
+    },
+  });
+  admit.prepareIdleMeasurement("first");
+  await background;
+  assert.equal(measurements, 1);
+
+  const deletion = await admit("first", () => {}, "delete-memory");
+  try {
+    assert.equal(deletion.scanReason, undefined);
+    assert.equal(
+      await deletion.files(files).removeFileIfBytesMatch(name, note, async () => {}),
+      true,
+    );
+  } finally {
+    deletion.release();
+  }
+  try {
+    const next = await admit("first", () => {}, "turn");
+    try {
+      assert.equal(next.scanReason, undefined);
+      assert.equal(measurements, 1);
+      await assert.rejects(files.read(name), { code: "not-found" });
+    } finally {
+      next.release();
+    }
+  } finally {
+    await background;
+  }
+});
+
 void test("concurrent encrypted memory updates preserve both writes and enforce file limits", async (t) => {
   const stateDir = path.resolve(".artifacts", `protected-capacity-${randomUUID()}`);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });

@@ -600,6 +600,7 @@ export function createStorageAdmission(
       accountMemory(account, profileId);
       const reservation: Reservation = { profileId };
       let stagedFirstTurnFileBytes = operation === "first-turn" ? 0 : undefined;
+      const createdChatFiles = new Map<string, { chatId: string; bytes: number }>();
       currentLedger = account;
       currentReservation = reservation;
       account.active.add(reservation);
@@ -921,9 +922,17 @@ export function createStorageAdmission(
               finishReservation();
             }
           };
-          const withCharge = async (name: string, bytes: number, write: () => Promise<void>) => {
+          const withCharge = async (
+            name: string,
+            bytes: number,
+            write: () => Promise<void>,
+            committed?: () => void,
+          ) => {
             charge(bytes);
-            await withMutation(() => chargedWrite(name, bytes, write));
+            await withMutation(async () => {
+              await chargedWrite(name, bytes, write);
+              committed?.();
+            });
           };
           return {
             ...files,
@@ -934,7 +943,20 @@ export function createStorageAdmission(
               files.assertCurrent();
             },
             create(name, data) {
-              return withCharge(name, checked(name, data), () => files.create(name, data));
+              return withCharge(
+                name,
+                checked(name, data),
+                () => files.create(name, data),
+                () => {
+                  const [kind, chatId, child] = name.split("/");
+                  if (kind === "chats" && chatId && child) {
+                    createdChatFiles.set(name, {
+                      chatId,
+                      bytes: storageEntryOverheadBytes + files.storedSize(Buffer.byteLength(data)),
+                    });
+                  }
+                },
+              );
             },
             write(name, data) {
               return withCharge(name, checked(name, data), () => files.write(name, data));
@@ -951,8 +973,36 @@ export function createStorageAdmission(
               return withMutation(() => files.remove(name));
             },
             removeFile(name) {
-              account.reusable = false;
-              return withMutation(() => files.removeFile(name));
+              return withMutation(async () => {
+                // Failed-turn cleanup can credit only files charged by this admission.
+                const created = createdChatFiles.get(name);
+                const key = created && chatKey(profileId, created.chatId);
+                const fresh = (key && account.postMeasurementChatFiles.get(key)) || 0;
+                const chargedBytes = stagedFirstTurnFileBytes ?? fresh;
+                if (
+                  !created ||
+                  !key ||
+                  created.bytes > chargedBytes ||
+                  (await size(name)) !== created.bytes
+                ) {
+                  account.reusable = false;
+                  await files.removeFile(name);
+                  return;
+                }
+                try {
+                  await files.removeFile(name);
+                } catch (error) {
+                  account.reusable = false;
+                  throw error;
+                }
+                createdChatFiles.delete(name);
+                if (stagedFirstTurnFileBytes !== undefined) {
+                  stagedFirstTurnFileBytes -= created.bytes;
+                } else {
+                  account.postMeasurementChatFiles.set(key, fresh - created.bytes);
+                }
+                refund(created.bytes);
+              });
             },
             async removeFileIfBytesMatch(name, expected, revalidate) {
               let removed = false;

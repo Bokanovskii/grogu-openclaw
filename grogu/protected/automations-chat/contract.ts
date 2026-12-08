@@ -1,5 +1,5 @@
 import {
-  ProtectedAutomationDraftSchema,
+  ProtectedAutomationCreateRequestSchema,
   ProtectedAutomationIdSchema,
   ProtectedAutomationPatchRequestSchema,
   type ProtectedAutomationDraft,
@@ -70,7 +70,11 @@ export const AutomationsChatReadParametersSchema = node({
   automationId: ProtectedAutomationIdSchema,
 });
 // Quiet hours are set in the automation editor, which negotiates them; chat drafts omit them.
-const AutomationsChatDraftSchema = Type.Omit(ProtectedAutomationDraftSchema, ["quietHours"]);
+const AutomationsChatDraftSchema = Type.Omit(
+  ProtectedAutomationCreateRequestSchema,
+  ["quietHours"],
+  { additionalProperties: false },
+);
 export const AutomationsChatProposalPatchSchema = Type.Omit(
   ProtectedAutomationPatchRequestSchema,
   ["enabled", "quietHours", "contextAccess"],
@@ -93,7 +97,16 @@ export type AutomationsChatProposalPatch = Omit<
   "enabled" | "quietHours" | "contextAccess"
 >;
 
-type ValidationErrors = Extract<ProtectedAutomationDraftValidation, { valid: false }>["errors"];
+export type AutomationProposalValidationErrors = Extract<
+  ProtectedAutomationDraftValidation,
+  { valid: false }
+>["errors"];
+type InvalidProposal = {
+  status: "invalid";
+  writeApplied: false;
+  errors: AutomationProposalValidationErrors;
+  message: string;
+};
 
 export type AutomationsChatBindings = {
   list: (input: AutomationsChatListParameters) => Promise<{
@@ -113,8 +126,7 @@ export type AutomationsChatBindings = {
   proposeCreate: (input: {
     draft: Static<typeof AutomationsChatDraftSchema>;
   }) => Promise<
-    | { status: "proposed"; writeApplied: false; draft: ProtectedAutomationDraft }
-    | { status: "invalid"; writeApplied: false; errors: ValidationErrors }
+    { status: "proposed"; writeApplied: false; draft: ProtectedAutomationDraft } | InvalidProposal
   >;
   proposePatch: (input: Static<typeof AutomationsChatProposalEditSchema>) => Promise<
     | {
@@ -124,7 +136,7 @@ export type AutomationsChatBindings = {
         expectedVersion: string;
         draft: ProtectedAutomationDraft;
       }
-    | { status: "invalid"; writeApplied: false; errors: ValidationErrors }
+    | InvalidProposal
     | { status: "not_found"; writeApplied: false }
     | { status: "version_mismatch"; writeApplied: false; currentVersion: string }
     | { status: "unavailable"; writeApplied: false; reason: "automation_active" }

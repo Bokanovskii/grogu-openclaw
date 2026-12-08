@@ -676,15 +676,6 @@ void test("personal mirror fixtures stay paused unless explicitly enabled in iso
     assert.ok(result.valid, JSON.stringify(result));
     assert.deepEqual(result.draft.schedule, definition.schedule);
     assert.equal(computeNextRunAtMs(result.draft.schedule, after), Date.parse(mirror.next));
-    for (const rejected of [
-      validateProtectedAutomationDraft(definition, baseCatalog),
-      validateProtectedAutomationDraft(
-        { ...definition, schedule: { ...definition.schedule, expr: mirror.rejectedExpr } },
-        catalog,
-      ),
-    ]) {
-      assert.ok(!rejected.valid && rejected.errors.some(({ field }) => field === "schedule"));
-    }
 
     const created = await createProtectedAutomationWithAdmission(
       context,

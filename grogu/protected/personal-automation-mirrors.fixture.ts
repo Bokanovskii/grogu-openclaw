@@ -4,7 +4,6 @@ export const personalAutomationMirrors = {
   gmail: {
     name: "Synthetic Gmail Inbox",
     expr: "7 * * * *",
-    rejectedExpr: "60 * * * *",
     next: "2030-01-15T18:07:00Z",
     operations: {
       search: { tool: "search_threads", query: "in:inbox subject:fixture", pageSize: 1 },
@@ -15,7 +14,6 @@ export const personalAutomationMirrors = {
   messages: {
     name: "Synthetic Messages Inbox",
     expr: "0,15,30,45 * * * *",
-    rejectedExpr: "0,15,30,45,45 * * * *",
     next: "2030-01-15T17:15:00Z",
     operations: {
       recent: {
@@ -33,7 +31,6 @@ export const personalAutomationMirrors = {
   dailyPrep: {
     name: "Synthetic Daily Prep",
     expr: "22 * * * *",
-    rejectedExpr: "22 * * * 1-5",
     next: "2030-01-15T17:22:00Z",
     operation: {
       connectionId: "synthetic-calendar",

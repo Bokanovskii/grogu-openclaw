@@ -6174,7 +6174,7 @@ Mac. The check reads exact turn timing records on GroguBot. Keep the private
 witness outside the repository. If a fixture does not settle, reconcile its
 exact identifiers from the witness before another run.
 
-The check sends with Luna and Claude Haiku in fresh, resumed, Main, and side
+The check sends with Luna and Claude Haiku 5.5 in fresh, resumed, Main, and side
 chats. It also changes the model, reasoning level, and context size on the same
 chat in both directions. Each chat needs an exact `nativeHotClaimed` mark and
 tool registration. These records do not show whether Send waited for preparation.

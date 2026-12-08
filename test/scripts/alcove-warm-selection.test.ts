@@ -3,7 +3,11 @@ import { catalogSelection } from "../../scripts/lib/alcove-warm-selection.mjs";
 
 const luna = {
   id: "gpt-6-luna",
-  thinking: { default: "medium", levels: ["off", "low", "medium"] },
+  thinking: {
+    default: "medium",
+    levels: ["off", "low", "medium"],
+    nativeChoices: [{ level: "low" }, { level: "medium" }],
+  },
   contextSizes: { default: 272_000, options: [272_000, 872_000] },
 };
 const haiku = {
@@ -28,4 +32,31 @@ it("the warm gate does not claim a settings switch when an advertised control ca
     contextSizes: { default: 272_000, options: [272_000] },
   };
   expect(catalogSelection(unsupported, previous)).toBeUndefined();
+});
+
+it("the warm gate uses Haiku 5.5's default and prefers a native reasoning change on switch", () => {
+  const haiku55 = {
+    id: "claude-haiku-5.5",
+    thinking: {
+      default: "medium",
+      levels: ["off", "low", "medium", "high"],
+      nativeChoices: [{ level: "low" }, { level: "medium" }, { level: "high" }],
+    },
+    contextSizes: { default: 100_000, options: [100_000, 936_000] },
+  };
+  expect(catalogSelection(haiku55)).toEqual({
+    model: haiku55.id,
+    thinking: "medium",
+    contextSize: 100_000,
+  });
+  expect(catalogSelection(haiku55, catalogSelection(luna))).toEqual({
+    model: haiku55.id,
+    thinking: "low",
+    contextSize: 100_000,
+  });
+  expect(catalogSelection(luna, catalogSelection(haiku55))).toEqual({
+    model: luna.id,
+    thinking: "low",
+    contextSize: 272_000,
+  });
 });

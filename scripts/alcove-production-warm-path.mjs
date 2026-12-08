@@ -10,7 +10,7 @@ import { catalogSelection } from "./lib/alcove-warm-selection.mjs";
 
 const origin = "https://chat.bokanovski.com";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
-const models = ["gpt-6-luna", "claude-haiku-4.5"];
+const models = ["gpt-6-luna", "claude-haiku-5.5"];
 const {
   values: { host, until, witness },
 } = parseArgs({

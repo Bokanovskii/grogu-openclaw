@@ -861,27 +861,6 @@ export async function runNativeCopilotSocket(
       );
       active = Promise.resolve()
         .then(async () => {
-          if (accepted.seatsAero) {
-            seatsEndpoint ??= await openNativeSeatsEndpoint({
-              getTurn: () => turn,
-              publish: (event) => writeFrame(socket, event),
-              signal: lifetime.signal,
-            });
-          }
-          if (seatsEndpoint) {
-            const result = await session.configureSeatsAero(
-              accepted.seatsAero ? seatsEndpoint.config : undefined,
-            );
-            if (result === "unavailable") {
-              writeFrame(socket, {
-                type: "activity",
-                turnId: accepted.id,
-                callId: randomUUID(),
-                name: "seats-aero",
-                status: "failed",
-              });
-            }
-          }
           return await session.send({
             model: frame.model,
             reasoningEffort: frame.reasoningEffort,
@@ -895,6 +874,16 @@ export async function runNativeCopilotSocket(
             promptContext: frame.promptContext,
             attachments,
             signal: lifetime.signal,
+            ...(accepted.seatsAero && {
+              async openSeats() {
+                seatsEndpoint ??= await openNativeSeatsEndpoint({
+                  getTurn: () => turn,
+                  publish: (event) => writeFrame(socket, event),
+                  signal: lifetime.signal,
+                });
+                return seatsEndpoint.config;
+              },
+            }),
             tools: bindTools(frame.tools, accepted, socket),
             ...(!traceSdk &&
               sdkTiming && {

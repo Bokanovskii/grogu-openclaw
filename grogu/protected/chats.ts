@@ -3867,7 +3867,9 @@ export function createProtectedChats(options: {
       authority: ProtectedChatAuthority,
       title: string | undefined = undefined,
       selectedAgentId = options.agentCatalog.defaultAgentId,
-      authoring?: { kind: "automation"; automationId?: string },
+      creation?:
+        | { kind: "automation"; automationId?: string }
+        | { reserveTranscriptHeader(bytes: number): void },
       automationRun?: { chatId: string; automationId: string },
       conversation?: {
         chatId: string;
@@ -3879,6 +3881,7 @@ export function createProtectedChats(options: {
       privacy?: "owner-private",
     ): Promise<ProtectedChat> {
       authority.assertCurrent();
+      const authoring = creation && "kind" in creation ? creation : undefined;
       if (automationRun && (authoring || !validId(automationRun.automationId))) {
         throw new ProtectedError(400, "invalid_request", "The automation identity is invalid.");
       }
@@ -3905,6 +3908,11 @@ export function createProtectedChats(options: {
         budgetExempt: conversation?.kind === "main",
         needsFirstTitle: title === undefined && !authoring && !automationRun && !conversation,
       });
+      let header: ReturnType<typeof createSessionTranscriptHeader> | undefined;
+      if (creation && "reserveTranscriptHeader" in creation) {
+        header = createSessionTranscriptHeader({ sessionId: id });
+        creation.reserveTranscriptHeader(Buffer.byteLength(JSON.stringify(header)));
+      }
       const result = await createSessionEntryWithTranscript(
         scope(authority, id),
         ({ existingEntry }) => {
@@ -3914,6 +3922,7 @@ export function createProtectedChats(options: {
           }
           return {
             ok: true,
+            ...(header && { transcriptEvents: [header] }),
             entry: {
               ...entry,
               ...(conversation

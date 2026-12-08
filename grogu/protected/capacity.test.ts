@@ -443,6 +443,78 @@ void test("idle measurement removes the scan from a later turn but never bypasse
   await background;
 });
 
+void test("a saved empty chat can send while its background storage refresh is held", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-empty-chat-capacity-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const usersDir = path.join(stateDir, "users");
+  await mkdir(usersDir);
+  const usersRoot = await root(usersDir);
+  const chats = createProtectedChats({
+    stateDir,
+    maxChatsPerUser: 10,
+    agentCatalog: createProtectedAgentCatalog(),
+    usersRoot,
+    maxFileBytes: 1024,
+  });
+  const authority = { profileId: randomUUID(), assertCurrent() {} };
+  const refresh = Promise.withResolvers<void>();
+  const refreshStarted = Promise.withResolvers<void>();
+  let background = Promise.resolve();
+  let scans = 0;
+  const admit = createStorageAdmission({
+    stateDir,
+    usersRoot,
+    maxFileBytes: 1024,
+    limits: { userBytes: 16 * 1024 * 1024, globalBytes: 32 * 1024 * 1024, freeFloorBytes: 1 },
+    chats: {
+      async capacityEntries() {
+        if (++scans === 2) {
+          refreshStarted.resolve();
+          await refresh.promise;
+        }
+        return chats.capacityEntries();
+      },
+      transcriptBytes: chats.transcriptBytes,
+    },
+    idleMeasurement: {
+      assertCurrent() {},
+      track: (work) => {
+        background = work;
+      },
+    },
+  });
+  const creation = await admit(authority.profileId, authority.assertCurrent, "create-empty");
+  try {
+    try {
+      let reservedHeaderBytes = 0;
+      const chat = await chats.create(authority, "Empty chat", undefined, {
+        reserveTranscriptHeader(bytes) {
+          creation.chargeEmptyChatTranscript(bytes);
+          reservedHeaderBytes = bytes;
+        },
+      });
+      const { sessionKey } = chats.scope(authority, chat.id);
+      creation.recordCreatedChat(chat.id, sessionKey);
+      assert.ok(reservedHeaderBytes > 0);
+      assert.equal(await chats.transcriptBytes(chat.id, sessionKey), reservedHeaderBytes);
+    } finally {
+      creation.release();
+    }
+    await refreshStarted.promise;
+    admit.prepareIdleMeasurement(authority.profileId);
+    const turn = await admit(authority.profileId, authority.assertCurrent, "turn");
+    try {
+      assert.equal(turn.scanReason, undefined);
+      assert.equal(scans, 2);
+    } finally {
+      turn.release();
+    }
+  } finally {
+    refresh.resolve();
+    await background;
+  }
+});
+
 void test("opening Alcove refreshes an expiring idle measurement before the next turn", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-idle-refresh-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));

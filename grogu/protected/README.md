@@ -1653,6 +1653,8 @@ or bounded storage write can use that measurement. An authenticated read, such a
 refreshes a missing measurement or one in its last minute in the background, so a
 member's next turn rarely waits for a full scan.
 Active requests continue to charge the same shared ledger.
+Saving an empty chat charges its fixed cost and transcript header before commit.
+The next turn can reuse that total while the background measurement refreshes.
 When a metered file replacement shrinks measured storage, the ledger releases
 the freed bytes without waiting for another scan. Later chat deletion credits
 only the remaining charge.

@@ -13436,10 +13436,15 @@ export function createProtectedHttp(options: {
           storage = await admitStorage?.(
             profile.id,
             assertCurrent,
-            "create",
+            "create-empty",
             await storageLimit(assertCurrent),
           );
-          const chat = await chats.create(authority, title, selectedAgentId);
+          const chat = await chats.create(
+            authority,
+            title,
+            selectedAgentId,
+            storage && { reserveTranscriptHeader: storage.chargeEmptyChatTranscript },
+          );
           storage?.recordCreatedChat(chat.id, chats.scope(authority, chat.id).sessionKey);
           await revalidate();
           return json({ chat });

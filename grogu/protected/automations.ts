@@ -13,6 +13,7 @@ import {
   type ProtectedModel,
 } from "../../packages/gateway-protocol/src/protected.js";
 import { MAX_DATE_TIMESTAMP_MS } from "../../packages/gateway-protocol/src/schema/cron-shared.js";
+import { computeNextRunAtMs } from "../../src/cron/schedule.js";
 
 export type AutomationValidationCatalog = ProtectedAutomationCatalog & {
   schedule: { intraday?: typeof protectedAutomationIntradayLimits };
@@ -404,12 +405,9 @@ export function applyProtectedAutomationPatch(
 }
 
 const calendarCronPattern = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|6)$/u;
+const standardCronPattern = /^[\dA-Za-z*,/-]+(?: [\dA-Za-z*,/-]+){4}$/u;
 const intradayMinutesPattern = /^(\d{1,2}(?:,\d{1,2})*) \* \* \* \*$/u;
 const intradayStepPattern = /^\*\/(\d{1,2}) (\*|(\d{1,2})-(\d{1,2})) \* \* \*$/u;
-
-export function isProtectedIntradaySchedule(schedule: ProtectedAutomationDraft["schedule"]) {
-  return schedule.kind === "cron" && canonicalIntradayCron(schedule.expr) !== undefined;
-}
 
 function canonicalIntradayCron(expr: string): string | undefined {
   const { minuteList, step: steps, hourRange } = protectedAutomationIntradayLimits;
@@ -475,13 +473,28 @@ function resolveSchedule(
   } else if (intraday) {
     expr = canonicalIntradayCron(schedule.expr);
   }
-  if (expr === undefined) {
-    return {
-      error: error("schedule", "unsupported_schedule", "Choose a supported repeat option."),
-    };
-  }
   if (!cron.timeZones.includes(schedule.tz)) {
     return { error: error("schedule", "unsupported_schedule", "Choose a supported time zone.") };
+  }
+  if (expr === undefined) {
+    expr = schedule.expr.trim().replace(/\s+/gu, " ");
+    const invalidCron = {
+      error: error(
+        "schedule",
+        "invalid_value",
+        "Enter five valid cron fields with a future check.",
+      ),
+    };
+    if (!standardCronPattern.test(expr)) {
+      return invalidCron;
+    }
+    try {
+      if (computeNextRunAtMs({ ...schedule, expr }, Date.now()) === undefined) {
+        return invalidCron;
+      }
+    } catch {
+      return invalidCron;
+    }
   }
   return { schedule: { ...schedule, expr } };
 }

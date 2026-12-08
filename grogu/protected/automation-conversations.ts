@@ -3,6 +3,7 @@ import type {
   ProtectedAutomationAlert,
   ProtectedAutomationStartRequest,
   ProtectedAutomationCreationReceipt,
+  ProtectedAutomationProposal,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../src/infra/sqlite-worker-contract.js";
 import type {
@@ -242,6 +243,22 @@ export function createProtectedAutomationConversations(input: {
   };
   return {
     withMainSource,
+    publishProposal(
+      caller: ConversationAdmission,
+      chatId: string,
+      proposal: ProtectedAutomationProposal,
+    ) {
+      return current(
+        caller,
+        (authority) =>
+          append(authority, chatId, {
+            operationId: `protected-automation-proposal:${proposal.id}`,
+            text: "Automation proposal ready for review.",
+            automationProposal: proposal,
+          }),
+        chatId,
+      );
+    },
     async start(caller: ConversationAdmission, request: ProtectedAutomationStartRequest) {
       if (input.requiresMainJournal?.() && input.ensureMainJournal) {
         await serial(caller, async (authority) => {

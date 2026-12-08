@@ -3026,20 +3026,9 @@ tool list stay the same as in ordinary chats. Ordinary chats can request the
 same skill with `load_plugin`. The host worker service, guest relay, and SDK
 worker must recognize the turn flag before the host sends it.
 
-Ordinary negotiated turns on any chat model expose `automations_start` for
-explicit member requests. Isolated automation
-runs do not receive this tool. Outside setup chats and automation runs they also
-expose `automations_update`, which applies a member-requested edit, pause
-(`enabled:false`) or resume through the same owner as `PATCH /automations/:id`:
-`If-Match` version, validation, storage admission, scheduling and the managed
-Research allowlist. Only `status:"updated"` with `writeApplied:true` changed the
-automation; quiet hours stay editor-only. With `automation-runs-v1` they also expose
-`automations_run`, which queues one manual run through the same owner as
-`POST /automations/:id/run`. `status:"queued"` means the run started, not that
-it finished; paused, busy, pending-delivery and unavailable-scheduler refusals
-return `status:"unavailable"` with the server's code. The stream's `automation-created` event and Main's persisted
-`automationCreated` message carry the server receipt, so a later provider failure
-does not turn a completed save into another creation request.
+Chat turns, including setup, can list and read automations and propose
+changes for the member to review. They cannot save, pause, resume, or run an
+automation. Scheduled runs use their separate run-only tools.
 
 Ordinary and side-chat turns that negotiate `automation-conversations-v1` expose
 the member-private `research_topics` tool. Isolated automation
@@ -3168,8 +3157,9 @@ source budgets, or retire topics themselves.
 The host binds automation origin without inventing an originating conversation.
 Both the tool schema and runtime enforce the same action ceiling.
 
-To change topic links from a chat, read the automation, then send its version
-and the full `researchTopicIds` list with `automations_update`. An empty list
+To propose changing topic links from a chat, read the automation, then pass its
+version and the full `researchTopicIds` list to `automations_propose_patch`.
+The member saves the change from the proposal card. An empty list
 removes all links. When creating a member-context automation, look for an
 existing topic before adding one, and put relevant topic IDs in the draft.
 Member automation runs receive a bounded snapshot of their linked goals
@@ -3552,79 +3542,30 @@ Quiet runs can record `inbox-ineligible` because they commit delivery without an
 inbox entry. Inspect the encrypted decision and retained run before interpreting
 that outcome as a defect. Logs do not change retention or authorize a replay.
 
-Unsaved automation chats appear in the member's `GET /chats` list with
-`authoring.kind: "automation"` and no `authoring.automationId`. Clients that send
-`automations-chat-v1, automations-authoring-v1, automations-draft-recovery-v1`
-can use draft recovery when the catalog returns `capabilities.automations.chat.draftRecovery: true`.
+New automation starts an ordinary chat. Warm it with `POST /chat-warm` and
+`draftRequestId`, then send `POST /first-turns` with that value as `requestId`
+and `setup: "automation"`. The first turn uses the same model, tools, warm
+session, and shared prompt as New Chat. It loads the Automations skill after
+the shared prompt. Later turns use the ordinary chat path.
 
-Clients that also send `automation-authoring-models-v1` can use the member's
-ordinary chat model choices when `GET /automations/catalog` returns
-`capabilities.automations.chat.authoringModels: true`. If the flag is absent,
-keep the Sparky-only setup choice. Send the capability with each setup turn to
-`POST /chats/:id/turns`. Send the chosen `provider` and `model` in the turn
-request, with the same credential and model options as in ordinary chat.
-The `authoring.draft.model` field still sets the model for scheduled runs.
-The setup turn does not change it.
+The model proposes changes without saving them. The stream sends an optional
+`automation-proposal` event with a `receipt`; reopening the chat restores the
+card from its `automationProposal` message. The latest proposal is available
+to later turns in that chat so the member can revise it without restating it.
+Save uses `POST /automations` for
+a new paused automation or `PATCH /automations/:id` with the proposed version
+in `If-Match` for an edit. Validation errors identify the fields to fix; a
+`412` means the member should reopen the automation before editing. Use
+**Run now** to test a saved automation without enabling its schedule. A manual
+run can still send an alert.
 
-Setup uses the same eligible chat tools for research, owned session history,
-and automation proposals. Its draft tools only reach the current setup draft.
-Saving a draft leaves it paused. Use **Run now** on the saved automation to test
-it without enabling its schedule. A manual run can still send an alert.
-
-Send `{draft}` to `POST /automations/authoring` to create the chat and its first
-draft together. `GET /chats/:id` returns `authoringDraft: {draft, draftRevision}`
-and `authoringBusy` for an unsaved authoring chat. Reopen the chat and poll this
-route while `authoringBusy` is true. The reply and any draft update finish on
-the server if the client disconnects. The existing `activeRun` still belongs
-only to the sign-in session that started the turn.
-
-To keep form edits without saving an automation, send `{baseDraftRevision, draft}`
-to `PUT /chats/:id/authoring-draft`. Creation and checkpoint writes require
-`X-Grogu-Profile` for the signed-in member. Use the returned `{draft, draftRevision}` for
-the next turn. A chat from an older client can lack a checkpoint. Use `null` as
-its first base revision, or start the first recovery turn with revision `"1"`.
-A running turn returns `409 busy` for edits. A stale draft returns
-`412 draft_mismatch`; reread before applying edits. When the member asks to save
-the unchanged draft, `automation_draft_save` uses the revision sent with the
-turn. No tool call is needed to look it up. An edit in the same turn or a
-mismatched revision still prevents the save. A successful save binds the chat
-to the saved automation. If an interrupted save left a different saved
-definition, the server keeps the newer draft in Chats and reports the conflict.
-Older clients receive no new response fields.
-
-The fixed calendar draft-validation contract uses schedules of
-`{ kind: "cron", expr, tz }`. The currently designed choices map to
-`m h * * *` (daily), `m h * * 1-5` (weekdays), and `m h * * 6` (Saturday), in
-`America/Los_Angeles`, at minute precision with `staggerMs: 0`. Nonexistent
-spring-forward local times are skipped; repeated fall-back local times run
-once at the first occurrence. “Every week” and “Twice a day” remain
-unsupported until their semantics are defined. The catalog nests
-`cron: { format: "5-field", repeats, timeZones, timePrecision: "minute",
-staggerMs: 0, daylightSaving }` under `schedule`; this is validation metadata,
-not evidence that an automation can be saved or dispatched. Native Cron owns
-the DST behavior, and its isolated schedule tests cover the advertised
-`America/Los_Angeles` zone.
-
-Clients that send `X-Alcove-Capabilities: automations-intraday-v1` receive
-`schedule.intraday` in the catalog. Its `minuteList`, `step`, and `hourRange`
-fields each contain inclusive `minimum` and `maximum` values. Without this
-capability the catalog keeps its existing shape. Draft validation, create,
-patch, and chat authoring use the same negotiated schedule choices.
-
-An intraday schedule accepts a fixed minute or distinct minutes with wildcard
-hours. It also accepts `*/N` with wildcard hours or an increasing, inclusive
-hour range. Minutes use 0 through 59, hours use 0 through 23, and steps use 2
-through 59. Day, month, and weekday must all be `*`. The validator sorts minute
-lists and removes leading zeros on authoring writes. Intraday schedules use the
-same time zone and daylight saving rules as fixed calendar schedules. They do
-not support pacing.
-
-Older clients can read the stored `expr` and `tz`. They can send only
-`{"enabled":false}` with the current `If-Match` version to pause a saved
-intraday automation. This leaves `expr` and `tz` unchanged and still requires
-the member's access and a writable automation. Older clients cannot submit an
-intraday schedule or resume one. Enabling still requires `automation-runs-v1`
-and an available scheduler.
+Calendar schedules use `{ kind: "cron", expr, tz }` with five cron fields
+and a time zone advertised by the catalog. The editor offers daily,
+weekdays, and Saturday presets; custom expressions such as `0 8,20 * * *`
+use the same scheduler. Nonexistent spring-forward times are skipped, and
+repeated fall-back times run once at the first occurrence. Cron schedules do
+not support pacing. Enabling still requires `automation-runs-v1` and an
+available scheduler.
 
 List, detail, create, and patch responses use the full record shape: the draft
 fields above plus `id`, opaque `version`, `enabled`, `state: "active" | "paused"`,

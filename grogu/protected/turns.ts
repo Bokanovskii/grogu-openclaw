@@ -114,9 +114,8 @@ import {
 import { automationRunTools, ownerScheduledTools } from "./automation-run-tools.js";
 import {
   AUTOMATIONS_CHAT_PLUGIN_ID,
-  automationToolNames,
+  AUTOMATIONS_CHAT_TOOL_NAMES,
   type AutomationCompleteBindings,
-  type AutomationsAuthoringBindings,
   type AutomationsChatBindings,
 } from "./automations-chat/contract.js";
 import type { ProtectedBrowserBroker, ProtectedBrowserSession } from "./browser/broker.js";
@@ -273,7 +272,6 @@ export type ProtectedTurn = {
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   availableAttachments?: readonly ProtectedAttachment[];
   automationChat?: AutomationsChatBindings;
-  automationDraft?: AutomationsAuthoringBindings;
   automationState?: import("./automations-chat/automation-state.js").AutomationStateBinding;
   researchTopics?: ResearchMemberBinding;
   researchPass?: ProtectedTopicOutcomeLane;
@@ -345,19 +343,8 @@ export type ProtectedTurn = {
   progress?: (event: ProtectedTurnProgressEvent) => void;
 };
 
-const automationsAuthoringInstructions = [
-  "This chat builds one automation with the member. After every successful automation_draft_update the app shows a card of the draft (name, what it checks, when it notifies, schedule, model, status and what changed), so keep replies to one to three short sentences of plain Markdown and do not list or restate the draft's fields.",
-  "Read the draft with automation_draft_read before changing it. Call automation_draft_update with the complete revised draft before describing any change. Only say the draft changed when automation_draft_update returned draft_updated in this turn; if it returned invalid, say what needs fixing instead.",
-  'Replace every [bracketed] placeholder with the member\'s real details; when a detail is missing, ask for it instead of guessing. If the draft is still the blank draft (name "New automation", instructions "[What should Grogu check?]"), propose a complete draft from the member\'s first message.',
-  "When the member names a time, prefer a calendar schedule from the catalog: 5-field cron M H * * D with no leading zeros (D is * for daily, 1-5 for weekdays or 6 for Saturday) in the catalog time zone.",
-  "Call automation_draft_save only when the member explicitly asks to save, never after updating the draft in the same turn, and never while any [bracketed] placeholder remains. A saved automation stays paused; never promise that it will run on its schedule, and you cannot turn it on.",
-  "Use available chat tools to research and check the setup before saving. For a test run of a saved automation, direct the member to Run now. Do not claim that researching a draft ran the automation.",
-  "Help the member author recurring automations using the existing draft fields, not new types or external state. News is a daily briefing of recent reporting on the member's interests, using current sources with links, distinguishing facts from interpretation and noting gaps. Continuous research investigates topics the member names, with source links, uncertainty and open questions; do not assume a shared research ledger or prior-run memory. Daily prep is a morning weather-only briefing for the member's location, including forecast, timing, uncertainty and practical preparation; do not add calendar, travel or other personal data.",
-  "Ask for missing interests, topics, location, timing or time zone rather than inventing them. Keep existing draft choices unless requested; explain if a schedule cannot be represented. Set instructions and whenToNotify to the member's intent, do not invent a completion rule and never claim access to unavailable data or delivery.",
-  "When a member-context automation serves a Research goal, use research_topics lookup before adding anything. Propose a new topic if none fits, or a merge if goals duplicate. When creating a topic, set a concise shortTitle of at most 40 characters. Put the chosen IDs in researchTopicIds before saving, not in What to check. No relevant topics is normal. Isolated automations do not link topics.",
-].join(" ");
 const automationsChatInstructions =
-  "Automation tools see only this member's private automations. Every proposal returns writeApplied:false and has not been saved or scheduled. Never claim a proposal changed anything. When automations_update is available, apply the member's explicit edit, pause or resume to the existing automation with it instead of proposing; only status updated changed anything. Use automations_run only for an explicit run-now request; queued means started, not finished. When automations_start is available, an explicit member request to start means create and activate it, not just propose a paused draft; draft-only requests set start false. Use available context and supported defaults but never invent a location or credential. Only the server creation receipt proves the actual saved/active state; report saved-not-started honestly and recover with the same requestId. Keep What to check in plain language about the member's goal and decision criteria. Save topic IDs in researchTopicIds, not in the instructions. Keep tool names, state procedures, and fetch notes out of the instructions.";
+  "Automation tools see only this member's private automations. Follow each tool's instructions and report its actual result. Proposals do not save or schedule anything.";
 
 type ProtectedMemberMemoryLease = Awaited<
   ReturnType<ReturnType<typeof createProtectedMemberMemory>["open"]>
@@ -388,11 +375,6 @@ function turnAgentPrompt(
   const parts = [
     turn.automationContextAccess === "isolated" ? agent.isolatedSystemPrompt : agent.systemPrompt,
   ];
-  if (turn.automationDraft) {
-    parts.push(
-      "Seats.aero is not available while editing a draft. Use a live chat to look up awards now.",
-    );
-  }
   if (turn.input.timeZone) {
     parts.push(
       `The client's local time zone for this turn is ${turn.input.timeZone}. This does not establish the member's location.`,
@@ -621,7 +603,6 @@ async function runOwnerCopilotChat(
         : undefined;
   const unsupportedTurn =
     (!text.trim() && !currentImages.length && (!documents || !currentAttachments.length)) ||
-    turn.automationDraft ||
     (scheduled
       ? (!memberContext && turn.automationContextAccess !== "isolated") ||
         (memberContext && (turn.input.accountGrantId || turn.sessionAccess.memoryDisabled)) ||
@@ -1610,14 +1591,13 @@ export function createCanonicalProtectedTurns(options: {
         credential = requestCredential;
         const mainConnectors =
           native && turn.automationContextAccess !== "isolated" ? turn.nativeConnectors : undefined;
-        const chatBindings = { chat: turn.automationChat, draft: turn.automationDraft };
-        const automationTools =
-          chatBindings.chat || chatBindings.draft
-            ? {
-                bindings: chatBindings,
-                names: automationToolNames(chatBindings),
-              }
-            : automationRunTools(turn, turn.assertCurrent);
+        const chatBindings = { chat: turn.automationChat };
+        const automationTools = chatBindings.chat
+          ? {
+              bindings: chatBindings,
+              names: [...AUTOMATIONS_CHAT_TOOL_NAMES],
+            }
+          : automationRunTools(turn, turn.assertCurrent);
         const researchTopics = turn.researchTopics;
         const fileActions = turn.fileActions;
         browserSession =
@@ -1708,7 +1688,6 @@ export function createCanonicalProtectedTurns(options: {
           turnAgentPrompt(turn, agentSurface),
           ...(mainConnectors ? [MAIN_CONNECTOR_RESULT_GUIDANCE] : []),
           ...(automationTools && turn.automationChat ? [automationsChatInstructions] : []),
-          ...(automationTools && turn.automationDraft ? [automationsAuthoringInstructions] : []),
           ...(memberMemory ? [memberMemoryGuidance] : []),
           ...(memberMemory && executionTools.includes("sessions_search")
             ? [memberHistoryRecallGuidance]

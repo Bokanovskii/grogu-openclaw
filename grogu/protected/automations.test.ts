@@ -164,8 +164,8 @@ void test("rejects ambiguous, unsupported, or invalid calendar schedules", () =>
   assert.ok(catalog);
 
   for (const schedule of [
-    { kind: "cron", expr: "0 7,19 * * *", tz: "America/Los_Angeles" },
-    { kind: "cron", expr: "0 7 * * 0", tz: "America/Los_Angeles" },
+    { kind: "cron", expr: "0 8,24 * * *", tz: "America/Los_Angeles" },
+    { kind: "cron", expr: "0 8 30 2 *", tz: "America/Los_Angeles" },
     { kind: "cron", expr: "60 7 * * *", tz: "America/Los_Angeles" },
     { kind: "cron", expr: "0 7 * * *", tz: "America/New_York" },
   ]) {
@@ -177,7 +177,7 @@ void test("rejects ambiguous, unsupported, or invalid calendar schedules", () =>
   }
 });
 
-void test("intraday authoring is opt-in and returns schedules the protected scheduler can run", async (t) => {
+void test("five-field cron validation returns schedules the protected scheduler can run", async (t) => {
   const catalog = createProtectedAutomationCatalog({
     agents,
     models: [model],
@@ -186,6 +186,9 @@ void test("intraday authoring is opt-in and returns schedules the protected sche
   assert.ok(catalog);
 
   for (const [expr, canonical, after, next] of [
+    ["0 8,20 * * *", "0 8,20 * * *", "01-15T15:59", "01-15T16:00"],
+    ["0 8,20 * * *", "0 8,20 * * *", "01-15T16:00", "01-16T04:00"],
+    ["30 9 * * MON,THU", "30 9 * * MON,THU", "01-15T17:29", "01-15T17:30"],
     ["42,08,17 * * * *", "8,17,42 * * * *", "01-15T17:09", "01-15T17:17"],
     ["07 * * * *", "7 * * * *", "01-15T17:07", "01-15T18:07"],
     ["*/20 * * * *", "*/20 * * * *", "01-15T17:41", "01-15T18:00"],
@@ -196,7 +199,7 @@ void test("intraday authoring is opt-in and returns schedules the protected sche
     ["12,52 * * * *", "12,52 * * * *", "11-01T08:52", "11-01T10:12"],
   ] as const) {
     const draft = { ...baseDraft, schedule: { kind: "cron", expr, tz: "America/Los_Angeles" } };
-    assert.equal(validateProtectedAutomationDraft(draft, catalog).valid, false, expr);
+    assert.equal(validateProtectedAutomationDraft(draft, catalog).valid, true, expr);
     const result = validateProtectedAutomationDraft(draft, catalog, undefined, { intraday: true });
     assert.ok(result.valid, JSON.stringify(result));
     assert.deepEqual(result.draft.schedule, { ...draft.schedule, expr: canonical });
@@ -221,7 +224,7 @@ void test("intraday authoring is opt-in and returns schedules the protected sche
   }
 });
 
-void test("intraday opt-in does not admit other cron syntax, zones, or pacing", () => {
+void test("cron validation rejects malformed syntax, unsupported zones and pacing", () => {
   const catalog = createProtectedAutomationCatalog({
     agents,
     models: [model],
@@ -236,21 +239,10 @@ void test("intraday opt-in does not admit other cron syntax, zones, or pacing", 
       { intraday: true },
     );
   for (const expr of [
-    "*/1 * * * *",
     "*/0 * * * *",
-    "*/60 * * * *",
-    "*/15 5-2 * * *",
     "*/15 2-24 * * *",
-    "*/15 2,4 * * *",
-    "*/15 * * * 1-5",
-    "7 * 1 * *",
-    "7 * * 1 *",
     "60 * * * *",
-    "7,07 * * * *",
     "7,60 * * * *",
-    "7,12 2-4 * * *",
-    "5-10 * * * *",
-    "* * * * *",
     "0 7 * * * *",
     "@hourly",
   ]) {

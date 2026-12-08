@@ -2,10 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createDeferredCore } from "../../src/shared/deferred.js";
-import {
-  AUTOMATIONS_AUTHORING_TOOL_NAMES,
-  AUTOMATIONS_CHAT_TOOL_NAMES,
-} from "./automations-chat/contract.js";
+import { AUTOMATIONS_CHAT_TOOL_NAMES } from "./automations-chat/contract.js";
 import {
   priorResearchMarker,
   type SyntheticModelResponder,
@@ -13,7 +10,6 @@ import {
 
 type ScriptCall = { name: string; arguments: Record<string, unknown> };
 const supportedCalls = new Set<string>([
-  ...AUTOMATIONS_AUTHORING_TOOL_NAMES,
   ...AUTOMATIONS_CHAT_TOOL_NAMES,
   "research_topics",
   "sessions_send",

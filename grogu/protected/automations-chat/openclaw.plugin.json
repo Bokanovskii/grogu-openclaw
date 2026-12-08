@@ -1,7 +1,7 @@
 {
   "id": "alcove-automations-chat",
   "name": "Alcove Automations Chat",
-  "description": "Member-scoped automation reads, creation, proposals, and authoring drafts.",
+  "description": "Member-scoped automation reads and review proposals.",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -13,12 +13,6 @@
       "automations_read",
       "automations_propose_create",
       "automations_propose_patch",
-      "automations_start",
-      "automations_update",
-      "automations_run",
-      "automation_draft_read",
-      "automation_draft_update",
-      "automation_draft_save",
       "next_check",
       "notification_decision",
       "automation_complete",

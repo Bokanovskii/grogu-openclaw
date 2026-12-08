@@ -1427,6 +1427,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
 
   const prompts: string[] = [];
   const parityLanes = new Set<string>();
+  const setupFrames = new Map<string, { prefix: string; tools: string[] }>();
   let preparedDefinitions: ReturnType<typeof declareProtectedNativeTools>;
   t.mock.module(new URL("../../src/agents/agent-tools.ts", import.meta.url).href, {
     namedExports: {
@@ -1483,6 +1484,16 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   >();
   let copilotTurns = 0;
   let copilotOpens = 0;
+  const setupDraft = {
+    name: "Synthetic project releases",
+    instructions: "Check the public project release page.",
+    whenToNotify: "Only when a new version is published.",
+    agentId: "grogu",
+    model: { provider: model.provider, id: model.id },
+    schedule: { kind: "cron", expr: "0 8,20 * * *", tz: "America/Los_Angeles" },
+  };
+  const reviseSetup = "Keep everything else, but change the schedule to 9 AM.";
+  let setupProposalJob: string | undefined;
   let onCopilotTurn: (() => Promise<void>) | undefined;
   let scheduledWorkspace: string | undefined;
   let scheduledWorkspaceClosed = false;
@@ -1688,6 +1699,70 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               };
             }
             if (frame?.type === "turn") {
+              const setup = [
+                reviseSetup,
+                "Compare ordinary tools.",
+                "Compare authoring tools.",
+              ].find((text) => frame.prompt.includes(text));
+              if (setup) {
+                assert.equal(frame.seatsAero, true);
+                assert.equal(
+                  frame.preloadSkill,
+                  setup === "Compare authoring tools." ? "automations" : undefined,
+                );
+                setupFrames.set(setup, {
+                  prefix:
+                    frame.promptContext ??
+                    frame.prompt.split(
+                      "\n\nContinue this conversation using the available history",
+                    )[0],
+                  tools: frame.tools.map(({ name }) => name).toSorted(),
+                });
+                if (setup === "Compare authoring tools.") {
+                  setupProposalJob = request.jobId;
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "setup-proposal-invalid",
+                      name: "automations_propose_create",
+                      arguments: {
+                        draft: { ...setupDraft, researchTopicIds: ["project-releases"] },
+                      },
+                    },
+                  };
+                }
+                if (setup === reviseSetup) {
+                  assert.ok(setupProposalJob);
+                  assert.notEqual(request.jobId, setupProposalJob);
+                  const proposal = JSON.parse(frame.prompt.split("\n").at(-1)!);
+                  assert.equal(proposal.kind, "create");
+                  assert.equal(proposal.draft.instructions, setupDraft.instructions);
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "setup-proposal",
+                      name: "automations_propose_create",
+                      arguments: {
+                        draft: {
+                          ...proposal.draft,
+                          schedule: { ...proposal.draft.schedule, expr: "0 9 * * *" },
+                        },
+                      },
+                    },
+                  };
+                }
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: { type: "complete", turnId: frame.turnId, text: "Compared tools." },
+                };
+              }
               if (
                 frame.prompt.includes(sdkTimeoutPrompt) ||
                 frame.prompt.includes(partialFailurePrompt)
@@ -1881,6 +1956,28 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   name: "web_search",
                   status: "running",
                 },
+              };
+            }
+            if (frame?.type === "toolResult" && frame.callId === "setup-proposal-invalid") {
+              assert.match(frame.text, /"code":"requires_member_context"/u);
+              return {
+                ...base,
+                admitted: true,
+                frame: {
+                  type: "tool",
+                  turnId: frame.turnId,
+                  callId: "setup-proposal",
+                  name: "automations_propose_create",
+                  arguments: { draft: setupDraft },
+                },
+              };
+            }
+            if (frame?.type === "toolResult" && frame.callId === "setup-proposal") {
+              assert.match(frame.text, /"status":"proposed","writeApplied":false/u);
+              return {
+                ...base,
+                admitted: true,
+                frame: { type: "complete", turnId: frame.turnId, text: "Ready for review." },
               };
             }
             if (frame?.type === "toolResult" && frame.callId.startsWith("native-script-")) {
@@ -2229,9 +2326,16 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     ...turnOptions,
     nativeDispatcher: "public",
   });
+  const warm = turns.requestNativeChatWarm;
+  assert.ok(warm);
+  const warmedTargets: string[] = [];
   let failure: unknown;
   fixture.useCanonicalTurns({
     ...turns,
+    requestNativeChatWarm(...args) {
+      warmedTargets.push(args[0].sessionId);
+      warm(...args);
+    },
     async run(turn) {
       activeResearchPass = turn.researchPass !== undefined;
       try {
@@ -2525,6 +2629,105 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   });
   assert.match(await memberTurn.text(), /Synthetic member reply/u);
   assert.ifError(failure);
+
+  const setupCaps = "chat-warm-v1,first-turn-v1,automations-chat-v1,automations-context-v1";
+  for (const [text, setup] of [
+    ["Compare ordinary tools.", undefined],
+    ["Compare authoring tools.", "automation"],
+  ] as const) {
+    const requestId = randomUUID();
+    const warming = await call(
+      "recipient",
+      "/chat-warm",
+      {
+        method: "POST",
+        body: { provider: model.provider, model: model.id, draftRequestId: requestId },
+      },
+      setupCaps,
+    );
+    assert.equal(warming.status, 204, await warming.text());
+    const response = await call(
+      "recipient",
+      "/first-turns",
+      {
+        method: "POST",
+        body: {
+          provider: model.provider,
+          model: model.id,
+          text,
+          requestId,
+          ...(setup && { setup }),
+        },
+      },
+      setupCaps,
+    );
+    const stream = await response.text();
+    assert.ifError(failure);
+    assert.equal(response.status, 200, stream);
+    assert.match(stream, /"type":"done"/u);
+    const events = stream
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const chatId = events.find(({ type }) => type === "start")?.chatId;
+    assert.ok(chatId);
+    assert.equal(warmedTargets.at(-1), chatId);
+    if (setup) {
+      const cards = events.filter(({ type }) => type === "automation-proposal");
+      assert.equal(cards.length, 1);
+      const [{ receipt }] = cards;
+      assert.equal(receipt.kind, "create");
+      const { chat: reopened } = await ok(await call("recipient", `/chats/${chatId}`));
+      assert.deepEqual(
+        reopened.messages.flatMap((message: { automationProposal?: unknown }) =>
+          message.automationProposal ? [message.automationProposal] : [],
+        ),
+        [receipt],
+      );
+      const before = await ok(await call("recipient", "/automations"));
+      assert.equal(before.automations.length, 0, "Proposing must not save an automation.");
+      const followup = await call(
+        "recipient",
+        `/chats/${chatId}/turns`,
+        {
+          method: "POST",
+          body: {
+            provider: model.provider,
+            model: model.id,
+            text: reviseSetup,
+            requestId: randomUUID(),
+          },
+        },
+        setupCaps,
+      );
+      const revisionEvents = (await followup.text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      assert.ok(revisionEvents.some(({ type }) => type === "done"));
+      const revisions = revisionEvents.filter(({ type }) => type === "automation-proposal");
+      assert.equal(revisions.length, 1);
+      const { draft: revised } = revisions[0].receipt;
+      assert.deepEqual(revised, {
+        ...receipt.draft,
+        schedule: { ...receipt.draft.schedule, expr: "0 9 * * *" },
+      });
+      const { automation } = await ok(
+        await call("recipient", "/automations", { method: "POST", body: revised }, setupCaps),
+        201,
+      );
+      const saved = await ok(await call("recipient", `/automations/${automation.id}`));
+      assert.equal(saved.automation.enabled, false);
+      assert.deepEqual(saved.automation.schedule, revised.schedule);
+    }
+  }
+  const ordinaryFrame = setupFrames.get("Compare ordinary tools.");
+  assert.ok(ordinaryFrame);
+  assert.ok(ordinaryFrame.tools.includes("automations_propose_create"));
+  assert.ok(!ordinaryFrame.tools.includes("automations_start"));
+  assert.ok(!ordinaryFrame.tools.includes("automation_draft_save"));
+  assert.deepEqual(setupFrames.get("Compare authoring tools."), ordinaryFrame);
 
   const delegatedCaps = `${PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY},${PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY},${PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY}`;
   const { grant } = await ok(

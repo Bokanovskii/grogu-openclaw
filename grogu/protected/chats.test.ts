@@ -46,6 +46,7 @@ import {
   chatTitleFromFirstInput,
   createProtectedChats,
   hasMemberFacingMainAlert,
+  mainJournalPost,
   memberFacingSavedAlertText,
   protectedConversationId,
 } from "./chats.js";
@@ -305,22 +306,36 @@ test("Main journal import must resolve stored notification targets before publis
   assert.equal((await reopened.read(authority, chatId)).messages[0]?.id, alert.messageId);
   const legacyOperation = await chats.readMainJournalReceipt(authority, chatId, "test:main-alert");
   assert.equal(legacyOperation?.messageId, alert.messageId);
+  const proposal = {
+    id: randomUUID(),
+    kind: "create",
+    draft: {
+      name: "Trail closure watch",
+      instructions: "Read the public trail closure notices.",
+      whenToNotify: "Notify when the trail opens.",
+      agentId: "grogu",
+      model: { provider: "sparky", id: "synthetic" },
+      schedule: { kind: "every", everyMs: 3_600_000 },
+    },
+  } as const;
   const append = {
     type: "append",
     operationId: "test:main-append",
-    message: {
+    message: mainJournalPost({
       text: "A second synthetic result.\nAuthorization: Bearer syntheticopaquecredential0123456789",
-      status: "complete",
-    },
+      automationProposal: proposal,
+    }),
   } as const;
   const posted = await runEdit(append);
   assert.equal((await runEdit(append)).generation, posted.generation);
   assert.equal(workerOpens, previousWorkerOpens + 1);
   const receipt = await reopened.readMainJournalReceipt(authority, chatId, append.operationId);
+  const postedMessages = (await reopened.read(authority, chatId)).messages;
   assert.deepEqual(
-    (await reopened.read(authority, chatId)).messages.map(({ id }) => id),
+    postedMessages.map(({ id }) => id),
     [alert.messageId, legacyUser?.id, receipt?.messageId],
   );
+  assert.deepEqual(postedMessages.at(-1)?.automationProposal, proposal);
   const report = await reopened.readOwnerReportChat(authority, chatId);
   assert.equal(report.chat.messages.at(-1)?.id, receipt?.messageId);
   assert.equal(report.transcript, undefined);
@@ -1501,52 +1516,6 @@ void test("a chat saved with the removed Travel agent opens as Grogu", async (t)
   const chat = await chats.create(authority, "My travel plan", "travel");
   assert.equal((await chats.read(authority, chat.id)).selectedAgentId, "grogu");
   assert.equal((await chats.reopen().read(authority, chat.id)).title, "My travel plan");
-});
-
-void test("an unnamed automation draft is named from its first request until it names itself", async (t) => {
-  const chats = await createChats(t);
-  const authority = { profileId: "draft-owner", assertCurrent() {} };
-  const charge = () => {};
-  const blank = await chats.create(authority, "New automation", undefined, { kind: "automation" });
-  await chats.nameAutomationDraftFromRequest(
-    authority,
-    blank.id,
-    "check the trail conditions near Mount Si every morning.",
-    charge,
-  );
-  assert.equal(
-    (await chats.read(authority, blank.id)).title,
-    "Check the trail conditions near Mount Si every morning",
-  );
-  await chats.nameAutomationDraftFromRequest(authority, blank.id, "Something else", charge);
-  assert.equal(
-    (await chats.read(authority, blank.id)).title,
-    "Check the trail conditions near Mount Si every morning",
-  );
-  const draft = (name: string) => ({
-    name,
-    instructions: "Check the trail.",
-    whenToNotify: "When closed.",
-    agentId: "grogu",
-    model: { provider: "sparky" as const, id: "qwen3.8-flash-next" },
-    schedule: { kind: "every" as const, everyMs: 3_600_000 },
-  });
-  await chats.checkpointDraft(authority, blank.id, null, draft("New automation"), charge);
-  assert.equal(
-    (await chats.read(authority, blank.id)).title,
-    "Check the trail conditions near Mount Si every morning",
-  );
-  await chats.checkpointDraft(authority, blank.id, "1", draft("Mount Si trail watch"), charge);
-  assert.equal((await chats.read(authority, blank.id)).title, "Mount Si trail watch");
-
-  const named = await chats.create(authority, "My own name", undefined, { kind: "automation" });
-  await chats.nameAutomationDraftFromRequest(authority, named.id, "Watch flight prices", charge);
-  assert.equal((await chats.read(authority, named.id)).title, "My own name");
-  const command = await chats.create(authority, "New automation", undefined, {
-    kind: "automation",
-  });
-  await chats.nameAutomationDraftFromRequest(authority, command.id, "/help", charge);
-  assert.equal((await chats.read(authority, command.id)).title, "New automation");
 });
 
 test("automation conversations use private native Main anchors", async (t) => {

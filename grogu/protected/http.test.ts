@@ -6413,7 +6413,6 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   );
   assert.deepEqual(catalog.agents.find((agent: { id: string }) => agent.id === "travel")?.tools, [
     "web_fetch",
-    "show_widget",
     "sessions_list",
     "sessions_history",
     "sessions_send",
@@ -7301,7 +7300,7 @@ void test("Family directory lists admitted people and isolates the development i
 const canonicalTurnsTimeoutMs = 300_000;
 
 void test(
-  "Family canonical turns save sources, widgets, and offline replies, then drain on shutdown",
+  "Family canonical turns save sources, files, and offline replies, then drain on shutdown",
   { timeout: canonicalTurnsTimeoutMs },
   async (t) => {
     await assert.doesNotReject(
@@ -7311,10 +7310,6 @@ void test(
     await exerciseCanonicalTurns(t, "conversation");
   },
 );
-
-void test("Family final widgets complete with or without a closing note", async (t) => {
-  await exerciseCanonicalTurns(t, "final-widgets");
-});
 
 void test("automation setup uses common chat tools and keeps its draft tools scoped", async (t) => {
   await assert.doesNotReject(
@@ -7377,7 +7372,6 @@ async function exerciseCanonicalTurns(
   scenario:
     | "conversation"
     | "automation-setup-tools"
-    | "final-widgets"
     | "copilot-account-model"
     | "server-accounts"
     | "server-account-delegation"
@@ -7461,8 +7455,9 @@ async function exerciseCanonicalTurns(
   t.after(() => offlineRelease.resolve());
   t.after(() => failedOfflineRelease.resolve());
   const sourceUrl = "https://example.com/family-source";
-  const closingWidgetPrompt = "Rebuild the dashboard here with a closing note.";
-  const closingNote = "Allow an extra hour for the tram on Sunday.";
+  const savedHtmlName = "synthetic-dashboard.html";
+  const savedHtml =
+    "<!doctype html><html><body><p>Scoped dashboard body with enough text to read without scripts.</p></body></html>";
   const rejectedKeyPrompt = "Use a revoked service key";
   const fallbackPrompt = "Fallback before work";
   const heldDelegatedPrompt = "Hold delegated request until access changes";
@@ -7481,7 +7476,8 @@ async function exerciseCanonicalTurns(
   let throttleAttempts = 0;
   const authFailurePrompt = "Do not fallback after denied authorization";
   const noFallbackPrompt = "No configured fallback for an invalid provider request";
-  const toolFailurePrompt = "Do not fallback after a widget tool";
+  const toolFailurePrompt = "Do not fallback after saving a file";
+  const fileFallbackPrompt = "Save this answer as a standalone HTML file.";
   const outputFailurePrompt = "Do not fallback after visible output";
   let githubExchange = Promise.withResolvers<void>();
   const suffix = randomUUID();
@@ -7916,17 +7912,11 @@ async function exerciseCanonicalTurns(
         offlineProvider.resolve();
         await offlineRelease.promise;
       }
-      const closingWidgetTurn = JSON.stringify(body.messages).includes(closingWidgetPrompt);
-      const finalWidgetTurn =
-        closingWidgetTurn ||
-        JSON.stringify(body.messages).includes("Finish this answer with only a widget.");
-      const widgetArguments = JSON.stringify({
-        title: closingWidgetTurn ? "Lisbon in two days" : "Synthetic widget",
-        widget_code: closingWidgetTurn
-          ? '<section class="card"><h2>Day 1 · Alfama</h2><p>Walk from the cathedral to the riverside.</p><h2>Day 2 · Belém</h2><p>Visit the gardens, then take the tram back.</p></section>'
-          : "<p>Scoped widget body</p>",
-        ...(finalWidgetTurn ? { final: true } : {}),
-        ...(closingWidgetTurn ? { closing_text: closingNote } : {}),
+      const fileArguments = JSON.stringify({
+        action: "create",
+        filename: savedHtmlName,
+        encoding: "utf8",
+        content: savedHtml,
       });
       const researchTurn = JSON.stringify(body.messages).includes(
         "Use concise, evidence-based summaries.",
@@ -8074,20 +8064,18 @@ async function exerciseCanonicalTurns(
               ],
               [{}, "tool_calls"],
             ]
-          : (finalWidgetTurn || bodyText.includes(toolFailurePrompt)) && !hasToolResponse
+          : (bodyText.includes(fileFallbackPrompt) || bodyText.includes(toolFailurePrompt)) &&
+              !hasToolResponse
             ? [
-                ...(closingWidgetTurn
-                  ? [[{ role: "assistant", content: "Rebuilding the dashboard here." }, null]]
-                  : []),
                 [
                   {
                     role: "assistant",
                     tool_calls: [
                       {
                         index: 0,
-                        id: "call_widget_cleanup",
+                        id: "call_file_cleanup",
                         type: "function",
-                        function: { name: "show_widget", arguments: widgetArguments },
+                        function: { name: "file", arguments: fileArguments },
                       },
                     ],
                   },
@@ -8171,16 +8159,16 @@ async function exerciseCanonicalTurns(
                 : !researchTurn && seen.length === 1
                   ? [
                       [{ role: "assistant", reasoning_content: "Check the source. " }, null],
-                      [{ reasoning_content: "Prepare the widget." }, null],
+                      [{ reasoning_content: "Save the dashboard." }, null],
                       [
                         {
                           role: "assistant",
                           tool_calls: [
                             {
                               index: 0,
-                              id: "call_widget_1",
+                              id: "call_file_1",
                               type: "function",
-                              function: { name: "show_widget", arguments: widgetArguments },
+                              function: { name: "file", arguments: fileArguments },
                             },
                             {
                               index: 1,
@@ -9125,27 +9113,34 @@ async function exerciseCanonicalTurns(
           "tools and visible output forbid another model attempt",
         );
       }
-      const widgetFallbackResponse = await memberCall("/automations", {
+      const fileFallbackResponse = await memberCall("/automations", {
         method: "POST",
         body: JSON.stringify({
           ...draft,
-          instructions: `${fallbackPrompt}\nFinish this answer with only a widget.`,
+          instructions: `${fallbackPrompt}\n${fileFallbackPrompt}`,
         }),
       });
-      assert.equal(widgetFallbackResponse.status, 201, await widgetFallbackResponse.clone().text());
-      const widgetFallback = (await widgetFallbackResponse.json()).automation;
-      const widgetFinished = waitForRun(widgetFallback.id, "succeeded");
+      assert.equal(fileFallbackResponse.status, 201, await fileFallbackResponse.clone().text());
+      const fileFallback = (await fileFallbackResponse.json()).automation;
+      const fileFinished = waitForRun(fileFallback.id, "succeeded");
       assert.equal(
-        (await memberCall(`/automations/${widgetFallback.id}/run`, { method: "POST" })).status,
+        (await memberCall(`/automations/${fileFallback.id}/run`, { method: "POST" })).status,
         202,
       );
-      const widgetRun = await widgetFinished;
-      const widgetChat = await (await memberCall(`/chats/${widgetRun.runChatId}`)).json();
-      const widgetAnswer = widgetChat.chat.messages.at(-1);
-      assert.equal(widgetAnswer.status, "complete");
-      assert.equal(widgetAnswer.widgets.length, 1);
-      assert.equal(widgetAnswer.fallbackReason, "rate_limit");
-      assert.deepEqual(widgetAnswer.answeringModel, { provider: "sparky", id: "synthetic" });
+      const fileRun = await fileFinished;
+      const fileChat = await (
+        await memberCall(`/chats/${fileRun.runChatId}`, {
+          headers: { "x-alcove-capabilities": `${headers["x-alcove-capabilities"]},files-v1` },
+        })
+      ).json();
+      const fileAnswer = fileChat.chat.messages.at(-1);
+      assert.equal(fileAnswer.status, "complete");
+      assert.deepEqual(
+        fileAnswer.files.map(({ name }: { name: string }) => name),
+        [savedHtmlName],
+      );
+      assert.equal(fileAnswer.fallbackReason, "rate_limit");
+      assert.deepEqual(fileAnswer.answeringModel, { provider: "sparky", id: "synthetic" });
       const beforeNoFallback = seen.length;
       const unavailable = await memberCall(`/chats/${chat.id}/turns`, {
         method: "POST",
@@ -9693,72 +9688,6 @@ async function exerciseCanonicalTurns(
     fixtureCompleted = true;
     return;
   }
-  if (scenario === "final-widgets") {
-    for (const withNote of [false, true]) {
-      const { chat } = await (await call("/chats", { method: "POST", body: "{}" })).json();
-      const route = `/chats/${chat.id}`;
-      const post = (text: string) =>
-        call(`${route}/turns`, {
-          method: "POST",
-          body: JSON.stringify({ provider: "sparky", text }),
-          headers: { "x-grogu-profile": user.id },
-        });
-      const beforeRequests = seen.length;
-      const stream = await (
-        await post(withNote ? closingWidgetPrompt : "Finish this answer with only a widget.")
-      ).text();
-      const events = stream
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      assert.deepEqual(
-        events
-          .filter((event) => ["widget", "delta", "usage", "error", "done"].includes(event.type))
-          .map((event) => (event.type === "delta" ? event.text.trim() : event.type)),
-        withNote
-          ? ["Rebuilding the dashboard here.", "widget", closingNote, "usage", "done"]
-          : ["widget", "usage", "done"],
-      );
-      assert.equal(seen.length - beforeRequests, 1, "a final widget needs no follow-up model call");
-      const saved = await (await call(route)).json();
-      if (!withNote) {
-        assert.equal(saved.chat.title, "Finish this answer with only a widget.");
-      }
-      assert.deepEqual(
-        saved.chat.messages
-          .slice(1)
-          .map((message: { text: string; status: string; widgets?: unknown[] }) => [
-            message.text,
-            message.status,
-            message.widgets?.length ?? 0,
-          ]),
-        withNote
-          ? [
-              ["Rebuilding the dashboard here.", "complete", 1],
-              [closingNote, "complete", 0],
-            ]
-          : [["", "complete", 1]],
-      );
-      assert.match(await (await post("Continue after the widget.")).text(), /"type":"done"/);
-      const history = seen[beforeRequests + 1]?.body.messages;
-      assert.ok(history);
-      assert.equal(
-        history.some(
-          (message) =>
-            isRecord(message) && message.role === "assistant" && message.content === closingNote,
-        ),
-        false,
-      );
-      const current = await (await call(route)).json();
-      assert.equal(
-        (await call(route, { method: "DELETE", headers: { "if-match": current.chat.version } }))
-          .status,
-        204,
-      );
-    }
-    fixtureCompleted = true;
-    return;
-  }
   await t.test("offers provider-backed context sizes only to capable clients", async () => {
     const listing = (capability?: string) =>
       call("/providers/github-copilot/models", {
@@ -9953,10 +9882,11 @@ async function exerciseCanonicalTurns(
   } finally {
     seedFiles.dispose();
   }
+  const savedFileHeaders = { "x-grogu-profile": user.id, "x-alcove-capabilities": "files-v1" };
   const response = await call(`/chats/${chat.id}/turns`, {
     method: "POST",
     body: '{"provider":"sparky","text":"Reply briefly"}',
-    headers: { "x-grogu-profile": user.id },
+    headers: savedFileHeaders,
   });
   assert.equal(response.status, 200);
   const stream = await response.text();
@@ -9970,10 +9900,10 @@ async function exerciseCanonicalTurns(
       .filter((event) => event.type === "reasoning")
       .map((event) => event.text)
       .join(""),
-    "Check the source. Prepare the widget.",
+    "Check the source. Save the dashboard.",
   );
   for (const [id, kind] of [
-    ["call_widget_1", "widget"],
+    ["call_file_1", "tool"],
     ["call_fetch_1", "fetch"],
   ]) {
     const activity = events.filter((event) => event.type === "activity" && event.id === id);
@@ -9984,15 +9914,11 @@ async function exerciseCanonicalTurns(
         [kind, "done"],
       ],
     );
-    assert.ok(activity.every((event) => !JSON.stringify(event).includes("widget_code")));
+    assert.ok(activity.every((event) => !JSON.stringify(event).includes(savedHtml)));
   }
-  assert.ok(
-    events.some(
-      (event) => event.type === "widget-draft" && event.html?.includes("Scoped widget body"),
-    ),
-  );
-  const widget = events.find((event) => event.type === "widget");
-  assert.ok(widget, "the scoped canvas result reaches the HTTP stream");
+  const savedFile = events.find((event) => event.type === "file")?.file;
+  assert.equal(savedFile?.name, savedHtmlName);
+  assert.ok(!events.some(({ type }) => type === "widget" || type === "widget-draft"));
   assert.ok(
     events.some(
       (event) =>
@@ -10015,7 +9941,6 @@ async function exerciseCanonicalTurns(
     "sessions_list",
     "sessions_search",
     "sessions_send",
-    "show_widget",
     "skills_read",
     "web_fetch",
   ];
@@ -10040,7 +9965,7 @@ async function exerciseCanonicalTurns(
   assert.deepEqual(toolNames(seen[0]), mainRunTools);
   assert.match(systemText(seen[0]), /\n# Alcove\n/);
   const { call: reopened, shutdown: reopenedShutdown } = await open();
-  const read = await (await reopened(`/chats/${chat.id}`)).json();
+  const read = await (await reopened(`/chats/${chat.id}`, { headers: savedFileHeaders })).json();
   assert.deepEqual(read.usage, {
     contextTokens: 3,
     inputTokens: 6,
@@ -10049,7 +9974,7 @@ async function exerciseCanonicalTurns(
     model: "synthetic",
   });
   assert.match(JSON.stringify(read), /Committed synthetic answer\./);
-  assert.equal(read.chat.messages.at(-1).reasoning, "Check the source. Prepare the widget.");
+  assert.equal(read.chat.messages.at(-1).reasoning, "Check the source. Save the dashboard.");
   assert.deepEqual(
     read.chat.messages
       .at(-1)
@@ -10059,19 +9984,19 @@ async function exerciseCanonicalTurns(
         item.status,
       ]),
     [
-      ["call_widget_1", "widget", "done"],
+      ["call_file_1", "tool", "done"],
       ["call_fetch_1", "fetch", "done"],
     ],
   );
   assert.ok(Number.isInteger(read.chat.messages.at(-1).durationMs));
-  assert.doesNotMatch(JSON.stringify(read), /synthetic-request-only-key|Scoped widget body/);
+  assert.doesNotMatch(JSON.stringify(read), /synthetic-request-only-key|Scoped dashboard body/);
   assert.notEqual(read.chat.version, chat.version);
-  assert.deepEqual(read.chat.messages.at(-1).widgets, [
-    { id: widget.id, title: "Synthetic widget" },
-  ]);
-  const widgetResponse = await reopened(`/chats/${chat.id}/widgets/${widget.id}`);
-  assert.equal(widgetResponse.status, 200);
-  assert.match((await widgetResponse.json()).html, /Scoped widget body/);
+  assert.deepEqual(read.chat.messages.at(-1).files, [savedFile]);
+  const fileResponse = await reopened(`/artifacts/${savedFile.id}/download`, {
+    headers: savedFileHeaders,
+  });
+  assert.equal(fileResponse.status, 200);
+  assert.equal(await fileResponse.text(), savedHtml);
   const exported = await reopened("/export", {
     headers: { "x-grogu-profile": user.id },
   });
@@ -10084,8 +10009,8 @@ async function exerciseCanonicalTurns(
   assert.ok(storedFiles.length > 0);
   for (const filePath of storedFiles) {
     const bytes = await readFile(filePath);
-    assert.ok(!bytes.includes("Scoped widget body"));
-    assert.ok(!bytes.includes("Synthetic widget"));
+    assert.ok(!bytes.includes("Scoped dashboard body"));
+    assert.ok(!bytes.includes(savedHtmlName));
   }
   const feedbackHeaders = { "X-Alcove-Capabilities": "feedback-v1" };
   const reportChatHeaders = {
@@ -10191,9 +10116,7 @@ async function exerciseCanonicalTurns(
   assert.deepEqual(reportDetail.report.evidence.sources, [
     { title: "Synthetic source", url: sourceUrl },
   ]);
-  assert.deepEqual(reportDetail.report.evidence.widgets, [
-    { id: widget.id, title: "Synthetic widget" },
-  ]);
+  assert.deepEqual(reportDetail.report.evidence.widgets, []);
   assert.deepEqual(reportDetail.report.evidence.files, [
     {
       id: `generated~${chat.id}~${generatedFileName}`,
@@ -10201,10 +10124,16 @@ async function exerciseCanonicalTurns(
       size: Buffer.byteLength(generatedFileHtml),
       origin: "produced",
     },
+    {
+      id: savedFile.id,
+      name: savedHtmlName,
+      size: Buffer.byteLength(savedHtml),
+      origin: "produced",
+    },
   ]);
   assert.doesNotMatch(
     JSON.stringify(reportDetail),
-    /Private generated artifact content|Scoped widget body/u,
+    /Private generated artifact content|Scoped dashboard body/u,
   );
   assert.equal("chatReference" in reportDetail.report, false);
   assert.equal("chatIncluded" in reportDetail.report, false);
@@ -10225,8 +10154,7 @@ async function exerciseCanonicalTurns(
   );
   assert.ok(
     reportedChat.items.some(
-      (item: { kind: string; name?: string }) =>
-        item.kind === "tool" && item.name === "show_widget",
+      (item: { kind: string; name?: string }) => item.kind === "tool" && item.name === "file",
     ),
   );
   assert.ok(
@@ -10578,8 +10506,11 @@ async function exerciseCanonicalTurns(
   ).json();
   assert.equal(deletedTelemetry.totals.ratingsDown, 0);
   assert.equal(deletedTelemetry.totals.reports, 2);
-  // Deleting a chat retains its artifacts by default, so the owner can still open the widget.
-  assert.equal((await reopened(`/chats/${chat.id}/widgets/${widget.id}`)).status, 200);
+  // Deleting a chat retains its artifacts by default.
+  assert.equal(
+    (await reopened(`/artifacts/${savedFile.id}/download`, { headers: savedFileHeaders })).status,
+    200,
+  );
 
   const { chat: travelChat } = await (
     await reopened("/chats", { method: "POST", body: "{}" })

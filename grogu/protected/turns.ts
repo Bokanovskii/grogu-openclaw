@@ -1801,7 +1801,6 @@ export function createCanonicalProtectedTurns(options: {
                       memoryAudience: memberMemory?.binding.audience,
                       userFileScope,
                       assertInvocationCurrent: turn.assertCurrent,
-                      clientCaps: ["inline-widgets"],
                     } satisfies NonNullable<
                       Parameters<typeof createOpenClawCodingToolsInternalAsync>[0]
                     > &
@@ -2161,7 +2160,6 @@ export function createCanonicalProtectedTurns(options: {
                     toolExecutionAllow: executionTools,
                     ...(pluginGrant ? { runtimePluginToolGrant: pluginGrant } : {}),
                     ...(Object.keys(toolRuntimeBindings).length ? { toolRuntimeBindings } : {}),
-                    clientCaps: ["inline-widgets"],
                     userFileScope,
                     onAgentToolResult,
                     onAssistantMessageStart: () => {

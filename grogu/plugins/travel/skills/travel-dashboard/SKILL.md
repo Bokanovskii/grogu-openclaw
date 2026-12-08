@@ -1,6 +1,6 @@
 ---
 name: Travel dashboard
-description: Plan a trip step by step and show it as a live HTML travel dashboard.
+description: Plan a trip step by step and save it as an HTML travel dashboard.
 ---
 
 # Travel planning
@@ -31,7 +31,7 @@ award flights, mileage, points transfers, deals, or upgrade space. Use cached
 search before live search. Send only the travel filters that the request needs.
 
 Put [Seats.aero](https://seats.aero/) next to each flight, deal, upgrade, or
-transfer result that comes from Seats.aero. In a table or widget, add the link
+transfer result that comes from Seats.aero. In a table, add the link
 to each result row or card. These results stay in the private chat. Do not use
 them in shared files, public drafts, public automation results, or posts to
 other services.
@@ -41,11 +41,10 @@ program before transferring points or booking.
 
 # Travel dashboard
 
-Show the plan as a dashboard once it has dates or at least two days of plans, or
-when the member asks to see it. Call `show_widget` with an HTML fragment based on
-the template below. Alcove shows widgets in the chat and has no saved dashboards,
-so never set `pin`. When the plan changes, send the full updated dashboard as a
-new widget instead of describing the change only in text.
+When the member asks for a dashboard, trip website, or file, save one standalone
+HTML file with `file` (for example `lisbon-trip.html`). Attach it to this chat and
+name it by filename in your reply. Otherwise, plan in Markdown. Do not replace
+an earlier file unless the member asks.
 
 Fill the template with real plan data:
 
@@ -55,22 +54,11 @@ Fill the template with real plan data:
 - Use `badge ok` for items the member confirmed, `badge warn` for items with a
   deadline soon, and `badge` for ideas.
 - Put only `https://` links to real sources or official booking pages in `href`.
-- Keep the style block. Use only the host color variables it already uses, so the
-  dashboard works in light and dark mode.
-- Make the fragment self-contained. Alcove blocks external scripts, stylesheets,
-  fonts, images, embedded maps, and network requests. Use inline CSS and assets;
+- Keep the style block so the page has readable colors outside the chat.
+- Keep the document self-contained. Use inline CSS and assets;
   link to maps or official pages instead of embedding them.
 - Write the visible itinerary directly in HTML, as the template does. Never leave
-  an empty container for a script or external resource to fill. Optional inline
-  JavaScript may enhance controls, but the plan must remain visible if it fails.
-
-# Trip website or file
-
-When the member asks for a trip website, page, or file to keep or share, also save
-one standalone HTML file with `file` (for example `lisbon-trip.html`). Follow the
-HTML file rules in Artifacts: a full document with the complete itinerary, links,
-and estimates as static HTML, its own readable colors, and no external resources.
-Do not reuse the widget fragment as the file, because it depends on host theme
-variables. Name the file by filename in your reply.
+  an empty container for a script or external resource to fill. Use native HTML
+  controls that do not need scripts.
 
 {{template}}

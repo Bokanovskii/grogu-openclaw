@@ -10,7 +10,7 @@ const page =
 test("HTML files must show their content without running scripts", () => {
   assert.match(
     unreadableHtmlFileMessage({ action: "create", filename: "trip.html", content: shell }) ?? "",
-    /no readable static content[\s\S]*show_widget/u,
+    /no readable static content[\s\S]*write the full content as HTML in the body/u,
   );
   assert.ok(
     unreadableHtmlFileMessage({

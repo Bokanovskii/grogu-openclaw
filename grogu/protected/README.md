@@ -1364,14 +1364,9 @@ other members. Clearing a whole-chat report reference releases its ciphertext
 charge immediately; its retained consent row keeps the existing entry overhead.
 Report descriptions and retention are unchanged. No restart or rescan is needed.
 
-An answer can finish with a widget and no closing text. When the native agent
-confirms successful terminal tool execution, Alcove saves a completion receipt
-in the canonical transcript. The receipt completes the existing reply after
-reload and does not become another chat bubble or provider message. An ordinary
-tool call or saved widget alone does not prove completion. If the final widget
-provides a closing note, Alcove saves the note in its completion receipt and
-delivers it once after the widget, without another model request. Tool-only
-turns without a receipt retain their recorded status.
+Alcove saves new visual deliverables as HTML files, not inline widgets. Existing
+widget replies still render, including tool-only replies completed by a saved
+receipt and any closing note recorded with that receipt.
 
 A model's explicit completion or a qualified terminal receipt also completes
 earlier visible tool-call fragments in the same user turn. A child result or
@@ -1450,7 +1445,8 @@ The plugin-backed `file` tool supports `list`, `read`, `create`, `update`,
 `rename`, `attach`, `detach`, and `delete`. It accepts no host path, member
 selector, target chat ID, URL, or execution argument. The server binds its member,
 chat, and run authority. A requested script file does not authorize execution.
-Only requested durable deliverables become files. Internal work stays internal.
+Only requested durable deliverables, including HTML dashboards, become files.
+Internal work stays internal.
 Recurring reports create separate final files instead of replacing earlier reports.
 
 Creation accepts a safe filename, `utf8` or canonical `base64`, and content.
@@ -1597,12 +1593,10 @@ After restart, saved request IDs reconcile from the canonical transcript.
 Deleting a chat also deletes its input custody and files; do not retry a request
 against a deleted chat.
 
-A widget in a message and in the `widget` stream event may carry `replaces`, the
-id of the newest earlier widget with the same title in that chat. The runtime
-derives it; the model-facing `show_widget` tool is unchanged. A side chat's
-chain starts after the forked prefix, so it never points at the parent's
-widgets. The `child-widget` stream event has no `replaces`; clients use the same
-title rule for those.
+Historical widgets can carry `replaces`, the id of the newest earlier widget
+with the same title in that chat. A side chat's chain starts after the forked
+prefix, so it never points at the parent's widgets. The legacy `child-widget`
+event has no `replaces`; clients use the same title rule for those.
 
 `GET /api/protected/v1/storage/chats` lists the signed-in member's chats by
 estimated size, largest first. Each estimate uses the same transcript, file,
@@ -3675,8 +3669,7 @@ keeps the same activity ID in the stream and in the saved reply. Saved replies
 include available reasoning, tool activity, and duration. Chat summaries include
 `activeRun` only for the Access session that started the active turn.
 
-A turn can run for up to 15 minutes, because Sparky with Ultra reasoning can
-take several minutes to write a widget. While a turn runs, the turn stream sends
+A turn can run for up to 15 minutes. While a turn runs, the turn stream sends
 a blank line every 15 seconds. The blank line keeps the Cloudflare tunnel from
 closing a quiet response, and clients skip it. A provider failure reaches the
 client as a code and a fixed message, without provider text: `provider_busy`,

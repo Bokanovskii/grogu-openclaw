@@ -33,5 +33,5 @@ export function unreadableHtmlFileMessage(input: unknown): string | undefined {
   if (!isHtmlTarget({ action, filename }, text) || visibleText(text).length >= minVisibleChars) {
     return undefined;
   }
-  return "This HTML file has no readable static content. Alcove opens saved HTML without running scripts, so write the full content as HTML in the body, or use show_widget for an interactive version. No changes were made.";
+  return "This HTML file has no readable static content. Alcove opens saved HTML without running scripts, so write the full content as HTML in the body. No changes were made.";
 }

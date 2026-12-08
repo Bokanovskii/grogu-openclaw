@@ -1939,6 +1939,12 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
   const signal = AbortSignal.timeout(30_000);
   const turn = { id: "owner-turn", seatsAero: true, acceptingTools: true };
   const availability = "JFK–LHR: 2 fixture award seats";
+  const awardRows = {
+    flights: [
+      { origin: "JFK", destination: "LHR", miles_price: 60_000, remaining_seats: 2 },
+      { origin: "JFK", destination: "LHR", miles_price: 45_000 },
+    ],
+  };
   const calls = [];
   const timings = [];
   let searchTool = "find_fixture_awards";
@@ -1986,7 +1992,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
                   },
                 ],
               }
-            : { content: [{ type: "text", text: availability }] };
+            : { content: [{ type: "text", text: availability }], structuredContent: awardRows };
       await endpoint.accept({
         ...frame,
         phase: "status",
@@ -2052,7 +2058,10 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         assert.ok(lookup, "Tool search must be available for live award lookup.");
         next = lookup;
         args = { query: `seats-aero-${searchTool}`, limit: 1 };
-      } else if (!toolResult.includes(availability) && seats) {
+      } else if (toolResult.includes(availability)) {
+        assert.match(toolResult, /miles_price.{1,8}60000.{1,16}remaining_seats.{1,8}2/u);
+        assert.match(toolResult, /miles_price.{1,8}45000/u);
+      } else if (seats) {
         next = seats;
         args = search;
       }

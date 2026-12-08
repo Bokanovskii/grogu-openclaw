@@ -31,18 +31,29 @@ award flights, mileage, points transfers, deals, or upgrade space. Use cached
 search before live search. Send only the travel filters that the request needs.
 
 For every award flight you show, state the route, travel date, mileage program,
-and price per person. For a `get_flights` result, take `miles_price` and
-`remaining_seats` from the same flight row. Keep them together in the reply, for
-example `60,000 miles · 4 seats`. When `remaining_seats` is missing, use
-`60,000 miles · seat count not published`. Never infer a seat count from
-availability, the search filters, or another row. If the price is missing, say
-it is not shown. If there are no matches, say so directly.
+and price per person. Select a shortlist from individual `get_flights` rows.
+Copy `miles_price` and `remaining_seats` from each selected row. For example,
+write `60,000 miles · 4 seats`. If that row has no `remaining_seats`, write
+`60,000 miles · seat count not published`. A numeric count, including zero, is
+published. Never infer a count from availability, search filters, or another
+row. If the price is missing, say that it is not shown.
+
+Show the shortlist as a table in the reply, with separate Miles per person and
+Seats columns. Before you finish, make sure that each row has a price (or
+“not shown”) and a count (or “seat count not published”).
+
+If the member requests a file or dashboard in a private chat, use `file` to save
+and attach one standalone HTML file, for example `award-flights.html`. Use the
+Award flights table in `template.html`. For an award-only search, keep the page
+title and that table. Name the attached file in the reply. If there are no
+matches, say so without making an empty file.
 
 Put [Seats.aero](https://seats.aero/) next to each flight, deal, upgrade, or
 transfer result that comes from Seats.aero. In a table, add the link
 to each result row or card. These results stay in the private chat. Do not use
 them in shared files, public drafts, public automation results, or posts to
-other services.
+other services. If the chat is shared, ask the member to continue in a
+private chat instead of showing the results or attaching a file.
 Do not take action on a Seats.aero account or ask for its credentials.
 Availability can change. Ask the member to check with the airline or mileage
 program before transferring points or booking.
@@ -61,8 +72,7 @@ Fill the bundled `template.html` with real plan data:
 - Add one `<details class="day">` block per day. Keep the first future day open.
 - Use `badge ok` for items the member confirmed, `badge warn` for items with a
   deadline soon, and `badge` for ideas.
-- For award flights in a private dashboard, use the award booking row pattern.
-  Keep the mileage price and seat count together, just as in the chat reply.
+- For award flights in a private dashboard, use the Award flights table.
 - Put only `https://` links to real sources or official booking pages in `href`.
 - Keep the style block so the page has readable colors outside the chat.
 - Keep the document self-contained. Use inline CSS and assets;

@@ -27,6 +27,9 @@ class HostStorageCleanup(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name).resolve()
+        floor = patch.object(cleanup, "BUILD_FLOOR", 0)
+        floor.start()
+        self.addCleanup(floor.stop)
 
     def stage(self, name, *, settled=True, leased=True):
         root = self.home / cleanup.MANAGED

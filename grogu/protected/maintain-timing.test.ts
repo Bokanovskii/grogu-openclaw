@@ -262,6 +262,8 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     frames: ["native-protected-turn.ts:380:12"],
     message: "Exception message withheld.",
   };
+  const sdkErrorDiagnostic =
+    'native-sdk:{"phase":"sdk_session","code":"ERR_INVALID_STATE","message":"Synthetic SDK detail."}';
   const records = Array.from({ length: 25 }, (_, accessChecks) =>
     JSON.stringify({
       admissionMs: 1,
@@ -480,8 +482,9 @@ void test("maintenance returns only recent timing fields and allowlisted script 
         responseId: randomUUID(),
         createdAt: Date.now(),
         agentId: null,
-        status: "complete",
-        errorCode: null,
+        status: "failed",
+        errorCode: "provider_failed",
+        errorDiagnostic: sdkErrorDiagnostic,
         toolCalls: toolEvidence,
         reasoningSummaryChars: null,
         admissionMs: null,
@@ -497,7 +500,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   );
   const exact = await run(requestId);
   assert.equal(exact.code, 0, exact.stderr);
-  assert.deepEqual(JSON.parse(exact.stdout), { ...record(19), toolEvidence });
+  assert.deepEqual(JSON.parse(exact.stdout), { ...record(19), toolEvidence, sdkErrorDiagnostic });
   removeProtectedChatFeedbackEvidence(database, { profileId, chatId, overheadBytes: 0 });
   const deleted = await run(requestId);
   assert.equal(deleted.code, 0, deleted.stderr);

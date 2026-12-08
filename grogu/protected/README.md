@@ -1869,12 +1869,11 @@ reason, and observed timing or HTTP status after checking chat privacy. It sends
 the owner a rate-limited notification without chat or member details.
 Owner turn telemetry can include a short `errorDiagnostic`. A private worker
 refusal records the fixed reason and, for a bound worker reply, the control
-operation. Native Copilot diagnostics contain the exception name and message,
-plus the provider status and code when available. The worker masks credentials
-before sending the Copilot diagnostic.
-For an unexpected error during native send, the owner record includes the
-error class, status when available, last decoded event and registered tool, and safe
-code locations. It omits arbitrary exception text and full stack paths.
+operation. A native Copilot SDK error records the failure phase, SDK code, HTTP
+status, and up to 300 bytes of exception text, when available. The host masks
+credentials before it saves the text. It withholds exception text when a tool
+ran or the diagnostic identifies a tool or arguments. Other errors can record the error class, status,
+last decoded event, registered tool, and safe code locations.
 Native tool dispatch has no cumulative call limit. It reports an unavailable
 tool or a repeated call ID separately. Repeated calls do not run again.
 The diagnostic is only included for the owner's own chats in this reader. It
@@ -3753,7 +3752,10 @@ recognized error code and class, and known host frames when available. It keeps
 only allowlisted static exception messages; arbitrary SDK text can contain
 private inputs. A failure while saving the SDK journal includes
 `sdkFailure.journal` with phase `journal_publish` and a bounded reason.
-`turn-timings REQUEST_ID` can read these facts after chat deletion.
+The timing log remains usable after chat deletion.
+An operator can run `turn-timings REQUEST_ID` to read the restricted
+`sdkErrorDiagnostic` for that run while the chat evidence exists. The command
+does not print this text in its bulk output. Treat this text as private.
 Native SDK turns can include `sdkToolExposure`. The first root SDK turn-start
 event triggers an asynchronous catalog read; sending does not wait for it.
 The guest also takes a snapshot after the first model response. After tool-search
@@ -3947,9 +3949,10 @@ On the macOS host, the operator can read up to 20 recent timing records with
 `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run turn-timings`.
 Append a request UUID to read the latest matching record in the retained runtime
 log, including records outside the recent window. Exact lookup asks the running
-service to read retained calls through its state worker. The command returns validated
-timings, request UUIDs, outcomes, tool names and bounded tool metadata. It does not
-return prompts, tool arguments or output. It prints nothing if no record matches.
+service to read retained evidence for that run. The command returns validated
+timings, request UUIDs, outcomes, tool names, and bounded tool metadata. For a
+failed SDK turn, it can also return the private `sdkErrorDiagnostic`. Do not share
+that field in release logs. The command prints nothing if no record matches.
 
 `workerFailure` records refusals and control disconnects during native startup.
 `native.exchange` means the workspace opened but the chat worker did not become

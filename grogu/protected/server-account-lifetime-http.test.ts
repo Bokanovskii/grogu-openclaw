@@ -17,6 +17,7 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { migrateProtectedSubjects } from "./admission-store.js";
 import * as chatStorage from "./chats.js";
 import { ProtectedError } from "./errors.js";
+import { readProtectedTurnToolEvidence } from "./feedback-store.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { MemberWorkerConnectionLost } from "./member-worker-contract.js";
 import * as modelAccountStorage from "./model-accounts.js";
@@ -337,7 +338,7 @@ void test("server-account first turns preserve warm routing and account lifetime
   let nativeSendFailure: Error | undefined;
   let failAfterNativeOutput = false;
   const nativePartialOutput = new Set<string>();
-  let guestSdkFailure = false;
+  let guestSdkFailure: string | undefined;
   const parked = new Set<string>();
   const closeDisconnected = new MemberWorkerConnectionLost("Resident close disconnected.");
   let disconnectCloseFor: string | undefined;
@@ -483,7 +484,7 @@ void test("server-account first turns preserve warm routing and account lifetime
                         replaySafe: false,
                         diagnostic: {
                           name: "TypeError",
-                          message: "Private guest SDK input.",
+                          message: guestSdkFailure,
                           code: "ERR_INVALID_STATE",
                         },
                       }
@@ -941,16 +942,22 @@ void test("server-account first turns preserve warm routing and account lifetime
           frames: ["native-protected-turn.ts:380:12"],
           message: "Exception message withheld.",
         });
+        const evidence = await readProtectedTurnToolEvidence(
+          fixture.stateDir,
+          JSON.parse(retained).evidenceRunId ?? requestId,
+        );
+        assert.equal(evidence?.sdkErrorDiagnostic, undefined);
       }
       const guestRequestId = randomUUID();
-      guestSdkFailure = true;
+      guestSdkFailure = `Private guest SDK input. Authorization: Bearer synthetic-secret-bearer\n${"é".repeat(200)}`;
       try {
-        assert.match(
-          await (await sendAgain("Synthetic guest SDK failure.", guestRequestId)).text(),
-          /"reason":"sdk_error"/u,
-        );
+        const guestStream = await (
+          await sendAgain("Synthetic guest SDK failure.", guestRequestId)
+        ).text();
+        assert.match(guestStream, /"reason":"sdk_error"/u);
+        assert.doesNotMatch(guestStream, /Private guest SDK input|synthetic-secret-bearer/u);
       } finally {
-        guestSdkFailure = false;
+        guestSdkFailure = undefined;
       }
       const guestRetained = records.find(
         (record) => JSON.parse(record).requestId === guestRequestId,
@@ -965,6 +972,41 @@ void test("server-account first turns preserve warm routing and account lifetime
         frames: [],
         message: "Exception message withheld.",
       });
+      const guestEvidence = await readProtectedTurnToolEvidence(
+        fixture.stateDir,
+        JSON.parse(guestRetained).evidenceRunId ?? guestRequestId,
+      );
+      const saved = guestEvidence?.sdkErrorDiagnostic;
+      assert.ok(saved?.startsWith("native-sdk:"));
+      assert.doesNotMatch(saved, /synthetic-secret-bearer/u);
+      const { phase, code, message } = JSON.parse(saved.slice("native-sdk:".length));
+      assert.equal(phase, "sdk_session");
+      assert.equal(code, "ERR_INVALID_STATE");
+      assert.match(message, /^Private guest SDK input\./u);
+      assert.ok(Buffer.byteLength(message) <= 300);
+      assert.doesNotMatch(message, /\uFFFD/u);
+      const toolRequestId = randomUUID();
+      guestSdkFailure = "Invalid tool arguments for field 'path': synthetic private argument";
+      try {
+        const toolStream = await (await sendAgain("Synthetic tool error.", toolRequestId)).text();
+        assert.doesNotMatch(toolStream, /synthetic private argument/u);
+      } finally {
+        guestSdkFailure = undefined;
+      }
+      const toolTiming = records.find((record) => JSON.parse(record).requestId === toolRequestId);
+      assert.ok(toolTiming);
+      const toolFailureEvidence = await readProtectedTurnToolEvidence(
+        fixture.stateDir,
+        JSON.parse(toolTiming).evidenceRunId ?? toolRequestId,
+      );
+      assert.match(
+        toolFailureEvidence?.sdkErrorDiagnostic ?? "",
+        /Tool-related SDK message withheld/u,
+      );
+      assert.doesNotMatch(
+        toolFailureEvidence?.sdkErrorDiagnostic ?? "",
+        /synthetic private argument/u,
+      );
     },
   );
   await t.test("startup prepares the catalog and spare before a saved chat opens", async () => {

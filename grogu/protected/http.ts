@@ -6195,7 +6195,7 @@ export function createProtectedHttp(options: {
       ...coverage,
       ...(memberResearch
         ? [
-            "For each actionable signal, use research_topics lookup with status active across all member topics. Get likely matches, record_check with the result, and update verified facts. Links only coordinate work. Distinguish no evidence from failed reads. Complete only when evidence meets the goal and notification and all destinations are available. After the notification decision, stage one sessions_send post per destination with the returned deliveryContextId. Otherwise record the finding and leave the goal active.",
+            "For every email or message your task reads, look up its key terms with research_topics lookup and status active. Do the same for other useful signals. Get matches and record_check with verified findings. Links only coordinate work. Distinguish empty and failed reads. Complete only if evidence meets the goal, notification is allowed, and all destinations are available. Stage one sessions_send post per destination with the returned deliveryContextId. Otherwise record the finding and leave the goal active.",
             "For scheduled and Run now checks, get each followed topic by exact ID before using its saved fetch steps. Record each linked check with record_check, the current revision and a new operationId, even if no source worked or nothing changed. If you learn a better way to check, update only the Fetch and continue section of the brief. Include the useful sources, blocks and next step. Do not rewrite the automation instructions. Use follow or unfollow to change this automation's list, or add to create and follow a topic. Follow changes save after the run.",
           ]
         : []),

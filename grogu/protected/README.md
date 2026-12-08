@@ -251,7 +251,9 @@ Nonelastic workers and other job types keep their existing hard limits.
 An explicit owner-test sample can collect SDK timing in private, memory-backed
 worker storage. Only a matching Send can return the report after promotion.
 The report labels spans that started before Send as `warm` and later spans as
-`send`. Ordinary warm-ups do not collect SDK traces.
+`send`. It can break out SDK cache control, incremental input, message assembly,
+and request capture within model request preparation. An absent span is not a
+zero-duration phase. Ordinary warm-ups do not collect SDK traces.
 
 Clients negotiate `automations-models-v1` for personal primary models and
 one optional `fallbackModel: {provider, id, accountGrantId?}`.

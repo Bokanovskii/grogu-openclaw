@@ -96,9 +96,9 @@ class WorkerCustodyTest(unittest.TestCase):
             "control.iso": "103436e2e98ce63d11cfadb9e8465eb7dc0990d75cd6bb335e660e5848d09f1f",
         }
         routing = {
-            "worker": "321e553ab078121f74d3fba458318b3a34c143edbb9bec0f5ae171f0eb99cf1a",
-            "seed.iso": "a2f1c763845a16369ff04ece0b556c6671972299605d875a28da9c2712a7576f",
-            "control.iso": "d7be503ab6762cb35e99cb5e4da9459ddac458da2ed812ad9d9104892ca17121",
+            "worker": "d9820c9f173c64de2bf7c8b82f96a95e5d4707d68e7d6db66fa7f164155bb6ba",
+            "seed.iso": "144ac7c1b278d69ab930ca0d8ac80d93fcdd3c312e6710bc38fc86545d02b445",
+            "control.iso": "1aec51c4692b651ac18301fa4a9ef5ff03cb659ceb485ac3085ed383587b5478",
         }
         previous, target, changed = worker.media_replacement_contract()
         self.assertEqual(changed, set(routing))

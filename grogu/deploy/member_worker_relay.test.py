@@ -985,6 +985,29 @@ class FramingTest(unittest.TestCase):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request({**preflight, "frame": frame})
 
+    def test_history_compaction_frames_validate_editor_open_and_operation_ids(self):
+        opening = {"type": "open", "sessionId": REQUEST_ID, "model": "sparky/fixture",
+                   "github": None, "sparky": {"model": "fixture"},
+                   "historyOnly": True, "historyCompaction": True}
+        compact = {"type": "historyCompact", "turnId": TRANSFER_ID}
+        chunk = {"type": "historyImportChunk", "turnId": TRANSFER_ID,
+                 "data": "Zw==", "last": True}
+        result = {"type": "historyImport", "turnId": TRANSFER_ID, "text": "fixture",
+                  "message": {"role": "tool", "phase": "complete", "sourceTurnId": REQUEST_ID,
+                              "toolCallId": "fixture-history-call", "success": True}}
+
+        def envelope(frame):
+            return request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                           frame=frame)
+
+        for frame in (opening, compact, chunk, result):
+            self.assertEqual(protocol.validate_request(envelope(frame)), envelope(frame))
+        for frame in ({**opening, "historyOnly": False}, {**opening, "sparky": None},
+                      {**compact, "turnId": "unbound"}, {**chunk, "last": 1},
+                      {**result, "message": {**result["message"], "success": 1}}):
+            with self.assertRaises(protocol.Refused):
+                protocol.validate_request(envelope(frame))
+
     def test_promoted_native_timing_flag_is_only_valid_on_a_turn(self):
         turn = {"type": "turn", "turnId": REQUEST_ID, "model": "gpt-6-luna",
                 "prompt": "Answer.", "tools": [], "traceWarmSdk": True}

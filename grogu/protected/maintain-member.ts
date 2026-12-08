@@ -14,6 +14,7 @@ import { admitProtectedPhysicalAgentStorage } from "./agent-storage.js";
 import type { createProtectedAgentCatalog } from "./agents.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import { createStorageAdmission } from "./capacity.js";
+import { createProtectedChatDisclosures } from "./chat-disclosures.js";
 import { createProtectedChats } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { configureProtectedRuntimeWorkers } from "./runtime-workers.js";
@@ -155,6 +156,7 @@ export async function withOfflineProtectedMember<T>(
     };
     await revalidate();
     const isOwner = member.subject === settings.ownerSubject;
+    const chatDisclosures = createProtectedChatDisclosures();
     return await use({
       profileId: member.profileId,
       owner: isOwner,
@@ -171,6 +173,7 @@ export async function withOfflineProtectedMember<T>(
           maxChatsPerUser: 100,
           maxFileBytes: protectedMaxFileBytes,
           usersRoot: await root(path.join(stateDir, "users")),
+          chatDisclosures,
         });
         const storage = createStorageAdmission({
           ...protectedStorageMeasurement({

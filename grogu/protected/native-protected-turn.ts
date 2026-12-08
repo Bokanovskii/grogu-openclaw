@@ -17,7 +17,7 @@ import {
 } from "../../src/agents/sessions/transcript-write-budget.js";
 import { isTrustedToolInputError } from "../../src/agents/tool-input-error.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
-import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
+import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
 import { appendTranscriptMessages } from "../../src/config/sessions/session-accessor.transcript-turn.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../src/config/sessions/session-transcript-anchor-read.js";
 import type { TranscriptEntryAnchor } from "../../src/config/sessions/transcript-entry-anchor.js";
@@ -561,6 +561,8 @@ export async function runNativeProtectedTurn(options: {
   let started = 0;
   let recorded = false;
   let metered = false;
+  let inputReported = true;
+  let outputReported = true;
   let automationGuidanceLoaded = Boolean(turn.preloadSkill);
   let automationProposalCalled = false;
   let firstModelOutputMs: number | null = null;
@@ -1058,6 +1060,8 @@ export async function runNativeProtectedTurn(options: {
         }
       }
       metered = true;
+      inputReported &&= event.inputTokens !== undefined && event.inputTokens !== null;
+      outputReported &&= event.outputTokens !== undefined && event.outputTokens !== null;
       usage.input += event.inputTokens ?? 0;
       usage.output += event.outputTokens ?? 0;
       usage.cacheRead += event.cacheReadTokens ?? 0;
@@ -1687,9 +1691,21 @@ export async function runNativeProtectedTurn(options: {
         });
         const fallbackReason =
           reason && Value.Check(ProtectedModelFallbackReasonSchema, reason) ? reason : undefined;
+        const contextTokens = derivePromptTokens(usage);
         await admittedJournal.publish(sealed.manifest, sealed.source.read, {
           requestId: journalRequestId,
           runId: turn.runId,
+          replyUsage:
+            contextTokens !== undefined
+              ? {
+                  contextTokens,
+                  ...(inputReported && usage.input > 0 && { inputTokens: usage.input }),
+                  ...(outputReported && usage.output > 0 && { outputTokens: usage.output }),
+                  ...(selected.contextSize !== undefined && { contextSize: selected.contextSize }),
+                  provider: selected.provider,
+                  model: selected.model,
+                }
+              : null,
           creationIntents: turn.mainCreationIntents?.(),
           ownerTestSessionHash: turn.ownerTestSessionHash,
           userText: turn.input.text,
@@ -1809,6 +1825,8 @@ export async function runNativeProtectedTurn(options: {
               reason = modelFallback ? undefined : event.reason;
               recorded = false;
               metered = false;
+              inputReported = true;
+              outputReported = true;
               automationGuidanceLoaded = Boolean(turn.preloadSkill);
               automationProposalCalled = false;
               firstModelOutputMs = null;

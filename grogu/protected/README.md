@@ -1695,6 +1695,27 @@ then restart the listener:
 sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run refresh-storage-limits
 ```
 
+### Import one chat's SDK journal
+
+During the journal cutover, stop the protected listener and run the installed
+maintenance command as `groguProtected`. Supply the approved member, chat ID,
+and exact legacy chat version. The command checks saved references and
+attachments before committing, then returns the before and after message counts
+and the committed generation. Keep member details and output out of shared logs.
+
+```sh
+sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run chat-journal-import --json <<'JSON'
+{"email":"member@example.test","chatId":"7754ea74-fecd-408f-b889-9ca105aef568","version":"1800000000000"}
+JSON
+```
+
+For a legacy chat with a compaction boundary, the native SDK imports the full
+history and runs a compaction request through the configured Sparky route. The
+SDK keeps the original history for display and controls what it replays after
+compaction. This does not run any historical tools. Other imports do not call a
+model. Do not restart the listener on mixed routing: reconcile any uncertain
+commit and complete the versioned import and runtime cutover first.
+
 ### Maintain one member's automations
 
 The trusted local operator can inspect, create, and patch automations with

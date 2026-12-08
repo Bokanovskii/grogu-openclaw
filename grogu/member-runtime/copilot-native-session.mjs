@@ -14,6 +14,7 @@ const maxPendingToolCalls = 32;
 const maxActivity = 128;
 const maxImageBytes = 2 * 1024 * 1024;
 const maxImageChunkBytes = 48 * 1024;
+const maxHistoryRecordBytes = 8 * 1024 * 1024;
 const maxWorkspaceFileBytes = 8 * 1024 * 1024;
 const maxImages = 10;
 const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -807,9 +808,18 @@ export async function runNativeCopilotSocket(
     runtime = prepareNativeCopilotRuntime(directory, sdkTiming?.telemetry);
     let journalClosing = false;
     let historyOnly = false;
-    for await (const frame of readFrames(socket)) {
+    let compaction;
+    let compacted = false;
+    let pendingHistory;
+    for await (let frame of readFrames(socket)) {
       if (!frame || typeof frame !== "object") {
         throw new Error("Invalid native session request.");
+      }
+      if (pendingHistory && frame.type !== "historyImportChunk") {
+        throw new Error("A native journal import record is incomplete.");
+      }
+      if (compaction && frame.type !== "sparkyResponse") {
+        throw new Error("The SDK journal is still compacting.");
       }
       if (frame.type === "close") {
         if (retainedState?.journal && (!session || turn || pendingImages)) {
@@ -834,17 +844,23 @@ export async function runNativeCopilotSocket(
             (frame.historyOnly !== true ||
               !retainedState?.journal ||
               frame.github !== null ||
-              frame.sparky !== null ||
+              Boolean(frame.sparky) !== (frame.historyCompaction === true) ||
               frame.prepareSdk !== undefined)) ||
+          (frame.historyCompaction !== undefined &&
+            (frame.historyOnly !== true || frame.historyCompaction !== true)) ||
           (frame.prepareSdk !== undefined && frame.prepareSdk !== true)
         ) {
           throw new Error("Invalid native session admission.");
         }
         historyOnly = frame.historyOnly === true;
+        if (frame.historyCompaction) {
+          await runtime.stop();
+          runtime = undefined;
+        }
         githubToken = frame.github?.token;
         if (frame.sparky) {
           sparky = await openNativeSparkyEndpoint({
-            getTurn: () => turn,
+            getTurn: () => turn ?? compaction,
             signal: lifetime.signal,
             async publish(value, signal) {
               writeFrame(socket, value);
@@ -871,6 +887,7 @@ export async function runNativeCopilotSocket(
             prepareSdk: frame.prepareSdk,
             retainedState,
             historyOnly,
+            historyCompaction: frame.historyCompaction,
             onOpenTiming: frame.prepareSdk ? undefined : (timing) => (openTiming = timing),
           });
         try {
@@ -998,10 +1015,26 @@ export async function runNativeCopilotSocket(
         continue;
       }
       if (frame.type === "sparkyResponse") {
-        if (!sparky || turn?.id !== frame.turnId) {
+        if (!sparky || (turn ?? compaction)?.id !== frame.turnId) {
           throw new Error("Unbound native Sparky response.");
         }
         await sparky.accept(frame);
+        continue;
+      }
+      if (frame.type === "historyCompact" && historyOnly) {
+        if (!session.compactHistory || !isId(frame.turnId) || pendingImages || compacted) {
+          throw new Error("Invalid native journal compaction.");
+        }
+        const turnId = frame.turnId;
+        compaction = { id: turnId };
+        active = session.compactHistory().then(
+          () => {
+            compaction = undefined;
+            compacted = true;
+            writeFrame(socket, { type: "historyCompacted", turnId });
+          },
+          () => socket.destroy(new Error("The SDK could not complete journal compaction.")),
+        );
         continue;
       }
       if (frame.type === "imageChunk") {
@@ -1042,13 +1075,43 @@ export async function runNativeCopilotSocket(
         }
         continue;
       }
+      if (frame.type === "historyImportChunk" && historyOnly) {
+        const { turnId, data, last } = frame;
+        if (
+          !isId(turnId) ||
+          typeof data !== "string" ||
+          data.length > (maxImageChunkBytes / 3) * 4 ||
+          typeof last !== "boolean"
+        ) {
+          throw new Error("Invalid native journal import chunk.");
+        }
+        pendingHistory ??= { turnId, bytes: 0, chunks: [] };
+        const chunk = Buffer.from(data, "base64");
+        if (
+          pendingHistory.turnId !== turnId ||
+          !chunk.length ||
+          chunk.toString("base64") !== data ||
+          pendingHistory.bytes + chunk.length > maxHistoryRecordBytes
+        ) {
+          throw new Error("Invalid native journal import transfer.");
+        }
+        pendingHistory.bytes += chunk.length;
+        pendingHistory.chunks.push(chunk);
+        if (!last) {
+          continue;
+        }
+        frame = JSON.parse(decoder.decode(Buffer.concat(pendingHistory.chunks)));
+        pendingHistory = undefined;
+        if (frame?.type !== "historyImport" || frame.turnId !== turnId) {
+          throw new Error("Invalid native journal import record binding.");
+        }
+      }
       if (frame.type === "historyImport" && historyOnly) {
         const { message, text, turnId } = frame;
         const isUser = message?.role === "user";
         if (
           !isId(turnId) ||
           typeof text !== "string" ||
-          (!isUser && (message?.role !== "assistant" || !isId(message.messageId))) ||
           (isUser ? (message.imageCount ?? 0) : 0) !== (pendingImages?.blobs.length ?? 0) ||
           (pendingImages && (pendingImages.turnId !== turnId || pendingImages.chunks.length > 0))
         ) {
@@ -1059,11 +1122,64 @@ export async function runNativeCopilotSocket(
           displayName: `Image ${index + 1}`,
         }));
         pendingImages = undefined;
-        await session.importMessage(
-          isUser
-            ? { type: "user.message", data: { content: text, ...(attachments && { attachments }) } }
-            : { type: "assistant.message", data: { messageId: message.messageId, content: text } },
-        );
+        const isToolRequest = (request) =>
+          typeof request?.name === "string" &&
+          toolNamePattern.test(request.name) &&
+          isId(request.toolCallId) &&
+          request.arguments !== null &&
+          typeof request.arguments === "object" &&
+          !Array.isArray(request.arguments);
+        let event;
+        if (isUser) {
+          event = {
+            type: "user.message",
+            data: { content: text, ...(attachments && { attachments }) },
+          };
+        } else if (
+          message?.role === "assistant" &&
+          isId(message.messageId) &&
+          (message.sourceTurnId === undefined || isId(message.sourceTurnId)) &&
+          (message.toolRequests === undefined ||
+            (isId(message.sourceTurnId) &&
+              Array.isArray(message.toolRequests) &&
+              message.toolRequests.every(isToolRequest)))
+        ) {
+          event = {
+            type: "assistant.message",
+            data: {
+              messageId: message.messageId,
+              content: text,
+              ...(message.sourceTurnId && { turnId: message.sourceTurnId }),
+              ...(message.toolRequests && { toolRequests: message.toolRequests }),
+            },
+          };
+        } else if (message?.role === "tool" && isId(message.sourceTurnId)) {
+          if (message.phase === "start" && text === "" && isToolRequest(message.request)) {
+            const { name, toolCallId, arguments: args } = message.request;
+            event = {
+              type: "tool.execution_start",
+              data: { toolName: name, toolCallId, arguments: args, turnId: message.sourceTurnId },
+            };
+          } else if (
+            message.phase === "complete" &&
+            isId(message.toolCallId) &&
+            typeof message.success === "boolean"
+          ) {
+            event = {
+              type: "tool.execution_complete",
+              data: {
+                toolCallId: message.toolCallId,
+                turnId: message.sourceTurnId,
+                success: message.success,
+                ...(message.success ? { result: { content: text } } : { error: { message: text } }),
+              },
+            };
+          }
+        }
+        if (!event) {
+          throw new Error("Invalid native journal import.");
+        }
+        await session.importMessage(event);
         writeFrame(socket, { type: "historyImported", turnId });
         continue;
       }

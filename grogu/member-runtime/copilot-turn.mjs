@@ -537,10 +537,10 @@ export async function runCopilotTurn({ directory, model, baseUrl, tools = [], ..
   );
 }
 
-function nativeClient(directory, telemetry) {
+function nativeClient(directory, telemetry, mode = "coding-agent") {
   const baseDirectory = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1" ? homedir() : directory;
   return new CopilotClient({
-    mode: "coding-agent",
+    mode,
     runtime: RuntimeConnection.forInProcess({ baseDirectory }),
     github: { useLoggedInUser: false },
     ...(telemetry && { observability: { telemetry } }),
@@ -581,6 +581,7 @@ export async function createNativeCopilotSession({
   prepareSdk,
   retainedState,
   historyOnly,
+  historyCompaction,
   onOpenTiming,
 }) {
   sessionSignal.throwIfAborted();
@@ -592,8 +593,12 @@ export async function createNativeCopilotSession({
         : null;
   const token = github?.token;
   if (
+    (historyCompaction === true && (!historyOnly || !sparky)) ||
     (historyOnly
-      ? !retainedState?.journal || github || sparky || prepareSdk
+      ? !retainedState?.journal ||
+        github ||
+        Boolean(sparky) !== Boolean(historyCompaction) ||
+        prepareSdk
       : !github && !sparky) ||
     (github &&
       (!pattern || typeof token !== "string" || token.length > 512 || !pattern.test(token)))
@@ -615,7 +620,9 @@ export async function createNativeCopilotSession({
   const availableTools = allowCopilotInference
     ? [...nativeAssistantToolFilter, `builtin:${nativeImageTool}`]
     : nativeAssistantToolFilter;
-  const client = runtime?.client ?? nativeClient(directory);
+  const client =
+    runtime?.client ??
+    nativeClient(directory, undefined, historyCompaction ? "empty" : "coding-agent");
   let stopping;
   const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
   let session;
@@ -635,6 +642,19 @@ export async function createNativeCopilotSession({
       throw new Error("The SDK journal editor does not run inference.");
     },
   };
+  const sparkyProvider = sparky && {
+    name: "sparky",
+    type: "openai",
+    wireApi: "completions",
+    baseUrl: sparky.baseUrl,
+    async bearerTokenProvider({ providerName, sessionId: requestingSession }) {
+      sessionSignal.throwIfAborted();
+      if (providerName !== "sparky" || requestingSession !== sessionId) {
+        throw new Error("Sparky credential request is outside this session.");
+      }
+      return sparky.key;
+    },
+  };
   try {
     if (runtime) {
       const waitStarted = performance.now();
@@ -647,11 +667,12 @@ export async function createNativeCopilotSession({
           workingDirectory: directory,
           configDirectory: retainedState.directory,
           enableConfigDiscovery: false,
-          model: "grogu-journal",
+          model: historyCompaction ? initialModel : "grogu-journal",
           github: { capi: { enabled: false }, telemetryEnabled: false },
           inference: {
-            defaultProvider: "grogu-journal",
-            providers: [journalProvider],
+            defaultProvider: sparkyProvider ? "sparky" : journalProvider.name,
+            providers: sparkyProvider ? [journalProvider, sparkyProvider] : [journalProvider],
+            ...(sparky && { models: [{ id: sparky.model, provider: "sparky" }] }),
           },
           state: { enableCrossSessionStore: false, skipEmbeddingRetrieval: true },
           tools: { availableTools: [] },
@@ -676,23 +697,7 @@ export async function createNativeCopilotSession({
             ...((sparky || retainedState?.journal) && {
               providers: [
                 ...(retainedState?.journal ? [journalProvider] : []),
-                ...(sparky
-                  ? [
-                      {
-                        name: "sparky",
-                        type: "openai",
-                        wireApi: "completions",
-                        baseUrl: sparky.baseUrl,
-                        async bearerTokenProvider({ providerName, sessionId: requestingSession }) {
-                          sessionSignal.throwIfAborted();
-                          if (providerName !== "sparky" || requestingSession !== sessionId) {
-                            throw new Error("Sparky credential request is outside this session.");
-                          }
-                          return sparky.key;
-                        },
-                      },
-                    ]
-                  : []),
+                ...(sparkyProvider ? [sparkyProvider] : []),
               ],
               ...(sparky && { models: [{ id: sparky.model, provider: "sparky" }] }),
             }),
@@ -795,7 +800,7 @@ export async function createNativeCopilotSession({
           inference: {
             ...config.inference,
             // Omission preserves the previous BYOK default, which is invalid with CAPI.
-            defaultProvider: historyOnly ? journalProvider.name : sparky ? "sparky" : null,
+            defaultProvider: sparky ? "sparky" : historyOnly ? journalProvider.name : null,
           },
           continuePendingWork: false,
           allowTranscriptRecovery: false,
@@ -1000,6 +1005,15 @@ export async function createNativeCopilotSession({
       async truncateHistory(eventId) {
         sessionSignal.throwIfAborted();
         return await session.rpc.history.truncate({ eventId });
+      },
+    }),
+    ...(historyCompaction && {
+      async compactHistory() {
+        sessionSignal.throwIfAborted();
+        const result = await session.rpc.history.compact({ trigger: "manual" });
+        if (!result.success || result.messagesRemoved < 1 || !result.summaryContent?.trim()) {
+          throw new Error("The SDK did not compact imported chat history.");
+        }
       },
     }),
     ...(retainedState?.journal && {

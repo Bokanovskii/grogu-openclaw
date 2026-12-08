@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import {
@@ -930,6 +931,9 @@ test("a journal worker restores imported Main history and truncates only the sel
   const sessionId = "07aa519e-2baa-4f44-a60c-a432e7c101c9";
   const retainedId = "c57d4f20-39fa-4f5e-80bb-556465513201";
   const operationId = "b02fdc9f-1119-4f11-a659-3679815a6389";
+  const toolCallId = "fixture-history-call";
+  const toolText = "Synthetic historical result.\n".repeat(8_000);
+  const toolRequest = { name: "lookup_fixture", toolCallId, arguments: { query: "fixture" } };
   const first = join(root, "first");
   const second = join(root, "second");
   const journalPath = (directory) => join(directory, "session-state", sessionId);
@@ -941,6 +945,108 @@ test("a journal worker restores imported Main history and truncates only the sel
     github: null,
     sparky: null,
   };
+  await t.test(
+    "a migration editor compacts imported history through its bound Sparky exchange",
+    async (compactionTest) => {
+      const compactionRoot = await mkdtemp(join(tmpdir(), "native-history-compaction-"));
+      compactionTest.after(() => rm(compactionRoot, { recursive: true, force: true }));
+      const compactionSessionId = "7754ea74-fecd-408f-b889-9ca105aef568";
+      const turnId = "b02fdc9f-1119-4f11-a659-3679815a6389";
+      const summary = "Synthetic sealed migration summary.";
+      const { send, receive, worker } = await nativeSocketFixture(compactionTest, {
+        retainedState: { directory: compactionRoot, resume: false, journal: true },
+      });
+      void worker.catch(() => {});
+      send({
+        type: "open",
+        sessionId: compactionSessionId,
+        historyOnly: true,
+        historyCompaction: true,
+        model: "sparky/fixture",
+        github: null,
+        sparky: { model: "fixture" },
+      });
+      assert.equal((await receive()).retainedState, true);
+      for (let index = 0; index < 24; index++) {
+        send({
+          type: "historyImport",
+          turnId,
+          text: `Synthetic migration question ${index}.`,
+          message: { role: "user" },
+        });
+        assert.equal((await receive()).type, "historyImported");
+        send({
+          type: "historyImport",
+          turnId,
+          text: `Synthetic migration answer ${index}.`,
+          message: { role: "assistant", messageId: randomUUID() },
+        });
+        assert.equal((await receive()).type, "historyImported");
+      }
+      send({ type: "historyCompact", turnId });
+      const chunks = [];
+      let requestId;
+      for (;;) {
+        const event = await receive();
+        assert.equal(event.type, "sparkyRequest");
+        assert.equal(event.turnId, turnId);
+        requestId ??= event.requestId;
+        assert.equal(event.requestId, requestId);
+        chunks.push(Buffer.from(event.data, "base64"));
+        if (event.last) {
+          break;
+        }
+      }
+      const request = JSON.parse(Buffer.concat(chunks));
+      assert.equal(request.model, "fixture");
+      assert.ok(JSON.stringify(request.messages).includes("Synthetic migration question 0."));
+      const frame = { type: "sparkyResponse", turnId, requestId };
+      assert.notEqual(request.stream, true);
+      const body = JSON.stringify({
+        id: "migration-fixture",
+        object: "chat.completion",
+        created: 1,
+        model: "fixture",
+        choices: [
+          { index: 0, message: { role: "assistant", content: summary }, finish_reason: "stop" },
+        ],
+      });
+      send({ ...frame, phase: "status", status: 200, contentType: "application/json" });
+      send({
+        ...frame,
+        phase: "data",
+        data: Buffer.from(body).toString("base64"),
+      });
+      send({ ...frame, phase: "end" });
+      assert.deepEqual(await receive(), { type: "historyCompacted", turnId });
+      send({ type: "close" });
+      await worker;
+      const history = (
+        await readFile(
+          join(compactionRoot, "session-state", compactionSessionId, "events.jsonl"),
+          "utf8",
+        )
+      )
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const visible = history.filter(
+        ({ type, checkpoint }) =>
+          checkpoint !== true && (type === "user.message" || type === "assistant.message"),
+      );
+      assert.equal(visible.length, 48);
+      assert.ok(
+        history.some(
+          ({ type, data, checkpoint }) =>
+            type === "session.compaction_complete" &&
+            checkpoint !== true &&
+            data.success === true &&
+            data.trigger === "manual" &&
+            JSON.stringify(data).includes(summary),
+        ),
+      );
+    },
+  );
   const write = async (directory, resume, mutate) => {
     const { send, receive, worker } = await nativeSocketFixture(t, {
       retainedState: { directory, resume, journal: true },
@@ -961,6 +1067,20 @@ test("a journal worker restores imported Main history and truncates only the sel
     for (const [text, message] of [
       ["Retain this earlier automation alert.", { role: "assistant", messageId: retainedId }],
       ["Remove this request.", { role: "user", imageCount: 1 }],
+      [
+        "",
+        {
+          role: "assistant",
+          messageId: "c6910f33-eea5-4b07-ade4-1fad889a7d5b",
+          sourceTurnId: operationId,
+          toolRequests: [toolRequest],
+        },
+      ],
+      ["", { role: "tool", phase: "start", sourceTurnId: operationId, request: toolRequest }],
+      [
+        toolText,
+        { role: "tool", phase: "complete", sourceTurnId: operationId, toolCallId, success: true },
+      ],
       ["Remove this reply.", { role: "assistant", messageId: operationId }],
     ]) {
       if (message.imageCount) {
@@ -972,7 +1092,21 @@ test("a journal worker restores imported Main history and truncates only the sel
           data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=",
         });
       }
-      send({ type: "historyImport", turnId: operationId, text, message });
+      const record = { type: "historyImport", turnId: operationId, text, message };
+      if (text === toolText) {
+        const bytes = Buffer.from(JSON.stringify(record));
+        for (let offset = 0; offset < bytes.length; offset += 48 * 1024) {
+          const end = Math.min(offset + 48 * 1024, bytes.length);
+          send({
+            type: "historyImportChunk",
+            turnId: operationId,
+            last: end === bytes.length,
+            data: bytes.subarray(offset, end).toString("base64"),
+          });
+        }
+      } else {
+        send(record);
+      }
       assert.deepEqual(await receive(), { type: "historyImported", turnId: operationId });
     }
   });
@@ -984,6 +1118,14 @@ test("a journal worker restores imported Main history and truncates only the sel
     boundary.data.attachments[0].data,
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=",
   );
+  const [start, completion] = imported.filter(
+    ({ data, type }) => type.startsWith("tool.execution_") && data.toolCallId === toolCallId,
+  );
+  assert.equal(start?.type, "tool.execution_start");
+  assert.deepEqual(start.data.arguments, toolRequest.arguments);
+  assert.equal(completion?.type, "tool.execution_complete");
+  assert.equal(completion.data.result.content, toolText);
+  assert.equal(start.data.turnId, completion.data.turnId);
   await mkdir(journalPath(second), { recursive: true });
   for (const name of ["events.jsonl", "workspace.yaml"]) {
     await writeFile(

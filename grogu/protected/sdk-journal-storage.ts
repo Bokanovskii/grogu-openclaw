@@ -18,6 +18,9 @@ import {
 
 type SnapshotSource = Parameters<typeof stageSdkJournalSnapshotFile>[1];
 type JournalName = SdkJournalSnapshotManifest["files"][number]["name"];
+type VerifyJournal = (
+  records: AsyncIterable<SdkJournalRecord>,
+) => Promise<StoredSdkJournal["importedIdentities"]>;
 
 function journalDirectory(chatId: string, generation: string) {
   if (!validProtectedChatId(chatId) || !validProtectedChatId(generation)) {
@@ -40,15 +43,15 @@ export async function retireSdkJournalGeneration(
   }
 }
 
-/** Install through the caller's charged member files while it holds chat write admission. */
+/** Verify the sealed snapshot, or install it through the caller's charged member files. */
 export async function publishSdkJournalSnapshot(options: {
   lease: SdkJournalLease;
   manifest: unknown;
   importedIdentities?: StoredSdkJournal["importedIdentities"];
   source: SnapshotSource;
-  files: Pick<AuthorizedUserFiles, "create" | "remove">;
-  verify?(staged: StoredSdkJournal): Promise<StoredSdkJournal["importedIdentities"]>;
-  commit(next: StoredSdkJournal, acknowledge: () => void): Promise<void>;
+  files: Pick<AuthorizedUserFiles, "assertCurrent" | "create" | "read" | "remove">;
+  verify?: VerifyJournal;
+  commit: ((next: StoredSdkJournal, acknowledge: () => void) => Promise<void>) | null;
   retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
 }): Promise<StoredSdkJournal> {
   const { lease, source, files } = options;
@@ -63,6 +66,26 @@ export async function publishSdkJournalSnapshot(options: {
     files: manifest.files,
     ...(options.importedIdentities && { importedIdentities: options.importedIdentities }),
   };
+  if (!options.commit) {
+    if (!options.verify) {
+      throw new Error("An SDK journal dry run requires history verification.");
+    }
+    for (const file of manifest.files) {
+      if (file.name !== "events.jsonl") {
+        await stageSdkJournalSnapshotFile(file, source, async () => {});
+      }
+    }
+    const identities = await options.verify(
+      readSdkJournalRecords(next, async (name, offset, limit) => {
+        source.assertCurrent();
+        const chunk = await source.read(name, offset, limit);
+        source.assertCurrent();
+        return chunk;
+      }),
+    );
+    source.assertCurrent();
+    return { ...next, ...(identities && { importedIdentities: identities }) };
+  }
   const directory = journalDirectory(lease.chatId, next.generation);
   let stagingStarted = false;
   let committing = false;
@@ -78,7 +101,9 @@ export async function publishSdkJournalSnapshot(options: {
 
     if (options.verify) {
       source.assertCurrent();
-      const identities = await options.verify(next);
+      const identities = await options.verify(
+        readCommittedSdkJournalRecords({ chatId: lease.chatId, journal: next, files }),
+      );
       next = { ...next, ...(identities && { importedIdentities: identities }) };
     }
     source.assertCurrent();
@@ -152,22 +177,36 @@ export function openCommittedSdkJournal(options: {
 export type SdkJournalRecordRange = { offset: number; bytes: number };
 export type SdkJournalRecord = { event: unknown; range?: SdkJournalRecordRange };
 
-export async function* readCommittedSdkJournalRecords(options: {
+export function readCommittedSdkJournalRecords(options: {
   chatId: string;
   journal: StoredSdkJournal;
   files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">;
-}): AsyncGenerator<SdkJournalRecord> {
-  const file = options.journal.files.find(({ name }) => name === "events.jsonl");
+}) {
+  return readSdkJournalRecords(options.journal, openCommittedSdkJournal(options));
+}
+
+async function* readSdkJournalRecords(
+  journal: StoredSdkJournal,
+  read: SnapshotSource["read"],
+): AsyncGenerator<SdkJournalRecord> {
+  const file = journal.files.find(({ name }) => name === "events.jsonl");
   if (!file) {
     throw new Error("The committed SDK journal has no events file.");
   }
-  const read = openCommittedSdkJournal(options);
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const hash = createHash("sha256");
   let pending = "";
   let recordOffset = 0;
   for (let offset = 0; offset < file.bytes;) {
-    const chunk = await read(file.name, offset, MEMBER_WORKER_CHUNK_BYTES);
+    const limit = Math.min(MEMBER_WORKER_CHUNK_BYTES, file.bytes - offset);
+    const chunk = await read(file.name, offset, limit);
+    if (
+      chunk.data.byteLength !== limit ||
+      chunk.totalBytes !== file.bytes ||
+      chunk.eof !== (offset + limit === file.bytes)
+    ) {
+      throw new Error("The SDK journal changed during record verification.");
+    }
     hash.update(chunk.data);
     offset += chunk.data.byteLength;
     const lines = (pending + decoder.decode(chunk.data, { stream: !chunk.eof })).split("\n");

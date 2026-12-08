@@ -18,7 +18,10 @@ import type {
   ProtectedAutomationStartRequest,
 } from "../../../packages/gateway-protocol/src/protected-conversations.js";
 import type { ProtectedTurnDiagnostics } from "../../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
-import type { ProtectedMessage } from "../../../packages/gateway-protocol/src/protected.js";
+import type {
+  ProtectedChatResponse,
+  ProtectedMessage,
+} from "../../../packages/gateway-protocol/src/protected.js";
 import type { QueueMode } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
@@ -75,6 +78,9 @@ export type ProtectedSdkJournalMessage = Omit<ProtectedMessage, "text"> & {
   operation?: ProtectedSdkJournalOperation;
   creationIntents?: readonly ProtectedAutomationStartRequest[];
   ownerTestSessionHash?: string;
+  replyUsage?: NonNullable<ProtectedChatResponse["usage"]> | null;
+  sourceRunIds?: readonly string[];
+  modelOnly?: true;
   native?: true;
 };
 export const SESSION_TOTAL_TOKENS_VERSION = 1 as const;

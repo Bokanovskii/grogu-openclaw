@@ -351,7 +351,8 @@ class Relay:
                 outbound = request["frame"]
                 warm = self.warm.get(workspace.identity)
                 if (job.journal is None and outbound is not None and
-                        (outbound["type"] in ("historyImport", "historyTruncate")
+                        (outbound["type"] in ("historyImport", "historyImportChunk",
+                                              "historyCompact", "historyTruncate")
                          or "historyOnly" in outbound or "clientTurnId" in outbound)):
                     raise Refused("not-ready")
                 if job.journal is not None and outbound is not None:

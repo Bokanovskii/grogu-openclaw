@@ -1840,7 +1840,7 @@ export function createProtectedHttp(options: {
   const appendMainJournal = async (
     authority: ConversationAdmission,
     chatId: string,
-    edit: Extract<Parameters<typeof chats.editMainSdkJournal>[0]["edit"], { type: "append" }>,
+    edit: Extract<Parameters<typeof chats.editSdkJournal>[0]["edit"], { type: "append" }>,
     storage: StorageAdmission,
     signal = shutdown.signal,
   ) => {
@@ -1851,7 +1851,7 @@ export function createProtectedHttp(options: {
     return await withProtectedFiles(
       authority.profileId,
       async (owned) => {
-        await chats.editMainSdkJournal({
+        await chats.editSdkJournal({
           authority: { ...authority, signal },
           chatId,
           files: storage.files(owned),
@@ -1944,7 +1944,7 @@ export function createProtectedHttp(options: {
       const next = await withProtectedFiles(
         authority.profileId,
         (owned) =>
-          chats.editMainSdkJournal({
+          chats.editSdkJournal({
             authority: { ...authority, signal },
             chatId,
             files: admitted.files(owned),
@@ -4653,7 +4653,7 @@ export function createProtectedHttp(options: {
                             "artifact",
                             await storageLimit(assertRun),
                           );
-                          return chats.prepareMainSdkTurn({
+                          return chats.prepareSdkJournalTurn({
                             ...fence,
                             authority: { ...runAuthority, revalidate: checkRun },
                             chatId: id,
@@ -5067,6 +5067,7 @@ export function createProtectedHttp(options: {
             }
             const usageModel = answeringModel?.id ?? input.model;
             if (
+              !mainJournalGeneration &&
               contextBudget !== undefined &&
               responseId !== null &&
               usage?.provider === usageProvider &&
@@ -13392,7 +13393,7 @@ export function createProtectedHttp(options: {
                     files(
                       (owned) =>
                         open((worker) =>
-                          chats.prepareMainSdkWarm({
+                          chats.prepareSdkJournalWarm({
                             authority: { ...authority, assertCurrent: assertWarmCurrent },
                             chatId: id,
                             expectedGeneration: journalGeneration,
@@ -14765,7 +14766,7 @@ export function createProtectedHttp(options: {
           );
           storage = admitted;
           await files((owned) =>
-            chats.editMainSdkJournal({
+            chats.editSdkJournal({
               authority: { ...authority, revalidate, signal: request.signal },
               chatId: id,
               files: admitted.files(owned),

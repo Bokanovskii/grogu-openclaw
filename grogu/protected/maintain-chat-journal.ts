@@ -1,0 +1,149 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { resolveSecretRefString } from "../../src/secrets/resolve.js";
+import { uuidPattern } from "../../src/state/protected-feedback.js";
+import { createProtectedAgentCatalog } from "./agents.js";
+import {
+  maintenanceEmail,
+  refuseMaintenance,
+  withOfflineProtectedMember,
+} from "./maintain-member.js";
+import { createProtectedScriptBroker } from "./member-scripts.js";
+import { createMemberWorkerControl } from "./member-worker-control.js";
+import { protectedOpenClawConfig, sparky, type parseRuntimeSettings } from "./settings.js";
+import { listProtectedTopicOutcomes } from "./topic-outcomes-store.js";
+
+const requestSchema = Type.Object(
+  {
+    email: Type.String({ minLength: 1, maxLength: 254 }),
+    chatId: Type.String({ pattern: uuidPattern.source }),
+    version: Type.String({ pattern: "^[0-9]{1,16}$" }),
+  },
+  { additionalProperties: false },
+);
+
+export async function maintainProtectedChatJournal(
+  settings: ReturnType<typeof parseRuntimeSettings>,
+  input: unknown,
+) {
+  if (!Value.Check(requestSchema, input)) {
+    refuseMaintenance("invalid_input", "Supply the member email, chat ID, and exact chat version.");
+  }
+  const email = maintenanceEmail(input.email);
+  return withOfflineProtectedMember(settings, email, "importing a chat journal", async (member) => {
+    const { chats, storage, limit } = await member.openStorage(createProtectedAgentCatalog());
+    const authority = { ...member.authority, signal: AbortSignal.timeout(15 * 60_000) };
+    const entry = await chats.readEntry(authority, input.chatId);
+    if (String(entry.updatedAt) !== input.version || entry.protectedSdkJournal) {
+      refuseMaintenance(
+        "version_mismatch",
+        "The legacy chat version changed or was already imported.",
+      );
+    }
+    const linkedMessageTargets = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      authority.signal.throwIfAborted();
+      const page = await listProtectedTopicOutcomes(
+        settings.stateDir,
+        { filter: "evidence-completed", limit: 50, cursor },
+        authority,
+      );
+      for (const outcome of page.outcomes) {
+        if (outcome.main?.chatId === input.chatId) {
+          linkedMessageTargets.add(outcome.main.messageId);
+        }
+      }
+      if (page.nextCursor && page.nextCursor === cursor) {
+        throw new Error("Research outcome pagination did not advance.");
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    const config = protectedOpenClawConfig(
+      settings.stateDir,
+      fileURLToPath(new URL("../..", import.meta.url)),
+    );
+    const baseUrl = config.models?.providers?.sparky?.baseUrl;
+    const scripts = createProtectedScriptBroker({
+      enabled: settings.memberScripts === true,
+      control: createMemberWorkerControl(),
+      onCleanupError: () => {
+        process.stderr.write("The journal import worker did not settle cleanly.\n");
+      },
+    });
+    const admitted = await storage(
+      member.profileId,
+      member.assertCurrent,
+      "artifact",
+      await limit(),
+    );
+    let legacyCount: number | undefined;
+    let importedCount: number | undefined;
+    try {
+      const readiness = await scripts.start();
+      if (!readiness.available) {
+        refuseMaintenance("unavailable", "The member journal worker is not available.");
+      }
+      const journal = await member.withFiles((files) =>
+        chats.editSdkJournal({
+          authority,
+          chatId: input.chatId,
+          files: admitted.files(files),
+          scripts,
+          retainForRecovery() {
+            process.stderr.write(
+              "The journal commit is uncertain. Reconcile it before retrying.\n",
+            );
+          },
+          edit: {
+            type: "import",
+            version: input.version,
+            notificationTargets: [],
+            linkedMessageTargets: [...linkedMessageTargets],
+            ...(baseUrl && {
+              compactionRoute: {
+                baseUrl,
+                model: sparky.id,
+                resolveCredential: () =>
+                  resolveSecretRefString(
+                    { source: "file", provider: "maintenance-sparky", id: "value" },
+                    {
+                      config: {
+                        secrets: {
+                          providers: {
+                            "maintenance-sparky": {
+                              source: "file",
+                              path: path.resolve(settings.stateDir, "../secrets/sparky-key"),
+                              mode: "singleValue",
+                              maxBytes: 4096,
+                            },
+                          },
+                        },
+                      },
+                    },
+                  ),
+              },
+            }),
+            report(progress) {
+              legacyCount = progress.legacyCount ?? legacyCount;
+              importedCount = progress.importedCount ?? importedCount;
+            },
+          },
+        }),
+      );
+      await member.revalidate();
+      if (legacyCount === undefined || importedCount !== legacyCount) {
+        throw new Error("The committed journal did not report matching message counts.");
+      }
+      return { chatId: input.chatId, legacyCount, importedCount, generation: journal.generation };
+    } finally {
+      try {
+        await scripts.shutdown();
+      } finally {
+        admitted.release();
+      }
+    }
+  });
+}

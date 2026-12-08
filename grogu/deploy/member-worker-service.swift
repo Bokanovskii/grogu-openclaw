@@ -814,7 +814,7 @@ struct ControlRequest {
         if !(result["frame"] is NSNull) {
           guard admitted, let frame = result["frame"] as? [String: Any],
             let type = frame["type"] as? String,
-            ["ready", "delta", "reasoning", "usage", "activity", "tool", "complete",
+            ["ready", "delta", "reasoning", "sources", "usage", "activity", "tool", "complete",
               "requestFailed", "sparkyRequest", "seatsRequest", "sdkTiming", "parked", "parkSkipped",
               "resumeMiss", "githubToolsUnavailable", "prepareFailed", "historyImported",
               "historyTruncated", "journalOpenFailed"].contains(type)

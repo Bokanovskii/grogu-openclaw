@@ -58,6 +58,8 @@ import {
   projectToolInput,
   projectToolOutcome,
   projectToolResult,
+  projectNativeWebSources,
+  type Source,
   withActivityFile,
   projectFileOutcome,
   projectScriptActivity,
@@ -436,6 +438,22 @@ export async function runNativeProtectedTurn(options: {
     }
   >();
   const retainedWidgets = new Map<string, { id: string; title: string }>();
+  const retainedSources = new Map<string, Source>();
+  const publishSources = async (sources: Source[]) => {
+    const added = [];
+    for (const source of sources) {
+      if (retainedSources.size >= 20) {
+        break;
+      }
+      if (!retainedSources.has(source.url)) {
+        retainedSources.set(source.url, source);
+        added.push(source);
+      }
+    }
+    if (added.length) {
+      await turn.sources(added);
+    }
+  };
   const journalActivity = new Map<string, ProtectedActivity>();
   const activityOrder = new Map<string, number>();
   let reasoningOffset = 0;
@@ -711,9 +729,7 @@ export async function runNativeProtectedTurn(options: {
       };
     }
     const projection = projectToolResult(event.name, result.details);
-    if (projection.sources.length) {
-      await turn.sources(projection.sources);
-    }
+    await publishSources(projection.sources);
     for (const widget of projection.widgets) {
       await turn.widget(widget);
       retainedWidgets.set(event.callId, widget);
@@ -747,6 +763,8 @@ export async function runNativeProtectedTurn(options: {
     turn.assertCurrent();
     if (event.type === "sdkTiming") {
       turn.noteNativeSdkTiming?.(event.report);
+    } else if (event.type === "sources") {
+      await publishSources(projectNativeWebSources(event.sources));
     } else if (event.type === "usage") {
       if (!metered) {
         firstModelOutputMs = event.outputTtftMs ?? null;
@@ -1296,6 +1314,7 @@ export async function runNativeProtectedTurn(options: {
                 activityOrder: activityOrderForJournal,
               }),
             ...(widgets.length && { widgets }),
+            ...(retainedSources.size && { sources: [...retainedSources.values()] }),
           },
         });
       };
@@ -1537,11 +1556,13 @@ export async function runNativeProtectedTurn(options: {
         },
       }),
       ...(modelFallback && { protectedModelFallback: modelFallback }),
+      ...(retainedSources.size && { protectedNativeSources: [...retainedSources.values()] }),
     } satisfies SessionTranscriptAssistantMessage & {
       protectedAnsweringModel: unknown;
       protectedFallbackReason?: string;
       protectedRequestedModel?: unknown;
       protectedModelFallback?: ProtectedMessage["modelFallback"];
+      protectedNativeSources?: Source[];
     };
     const guards = {
       expectedLifecycleRevision: turn.target.lifecycleRevision,

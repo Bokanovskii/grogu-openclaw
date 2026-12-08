@@ -615,7 +615,7 @@ function sourceTitle(value: unknown, fallback: string) {
   return title.slice(0, 256) || fallback;
 }
 
-function source(value: unknown): Source[] {
+function source(value: unknown, native = false): Source[] {
   if (!isRecord(value) || typeof value.url !== "string" || value.url.length > 2048) {
     return [];
   }
@@ -628,12 +628,24 @@ function source(value: unknown): Source[] {
   ) {
     return [];
   }
+  if (native) {
+    parsed.search = "";
+    parsed.hash = "";
+  }
   return [
     {
       url: parsed.href,
-      title: sourceTitle(value.title, parsed.hostname),
+      title: native ? parsed.hostname : sourceTitle(value.title, parsed.hostname),
     },
   ];
+}
+
+export function projectWebSources(records: unknown): Source[] {
+  return Array.isArray(records) ? records.slice(0, 20).flatMap((value) => source(value)) : [];
+}
+
+export function projectNativeWebSources(urls: string[]): Source[] {
+  return urls.flatMap((url) => source({ url }, true));
 }
 
 export function projectToolResult(
@@ -664,7 +676,7 @@ export function projectToolResult(
     const records = details.results ?? details.citations;
     return {
       ...empty,
-      sources: Array.isArray(records) ? records.slice(0, 20).flatMap(source) : [],
+      sources: projectWebSources(records),
     };
   }
   if (name === "web_fetch" && !details.error && details.status !== "error") {

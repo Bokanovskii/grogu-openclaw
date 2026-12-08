@@ -727,7 +727,7 @@ def prepare_qualification(context, inputs_sha):
 
 def prepare_runtime_base(context, recipe_files):
     require(recipe_files == {
-        ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256",
+        ".dockerignore", "Dockerfile", "README.md", "apt-releases.sha256", "artifacts.sha256", "automations",
         "browser-process.mjs", "browser-process.test.mjs", "browser-window-manager.py", "copilot-control-proof.mjs",
         "copilot-journal.test.mjs",
         "copilot-native-auth.test.mjs", "copilot-native-seats.mjs", "copilot-native-session.mjs", "copilot-native-sparky.mjs",
@@ -743,6 +743,14 @@ def prepare_runtime_base(context, recipe_files):
         "connectors.json", ".plugin/plugin.json",
         "skills/travel-dashboard/SKILL.md", "skills/travel-dashboard/template.html",
     }, "The reviewed Travel plugin has unknown or missing files.")
+    require({
+        p.relative_to(context / "automations").as_posix()
+        for p in (context / "automations").rglob("*")
+    } == {
+        ".plugin", ".plugin/plugin.json", "skills", "skills/automations", "skills/automations/SKILL.md",
+    } and all((context / "automations" / path).is_file() for path in (
+        ".plugin/plugin.json", "skills/automations/SKILL.md",
+    )), "The reviewed Automations plugin has unknown or missing files.")
     inputs = context / "artifacts"
     extract(MEDIA / "inputs.tar", inputs)
     require({p.name for p in inputs.iterdir()} == {"apt-repo", "base-oci", "binaries", "npm-cache", "wheels"},

@@ -1688,7 +1688,7 @@ for (const provider of ["github-copilot", "sparky"]) {
     checkNativeToolCatalog(t, provider));
 }
 
-test("native SDK loads Travel mid-turn and exposes tools from the live Seats.aero catalog", async (t) => {
+test("native SDK loads Automations guidance and Travel tools on demand in chat", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "native-seats-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const signal = AbortSignal.timeout(30_000);
@@ -1769,16 +1769,22 @@ test("native SDK loads Travel mid-turn and exposes tools from the live Seats.aer
     const userAt = input.messages.findLastIndex(({ role }) => role === "user");
     const result = input.messages.slice(userAt + 1).findLast(({ role }) => role === "tool");
     const userText = JSON.stringify(input.messages[userAt]?.content);
-    const seesSkill = JSON.stringify(result?.content)?.includes(
-      "Work like a careful travel planner",
-    );
+    const automation = userText.includes("Help me design an automation");
+    const toolResult = JSON.stringify(result?.content);
+    const seesSkill = toolResult?.includes("Work like a careful travel planner");
     const next = userText.includes("Any business award seats")
       ? !result
         ? loader
         : seesSkill
           ? seats
           : undefined
-      : undefined;
+      : automation && !result
+        ? loader
+        : undefined;
+    if (automation && result) {
+      assert.match(toolResult, /Put progress markers.*automation_state/u);
+      assert.doesNotMatch(toolResult, /Seats\.aero|```html/u);
+    }
     const delta = next
       ? {
           tool_calls: [
@@ -1788,7 +1794,9 @@ test("native SDK loads Travel mid-turn and exposes tools from the live Seats.aer
               type: "function",
               function: {
                 name: next.name,
-                arguments: JSON.stringify(next === loader ? { name: "travel" } : search),
+                arguments: JSON.stringify(
+                  next === loader ? { name: automation ? "automations" : "travel" } : search,
+                ),
               },
             },
           ],
@@ -1915,6 +1923,27 @@ test("native SDK loads Travel mid-turn and exposes tools from the live Seats.aer
     const requestCount = calls.length;
     await session.send({ prompt: "Say goodbye.", signal, openSeats });
     assert.ok(!catalogs.at(-1).some(({ name }) => name.startsWith("seats-aero-")));
+    const priorLoads = timings.length;
+    assert.match(
+      await session.send({
+        prompt: "Help me design an automation.",
+        signal,
+        openSeats,
+        onPluginLoad,
+      }),
+      /Ordinary reply/u,
+    );
+    assert.deepEqual(
+      timings.slice(priorLoads).map(({ plugin, phase, status }) => ({
+        plugin,
+        phase,
+        status,
+      })),
+      [
+        { plugin: "automations", phase: "requested", status: undefined },
+        { plugin: "automations", phase: "settled", status: "loaded" },
+      ],
+    );
     assert.equal(calls.length, requestCount);
   } finally {
     await session.close();

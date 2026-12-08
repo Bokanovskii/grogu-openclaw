@@ -1244,25 +1244,23 @@ export function createStorageAdmission(
       }
     },
     deletedChat(profileId: string, id: string) {
-      idle = undefined;
-      unpreparedReason = "accounting-change";
       for (const scan of scans) {
         scan.deletedChats.add(chatKey(profileId, id));
       }
-      if (ledger) {
-        forgetChat(ledger, profileId, id);
+      const account = ledger ?? idle?.account;
+      if (account) {
+        forgetChat(account, profileId, id);
       }
     },
     deletedAutomations(records: readonly ProtectedAutomationStorageUsage["entries"][number][]) {
-      idle = undefined;
-      unpreparedReason = "accounting-change";
+      const account = ledger ?? idle?.account;
       for (const entry of records) {
         const key = automationKey(entry.profileId, entry.id);
         for (const scan of scans) {
           scan.deletedAutomations.set(key, entry);
         }
-        if (ledger) {
-          forgetAutomation(ledger, entry);
+        if (account) {
+          forgetAutomation(account, entry);
         }
       }
     },

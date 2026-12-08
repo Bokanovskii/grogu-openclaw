@@ -65,7 +65,6 @@ import { SCRIPT_TOOL_NAMES } from "./script-tools/contract.js";
 import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
 import {
   mergeActivityDetail,
-  nativeBrowserFailureReason,
   projectConnectorFailure,
   projectNativeToolActivity,
   projectToolInput,
@@ -1084,6 +1083,15 @@ export async function runNativeProtectedTurn(options: {
         turn.toolCalls?.start(evidenceId, event.name, event.inputBytes);
       } else {
         const httpStatus = event.httpStatus ?? enriched?.detail?.httpStatus;
+        const browser = event.browserFailure;
+        const browserFailure = browser && {
+          stage: browser.stage,
+          cause: browser.error,
+          ...(browser.rpcPhase && { rpcPhase: browser.rpcPhase }),
+          ...(browser.errorClass && { errorClass: browser.errorClass }),
+          ...(browser.errorMessage && { errorMessage: browser.errorMessage }),
+          ...(event.durationMs !== undefined && { durationMs: event.durationMs }),
+        };
         const failure =
           httpStatus !== undefined && (httpStatus < 200 || httpStatus >= 300)
             ? ("http_error" as const)
@@ -1098,6 +1106,7 @@ export async function runNativeProtectedTurn(options: {
           durationMs: event.durationMs,
           ...(event.outputBytes !== undefined && { outputBytes: event.outputBytes }),
           ...(httpStatus !== undefined && { httpStatus }),
+          ...(browserFailure && { browserFailure }),
         });
         if (
           (event.status === "failed" ||
@@ -1105,11 +1114,7 @@ export async function runNativeProtectedTurn(options: {
             (httpStatus ?? 0) >= 400) &&
           (tools.has(toolName) || toolName === "web_fetch" || event.browserFailure)
         ) {
-          turn.toolFailure?.(
-            toolName,
-            httpStatus,
-            event.browserFailure && nativeBrowserFailureReason(event.browserFailure.error),
-          );
+          turn.toolFailure?.(toolName, httpStatus, browserFailure);
         }
       }
       const previousActivity = retainedActivity.get(event.callId);

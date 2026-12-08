@@ -2289,13 +2289,16 @@ test("native web and Playwright activity crosses the socket without host wrapper
           { fields: [{ name: "Email", target: "f2e18", value: "secret filled value" }] },
         ],
         ["browser_snapshot", { filename: "private file name" }],
+        ["open_alcove_browser", {}],
       ].entries()) {
         const callId = `${name}-${index}`;
         emit({
           type: "tool.execution_start",
           data: {
             toolCallId: callId,
-            toolName: name === "browser_click" ? name : `alcove_browser-${name}`,
+            toolName: ["browser_click", "open_alcove_browser"].includes(name)
+              ? name
+              : `alcove_browser-${name}`,
             mcpConfigServerName: name === "browser_click" ? "alcove_browser" : undefined,
             mcpToolName: name === "browser_navigate" ? undefined : name,
             arguments: args,
@@ -2303,7 +2306,18 @@ test("native web and Playwright activity crosses the socket without host wrapper
         });
         emit({
           type: "tool.execution_complete",
-          data: { toolCallId: callId, success: name !== "browser_type" },
+          data: {
+            toolCallId: callId,
+            success: !["browser_type", "browser_snapshot", "open_alcove_browser"].includes(name),
+            ...(name === "browser_snapshot" && {
+              result: {
+                content: "### Error\nTimeoutError: snapshot timed out at /private/synthetic-path",
+              },
+            }),
+            ...(name === "open_alcove_browser" && {
+              error: { message: "Alcove could not discover Playwright tools." },
+            }),
+          },
         });
       }
       emit({
@@ -2483,6 +2497,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     ["browser_type", undefined],
     ["browser_fill_form", "f2e18"],
     ["browser_snapshot", undefined],
+    ["open_alcove_browser", undefined],
   ].entries()) {
     const browser = { type: "activity", turnId, callId: `${name}-${index}`, name };
     assert.deepEqual((await receiveActivity("running")).event, {
@@ -2490,9 +2505,32 @@ test("native web and Playwright activity crosses the socket without host wrapper
       status: "running",
       ...(target && { target }),
     });
-    assert.deepEqual((await receiveActivity(name === "browser_type" ? "failed" : "done")).event, {
+    const failed = ["browser_type", "browser_snapshot", "open_alcove_browser"].includes(name);
+    assert.deepEqual((await receiveActivity(failed ? "failed" : "done")).event, {
       ...browser,
-      status: name === "browser_type" ? "failed" : "done",
+      status: failed ? "failed" : "done",
+      ...(failed && {
+        browserFailure: {
+          stage:
+            name === "open_alcove_browser"
+              ? "open"
+              : name === "browser_snapshot"
+                ? "snapshot"
+                : "action",
+          error: name === "browser_snapshot" ? "timeout" : "unknown",
+          pageState: "navigated",
+          origin: "https://example.test",
+          ...(name === "browser_snapshot" && {
+            errorClass: "TimeoutError",
+            errorMessage: "TimeoutError: snapshot timed out at [redacted path]",
+          }),
+          ...(name === "open_alcove_browser" && {
+            rpcPhase: "discover",
+            errorClass: "Error",
+            errorMessage: "Alcove could not discover Playwright tools.",
+          }),
+        },
+      }),
     });
   }
   assert.deepEqual(await receive(), {

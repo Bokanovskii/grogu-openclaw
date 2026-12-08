@@ -632,7 +632,15 @@ test("native idle cache uses only exact saved chat history and falls back before
                   callId: "failed-browser-open",
                   name: "open_alcove_browser",
                   status: "failed",
-                  browserFailure: { stage: "open", error: "unknown", pageState: "unknown" },
+                  durationMs: 27,
+                  browserFailure: {
+                    stage: "open",
+                    error: "unknown",
+                    pageState: "unknown",
+                    rpcPhase: "discover",
+                    errorClass: "Error",
+                    errorMessage: "Alcove could not discover Playwright tools.",
+                  },
                 },
               };
             }
@@ -1353,6 +1361,14 @@ test("native idle cache uses only exact saved chat history and falls back before
   const browserIssue = failedBrowser.at(-1)?.diagnostics?.issue;
   assert.equal(browserIssue?.toolName, "open_alcove_browser");
   assert.match(browserIssue?.summary ?? "", /Error not reported/u);
+  assert.deepEqual(browserIssue?.browserFailure, {
+    stage: "open",
+    cause: "unknown",
+    rpcPhase: "discover",
+    errorClass: "Error",
+    errorMessage: "Alcove could not discover Playwright tools.",
+    durationMs: 27,
+  });
   const browserRunId = failedBrowser.find(({ type }) => type === "start")?.runId;
   const { diagnostics: savedBrowserDiagnostics } = await ok(
     await call("admin", `/chats/${chat.id}/turn-diagnostics`),

@@ -3,6 +3,7 @@ import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
 import { ProtectedProviderFailureReasonSchema } from "../../packages/gateway-protocol/src/protected-automation-results.js";
 import {
+  ProtectedBrowserFailureEvidenceSchema,
   ProtectedWorkerAdmissionTerminationSchema,
   ProtectedWorkerRefusalSchema,
   ProtectedWorkerTerminationSchema,
@@ -232,23 +233,11 @@ export const isNativeSdkTiming = (value: unknown): value is NativeSdkTiming =>
 const nativeText = Type.String({ maxLength: OWNER_WORKER_INFERENCE_REQUEST_BYTES });
 export const NativeBrowserFailureSchema = Type.Object(
   {
-    stage: Type.Union([
-      Type.Literal("open"),
-      Type.Literal("navigate"),
-      Type.Literal("wait"),
-      Type.Literal("click"),
-    ]),
-    error: Type.Union([
-      Type.Literal("no-page"),
-      Type.Literal("closed"),
-      Type.Literal("timeout"),
-      Type.Literal("not-actionable"),
-      Type.Literal("input-timeout"),
-      Type.Literal("navigation-timeout"),
-      Type.Literal("navigation-in-progress"),
-      Type.Literal("target-missing"),
-      Type.Literal("unknown"),
-    ]),
+    stage: ProtectedBrowserFailureEvidenceSchema.properties.stage,
+    error: ProtectedBrowserFailureEvidenceSchema.properties.cause,
+    rpcPhase: ProtectedBrowserFailureEvidenceSchema.properties.rpcPhase,
+    errorClass: ProtectedBrowserFailureEvidenceSchema.properties.errorClass,
+    errorMessage: ProtectedBrowserFailureEvidenceSchema.properties.errorMessage,
     pageState: Type.Union([
       Type.Literal("requested"),
       Type.Literal("navigated"),

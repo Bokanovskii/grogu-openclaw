@@ -7,6 +7,7 @@ import type { TerminalModelRequestMetadata } from "../../src/agents/model-reques
 import { ProtectedError } from "./errors.js";
 import { MemberWorkerConnectionLost, MemberWorkerFailure } from "./member-worker-contract.js";
 import type { NativeWorkerRequestFailure } from "./member-worker-native-session.js";
+import { nativeBrowserFailureReason } from "./tool-events.js";
 
 type Issue = ProtectedTurnIssue;
 export const sdkFailureMessages = [
@@ -282,7 +283,11 @@ export function turnDiagnostics(
   );
 }
 
-export function toolTurnIssue(tool: string, status?: number, detail?: string): Issue {
+export function toolTurnIssue(
+  tool: string,
+  status?: number,
+  browserFailure?: Issue["browserFailure"],
+): Issue {
   const toolName = /^[A-Za-z0-9_.:-]{1,128}$/u.test(tool) ? tool : undefined;
   const httpStatus =
     status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599
@@ -294,11 +299,12 @@ export function toolTurnIssue(tool: string, status?: number, detail?: string): I
     summary: toolName
       ? httpStatus
         ? `${toolName} returned HTTP ${httpStatus}.`
-        : detail
-          ? `${toolName} failed: ${detail}.`
+        : browserFailure
+          ? `${toolName} failed: ${nativeBrowserFailureReason(browserFailure.cause)}${browserFailure.rpcPhase ? ` during MCP ${browserFailure.rpcPhase}` : ""}.`
           : `${toolName} failed.`
       : "A tool failed.",
     ...(toolName && { toolName }),
     ...(httpStatus !== undefined && { httpStatus }),
+    ...(browserFailure && { browserFailure }),
   };
 }

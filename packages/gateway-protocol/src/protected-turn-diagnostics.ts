@@ -78,6 +78,51 @@ export function parseProtectedWorkerStartFailure(value: string | null) {
   return failure;
 }
 
+export const ProtectedBrowserFailureEvidenceSchema = node({
+  stage: Type.Union([
+    Type.Literal("open"),
+    Type.Literal("navigate"),
+    Type.Literal("wait"),
+    Type.Literal("click"),
+    Type.Literal("snapshot"),
+    Type.Literal("evaluate"),
+    Type.Literal("action"),
+  ]),
+  rpcPhase: Type.Optional(
+    Type.Union([
+      Type.Literal("initialize"),
+      Type.Literal("readiness"),
+      Type.Literal("start"),
+      Type.Literal("discover"),
+    ]),
+  ),
+  errorClass: Type.Optional(
+    Type.Union([
+      Type.Literal("Error"),
+      Type.Literal("TypeError"),
+      Type.Literal("TimeoutError"),
+      Type.Literal("AbortError"),
+      Type.Literal("other"),
+    ]),
+  ),
+  cause: Type.Union([
+    Type.Literal("no-page"),
+    Type.Literal("closed"),
+    Type.Literal("timeout"),
+    Type.Literal("not-actionable"),
+    Type.Literal("input-timeout"),
+    Type.Literal("navigation-timeout"),
+    Type.Literal("navigation-in-progress"),
+    Type.Literal("target-missing"),
+    Type.Literal("page-crashed"),
+    Type.Literal("network-error"),
+    Type.Literal("unknown"),
+  ]),
+  durationMs: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+  errorMessage: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
+});
+export type ProtectedBrowserFailureEvidence = Static<typeof ProtectedBrowserFailureEvidenceSchema>;
+
 export const ProtectedTurnIssueSchema = node({
   phase: Type.Union([
     Type.Literal("admission"),
@@ -119,6 +164,7 @@ export const ProtectedTurnIssueSchema = node({
   httpStatus: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })),
   timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
   toolName: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  browserFailure: Type.Optional(ProtectedBrowserFailureEvidenceSchema),
 });
 
 const protectedTurnIssueIdentity = {

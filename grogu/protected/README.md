@@ -1869,6 +1869,9 @@ evidence does not contain raw arguments or results and expires with existing
 chat evidence. Research `due`, `list`, and `lookup` calls record their requested
 page limit and returned topic count when available. They do not record topic
 IDs, queries, or result order.
+An oversized native Research list returns a shorter page that fits the worker
+reply limit. Continue with `nextCursor` even when the page has fewer rows than
+requested.
 
 Use `--run-id RUN_ID` for one chat, automation, or Research turn, or
 `--chat-id CHAT_ID` for a chat's telemetry. Use `--from START_MS

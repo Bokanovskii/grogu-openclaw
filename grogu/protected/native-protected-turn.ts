@@ -459,6 +459,46 @@ export function projectNativeToolDefinitions(
   });
 }
 
+function fitNativeResearchList(details: unknown) {
+  if (
+    !isRecord(details) ||
+    !Array.isArray(details.topics) ||
+    details.topics.length < 2 ||
+    !(
+      details.nextCursor === null || Value.Check(ProtectedResearchTopicIdSchema, details.nextCursor)
+    )
+  ) {
+    return;
+  }
+  const { topics } = details;
+  let bytes = Buffer.byteLength(JSON.stringify({ ...details, topics: [], nextCursor: "" }));
+  let page: { count: number; nextCursor: string } | undefined;
+  for (
+    let index = 0;
+    index < topics.length - 1 && bytes < MEMBER_WORKER_TOOL_RESULT_BYTES;
+    index++
+  ) {
+    const last = topics[index];
+    if (!isRecord(last) || !Value.Check(ProtectedResearchTopicIdSchema, last.id)) {
+      return;
+    }
+    bytes += Buffer.byteLength(JSON.stringify(last)) + Number(index > 0);
+    if (bytes + last.id.length <= MEMBER_WORKER_TOOL_RESULT_BYTES) {
+      page = { count: index + 1, nextCursor: last.id };
+    }
+  }
+  return (
+    page && {
+      count: page.count,
+      text: JSON.stringify({
+        ...details,
+        topics: topics.slice(0, page.count),
+        nextCursor: page.nextCursor,
+      }),
+    }
+  );
+}
+
 export async function runNativeProtectedTurn(options: {
   turn: ProtectedTurn;
   scriptBroker: ProtectedScriptBroker;
@@ -796,6 +836,7 @@ export async function runNativeProtectedTurn(options: {
     const tool = tools.get(toolName);
     const parameters = readWorkspaceFile ? workspacePublication.parameters : tool?.parameters;
     let researchPage = false;
+    let researchList = false;
     let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
     await turn.revalidate();
     signal.throwIfAborted();
@@ -854,6 +895,7 @@ export async function runNativeProtectedTurn(options: {
       ) {
         const { action, limit } = toolInput;
         researchPage = research && (action === "due" || action === "list" || action === "lookup");
+        researchList = research && action === "list";
         toolEvidence?.note(evidenceId, {
           operation: action,
           ...(researchPage && typeof limit === "number" && { requestedLimit: limit }),
@@ -959,9 +1001,16 @@ export async function runNativeProtectedTurn(options: {
     if (researchPage && isRecord(result.details) && Array.isArray(result.details.topics)) {
       toolEvidence?.note(evidenceId, { returnedCount: result.details.topics.length });
     }
-    const text = result.content
+    let text = result.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
+    if (researchList && Buffer.byteLength(text) > MEMBER_WORKER_TOOL_RESULT_BYTES) {
+      const page = fitNativeResearchList(result.details);
+      if (page) {
+        text = page.text;
+        toolEvidence?.note(evidenceId, { returnedCount: page.count });
+      }
+    }
     if (automation && isRecord(result.details) && typeof result.details.status === "string") {
       const { status, reason: refusalReason, error } = result.details;
       const code =

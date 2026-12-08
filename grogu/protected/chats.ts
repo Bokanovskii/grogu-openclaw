@@ -773,17 +773,20 @@ export function createProtectedChats(options: {
       throw new Error("The SDK journal generation was not committed.");
     }
   };
-  const prepareSdkJournal = async (input: {
-    authority: ProtectedChatAuthority;
-    chatId: string;
-    worker: SdkJournalWorkerFence;
-    readWorkerFence(): SdkJournalWorkerFence;
-    files: Pick<AuthorizedUserFiles, "assertCurrent" | "read" | "create" | "remove">;
-    retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
-    onCommitted?(generation: string): void;
-    requireUnimported?: true;
-    truncateTail?: { generation: string; userMessageId: string; replyMessageId: string };
-  }) => {
+  const prepareSdkJournal = async (
+    input: {
+      authority: ProtectedChatAuthority;
+      chatId: string;
+      worker: SdkJournalWorkerFence;
+      readWorkerFence(): SdkJournalWorkerFence;
+      files: Pick<AuthorizedUserFiles, "assertCurrent" | "read" | "create" | "remove">;
+      retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
+      onCommitted?(generation: string): void;
+      requireUnimported?: true;
+      truncateTail?: { generation: string; userMessageId: string; replyMessageId: string };
+    },
+    restoredLease?: SdkJournalLease,
+  ) => {
     const { authority, chatId, worker, files } = input;
     const entry = await readEntry(authority, chatId);
     const previous = entry.protectedSdkJournal;
@@ -813,14 +816,17 @@ export function createProtectedChats(options: {
         );
       }
     }
-    const lease: SdkJournalLease = {
+    const current = {
       ...worker,
-      leaseId: randomUUID(),
+      leaseId: restoredLease?.leaseId ?? randomUUID(),
       profileId: authority.profileId,
       chatId,
       lifecycleRevision: entry.lifecycleRevision,
-      expected: previous ?? null,
     };
+    if (restoredLease) {
+      assertSdkJournalPublication(restoredLease, { ...current, committed: previous ?? null });
+    }
+    const lease: SdkJournalLease = restoredLease ?? { ...current, expected: previous ?? null };
     const readWorkerFence = () => ({ ...input.readWorkerFence(), leaseId: lease.leaseId });
     let settled = false;
     let publishing = false;
@@ -2081,12 +2087,51 @@ export function createProtectedChats(options: {
     },
     commitSdkJournal,
     prepareSdkJournal,
+    async prepareMainSdkWarm(input: {
+      authority: ProtectedChatAuthority;
+      chatId: string;
+      expectedGeneration: string;
+      worker: SdkJournalWorkerFence;
+      files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">;
+    }) {
+      const { authority, chatId, files } = input;
+      const entry = await readEntry(authority, chatId);
+      const journal = entry.protectedSdkJournal;
+      if (!isExactProtectedMainChat(entry, authority.profileId) || entry.archivedAt !== undefined) {
+        return missing();
+      }
+      if (
+        !entry.lifecycleRevision ||
+        journal?.generation !== input.expectedGeneration ||
+        journal.lifecycleRevision !== entry.lifecycleRevision
+      ) {
+        throw new ProtectedError(409, "main_history_changed", "Main changed. Retry this turn.");
+      }
+      const lease: SdkJournalLease = {
+        ...input.worker,
+        leaseId: randomUUID(),
+        profileId: authority.profileId,
+        chatId,
+        lifecycleRevision: entry.lifecycleRevision,
+        expected: { generation: journal.generation, sdkSessionId: journal.sdkSessionId },
+      };
+      return {
+        lease,
+        leaseId: lease.leaseId,
+        sdkSessionId: journal.sdkSessionId,
+        restore: {
+          files: journal.files,
+          read: openCommittedSdkJournal({ chatId, journal, files }),
+        },
+      };
+    },
     async prepareMainSdkTurn(input: {
       authority: ProtectedChatAuthority & { revalidate(): Promise<void> };
       chatId: string;
       expectedGeneration: string;
       worker: SdkJournalWorkerFence;
       readWorkerFence(): SdkJournalWorkerFence;
+      restoredLease?: SdkJournalLease;
       files: AuthorizedUserFiles;
       retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
     }) {
@@ -2100,7 +2145,7 @@ export function createProtectedChats(options: {
         throw new ProtectedError(409, "main_history_changed", "Main changed. Retry this turn.");
       }
       const before = await projectSdkJournalEntry(authority, chatId, files, entry);
-      const custody = await prepareSdkJournal(input);
+      const custody = await prepareSdkJournal(input, input.restoredLease);
       if (
         !before ||
         !custody.snapshot ||

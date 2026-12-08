@@ -357,21 +357,36 @@ test("Main journal import must resolve stored notification targets before publis
   const newReply = randomUUID();
   const turnId = "fixture-turn";
   const worker = { bootGeneration: randomUUID(), workspaceId: randomUUID(), jobId: randomUUID() };
-  const custody = await reopened.prepareMainSdkTurn({
+  const warmed = await reopened.prepareMainSdkWarm({
+    authority,
+    chatId,
+    files,
+    worker,
+    expectedGeneration: current.generation,
+  });
+  assert.equal(warmed.sdkSessionId, current.sdkSessionId);
+  assert.equal(
+    (await reopened.readEntry(authority, chatId)).protectedSdkJournal?.generation,
+    current.generation,
+  );
+  const send = {
     authority,
     chatId,
     files,
     worker,
     readWorkerFence: () => worker,
+    restoredLease: warmed.lease,
     expectedGeneration: current.generation,
     retainForRecovery: () => assert.fail("The test turn must settle."),
-  });
-  const log = await custody.opening.restore.read("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES);
-  const workspace = await custody.opening.restore.read(
-    "workspace.yaml",
-    0,
-    MEMBER_WORKER_CHUNK_BYTES,
+  };
+  await assert.rejects(
+    reopened.prepareMainSdkTurn({ ...send, worker: { ...worker, jobId: randomUUID() } }),
+    /publication lease is no longer current/u,
   );
+  const custody = await reopened.prepareMainSdkTurn(send);
+  assert.equal(custody.opening.leaseId, warmed.leaseId);
+  const log = await warmed.restore.read("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES);
+  const workspace = await warmed.restore.read("workspace.yaml", 0, MEMBER_WORKER_CHUNK_BYTES);
   const events = Buffer.concat([
     log.data,
     Buffer.from(

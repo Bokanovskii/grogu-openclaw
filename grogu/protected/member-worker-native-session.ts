@@ -100,6 +100,11 @@ type Fallback = {
 };
 export type NativeSession = {
   readonly sessionId: string;
+  readonly restoredJournal?: {
+    worker: { bootGeneration: string; workspaceId: string; jobId: string };
+    readWorkerFence(): { bootGeneration: string; workspaceId: string; jobId: string };
+    restoredLease: import("./sdk-journal-snapshot.js").SdkJournalLease;
+  };
   claim(
     current: Authority,
     resolveSparkyCredential?: NativeSparkyRoute["resolveCredential"],
@@ -323,7 +328,11 @@ export async function openMemberWorkerNativeSession(options: {
     const authority = openingAuthority;
     if (
       (opening.historyOnly && !journal) ||
-      (journal && (warm || opening.prepareSdk || residentAdmission || traceSdk || sdkCache))
+      (journal &&
+        (residentAdmission ||
+          traceSdk ||
+          sdkCache ||
+          Boolean(warm) !== Boolean(opening.prepareSdk)))
     ) {
       throw unexpected();
     }

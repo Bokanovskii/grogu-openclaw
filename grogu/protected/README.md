@@ -122,8 +122,8 @@ The server applies the same account and grant checks as Send. The worker can
 keep one speculative workspace and SDK session per recently active member,
 as memory and disk permit. Compatible Copilot models share a spare for the
 same account and grant; Sparky spares remain bound to the model.
-It does not create a chat, load its transcript, send a provider turn, or start
-Playwright. The spare checks the model catalog and prepares the SDK's MCP
+It does not create a chat, send a provider turn, or start Playwright. Ordinary
+spares do not load a transcript. The spare checks the model catalog and prepares the SDK's MCP
 host and tool catalog for the admitted GitHub account. Send binds the tools
 authorized for the current turn.
 
@@ -137,16 +137,21 @@ Only interactive Send may claim the spare. A compatible new or returning
 chat can claim the ready session after the guest confirms custody. A returning
 chat without resident state uses the same authorized history and attachments as
 a cold Send. The first real turn sets the selected model and binds its tools.
+When Main is the target, the same member slot restores its exact committed SDK
+journal and prepares that session. Only Send can claim it and publish a reply.
+Send uses the restored lease only for the same journal generation and worker.
+If the journal changed, Send opens the current generation instead.
 An acknowledged hint is not proof that the spare is ready. Send claims only
 a ready spare. If preparation is still pending, Send starts the normal cold
 path without waiting and the spare retires after its dispatched exchange
-settles. A successful claim requests a background replacement. Unused spares
+settles. Ordinary claims request a background replacement. Main waits for a new
+hint so it does not prepare the journal generation that Send just consumed. Unused spares
 follow the worker's ten-minute
 native idle lifecycle; automations and Research do not create or claim them.
 If a foreground open is in progress, the broker keeps the latest warm hint
 per member briefly and tries it once foreground opens settle. This does not
 block Send or skip the usual authority and resource checks. A pending miss
-also requests a replacement after its retired preparation settles.
+also requests a replacement after its retired preparation settles for ordinary chats.
 An uncertain claim stops the turn rather than
 trying a second session.
 After a workspace-open refusal for capacity or readiness, the broker retries

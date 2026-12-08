@@ -965,8 +965,8 @@ export async function runNativeProtectedTurn(options: {
               : options.resolveSparkyKey,
           }
         : undefined;
-    let journal: Awaited<ReturnType<NonNullable<ProtectedTurn["prepareMainJournal"]>>> | undefined;
-    const prepareJournal = turn.prepareMainJournal;
+    const prepareJournal = turn.prepareMainJournal?.prepare;
+    let journal: Awaited<ReturnType<NonNullable<typeof prepareJournal>>> | undefined;
     const openSession = (sessionId: string, sdkCache?: string) => {
       const markSetup = firstOpenMark;
       firstOpenMark = undefined;
@@ -1044,8 +1044,63 @@ export async function runNativeProtectedTurn(options: {
       }
     }
     retirePrevious();
+    const hot =
+      selected === selection && turn.nativeHotBinding && !(journalRequestId && turn.traceNativeSdk)
+        ? await scriptBroker.takeReadyHot(
+            invocation,
+            turn.nativeHotBinding,
+            model,
+            github,
+            traceSdk,
+            turn.prepareMainJournal?.generation,
+          )
+        : undefined;
+    let claimed: NativeSession | undefined;
+    if (hot?.outcome === "ready") {
+      const { session } = hot;
+      if (await session.claim(attemptAuthority, sparkyRoute?.resolveCredential)) {
+        turn.markStep("nativeHotClaimed");
+        claimed = session;
+      } else {
+        turn.markStep("nativeHotMissGuestRefused");
+      }
+    } else if (hot) {
+      turn.markStep(
+        (
+          {
+            "no-lease": "nativeHotMissNoLease",
+            "binding-mismatch": "nativeHotMissBindingMismatch",
+            pending: "nativeHotMissPending",
+          } as const
+        )[hot.outcome],
+      );
+      if (hot.outcome === "no-lease" && hot.reason) {
+        turn.markStep(
+          (
+            {
+              "host-busy": "nativeHotMissNoLeaseHostBusy",
+              unavailable: "nativeHotMissNoLeaseUnavailable",
+              capacity: "nativeHotMissNoLeaseCapacity",
+              "not-ready": "nativeHotMissNoLeaseNotReady",
+              "start-failed": "nativeHotMissNoLeaseStartFailed",
+            } as const
+          )[hot.reason],
+        );
+      }
+    }
     if (journalRequestId) {
-      const session = await openSession(randomUUID());
+      const session = claimed ?? (await openSession(randomUUID()));
+      if (claimed) {
+        try {
+          if (!prepareJournal || !claimed.restoredJournal) {
+            throw new Error("Main did not claim a restored SDK journal.");
+          }
+          journal = await prepareJournal(claimed.restoredJournal);
+        } catch (error) {
+          await claimed.close();
+          throw error;
+        }
+      }
       const admittedJournal = journal;
       if (!admittedJournal) {
         await session.close();
@@ -1113,46 +1168,8 @@ export async function runNativeProtectedTurn(options: {
       };
       return { session, input, binding: undefined, sessionId: session.sessionId };
     }
-    const hot =
-      selected === selection && turn.nativeHotBinding
-        ? await scriptBroker.takeReadyHot(
-            invocation,
-            turn.nativeHotBinding,
-            model,
-            github,
-            traceSdk,
-          )
-        : undefined;
-    if (hot?.outcome === "ready") {
-      const { session } = hot;
-      if (await session.claim(attemptAuthority, sparkyRoute?.resolveCredential)) {
-        turn.markStep("nativeHotClaimed");
-        return { session, input, binding, sessionId: session.sessionId };
-      }
-      turn.markStep("nativeHotMissGuestRefused");
-    } else if (hot) {
-      turn.markStep(
-        (
-          {
-            "no-lease": "nativeHotMissNoLease",
-            "binding-mismatch": "nativeHotMissBindingMismatch",
-            pending: "nativeHotMissPending",
-          } as const
-        )[hot.outcome],
-      );
-      if (hot.outcome === "no-lease" && hot.reason) {
-        turn.markStep(
-          (
-            {
-              "host-busy": "nativeHotMissNoLeaseHostBusy",
-              unavailable: "nativeHotMissNoLeaseUnavailable",
-              capacity: "nativeHotMissNoLeaseCapacity",
-              "not-ready": "nativeHotMissNoLeaseNotReady",
-              "start-failed": "nativeHotMissNoLeaseStartFailed",
-            } as const
-          )[hot.reason],
-        );
-      }
+    if (claimed) {
+      return { session: claimed, input, binding, sessionId: claimed.sessionId };
     }
     const sessionId = randomUUID();
     const session = await openSession(sessionId, binding && !recorder ? "seed" : undefined);

@@ -144,7 +144,19 @@ type NativeJournalFence = { bootGeneration: string; workspaceId: string; jobId: 
 type PrepareNativeJournal = (
   worker: NativeJournalFence,
   readWorkerFence: () => NativeJournalFence,
-) => Promise<Omit<NativeJournalOptions, "jobId"> & { sdkSessionId?: string }>;
+) => Promise<
+  Omit<NativeJournalOptions, "jobId"> & {
+    sdkSessionId?: string;
+    lease?: import("./sdk-journal-snapshot.js").SdkJournalLease;
+  }
+>;
+type WarmNativeJournal = {
+  generation: string;
+  withRestore(
+    open: (prepareJournal: PrepareNativeJournal) => Promise<NativeSession>,
+    signal: AbortSignal,
+  ): Promise<NativeSession>;
+};
 type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "start-failed";
 const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
@@ -153,6 +165,7 @@ const HOT_RETRY_MS = 250;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
+  journalGeneration?: string;
   refill(): void;
   retire(): void;
   disarm(): void;
@@ -164,10 +177,17 @@ function hotLeaseKey(
   model: string,
   github: NativeOpening["github"],
   traceSdk?: true,
+  journalGeneration?: string,
 ) {
   return createHash("sha256")
     .update(
-      JSON.stringify([binding, model.startsWith("sparky/") ? model : "copilot", github, traceSdk]),
+      JSON.stringify([
+        binding,
+        model.startsWith("sparky/") ? model : "copilot",
+        github,
+        traceSdk,
+        journalGeneration,
+      ]),
     )
     .digest("hex");
 }
@@ -1489,9 +1509,10 @@ export function createProtectedScriptBroker(options: {
       github: NativeOpening["github"],
       traceSdk?: true,
       sparky?: Parameters<typeof openMemberWorkerNativeSession>[0]["sparky"],
+      journal?: WarmNativeJournal,
     ): void {
       const target = invocation.memberId;
-      const key = hotLeaseKey(binding, model, github, traceSdk);
+      const key = hotLeaseKey(binding, model, github, traceSdk, journal?.generation);
       const missKey = JSON.stringify([target, key]);
       const noteMiss = (reason: HotMissReason) => {
         if (!closed) {
@@ -1505,31 +1526,38 @@ export function createProtectedScriptBroker(options: {
       }
       const existing = hotLeases.get(target);
       if (existing?.key === key) {
+        deferredHot.delete(target);
         return;
       }
-      const refill = () => broker.requestHot(invocation, binding, model, github, traceSdk, sparky);
-      if (foregroundNativeOpens) {
+      const refill = () =>
+        broker.requestHot(invocation, binding, model, github, traceSdk, sparky, journal);
+      const defer = () => {
         deferredHot.set(target, {
           start: refill,
           expires: performance.now() + HOT_MISS_MS,
         });
         noteMiss("host-busy");
+      };
+      if (foregroundNativeOpens) {
+        defer();
         return;
       }
       if (warming.has(target)) {
-        noteMiss("host-busy");
+        existing?.retire();
+        defer();
         return;
       }
       deferredHot.delete(target);
       existing?.retire();
       if (hasWarmScope(target)) {
-        noteMiss("host-busy");
+        defer();
         return;
       }
       const lifetime = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const lease: HotLease = {
         key,
+        ...(journal && { journalGeneration: journal.generation }),
         refill,
         disarm: () => clearTimeout(timer),
         retire() {
@@ -1544,7 +1572,7 @@ export function createProtectedScriptBroker(options: {
         },
       };
       hotLeases.set(target, lease);
-      const openSpare = () =>
+      const openSpare = (prepareJournal?: PrepareNativeJournal) =>
         broker.openNativeCopilot(
           { ...invocation, signal: lifetime.signal },
           {
@@ -1559,8 +1587,12 @@ export function createProtectedScriptBroker(options: {
           sparky,
           undefined,
           randomUUID(),
+          undefined,
+          prepareJournal,
         );
-      const preparation = openSpare()
+      const prepareSpare = () =>
+        journal ? journal.withRestore(openSpare, lifetime.signal) : openSpare();
+      const preparation = prepareSpare()
         .catch(async (error: unknown) => {
           if (
             !(error instanceof MemberWorkerFailure) ||
@@ -1573,7 +1605,7 @@ export function createProtectedScriptBroker(options: {
           if (closed || foregroundNativeOpens || testAdmission || hotLeases.get(target) !== lease) {
             throw error;
           }
-          return openSpare();
+          return prepareSpare();
         })
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
@@ -1615,6 +1647,7 @@ export function createProtectedScriptBroker(options: {
       model: string,
       github: NativeOpening["github"],
       traceSdk?: true,
+      journalGeneration?: string,
     ): Promise<
       | { outcome: "no-lease"; reason?: HotMissReason }
       | { outcome: "pending" }
@@ -1622,7 +1655,7 @@ export function createProtectedScriptBroker(options: {
       | { outcome: "ready"; session: NativeSession }
     > {
       const target = invocation.memberId;
-      const key = hotLeaseKey(binding, model, github, traceSdk);
+      const key = hotLeaseKey(binding, model, github, traceSdk, journalGeneration);
       const lease = hotLeases.get(target);
       if (!lease || hotLeases.get(target) !== lease) {
         const missKey = JSON.stringify([target, key]);
@@ -1634,12 +1667,19 @@ export function createProtectedScriptBroker(options: {
         return { outcome: "no-lease" };
       }
       if (lease.key !== key) {
+        if (
+          journalGeneration !== undefined &&
+          lease.journalGeneration !== undefined &&
+          lease.journalGeneration !== journalGeneration
+        ) {
+          lease.retire();
+        }
         return { outcome: "binding-mismatch" };
       }
       if (!lease.session) {
         // Let the dispatched exchange settle without making Send wait for its result.
         lease.retire();
-        if (!deferredHot.peek(target)) {
+        if (journalGeneration === undefined && !deferredHot.peek(target)) {
           deferredHot.set(target, {
             start: lease.refill,
             expires: performance.now() + HOT_MISS_MS,
@@ -1656,7 +1696,12 @@ export function createProtectedScriptBroker(options: {
           ...session,
           async claim(current, resolveSparkyCredential) {
             const claimed = await session.claim(current, resolveSparkyCredential);
-            if (claimed) {
+            if (
+              claimed &&
+              journalGeneration === undefined &&
+              !hotLeases.has(target) &&
+              !deferredHot.peek(target)
+            ) {
               lease.refill();
             }
             return claimed;
@@ -1711,7 +1756,7 @@ export function createProtectedScriptBroker(options: {
         }
         const { sdkCache, ...frame } = opening;
         if (prepareJournal) {
-          if (warm || sdkCache || frame.traceSdk || !native.bootGeneration) {
+          if (sdkCache || frame.traceSdk || !native.bootGeneration) {
             throw new MemberWorkerFailure("not-ready", "readiness.nativeJournal");
           }
           await request(
@@ -1724,6 +1769,8 @@ export function createProtectedScriptBroker(options: {
             { ready: Type.Literal(true), bootGeneration: Type.Literal(native.bootGeneration) },
             assertCurrent,
             AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+            undefined,
+            warm,
           );
         }
         if (sdkCache && sdkCache !== "seed" && !native.sdkCache) {
@@ -1771,6 +1818,7 @@ export function createProtectedScriptBroker(options: {
           throw error;
         }
         let journal: (NativeJournalOptions & { sdkSessionId?: string }) | undefined;
+        let restoredJournal: NativeSession["restoredJournal"];
         if (prepareJournal && native.bootGeneration) {
           const bootGeneration = native.bootGeneration;
           const jobId = randomUUID();
@@ -1779,7 +1827,19 @@ export function createProtectedScriptBroker(options: {
             return { bootGeneration, workspaceId: scope.workspaceId, jobId };
           };
           try {
-            journal = { ...(await prepareJournal(fence(), fence)), jobId };
+            const worker = fence();
+            const { lease, ...journalOptions } = await prepareJournal(worker, fence);
+            journal = { ...journalOptions, jobId };
+            if (warm) {
+              if (!journal.restore || !journal.sdkSessionId || !lease) {
+                throw new MemberWorkerFailure("not-ready", "readiness.nativeJournal");
+              }
+              restoredJournal = {
+                worker,
+                readWorkerFence: fence,
+                restoredLease: lease,
+              };
+            }
           } catch (error) {
             try {
               await close(scope);
@@ -1839,6 +1899,7 @@ export function createProtectedScriptBroker(options: {
         const holdResident = session.holdResident;
         return {
           ...session,
+          ...(restoredJournal && { restoredJournal }),
           ...(holdResident && {
             async holdResident() {
               const held = await holdResident();

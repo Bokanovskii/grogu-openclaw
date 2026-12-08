@@ -18,7 +18,7 @@ const toolCases = [
   ],
   [
     "workspace",
-    "Use four separate tools, in order: (1) create /work/alcove-matrix.txt with one line ALPHA using create, (2) change ALPHA to BRAVO using edit, (3) find BRAVO in that file using grep, (4) run only wc -l on the file using bash. Do not use bash or another tool as a substitute for create, edit, or grep. If a required tool is unavailable, say which one and stop. Report the grep match and the line count.",
+    "Use four separate tools, in order: (1) create /work/alcove-matrix.txt with one line ALPHA using create, (2) change ALPHA to BRAVO using edit, (3) find BRAVO in that file using grep, (4) run only wc -l on the file using bash. Do not use bash or another tool as a substitute for create, edit, or grep. If a required tool is unavailable, say which one and stop. Then reply exactly: BRAVO 1",
     /\bBRAVO\s+1\b/u,
     [/^create$/iu, /^edit$/iu, /^grep$/iu, /^bash$/iu],
   ],

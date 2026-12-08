@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { SessionCanonicalKeyMigrationRequiredError } from "../../src/config/sessions/session-canonical-key-error.js";
 import { hasErrnoCode, isMissingPathError } from "../../src/infra/errno.js";
-import { FILE_LOCK_TIMEOUT_ERROR_CODE, withFileLock } from "../../src/infra/file-lock.js";
+import { withFileLock } from "../../src/infra/file-lock.js";
 import { FsSafeError, pathExists, root } from "../../src/infra/fs-safe.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
 import { measureStorageLimits } from "./capacity.js";
@@ -139,65 +139,48 @@ async function main() {
       run,
     );
   if (action === "seats-aero-login" && arg === undefined && rest.length === 0) {
-    const [
-      { withConsoleLogsRoutedToStderr },
-      { ProtectedError },
-      { runProtectedTravelLoopbackLogin },
-    ] = await Promise.all([
-      import("../../src/cli/json-output-mode.js"),
-      import("./errors.js"),
-      import("./travel-oauth.js"),
-    ]);
+    const { callProtectedSeatsAeroLogin } = await import("./deployment-control.js");
     const controller = new AbortController();
     const cancel = () => controller.abort();
     process.once("SIGINT", cancel);
     process.once("SIGTERM", cancel);
     try {
-      await withFileLock(
-        path.join(stateDir, "seats-aero-login"),
-        {
-          retries: { retries: 0, factor: 1, minTimeout: 0, maxTimeout: 0 },
-          stale: 15 * 60_000,
-          staleRecovery: "remove-if-definitely-stale",
-        },
-        async () => {
-          const settings = parseRuntimeSettings(await readSettingsJson(runtimePath));
-          if (settings.stateDir !== stateDir || !settings.ownerSubject) {
-            throw new MaintenanceRefused(
-              "Configure the protected Alcove owner before connecting Seats.aero.",
-            );
+      const result = await callProtectedSeatsAeroLogin(
+        path.join(configDir, "runtime-control.sock"),
+        controller.signal,
+        (url) => {
+          const parsed = URL.parse(url);
+          if (parsed?.origin !== "https://seats.aero" || parsed.username || parsed.password) {
+            throw new MaintenanceRefused("Alcove did not return a valid Seats.aero sign-in link.");
           }
-          const encryption = requireProtectedStorageEncryption();
-          try {
-            await withConsoleLogsRoutedToStderr(() =>
-              runProtectedTravelLoopbackLogin(controller.signal, (url) => {
-                process.stderr.write("Finish signing in to Seats.aero in this Mac’s browser.\n");
-                process.stdout.write(`${url}\n`);
-              }),
-            );
-          } finally {
-            encryption.dispose();
-          }
+          process.stderr.write("Finish signing in to Seats.aero in this Mac's browser.\n");
+          process.stdout.write(`${parsed.href}\n`);
         },
       );
-      process.stderr.write("Seats.aero is connected to Alcove.\n");
+      if (!isRecord(result)) {
+        throw new MaintenanceRefused("Alcove did not return a Seats.aero sign-in result.");
+      }
+      if (result.status === "connected") {
+        process.stderr.write("Seats.aero is connected to Alcove.\n");
+      } else if (result.status === "already-connected") {
+        process.stderr.write("Seats.aero is already connected to Alcove.\n");
+      } else if (result.status === "failed" && typeof result.message === "string") {
+        throw new MaintenanceRefused(result.message);
+      } else {
+        throw new MaintenanceRefused("Alcove did not return a Seats.aero sign-in result.");
+      }
     } catch (error) {
       if (controller.signal.aborted) {
         throw new MaintenanceRefused(
           "Seats.aero sign-in cancelled. Run the command again to retry.",
         );
       }
-      if (error instanceof ProtectedError && error.code === "travel_oauth_connected") {
-        process.stderr.write("Seats.aero is already connected to Alcove.\n");
-      } else if (error instanceof ProtectedError) {
-        throw new MaintenanceRefused(error.message);
-      } else if (hasErrnoCode(error, FILE_LOCK_TIMEOUT_ERROR_CODE)) {
-        throw new MaintenanceRefused(
-          "Another Seats.aero sign-in is running. Finish or cancel it first.",
-        );
-      } else {
+      if (error instanceof MaintenanceRefused) {
         throw error;
       }
+      throw new MaintenanceRefused(
+        "Could not complete Seats.aero sign-in through the running Alcove service. Check that Alcove is running and try again.",
+      );
     } finally {
       process.removeListener("SIGINT", cancel);
       process.removeListener("SIGTERM", cancel);

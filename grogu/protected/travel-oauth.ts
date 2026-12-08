@@ -58,7 +58,13 @@ function failed() {
 }
 
 function startFailed(
-  phase: "configuration" | "resource_metadata" | "stored_challenge" | "authorization" | "redirect",
+  phase:
+    | "configuration"
+    | "resource_metadata"
+    | "credential_store"
+    | "stored_challenge"
+    | "authorization"
+    | "redirect",
   status?: number,
   method?: "GET" | "POST",
 ) {
@@ -77,11 +83,13 @@ function startFailed(
       ? "Alcove needs a secure callback URL to start Seats.aero sign-in. Ask the operator to check Settings."
       : phase === "resource_metadata"
         ? `Alcove could not read the Seats.aero sign-in discovery information${http}. Try again later.`
-        : phase === "stored_challenge"
-          ? "The saved Seats.aero connection does not match its current sign-in settings. Ask the operator to check it."
-          : phase === "redirect"
-            ? "Seats.aero returned an invalid sign-in link. No sign-in was opened."
-            : `Seats.aero could not prepare the sign-in${http}. Try again later.`;
+        : phase === "credential_store"
+          ? "Alcove could not read its saved Seats.aero connection. Check that Alcove is running and try again."
+          : phase === "stored_challenge"
+            ? "The saved Seats.aero connection does not match its current sign-in settings. Ask the operator to check it."
+            : phase === "redirect"
+              ? "Seats.aero returned an invalid sign-in link. No sign-in was opened."
+              : `Seats.aero could not prepare the sign-in${http}. Try again later.`;
   return new ProtectedError(502, "travel_oauth_failed", message);
 }
 
@@ -220,10 +228,11 @@ function createTravelOAuth(listenerSignal: AbortSignal, redirectUrl: string, loo
         if (metadata.resource !== seatsAeroEndpoint || !scope) {
           throw failed();
         }
-        phase = "stored_challenge";
+        phase = "credential_store";
         upstreamStatus = undefined;
         upstreamMethod = undefined;
         const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
+        phase = "stored_challenge";
         safeChallenge(store.pendingAuthorizationChallenge, scope);
         const config = transport(redirectUrl, scope);
         await op.revalidate();

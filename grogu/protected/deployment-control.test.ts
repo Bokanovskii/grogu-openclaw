@@ -7,12 +7,14 @@ import { setImmediate as yieldControl } from "node:timers/promises";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   callProtectedDeploymentControl,
+  callProtectedSeatsAeroLogin,
   createProtectedDeploymentControl,
+  seatsAeroLoginAction,
 } from "./deployment-control.js";
 
 async function fixture(
   t: TestContext,
-  handle: (action: string, signal: AbortSignal) => Promise<unknown>,
+  handle: Parameters<typeof createProtectedDeploymentControl>[1],
 ) {
   let control: Awaited<ReturnType<typeof createProtectedDeploymentControl>> | undefined = undefined;
   let closing: Promise<void> | undefined;
@@ -29,6 +31,37 @@ async function fixture(
   control = await createProtectedDeploymentControl(socketPath, handle);
   return { directory, socketPath, close };
 }
+
+test("private Seats.aero control delivers the URL before completion and cancels on disconnect", async (t) => {
+  const url = "https://seats.aero/mcp/oauth/authorize";
+  const resumed = Promise.withResolvers<void>();
+  const disconnected = Promise.withResolvers<void>();
+  const f = await fixture(t, async (action, signal, publish) => {
+    assert.equal(action, seatsAeroLoginAction);
+    signal.addEventListener("abort", () => disconnected.resolve(), { once: true });
+    publish(url);
+    await resumed.promise;
+    signal.throwIfAborted();
+    return { status: "connected" };
+  });
+  const controller = new AbortController();
+  const received = Promise.withResolvers<string>();
+  const result = callProtectedSeatsAeroLogin(f.socketPath, controller.signal, received.resolve);
+  try {
+    assert.equal(await Promise.race([received.promise, result]), url);
+    controller.abort();
+    await assert.rejects(result, { name: "AbortError" });
+    await disconnected.promise;
+  } finally {
+    resumed.resolve();
+  }
+  assert.deepEqual(
+    await callProtectedSeatsAeroLogin(f.socketPath, new AbortController().signal, (next) =>
+      assert.equal(next, url),
+    ),
+    { status: "connected" },
+  );
+});
 
 test("private runtime control carries only fixed empty operations", async (t) => {
   const actions: string[] = [];

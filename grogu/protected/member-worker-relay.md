@@ -41,6 +41,16 @@ Errors contain one fixed `error` code instead of success fields:
 `invalid-request`, `capacity`, `not-found`, `conflict`, `not-ready`, `execution-failed`, or `internal-error`.
 Malformed frames without an admitted envelope close the connection.
 
+Native Seats.aero replies use `seatsResponse` frames bound to the turn and
+request. A `status` frame carries the HTTP status and allowed headers, zero or
+more `data` frames carry up to 48 KiB each, and `end` completes the response.
+After `status`, `error` terminates the HTTP response without a clean EOF.
+The Swift host, Python guest relay, and SDK runner must all recognize these
+phases before the Gateway sends them. Those readers still accept the old
+single-frame reply, so update the worker substrate and SDK runner first,
+including retiring older retained SDK sessions. Roll back the Gateway before
+rolling back those readers. The private protocol version does not change.
+
 | Operation           | Additional request fields                                                        | Success fields                                                                                      |
 | ------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `readiness`         | None                                                                             | `ready: true`                                                                                       |

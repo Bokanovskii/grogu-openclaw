@@ -1,9 +1,7 @@
+import { addAbortListener } from "node:events";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  cancelUnreadResponseBody,
-  readResponseWithLimit,
-} from "../../src/infra/http-response-body.js";
-import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
+import { cancelUnreadResponseBody } from "../../src/infra/http-response-body.js";
+import { MEMBER_WORKER_CHUNK_BYTES, type SeatsResponsePhase } from "./member-worker-contract.js";
 import { resolveTravelOAuthIdentity, seatsAeroEndpoint } from "./travel-oauth.js";
 
 const maxHeaderLength = 256;
@@ -31,20 +29,13 @@ type SeatsAeroAuthority = {
   assertCurrent(): void;
 };
 
-export type SeatsAeroMcpResponse = {
-  status: number;
-  contentType?: string;
-  sessionId?: string;
-  protocolVersion?: string;
-  data?: string;
-};
-
 export type SeatsAeroCall = {
   tool: string;
   phase: "call";
   latencyMs: number;
   credentialMs: number | null;
   responseHeadersMs: number | null;
+  responseBytes: number;
   httpStatus: number | null;
   relayStatus?: number;
   reason?: SeatsAeroRelayFailure;
@@ -54,7 +45,6 @@ type SeatsAeroRelayFailure =
   | "authorization_required"
   | "credential_unavailable"
   | "http_error"
-  | "response_too_large"
   | "unsafe_response"
   | "transport_error"
   | "timeout";
@@ -63,7 +53,7 @@ export type SeatsAeroDiscovery = Omit<SeatsAeroCall, "tool" | "phase"> & {
   phase: "connect" | "list";
 };
 
-class SeatsAeroResponseOverflow extends Error {}
+class UnsafeSeatsAeroResponse extends Error {}
 
 function boundedHeader(value: string | undefined) {
   return value !== undefined && /^[\x21-\x7e]+$/u.test(value) && value.length <= maxHeaderLength;
@@ -97,18 +87,20 @@ function readOperation(
   return undefined;
 }
 
-export async function relaySeatsAeroMcp(
+export async function* relaySeatsAeroMcp(
   request: SeatsAeroMcpRequest,
   authority: SeatsAeroAuthority,
   turnSignal: AbortSignal,
   onCall: (call: SeatsAeroCall) => void,
   onDiscovery?: (discovery: SeatsAeroDiscovery) => void,
-): Promise<SeatsAeroMcpResponse> {
+): AsyncGenerator<SeatsResponsePhase, void> {
   const headers = new Headers({ accept: "application/json, text/event-stream" });
   for (const [index, value] of [request.sessionId, request.protocolVersion].entries()) {
     if (value !== undefined) {
       if (!boundedHeader(value)) {
-        return { status: 400 };
+        yield { phase: "status", status: 400 };
+        yield { phase: "end" };
+        return;
       }
       headers.set(requestHeaders[index]!, value);
     }
@@ -121,11 +113,15 @@ export async function relaySeatsAeroMcp(
       if (!(error instanceof SyntaxError)) {
         throw error;
       }
-      return { status: 400 };
+      yield { phase: "status", status: 400 };
+      yield { phase: "end" };
+      return;
     }
     headers.set("content-type", "application/json");
   } else if (request.method !== "DELETE" || request.body) {
-    return { status: 400 };
+    yield { phase: "status", status: 400 };
+    yield { phase: "end" };
+    return;
   }
   const deadline = AbortSignal.timeout(12_000);
   const signal = AbortSignal.any([turnSignal, deadline]);
@@ -140,14 +136,20 @@ export async function relaySeatsAeroMcp(
   const started = performance.now();
   let credentialMs: number | null = null;
   let responseHeadersMs: number | null = null;
+  let responseBytes = 0;
   let response: Response | undefined;
-  function finish(result: SeatsAeroMcpResponse, reason?: SeatsAeroRelayFailure) {
+  let sentStatus: number | undefined;
+  let reported = false;
+  function finish(reason?: SeatsAeroRelayFailure) {
+    reported = true;
     const details = {
       latencyMs: Math.round(performance.now() - started),
       credentialMs,
       responseHeadersMs,
+      responseBytes,
       httpStatus: response?.status ?? null,
-      ...(response?.status !== result.status && { relayStatus: result.status }),
+      ...(sentStatus !== undefined &&
+        response?.status !== sentStatus && { relayStatus: sentStatus }),
       ...(reason && { reason }),
     };
     if (operation?.phase === "call") {
@@ -155,7 +157,6 @@ export async function relaySeatsAeroMcp(
     } else if (operation) {
       onDiscovery?.({ ...details, ...operation });
     }
-    return result;
   }
   await assertAdmitted();
   try {
@@ -165,7 +166,11 @@ export async function relaySeatsAeroMcp(
     await assertAdmitted();
     signal.throwIfAborted();
     if (!credential) {
-      return finish({ status: 401 }, "authorization_required");
+      sentStatus = 401;
+      finish("authorization_required");
+      yield { phase: "status", status: sentStatus };
+      yield { phase: "end" };
+      return;
     }
     headers.set("authorization", `Bearer ${credential}`);
     const fetchStarted = performance.now();
@@ -194,51 +199,114 @@ export async function relaySeatsAeroMcp(
       signal.throwIfAborted();
     }
     if (!response.ok || !response.body) {
-      return finish(
-        { status: response.status },
+      sentStatus = response.status;
+      finish(
         response.ok ? undefined : authorizationRequired ? "authorization_required" : "http_error",
       );
+      yield { phase: "status", status: sentStatus };
+      yield { phase: "end" };
+      return;
     }
     const upstream = response;
     const forwarded = responseHeaders.map((name) => {
       const value = upstream.headers.get(name);
-      return value !== null && value.length <= maxHeaderLength && !value.includes(credential)
+      return value !== null &&
+        Buffer.byteLength(value) <= maxHeaderLength &&
+        !value.includes(credential)
         ? value
         : undefined;
     });
     const [contentType, sessionId, protocolVersion] = forwarded;
-    const body = await readResponseWithLimit(response, MEMBER_WORKER_CHUNK_BYTES, {
-      signal,
-      onOverflow: () => new SeatsAeroResponseOverflow(),
-    });
-    await assertAdmitted();
-    signal.throwIfAborted();
-    if (body.includes(credential)) {
-      return finish({ status: 502 }, "unsafe_response");
-    }
-    return finish({
+    const statusFrame = {
+      phase: "status",
       status: response.status,
       contentType,
       sessionId,
       protocolVersion,
-      ...(body.length > 0 && { data: body.toString("base64") }),
+    } as const;
+    const secret = Buffer.from(credential);
+    let tail = Buffer.alloc(0);
+    const reader = response.body.getReader();
+    const cancellation = addAbortListener(signal, () => {
+      void reader.cancel().catch(() => undefined);
     });
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        const next = await reader.read();
+        signal.throwIfAborted();
+        if (next.done) {
+          break;
+        }
+        const chunk = Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
+        responseBytes += chunk.length;
+        for (let at = 0; at < chunk.length; at += MEMBER_WORKER_CHUNK_BYTES) {
+          const part = chunk.subarray(at, at + MEMBER_WORKER_CHUNK_BYTES);
+          const candidate = tail.length ? Buffer.concat([tail, part]) : part;
+          if (candidate.includes(secret)) {
+            throw new UnsafeSeatsAeroResponse();
+          }
+          // Retain only the bytes that could start a credential spanning the next slice.
+          const safeBytes = Math.max(0, candidate.length - secret.length + 1);
+          tail = Buffer.from(candidate.subarray(safeBytes));
+          if (safeBytes > 0) {
+            if (sentStatus === undefined) {
+              await assertAdmitted();
+              signal.throwIfAborted();
+              sentStatus = response.status;
+              yield statusFrame;
+            }
+            signal.throwIfAborted();
+            yield { phase: "data", data: candidate.subarray(0, safeBytes).toString("base64") };
+          }
+          signal.throwIfAborted();
+        }
+      }
+      await assertAdmitted();
+      signal.throwIfAborted();
+      if (sentStatus === undefined) {
+        sentStatus = response.status;
+        yield statusFrame;
+      }
+      for (let at = 0; at < tail.length; at += MEMBER_WORKER_CHUNK_BYTES) {
+        signal.throwIfAborted();
+        yield {
+          phase: "data",
+          data: tail.subarray(at, at + MEMBER_WORKER_CHUNK_BYTES).toString("base64"),
+        };
+      }
+      signal.throwIfAborted();
+    } finally {
+      cancellation[Symbol.dispose]();
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+    finish();
   } catch (error) {
     await assertAdmitted();
-    if (!(error instanceof Error)) {
+    if (reported || !(error instanceof Error)) {
       throw error;
     }
-    return finish(
-      { status: deadline.aborted ? 504 : 502 },
-      deadline.aborted
-        ? "timeout"
-        : error instanceof SeatsAeroResponseOverflow
-          ? "response_too_large"
-          : credentialMs === null
-            ? "credential_unavailable"
-            : "transport_error",
-    );
+    const reason = deadline.aborted
+      ? "timeout"
+      : error instanceof UnsafeSeatsAeroResponse
+        ? "unsafe_response"
+        : credentialMs === null
+          ? "credential_unavailable"
+          : "transport_error";
+    if (sentStatus !== undefined) {
+      finish(reason);
+      yield { phase: "error" };
+      return;
+    }
+    sentStatus = deadline.aborted ? 504 : 502;
+    finish(reason);
+    yield { phase: "status", status: sentStatus };
   } finally {
     await cancelUnreadResponseBody(response);
+    if (!reported) {
+      finish(deadline.aborted ? "timeout" : "transport_error");
+    }
   }
+  yield { phase: "end" };
 }

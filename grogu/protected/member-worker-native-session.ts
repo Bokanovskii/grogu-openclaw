@@ -19,6 +19,7 @@ import {
   type MemberWorkerControl,
   type NativeSessionEvent,
   type NativeSessionFrame,
+  type SeatsResponsePhase,
 } from "./member-worker-contract.js";
 import {
   appendNativeSparkyRequest,
@@ -788,6 +789,16 @@ export async function openMemberWorkerNativeSession(options: {
         };
       const sparkyRequests = new Set<string>();
       const seatsRequests = new Set<string>();
+      type SeatsRequest = Extract<NativeSessionEvent, { type: "seatsRequest" }>;
+      const seatsPending: { request: SeatsRequest; limited: boolean }[] = [];
+      let seatsOutput:
+        | { requestId: string; frames: AsyncGenerator<SeatsResponsePhase, void> }
+        | undefined;
+      const closeSeatsOutput = async () => {
+        const output = seatsOutput;
+        seatsOutput = undefined;
+        await output?.frames.return(undefined).catch(onCleanupError);
+      };
       let sparkyInput: { id: string; chunks: Uint8Array[]; bytes: number } | undefined;
       let sparkyOutput: ReturnType<typeof exchangeNativeSparkyResponse> | undefined;
       type SparkyFrame = Awaited<ReturnType<NonNullable<typeof sparkyOutput>["next"]>>;
@@ -874,6 +885,52 @@ export async function openMemberWorkerNativeSession(options: {
               }
             }
           }
+          if (!outbound) {
+            if (!seatsOutput && seatsPending.length) {
+              const { request, limited } = seatsPending.shift()!;
+              const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
+              async function* refuseSeats(): AsyncGenerator<SeatsResponsePhase, void> {
+                yield { phase: "status", status: 429 };
+                yield { phase: "end" };
+              }
+              const frames = limited
+                ? refuseSeats()
+                : relaySeatsAeroMcp(
+                    request,
+                    {
+                      async revalidate() {
+                        await admitted.revalidate();
+                        if (current !== admitted) {
+                          await current.revalidate();
+                        }
+                      },
+                      assertCurrent() {
+                        admitted.assertCurrent();
+                        current.assertCurrent();
+                      },
+                    },
+                    signal,
+                    (call) => {
+                      // Discovery does not spend a tool call or suppress model fallback.
+                      replaySafe = false;
+                      input.onSeatsAeroCall?.(call);
+                    },
+                    input.onSeatsAeroDiscovery,
+                  );
+              seatsOutput = { requestId: request.requestId, frames };
+            }
+            if (seatsOutput) {
+              const { requestId, frames } = seatsOutput;
+              const next = await frames.next();
+              if (next.done) {
+                throw unexpected();
+              }
+              if (next.value.phase === "end" || next.value.phase === "error") {
+                await closeSeatsOutput();
+              }
+              outbound = { type: "seatsResponse", turnId, requestId, ...next.value };
+            }
+          }
           let event: NativeSessionEvent | null = deferred[0] ?? null;
           if (outbound || !event) {
             const received = await exchange(outbound, current, signal, turnId);
@@ -903,12 +960,12 @@ export async function openMemberWorkerNativeSession(options: {
           }
           switch (event?.type) {
             case undefined:
-              if (!sparkyRead?.result) {
+              if (!sparkyRead?.result && !seatsOutput && !seatsPending.length) {
                 await pause(25, undefined, { signal });
               }
               break;
             case "complete":
-              if (sparkyInput || sparkyOutput) {
+              if (sparkyInput || sparkyOutput || seatsOutput || seatsPending.length) {
                 throw unexpected();
               }
               if (input.commitJournal && sealJournal) {
@@ -919,6 +976,7 @@ export async function openMemberWorkerNativeSession(options: {
               completedTurnId = turnId;
               return { type: "complete", text: event.text } as const;
             case "requestFailed":
+              await closeSeatsOutput();
               throw new NativeWorkerRequestFailure(
                 {
                   reason: event.reason,
@@ -1009,43 +1067,21 @@ export async function openMemberWorkerNativeSession(options: {
               await input.onPluginLoad?.(event);
               break;
             case "seatsRequest": {
-              if (!turn.seatsAero || !input.onSeatsAeroCall || seatsRequests.has(event.requestId)) {
+              if (
+                !turn.seatsAero ||
+                !input.onSeatsAeroCall ||
+                seatsRequests.has(event.requestId) ||
+                seatsOutput?.requestId === event.requestId ||
+                seatsPending.some(({ request }) => request.requestId === event.requestId) ||
+                seatsPending.length >= 8
+              ) {
                 throw unexpected();
               }
-              if (seatsRequests.size >= 64) {
-                outbound = {
-                  type: "seatsResponse",
-                  turnId,
-                  requestId: event.requestId,
-                  status: 429,
-                };
-                break;
+              const limited = seatsRequests.size >= 64;
+              if (!limited) {
+                seatsRequests.add(event.requestId);
               }
-              seatsRequests.add(event.requestId);
-              const { relaySeatsAeroMcp } = await import("./seats-aero-mcp.js");
-              const result = await relaySeatsAeroMcp(
-                event,
-                {
-                  async revalidate() {
-                    await admitted.revalidate();
-                    if (current !== admitted) {
-                      await current.revalidate();
-                    }
-                  },
-                  assertCurrent() {
-                    admitted.assertCurrent();
-                    current.assertCurrent();
-                  },
-                },
-                signal,
-                (call) => {
-                  // Discovery does not spend a tool call and must not suppress model fallback.
-                  replaySafe = false;
-                  input.onSeatsAeroCall?.(call);
-                },
-                input.onSeatsAeroDiscovery,
-              );
-              outbound = { type: "seatsResponse", turnId, requestId: event.requestId, ...result };
+              seatsPending.push({ request: event, limited });
               break;
             }
             case "tool": {
@@ -1116,6 +1152,7 @@ export async function openMemberWorkerNativeSession(options: {
           }
         }
       } catch (error) {
+        await closeSeatsOutput();
         const failure =
           !signal.aborted && error instanceof NativeSparkyIdleTimeout
             ? new NativeWorkerRequestFailure({ reason: "timeout", status: null }, false)
@@ -1170,6 +1207,7 @@ export async function openMemberWorkerNativeSession(options: {
         }
       } finally {
         try {
+          await closeSeatsOutput();
           await sparkyOutput?.return(undefined);
         } finally {
           active = false;

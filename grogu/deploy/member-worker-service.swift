@@ -436,7 +436,7 @@ struct ControlRequest {
             "turn": ["turnId", "model", "prompt", "tools"],
             "imageChunk": ["turnId", "mimeType", "data", "last"],
             "sparkyResponse": ["turnId", "requestId", "phase"],
-            "seatsResponse": ["turnId", "requestId", "status"],
+            "seatsResponse": ["turnId", "requestId"],
             "toolResult": ["turnId", "callId", "text"],
             "workspaceFileRead": ["turnId", "callId", "offset"],
             "historyImport": ["turnId", "text", "message"],
@@ -527,17 +527,26 @@ struct ControlRequest {
         if type == "seatsResponse" {
           try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["requestId"]),
             "Invalid native Seats.aero response binding.")
-          _ = try boundedInteger(frame["status"], maximum: 599, minimum: 200)
-          for name in ["contentType", "sessionId", "protocolVersion"] {
-            if let header = frame[name] {
-              keys.insert(name)
-              try require(((header as? String)?.utf8.count ?? 257) <= 256,
-                "Invalid native Seats.aero response header.")
+          let legacy = frame["phase"] == nil
+          if !legacy { keys.insert("phase") }
+          let phase = legacy ? "status" : frame["phase"] as? String
+          switch phase {
+          case "status":
+            keys.insert("status")
+            _ = try boundedInteger(frame["status"], maximum: 599, minimum: 200)
+            for name in ["contentType", "sessionId", "protocolVersion"] {
+              if let header = frame[name] {
+                keys.insert(name)
+                try require(((header as? String)?.utf8.count ?? 257) <= 256,
+                  "Invalid native Seats.aero response header.")
+              }
             }
+          case "data", "end", "error": break
+          default: throw WorkerError.refused("Invalid native Seats.aero response phase.")
           }
-          if frame["data"] != nil {
+          if phase == "data" || (legacy && frame["data"] != nil) {
             keys.insert("data")
-            try require(try !chunk(frame["data"]).isEmpty, "Empty native Seats.aero response body.")
+            try require(try !chunk(frame["data"]).isEmpty, "Empty native Seats.aero response chunk.")
           }
         }
         try require(Set(frame.keys) == keys, "Unexpected native session frame fields.")

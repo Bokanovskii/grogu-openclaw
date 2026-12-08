@@ -154,16 +154,11 @@ export type NativeSessionFrame =
     ))
   | { type: "toolResult"; turnId: string; callId: string; text: string }
   | { type: "workspaceFileRead"; turnId: string; callId: string; offset: number }
-  | {
+  | ({
       type: "seatsResponse";
       turnId: string;
       requestId: string;
-      status: number;
-      contentType?: string;
-      sessionId?: string;
-      protocolVersion?: string;
-      data?: string;
-    }
+    } & SeatsResponsePhase)
   | {
       type: "historyImport";
       turnId: string;
@@ -173,6 +168,17 @@ export type NativeSessionFrame =
   | { type: "historyTruncate"; turnId: string; eventId: string }
   | { type: "park"; turnId: string; resident?: true }
   | { type: "close" };
+
+export type SeatsResponsePhase =
+  | {
+      phase: "status";
+      status: number;
+      contentType?: string;
+      sessionId?: string;
+      protocolVersion?: string;
+    }
+  | { phase: "data"; data: string }
+  | { phase: "end" | "error" };
 
 const nativeId = Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" });
 const nativeWorkspaceFileChunk = {

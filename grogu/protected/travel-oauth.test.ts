@@ -3,12 +3,15 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
+import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { root } from "../../src/infra/fs-safe.js";
 import * as fetchGuard from "../../src/infra/net/fetch-guard.js";
 import type { GuardedFetchOptions } from "../../src/infra/net/fetch-guard.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { openNativeSeatsEndpoint } from "../member-runtime/copilot-native-seats.mjs";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
+import type { SeatsAeroDiscovery } from "./seats-aero-mcp.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 
@@ -291,6 +294,23 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
   assert.equal(calls.filter((url) => url === `${issuer}/token`).length, 2);
 
   let callAttempts = 0;
+  const catalog = Buffer.from(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        tools: Array.from({ length: 28 }, (_, index) => ({
+          name: `fixture_award_tool_${index}`,
+          description: `Tool ${index} ${"東京".repeat(640)}`,
+          inputSchema: { type: "object" },
+        })),
+      },
+    }),
+  );
+  const reflectedCredential = Buffer.from(bearer);
+  let upstreamBody: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let unsafe = false;
+  const fetchLoopback = globalThis.fetch;
   const mockFetch = t.mock.method(
     globalThis,
     "fetch",
@@ -302,7 +322,19 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
         return new Response(null, { status: 429 });
       }
       if (method === "tools/list") {
-        return new Response("x".repeat(MEMBER_WORKER_CHUNK_BYTES + 1), { status: 200 });
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            upstreamBody = controller;
+            controller.enqueue(catalog.subarray(0, MEMBER_WORKER_CHUNK_BYTES + 1));
+          },
+        });
+        return new Response(body, {
+          headers: {
+            "content-type": "application/json",
+            "mcp-protocol-version": "2025-03-26",
+            "mcp-session-id": unsafe ? reflectedCredential.toString() : "fixture-mcp-session",
+          },
+        });
       }
       if (callAttempts++ === 0) {
         throw new TypeError("fixture transport failure");
@@ -315,29 +347,123 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
     assertCurrent: owner.assertCurrent,
     revalidate: async () => owner.assertCurrent(),
   };
-  const discovery = [];
-  for (const [method, expectedStatus] of [
-    ["initialize", 429],
-    ["tools/list", 502],
-  ] as const) {
-    const response = await relaySeatsAeroMcp(
-      { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }) },
-      authority,
-      signal,
-      () => assert.fail("Discovery must not count as a provider tool call."),
-      ({ phase, httpStatus, relayStatus, reason }) => {
-        discovery.push({ phase, httpStatus, relayStatus, reason });
-      },
-    );
-    assert.equal(response.status, expectedStatus);
+  const discovery: Pick<
+    SeatsAeroDiscovery,
+    "phase" | "httpStatus" | "relayStatus" | "reason" | "responseBytes"
+  >[] = [];
+  const turn = { id: randomUUID(), seatsAero: true, acceptingTools: true };
+  const endpointLifetime = new AbortController();
+  let holdResponseOpen = false;
+  let exchange: Promise<void> | undefined;
+  const endpoint = await openNativeSeatsEndpoint({
+    getTurn: () => turn,
+    signal: endpointLifetime.signal,
+    publish(request: Parameters<typeof relaySeatsAeroMcp>[0] & { requestId: string }) {
+      exchange = (async () => {
+        if (holdResponseOpen) {
+          const binding = { turnId: turn.id, requestId: request.requestId };
+          await endpoint.accept({ ...binding, phase: "status", status: 200 });
+          await endpoint.accept({ ...binding, phase: "data", data: "WA==" });
+          return;
+        }
+        for await (const frame of relaySeatsAeroMcp(
+          request,
+          authority,
+          signal,
+          () => assert.fail("Discovery must not count as a provider tool call."),
+          ({ phase, httpStatus, relayStatus, reason, responseBytes }) => {
+            discovery.push({ phase, httpStatus, relayStatus, reason, responseBytes });
+          },
+        )) {
+          await endpoint.accept({ ...frame, turnId: turn.id, requestId: request.requestId });
+        }
+      })();
+      void exchange.catch(() => {});
+    },
+  });
+  t.after(() => endpoint.close());
+  const sdkRequest = (method: string) =>
+    fetchLoopback(endpoint.config.url, {
+      method: "POST",
+      headers: endpoint.config.headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
+      signal: AbortSignal.timeout(5_000),
+    });
+  assert.equal((await sdkRequest("initialize")).status, 429);
+  await exchange;
+  assert.ok(catalog.length > MEMBER_WORKER_CHUNK_BYTES);
+  const listed = await sdkRequest("tools/list");
+  assert.equal(listed.status, 200);
+  assert.equal(listed.headers.get("mcp-session-id"), "fixture-mcp-session");
+  assert.equal(listed.headers.get("mcp-protocol-version"), "2025-03-26");
+  const reader = listed.body!.getReader();
+  // The SDK sees verified bytes while the upstream body is still open.
+  const firstChunk = await reader.read();
+  assert.ok(!firstChunk.done && firstChunk.value.length > 0);
+  upstreamBody!.enqueue(catalog.subarray(MEMBER_WORKER_CHUNK_BYTES + 1));
+  upstreamBody!.close();
+  const chunks = [firstChunk.value];
+  for (let next = await reader.read(); !next.done; next = await reader.read()) {
+    chunks.push(next.value);
   }
+  assert.deepEqual(Buffer.concat(chunks), catalog);
+  await exchange;
+
+  unsafe = true;
+  const unsafeResponse = await sdkRequest("tools/list");
+  assert.equal(unsafeResponse.headers.get("mcp-session-id"), null);
+  const unsafeReader = unsafeResponse.body!.getReader();
+  const prefix = await unsafeReader.read();
+  assert.ok(!prefix.done && prefix.value.length > 0);
+  upstreamBody!.enqueue(reflectedCredential.subarray(0, 2));
+  upstreamBody!.enqueue(reflectedCredential.subarray(2, 6));
+  upstreamBody!.enqueue(reflectedCredential.subarray(6));
+  upstreamBody!.close();
+  const received = [prefix.value];
+  await assert.rejects(async () => {
+    for (let next = await unsafeReader.read(); !next.done; next = await unsafeReader.read()) {
+      received.push(next.value);
+    }
+  }, TypeError);
+  const safePrefix = Buffer.concat(received);
+  assert.deepEqual(safePrefix, catalog.subarray(0, safePrefix.length));
+  await exchange;
   assert.deepEqual(discovery, [
-    { phase: "connect", httpStatus: 429, relayStatus: undefined, reason: "http_error" },
-    { phase: "list", httpStatus: 200, relayStatus: 502, reason: "response_too_large" },
+    {
+      phase: "connect",
+      httpStatus: 429,
+      relayStatus: undefined,
+      reason: "http_error",
+      responseBytes: 0,
+    },
+    {
+      phase: "list",
+      httpStatus: 200,
+      relayStatus: undefined,
+      reason: undefined,
+      responseBytes: catalog.length,
+    },
+    {
+      phase: "list",
+      httpStatus: 200,
+      relayStatus: undefined,
+      reason: "unsafe_response",
+      responseBytes: MEMBER_WORKER_CHUNK_BYTES + 1 + reflectedCredential.length,
+    },
   ]);
+  // A native socket disconnect aborts this lifetime before teardown closes the endpoint.
+  holdResponseOpen = true;
+  const interrupted = await sdkRequest("tools/list");
+  assert.equal(interrupted.status, 200);
+  const drained = endpoint.waitForEnd(turn.id).then(() => true);
+  assert.equal(await Promise.race([drained, nextEventLoopTurn(false)]), false);
+  endpointLifetime.abort();
+  assert.equal(await Promise.race([drained, nextEventLoopTurn(false)]), true);
+  await interrupted.body?.cancel();
   const reported: { tool: string; httpStatus: number | null; relayStatus?: number }[] = [];
-  const callSeats = () =>
-    relaySeatsAeroMcp(
+  const callSeats = async () => {
+    let status: number | undefined;
+    for await (const frame of relaySeatsAeroMcp(
       {
         method: "POST",
         body: JSON.stringify({
@@ -360,10 +486,16 @@ void test("Seats.aero OAuth requests narrow scopes and claims one session-pinned
         }
         reported.push({ tool, httpStatus, ...(relayStatus !== undefined && { relayStatus }) });
       },
-    );
-  assert.equal((await callSeats()).status, 502);
+    )) {
+      if (frame.phase === "status") {
+        status = frame.status;
+      }
+    }
+    return status;
+  };
+  assert.equal(await callSeats(), 502);
   assert.deepEqual(await (await fetchApp(route, { headers })).json(), { state: "connected" });
-  assert.equal((await callSeats()).status, 401);
+  assert.equal(await callSeats(), 401);
   assert.deepEqual(reported, [
     { tool: "search_availability", httpStatus: null, relayStatus: 502 },
     { tool: "search_availability", httpStatus: 401 },

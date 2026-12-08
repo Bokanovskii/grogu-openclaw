@@ -988,13 +988,20 @@ class FramingTest(unittest.TestCase):
                 "prompt": "Answer.", "tools": [], "seatsAero": True}
         reply = {"type": "seatsResponse", "turnId": REQUEST_ID, "requestId": TRANSFER_ID,
                  "status": 200, "contentType": "application/json", "data": "e30="}
+        binding = {key: reply[key] for key in ("type", "turnId", "requestId")}
         def exchange(frame):
             return request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
                            frame=frame)
-        for frame in (turn, reply, {**reply, "status": 502}):
+        for frame in (turn, reply, {**reply, "status": 502},
+                      {**binding, "phase": "status", "status": 200},
+                      {**binding, "phase": "data", "data": "e30="},
+                      {**binding, "phase": "end"}, {**binding, "phase": "error"}):
             protocol.validate_request(exchange(frame))
         for frame in ({**turn, "seatsAero": 1}, {**reply, "requestId": "bad-id"},
-                      {**reply, "data": ""}, {**reply, "authorization": "unexpected"}):
+                      {**reply, "data": ""}, {**reply, "authorization": "unexpected"},
+                      {**reply, "phase": "status"}, {**binding, "phase": "data", "data": ""},
+                      {**binding, "phase": "status", "status": 200, "sessionId": "\ud800"},
+                      {**binding, "phase": "end", "status": 200}):
             with self.assertRaises(protocol.Refused):
                 protocol.validate_request(exchange(frame))
 

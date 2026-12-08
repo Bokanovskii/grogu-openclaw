@@ -1903,7 +1903,10 @@ test("native workspace publication binds exact binary chunks to the active tool 
 test("native Seats discovery preserves model fallback and requires turn admission", async (t) => {
   const { scope } = invocation();
   const requestId = randomUUID();
-  const relaySeatsAeroMcp = t.mock.fn(async () => ({ status: 200 }));
+  const relaySeatsAeroMcp = t.mock.fn(async function* () {
+    yield { phase: "status", status: 200 };
+    yield { phase: "end" };
+  });
   t.mock.module("./seats-aero-mcp.js", { namedExports: { relaySeatsAeroMcp } });
   const { broker } = fixture(async (request) => {
     if (request.op === "readiness.native") {
@@ -1931,7 +1934,11 @@ test("native Seats discovery preserves model fallback and requires turn admissio
       }
       if (frame?.type === "seatsResponse") {
         assert.equal(frame.requestId, requestId);
-        assert.equal(frame.status, 200);
+        if (frame.phase === "status") {
+          assert.equal(frame.status, 200);
+          return { admitted: true, frame: null };
+        }
+        assert.equal(frame.phase, "end");
         return {
           admitted: true,
           frame: {

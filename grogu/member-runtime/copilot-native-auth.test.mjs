@@ -1812,7 +1812,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
   const endpoint = await openNativeSeatsEndpoint({
     getTurn: () => turn,
     signal,
-    publish(frame) {
+    async publish(frame) {
       const rpc = frame.body ? JSON.parse(frame.body) : {};
       calls.push({
         method: rpc.method ?? frame.method,
@@ -1820,7 +1820,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         args: rpc.params?.arguments,
       });
       if (!providerReady) {
-        endpoint.accept({ ...frame, status: 503 });
+        await endpoint.accept({ ...frame, status: 503 });
         return;
       }
       const result =
@@ -1845,16 +1845,22 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
                 ],
               }
             : { content: [{ type: "text", text: availability }] };
-      endpoint.accept({
+      await endpoint.accept({
         ...frame,
+        phase: "status",
         status: rpc.id === undefined ? 202 : 200,
-        ...(rpc.id !== undefined && {
-          contentType: "application/json",
+        ...(rpc.id !== undefined && { contentType: "application/json" }),
+      });
+      if (rpc.id !== undefined) {
+        await endpoint.accept({
+          ...frame,
+          phase: "data",
           data: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result })).toString(
             "base64",
           ),
-        }),
-      });
+        });
+      }
+      await endpoint.accept({ ...frame, phase: "end" });
     },
   });
   t.after(() => endpoint.close());

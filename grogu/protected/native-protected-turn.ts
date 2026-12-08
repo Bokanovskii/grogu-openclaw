@@ -80,7 +80,6 @@ const seatsDiscoveryReason = {
   authorization_required: "Sign-in required",
   credential_unavailable: "Could not load the connection",
   http_error: "Seats.aero rejected the request",
-  response_too_large: "Response exceeded the relay limit",
   unsafe_response: "Response was blocked by the relay",
   transport_error: "Network error",
   timeout: "Request timed out",

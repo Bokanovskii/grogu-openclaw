@@ -25,6 +25,7 @@ import type { OnProtectedResponseSettled } from "./server.js";
 
 const acceptanceAction = "member-worker-acceptance";
 export const ownerCopilotQualificationAction = "qualify-owner-copilot";
+export const seatsAeroLoginAction = "seats-aero-login";
 const storageAlertActions = {
   "host-storage-alert-20": { thresholdGiB: 20 },
   "host-storage-alert-30": { thresholdGiB: 30 },
@@ -86,6 +87,7 @@ const actionsByTarget = {
     "drain",
     acceptanceAction,
     ownerCopilotQualificationAction,
+    seatsAeroLoginAction,
     ...Object.keys(storageAlertActions),
   ],
   entry: ["begin", "ready", "status", "probe"],
@@ -101,6 +103,9 @@ function controlActions(target: DeploymentControlTarget) {
 }
 
 function operationTimeout(action: string) {
+  if (action === seatsAeroLoginAction) {
+    return 12 * 60_000;
+  }
   if (getStorageAlertAction(action)) {
     return 35_000;
   }
@@ -143,7 +148,7 @@ function readDisclosureTarget(headers: IncomingHttpHeaders): ProtectedChatTarget
 
 export async function createProtectedDeploymentControl(
   socketPath: string,
-  handle: (action: string, signal: AbortSignal) => Promise<unknown>,
+  handle: (action: string, signal: AbortSignal, publish: (url: string) => void) => Promise<unknown>,
   target: DeploymentControlTarget = "runtime",
   entryDisclosures?: EntryDisclosures,
   closeEntryDisclosure?: CloseEntryDisclosure,
@@ -283,10 +288,28 @@ export async function createProtectedDeploymentControl(
       operations.set(controller, operation);
       return;
     }
+    const login = action === seatsAeroLoginAction;
+    const writeLoginFrame = (frame: unknown) => {
+      controller.signal.throwIfAborted();
+      if (!login) {
+        throw new Error("This control action does not stream sign-in results.");
+      }
+      const line = JSON.stringify(frame);
+      if (typeof line !== "string" || Buffer.byteLength(line) > 16_000) {
+        throw new Error("Private sign-in response exceeded its bound.");
+      }
+      if (!response.headersSent) {
+        response.writeHead(200, {
+          "content-type": "application/x-ndjson",
+          "cache-control": "no-store",
+        });
+      }
+      response.write(`${line}\n`);
+    };
     const operation = Promise.resolve()
       .then(() => {
         if (!disclosures) {
-          return handle(action, controller.signal);
+          return handle(action, controller.signal, (url) => writeLoginFrame({ url }));
         }
         controller.signal.throwIfAborted();
         const disclosureTarget = readDisclosureTarget(request.headers);
@@ -307,6 +330,11 @@ export async function createProtectedDeploymentControl(
       })
       .then((result) => {
         controller.signal.throwIfAborted();
+        if (login) {
+          writeLoginFrame({ result });
+          response.end();
+          return;
+        }
         const bytes = JSON.stringify(result);
         if (typeof bytes !== "string" || Buffer.byteLength(bytes) > 64_000) {
           throw new Error("Private deployment result exceeded its bound or was invalid.");
@@ -320,9 +348,15 @@ export async function createProtectedDeploymentControl(
         }
       })
       .catch(() => {
-        process.stderr.write("Protected deployment control failed. Inspect the service logs.\n");
+        if (!login || !controller.signal.aborted) {
+          process.stderr.write("Protected deployment control failed. Inspect the service logs.\n");
+        }
         if (!response.destroyed) {
-          response.writeHead(503).end();
+          if (response.headersSent) {
+            response.destroy();
+          } else {
+            response.writeHead(503).end();
+          }
         }
       })
       .finally(() => {
@@ -368,6 +402,69 @@ export class DeploymentControlHttpError extends Error {
   constructor(readonly statusCode: number | undefined) {
     super("Deployment control refused the operation. Inspect the service logs.");
   }
+}
+
+export function callProtectedSeatsAeroLogin(
+  socketPath: string,
+  signal: AbortSignal,
+  publishUrl: (url: string) => void,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(
+      {
+        socketPath,
+        path: `/${seatsAeroLoginAction}`,
+        method: "POST",
+        timeout: operationTimeout(seatsAeroLoginAction),
+        signal,
+      },
+      async (response) => {
+        try {
+          if (response.statusCode !== 200) {
+            throw new DeploymentControlHttpError(response.statusCode);
+          }
+          let bytes = 0;
+          let pending = "";
+          let published = false;
+          let result: unknown;
+          response.setEncoding("utf8");
+          for await (const chunk of response) {
+            bytes += Buffer.byteLength(chunk);
+            if (bytes > 32_002) {
+              throw new Error("Private sign-in response exceeded its bound.");
+            }
+            const lines = (pending + chunk).split("\n");
+            pending = lines.pop() ?? "";
+            for (const line of lines) {
+              const frame: unknown = JSON.parse(line);
+              if (frame && typeof frame === "object" && result === undefined) {
+                if ("url" in frame && typeof frame.url === "string" && !published) {
+                  published = true;
+                  publishUrl(frame.url);
+                  continue;
+                }
+                if ("result" in frame && frame.result !== undefined) {
+                  result = frame.result;
+                  continue;
+                }
+              }
+              throw new Error("Invalid private sign-in response.");
+            }
+          }
+          if (pending || result === undefined) {
+            throw new Error("Private sign-in response ended before completion.");
+          }
+          resolve(result);
+        } catch (error) {
+          response.destroy();
+          reject(error);
+        }
+      },
+    );
+    request.on("error", reject);
+    request.on("timeout", () => request.destroy(new Error("Seats.aero sign-in timed out.")));
+    request.end();
+  });
 }
 
 function callControl(

@@ -16,9 +16,10 @@ import {
   createProtectedRuntimeDisclosureTransport,
   getStorageAlertAction,
   ownerCopilotQualificationAction,
+  seatsAeroLoginAction,
 } from "./deployment-control.js";
 import { readSettingsJson } from "./deployment-settings.js";
-import { publicError } from "./errors.js";
+import { ProtectedError, publicError } from "./errors.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
 import { MemberWorkerFailure } from "./member-worker-contract.js";
@@ -603,9 +604,10 @@ async function startProtectedRuntimeWithEntries({
   policySync.trigger();
   const entryDisclosures = disclosureTransport?.bind(app, runtimeLifetime.signal);
   const server = createProtectedServer(origin, entryDisclosures?.fetch ?? app.fetch, staticClient);
+  let seatsAeroLoginActive = false;
   const deploymentControl = await createProtectedDeploymentControl(
     path.join(path.dirname(configPath), "runtime-control.sock"),
-    async (action, signal) => {
+    async (action, signal, publishUrl) => {
       stateOwner.assertCurrent();
       const storageAlert = getStorageAlertAction(action);
       let result: unknown;
@@ -613,6 +615,40 @@ async function startProtectedRuntimeWithEntries({
         result = await scriptAcceptance.run(signal);
       } else if (action === ownerCopilotQualificationAction) {
         result = await app.qualifyOwnerCopilot(signal);
+      } else if (action === seatsAeroLoginAction) {
+        if (!settings.ownerSubject) {
+          return {
+            status: "failed",
+            message: "Configure the protected Alcove owner before connecting Seats.aero.",
+          };
+        }
+        if (seatsAeroLoginActive) {
+          return {
+            status: "failed",
+            message: "Another Seats.aero sign-in is running. Finish or cancel it first.",
+          };
+        }
+        seatsAeroLoginActive = true;
+        try {
+          const { runProtectedTravelLoopbackLogin } = await import("./travel-oauth.js");
+          stateOwner.assertCurrent();
+          signal.throwIfAborted();
+          await runProtectedTravelLoopbackLogin(
+            AbortSignal.any([signal, runtimeLifetime.signal]),
+            publishUrl,
+          );
+          result = { status: "connected" };
+        } catch (error) {
+          if (!(error instanceof ProtectedError)) {
+            throw error;
+          }
+          result =
+            error.code === "travel_oauth_connected"
+              ? { status: "already-connected" }
+              : { status: "failed", message: error.message };
+        } finally {
+          seatsAeroLoginActive = false;
+        }
       } else if (action === "drain") {
         scriptAcceptance.beginClose();
         result = await app.drainUserRequests();

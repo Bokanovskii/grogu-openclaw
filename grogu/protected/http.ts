@@ -28,7 +28,7 @@ import {
   isProtectedReturnSideChat,
   isProtectedSteer,
   isProtectedTurnRequest,
-  ProtectedTurnRequestSchema,
+  PROTECTED_TURN_TEXT_LIMIT,
   isProtectedChatDeleteRequest,
   isProtectedFileAction,
   isProtectedForegroundCalendarListInput,
@@ -1937,7 +1937,7 @@ export function createProtectedHttp(options: {
         `${JSON.stringify({
           event: "protected_main_journal_migration",
           outcome: versionAfter ? "committed" : requiresReconciliation ? "uncertain" : "failed",
-          ...(requiresReconciliation && { requiresReconciliation: true }),
+          requiresReconciliation: requiresReconciliation ? true : undefined,
           trigger,
           chatId,
           legacyChatVersion: String(entry.updatedAt),
@@ -3082,7 +3082,7 @@ export function createProtectedHttp(options: {
       proposeNextCheck,
       decideNotification,
       completeAutomation,
-      textLimit = 16_000,
+      textLimit = PROTECTED_TURN_TEXT_LIMIT,
     } = context;
     const researchPass = context.researchLane !== undefined;
     if (
@@ -6207,10 +6207,7 @@ export function createProtectedHttp(options: {
       }
       await authority.revalidate();
     }
-    const textLimit = ProtectedTurnRequestSchema.properties.text.maxLength;
-    if (textLimit === undefined) {
-      throw new Error("Protected turn text requires an explicit limit.");
-    }
+    const textLimit = PROTECTED_TURN_TEXT_LIMIT;
     let prompt = [
       `Automation: ${definition.name}`,
       managed ? managedResearchInstructions : definition.instructions,

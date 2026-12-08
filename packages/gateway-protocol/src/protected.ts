@@ -141,10 +141,11 @@ export const ProtectedAgentCatalogV1Schema = node({
   defaultAgentId: protectedAgentId,
   agents: Type.Array(ProtectedAgentV1Schema),
 });
+export const PROTECTED_TURN_TEXT_LIMIT = 16_000;
 export const ProtectedTurnRequestSchema = node({
   account: Type.Optional(Type.Literal("server")),
   accountGrantId: Type.Optional(id),
-  text: Type.String({ maxLength: 16000 }),
+  text: Type.String({ maxLength: PROTECTED_TURN_TEXT_LIMIT }),
   timeZone: Type.Optional(
     Type.String({ minLength: 1, maxLength: 64, pattern: "^[A-Za-z][A-Za-z0-9_+/-]*$" }),
   ),

@@ -78,6 +78,7 @@ export const requestSchema = Type.Union([
   object({
     action: Type.Literal("lookup"),
     query: nonblank(500),
+    status: Type.Optional(status),
     sessionKey: Type.Optional(session.sessionKey),
     category: Type.Optional(nonblank(80)),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),

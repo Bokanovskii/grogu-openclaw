@@ -258,6 +258,7 @@ export class Records {
 
   index(id: string) {
     const topic = this.topic(id);
+    const { aliases, tags } = this.links(id);
     executeSqliteQuerySync(
       this.db,
       this.query.deleteFrom("topic_search").where("topicId", "=", id),
@@ -266,9 +267,14 @@ export class Records {
       this.db,
       this.query.insertInto("topic_search").values({
         topicId: id,
-        title: topic.title,
-        aliases: this.links(id).aliases.join("\n"),
-        summary: `${topic.why}\n${topic.notes}`,
+        title:
+          this.member && topic.shortTitle && topic.shortTitle !== topic.title
+            ? `${topic.title}\n${topic.shortTitle}`
+            : topic.title,
+        aliases: (this.member ? [...aliases, ...tags] : aliases).join("\n"),
+        summary: this.member
+          ? `${topic.why}\n${topic.notes}\n${topic.completionRule ?? ""}\n${topic.brief.slice(0, 4_000)}`
+          : `${topic.why}\n${topic.notes}`,
       }),
     );
   }

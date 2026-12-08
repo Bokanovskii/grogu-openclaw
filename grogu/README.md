@@ -697,6 +697,9 @@ default package caches. The sweep runs pnpm store and cache pruning and npm
 cache verification as that same operator, with no root access to those caches.
 The job also runs `pnpm store prune` as `groguProtected` against only that
 account's package store. It holds the protected release lock during that prune.
+The five-minute job also prunes this store after each settled backend activation,
+even if the daily prune already ran. It waits for Alcove to report ready and
+records the activation only after the prune succeeds.
 
 Run the release producer with `stage release FULL_SOURCE_COMMIT COMMAND`.
 Use `GROGU_STAGE` for temporary release inputs and receipts. A successful

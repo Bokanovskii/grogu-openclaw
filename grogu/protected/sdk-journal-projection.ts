@@ -15,6 +15,7 @@ export const sdkJournalImageFilename = /^sdk-image-[a-f0-9-]{36}-[0-9]+$/u;
 
 export type SdkJournalProjection = {
   messages: ProtectedMessage[];
+  messageTimes: ReadonlyMap<string, number>;
   userEventByMessageId: ReadonlyMap<string, string>;
   images: ReadonlyMap<string, SdkJournalImage>;
   lastMessageId?: string;
@@ -263,6 +264,14 @@ export async function projectSdkJournal(
   imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
 ): Promise<SdkJournalProjection> {
   const messages: ProtectedMessage[] = [];
+  const messageTimes = new Map<string, number>();
+  const append = (message: ProtectedMessage, timestamp: unknown) => {
+    messages.push(message);
+    const time = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
+    if (Number.isFinite(time)) {
+      messageTimes.set(message.id, time);
+    }
+  };
   const userEventByMessageId = new Map<string, string>();
   const replyByUserId = new Map<string, ProtectedMessage>();
   const replyUserByMessageId = new Map<string, string>();
@@ -274,7 +283,12 @@ export async function projectSdkJournal(
   let currentUserId: string | undefined;
   let lastMessageId: string | undefined;
   let activeTurn: { userId: string; turnId: string } | undefined;
-  const markOutcome = (userId: string, id: string, status: "failed" | "interrupted") => {
+  const markOutcome = (
+    userId: string,
+    id: string,
+    status: "failed" | "interrupted",
+    timestamp: unknown,
+  ) => {
     const reply = replyByUserId.get(userId);
     if (reply) {
       if (reply.status !== "failed") {
@@ -282,7 +296,7 @@ export async function projectSdkJournal(
       }
     } else {
       const message: ProtectedMessage = { id, role: "assistant", text: "", status };
-      messages.push(message);
+      append(message, timestamp);
       replyByUserId.set(userId, message);
     }
   };
@@ -329,7 +343,7 @@ export async function projectSdkJournal(
       }
       lastMessageId = legacy.id;
       if (!isHiddenSdkJournalOperation(legacy)) {
-        messages.push(publicImportedMessage(legacy, data.content));
+        append(publicImportedMessage(legacy, data.content), event.timestamp);
       }
       if (legacy.role === "user") {
         userEventByMessageId.set(legacy.id, event.id);
@@ -391,19 +405,22 @@ export async function projectSdkJournal(
             return [metadata];
           })
         : [];
-      messages.push({
-        ...(legacy?.native && publicImportedMessage(legacy, data.content)),
-        id,
-        role: "user",
-        text: data.content,
-        requestId: data.clientTurnId,
-        ...(attachments.length > 0 && !legacy?.attachments && { attachments }),
-      });
+      append(
+        {
+          ...(legacy?.native && publicImportedMessage(legacy, data.content)),
+          id,
+          role: "user",
+          text: data.content,
+          requestId: data.clientTurnId,
+          ...(attachments.length > 0 && !legacy?.attachments && { attachments }),
+        },
+        event.timestamp,
+      );
       lastMessageId = id;
     } else if (event.type === "assistant.turn_start" && typeof data.turnId === "string") {
       activeTurn = currentUserId ? { userId: currentUserId, turnId: data.turnId } : undefined;
     } else if (event.type === "abort" && activeTurn) {
-      markOutcome(activeTurn.userId, event.id, "interrupted");
+      markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
       activeTurn = undefined;
     } else if (
       event.type === "assistant.reasoning" &&
@@ -440,7 +457,7 @@ export async function projectSdkJournal(
           text: data.content,
           ...(thought ? { reasoning: thought } : {}),
         };
-        messages.push(reply);
+        append(reply, event.timestamp);
         lastMessageId = reply.id;
         replyByUserId.set(userId, reply);
         replyUserByMessageId.set(reply.id, userId);
@@ -464,7 +481,7 @@ export async function projectSdkJournal(
       typeof data.originatingMessageId === "string" &&
       userEventByMessageId.has(data.originatingMessageId)
     ) {
-      markOutcome(data.originatingMessageId, event.id, "failed");
+      markOutcome(data.originatingMessageId, event.id, "failed", event.timestamp);
     }
   }
   const images = new Map<string, SdkJournalImage>();
@@ -491,6 +508,7 @@ export async function projectSdkJournal(
   }
   return {
     messages,
+    messageTimes,
     userEventByMessageId,
     images,
     lastMessageId,

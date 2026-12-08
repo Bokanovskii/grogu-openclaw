@@ -1,7 +1,10 @@
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
-import { CHAT_MESSAGE_MAX_CHARS } from "../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import {
+  CHAT_HISTORY_MAX_ENTRIES,
+  CHAT_MESSAGE_MAX_CHARS,
+} from "../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import {
   ChatHistoryParamsSchema,
   ChatPendingInputsPageSchema,
@@ -14,6 +17,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { capArrayByJsonBytes } from "../../gateway/session-transcript-readers.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  resolveHistoryAnchorPageRange,
+  resolveTranscriptPageEnd,
+} from "../../sessions/transcript-anchor-page.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
 import {
@@ -38,6 +45,7 @@ import {
 } from "./in-process-gateway.js";
 import {
   getHostSessionAccess,
+  type HostSessionTranscriptMessage,
   resolveSessionToolTargetAgentId,
   runWithScopedSessionAccess,
 } from "./scoped-session-access.js";
@@ -119,6 +127,45 @@ type ChatHistoryPaginationMetadata = Partial<
 >;
 type ChatHistoryReadResult = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs"> &
   ChatHistoryPaginationMetadata & { sessionId?: string };
+
+function projectHostHistoryMessage(message: HostSessionTranscriptMessage, index: number) {
+  return {
+    role: message.role,
+    content: message.text,
+    ...(message.timestamp !== undefined ? { timestamp: message.timestamp } : {}),
+    __openclaw: { id: message.id, seq: index + 1 },
+  };
+}
+
+function pageHostHistory(
+  messages: readonly HostSessionTranscriptMessage[],
+  params: { sessionId: string; limit?: number; offset?: number; messageId?: string },
+): ChatHistoryReadResult {
+  const { sessionId, offset, messageId } = params;
+  const totalMessages = messages.length;
+  const limit = Math.min(params.limit ?? 200, CHAT_HISTORY_MAX_ENTRIES);
+  let end = resolveTranscriptPageEnd(totalMessages, { offset });
+  let start = Math.max(0, end - limit);
+  if (messageId) {
+    const anchor = messages.findIndex(({ id }) => id === messageId);
+    if (anchor === -1) {
+      return { sessionId, messages: [], totalMessages };
+    }
+    const range = resolveHistoryAnchorPageRange(totalMessages, anchor, { maxMessages: limit });
+    start = range.readStart + Number(range.hasOverreadContext);
+    end = range.endExclusive;
+  }
+  return {
+    sessionId,
+    totalMessages,
+    messages: messages
+      .slice(start, end)
+      .map((message, index) => projectHostHistoryMessage(message, start + index)),
+    ...(offset !== undefined
+      ? { offset, nextOffset: totalMessages - start, hasMore: start > 0 }
+      : {}),
+  };
+}
 
 function boundPendingInputs(page: ChatPendingInputsPage) {
   // Pending input is context for an intentional next action, never executable
@@ -441,9 +488,15 @@ export function createSessionsHistoryTool(opts?: {
           }),
         });
       }
-      if (getHostSessionAccess() && sessionId && sessionId !== access.expectedSessionId) {
+      const host = getHostSessionAccess();
+      if (host && sessionId && sessionId !== access.expectedSessionId) {
         return jsonResult({ status: "forbidden", error: "Session is not available." });
       }
+      const expectedSessionId = access.expectedSessionId;
+      const hostTranscript =
+        host?.transcript?.sessionKey === resolvedKey && expectedSessionId
+          ? { owner: host.transcript, sessionId: expectedSessionId }
+          : undefined;
 
       if (textCursor && messageId) {
         const read = prepareSessionsHistoryTextRead({
@@ -473,6 +526,19 @@ export function createSessionsHistoryTool(opts?: {
             expectedSessionId: access.expectedSessionId,
             targetSessionKey: resolvedKey,
             run: async () => {
+              if (hostTranscript) {
+                const messages = await hostTranscript.owner.read(hostTranscript.sessionId);
+                if (messages) {
+                  const index = messages.findIndex(({ id }) => id === messageId);
+                  const message = messages[index];
+                  return read.finish(
+                    message
+                      ? { ok: true, message: projectHostHistoryMessage(message, index) }
+                      : { ok: false, unavailableReason: "not_found" },
+                    hostTranscript.sessionId,
+                  );
+                }
+              }
               const physicalSessionId =
                 read.sessionId ??
                 (
@@ -514,8 +580,19 @@ export function createSessionsHistoryTool(opts?: {
         agentId: targetAgentId,
         expectedSessionId: access.expectedSessionId,
         targetSessionKey: resolvedKey,
-        run: async () =>
-          await gatewayCall<ChatHistoryReadResult>({
+        run: async () => {
+          if (hostTranscript) {
+            const messages = await hostTranscript.owner.read(hostTranscript.sessionId);
+            if (messages) {
+              return pageHostHistory(messages, {
+                sessionId: hostTranscript.sessionId,
+                limit,
+                offset: paginationOffset,
+                messageId,
+              });
+            }
+          }
+          return await gatewayCall<ChatHistoryReadResult>({
             method: "chat.history",
             params: {
               sessionKey: resolvedKey,
@@ -526,7 +603,8 @@ export function createSessionsHistoryTool(opts?: {
               ...(messageId ? { messageId } : {}),
               ...(sessionId ? { sessionId } : {}),
             },
-          }),
+          });
+        },
       });
       const rawMessages = Array.isArray(result?.messages) ? result.messages : [];
       const pending = result?.pendingInputs ? boundPendingInputs(result.pendingInputs) : undefined;

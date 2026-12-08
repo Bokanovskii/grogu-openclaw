@@ -147,6 +147,17 @@ function encryptedSearchSnippet(
     : `${prefix}${tail}`;
 }
 
+export function prepareTranscriptSearchSnippet(
+  query: string,
+  match?: SessionTranscriptSearchParams["match"],
+): (text: string) => string | undefined {
+  const terms = query
+    .split(/\s+/u)
+    .map((term) => searchWords(term).map((word) => word.value))
+    .filter((term) => term.length > 0);
+  return (text) => encryptedSearchSnippet(text, terms, match);
+}
+
 /** Query a captured disk owner off-thread; reconciliation remains host-owned. */
 export async function searchSessionTranscripts(
   params: SessionTranscriptSearchParams,
@@ -455,10 +466,7 @@ export function searchSessionTranscriptsReadOnlySync(
                   parameter((row) => row.seq),
                 ),
             );
-            const terms = query
-              .split(/\s+/u)
-              .map((term) => searchWords(term).map((word) => word.value))
-              .filter((term) => term.length > 0);
+            const findSnippet = prepareTranscriptSearchSnippet(query, params.match);
             const hits: SessionTranscriptSearchResult["hits"] = [];
             let truncated = candidates.length > ENCRYPTED_SEARCH_MAX_ROWS;
             let readBytes = 0;
@@ -483,7 +491,7 @@ export function searchSessionTranscriptsReadOnlySync(
               if (!entry || (params.role && entry.role !== params.role)) {
                 continue;
               }
-              const snippet = encryptedSearchSnippet(entry.text, terms, params.match);
+              const snippet = findSnippet(entry.text);
               if (snippet === undefined) {
                 continue;
               }

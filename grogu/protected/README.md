@@ -5698,8 +5698,9 @@ Shared tools are `web_search`, `web_fetch`, `show_widget`, `sessions_list`,
 signed-in member's own chats, the public web, and widgets in the current chat.
 Session tools recheck the profile and exact chat incarnation, so another
 member's chats are unavailable. Use `current` to read or search the current
-chat and `main` for the member's Main chat. Search also matches an unfinished
-last word. `sessions_send` can steer only an active
+chat and `main` for the member's Main chat. Main uses its committed SDK journal
+for history and search, including posted automation results. Search also matches
+an unfinished last word. `sessions_send` can steer only an active
 permitted chat while the current request remains authorized; it cannot start an
 idle or detached run. Tools that need credentials the service does not hold,
 such as image, PDF, speech, video, and music generation, stay off.

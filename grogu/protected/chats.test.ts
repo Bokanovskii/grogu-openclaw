@@ -7,6 +7,9 @@ import { test, type TestContext } from "node:test";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withTranscriptWriteBudget } from "../../src/agents/sessions/transcript-write-budget.js";
 import { createInitialSubagentSession } from "../../src/agents/subagents/spawn/subagent-spawn-session-patch.js";
+import { withHostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
+import { createSessionsHistoryTool } from "../../src/agents/tools/sessions-history-tool.js";
+import { createSessionsSearchTool } from "../../src/agents/tools/sessions-search-tool.js";
 import { makeZeroUsageSnapshot } from "../../src/agents/usage.js";
 import {
   createSessionEntryWithTranscript,
@@ -231,6 +234,7 @@ test("Main journal import must resolve stored notification targets before publis
                   `${JSON.stringify({
                     id: randomUUID(),
                     type: `${message.role}.message`,
+                    timestamp: new Date().toISOString(),
                     data:
                       message.role === "assistant"
                         ? { messageId: message.messageId, content: message.text }
@@ -304,7 +308,10 @@ test("Main journal import must resolve stored notification targets before publis
   const append = {
     type: "append",
     operationId: "test:main-append",
-    message: { text: "A second synthetic result.", status: "complete" },
+    message: {
+      text: "A second synthetic result.\nAuthorization: Bearer syntheticopaquecredential0123456789",
+      status: "complete",
+    },
   } as const;
   const posted = await runEdit(append);
   assert.equal((await runEdit(append)).generation, posted.generation);
@@ -322,6 +329,78 @@ test("Main journal import must resolve stored notification targets before publis
     sessionId: chatId,
   });
   assert.ok(!JSON.stringify(legacy).includes(append.message.text));
+  const mainScope = chats.scope(authority, chatId);
+  const reader = await chats.create(authority, "Reader", "grogu");
+  const readerScope = chats.scope(authority, reader.id);
+  assert.ok(receipt?.messageId);
+  const postedMessageId = receipt.messageId;
+  for (const { requester, reference } of [
+    { requester: mainScope, reference: "current" },
+    { requester: readerScope, reference: "main" },
+  ]) {
+    const toolOptions = {
+      agentSessionKey: requester.sessionKey,
+      config: { session: { store: mainScope.storePath } },
+      async callGateway() {
+        assert.fail("Journal-only tool reads must not use the legacy transcript.");
+      },
+    };
+    const results = await withHostSessionAccess(
+      {
+        ...authority,
+        creatorProfileId: authority.profileId,
+        transcriptSearchMatch: "prefix",
+        transcript: {
+          sessionKey: mainScope.sessionKey,
+          read: (expectedSessionId) =>
+            chats.readCommittedMainToolTranscript(authority, chatId, expectedSessionId),
+        },
+        async resolve({ requesterSessionKey, reference: target }) {
+          if (
+            requesterSessionKey === requester.sessionKey &&
+            (target === "main" || target === mainScope.sessionKey)
+          ) {
+            return { ...mainScope, sessionId: chatId };
+          }
+          return undefined;
+        },
+      },
+      async (): Promise<{
+        history: unknown;
+        text: unknown;
+        search: unknown;
+        credentialSearch: unknown;
+      }> => {
+        const history = createSessionsHistoryTool(toolOptions);
+        const search = createSessionsSearchTool(toolOptions);
+        const anchor = { sessionKey: reference, messageId: postedMessageId };
+        return {
+          history: (await history.execute("history", { ...anchor, limit: 1 })).details,
+          text: (await history.execute("text", { ...anchor, textCursor: "start" })).details,
+          search: (
+            await search.execute("search", {
+              sessionKey: reference,
+              query: "second synthet",
+            })
+          ).details,
+          credentialSearch: (
+            await search.execute("credential-search", {
+              sessionKey: reference,
+              query: "syntheticopaquecredential",
+            })
+          ).details,
+        };
+      },
+    );
+    assert.match(JSON.stringify(results.history), /A second synthetic result/);
+    assert.match(JSON.stringify(results.text), /A second synthetic result/);
+    const search = results.search;
+    assert.ok(isRecord(search) && Array.isArray(search.results));
+    assert.equal(search.results[0]?.messageId, postedMessageId);
+    assert.ok(search.results[0]?.timestamp > 0);
+    assert.ok(isRecord(results.credentialSearch));
+    assert.deepEqual(results.credentialSearch.results, []);
+  }
   const nextBindingId = randomUUID();
   const nextBinding = {
     ...binding,

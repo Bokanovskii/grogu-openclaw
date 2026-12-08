@@ -10,6 +10,13 @@ import { resolveSessionAgentIds } from "../agent-scope.js";
 
 type HostSessionAccessAction = "list" | "history" | "send" | "status" | "search";
 
+export type HostSessionTranscriptMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  timestamp?: number;
+};
+
 export type HostSessionAccess = {
   assertCurrent: () => void;
   revalidate: () => Promise<void>;
@@ -25,6 +32,13 @@ export type HostSessionAccess = {
   /** Excludes memory side effects for this turn and its children, not transcript compaction. */
   readonly memoryDisabled?: true;
   readonly transcriptSearchMatch?: "prefix";
+  /** Optional authoritative transcript for a host-owned session using a different store. */
+  readonly transcript?: {
+    sessionKey: string;
+    read: (
+      expectedSessionId: string,
+    ) => Promise<readonly HostSessionTranscriptMessage[] | undefined>;
+  };
   postResult?: (request: {
     reference: string;
     message: string;

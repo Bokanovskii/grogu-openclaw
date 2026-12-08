@@ -4003,6 +4003,7 @@ export function createProtectedHttp(options: {
           }
         : undefined;
     const profileSessionPrefix = chats.scope(runAuthority, "").sessionKey;
+    const mainChatId = protectedConversationId(profile.id, "main");
     const saveUserMessage: ProtectedTurn["saveUserMessage"] = async () => {
       await checkRun();
       if (firstRecorder) {
@@ -4041,6 +4042,11 @@ export function createProtectedHttp(options: {
       revalidate: checkRun,
       signal,
       transcriptSearchMatch: "prefix",
+      transcript: {
+        sessionKey: chats.scope(runAuthority, mainChatId).sessionKey,
+        read: (expectedSessionId) =>
+          chats.readCommittedMainToolTranscript(runAuthority, mainChatId, expectedSessionId),
+      },
       ...(researchOwner
         ? {
             postResult: async (
@@ -4219,7 +4225,7 @@ export function createProtectedHttp(options: {
       }
       const targetId =
         reference === "main" && (action === "history" || action === "search")
-          ? protectedConversationId(profile.id, "main")
+          ? mainChatId
           : reference.startsWith(profileSessionPrefix)
             ? reference.slice(profileSessionPrefix.length)
             : reference;

@@ -2666,6 +2666,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   );
   assert.match(instructions, /denies access.*site blocked access.*independent public source/u);
   assert.match(instructions, /Do not guess current facts from stale or unrelated sources/u);
+  assert.ok(
+    body.tools.length <= 14,
+    `The first native request exposed ${body.tools.length} tools.`,
+  );
   assert.ok(body.tools.some(({ function: tool }) => tool.name === "web_fetch"));
   assert.ok(!body.tools.some(({ function: tool }) => tool.name === "gmail_search_threads"));
   const codingTools =

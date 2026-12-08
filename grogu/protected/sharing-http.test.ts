@@ -2942,6 +2942,10 @@ void test("member automation checks its followed Research topic on Run now", asy
     if (turn.automationContextAccess === "isolated") {
       assert.equal(turn.researchTopics, undefined);
       assert.doesNotMatch(turn.input.text, /Followed Research topics/u);
+      assert.doesNotMatch(
+        turn.input.text,
+        /Process each connector page before reading the next page/u,
+      );
       assert.deepEqual((await state.execute("isolated-get", { action: "get" })).details, {
         status: "ok",
         markers: {},
@@ -2999,7 +3003,12 @@ void test("member automation checks its followed Research topic on Run now", asy
     }
     assert.match(
       turn.input.text,
-      /For every email or message your task reads, look up its key terms with research_topics lookup and status active/u,
+      /Process each connector page before reading the next page\. For every email and every message returned by a read, call research_topics lookup with status active and that item's key terms/u,
+    );
+    assert.match(turn.input.text, /look up each email separately/u);
+    assert.match(
+      turn.input.text,
+      /Do not advance a source's progress marker past any item whose lookup did not finish/u,
     );
     assert.match(
       turn.input.text,

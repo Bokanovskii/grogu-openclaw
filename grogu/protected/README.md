@@ -3313,6 +3313,11 @@ there. Save findings in Research topics, not in automation state. A set is
 staged until the run finishes successfully. Failed and interrupted runs leave
 the previous markers intact.
 
+When a member-context run reads Gmail or Messages, look up each returned email
+or message against active Research topics before reading the next page. A topic
+list does not replace these lookups. Do not move a progress marker past an item
+whose lookup did not finish.
+
 Only a scheduled run can propose its next delay. The scheduler clamps the delay
 to the owner's bounds after the run succeeds. A missing proposal uses the
 fallback interval. Failures use the longer of the fallback and native retry

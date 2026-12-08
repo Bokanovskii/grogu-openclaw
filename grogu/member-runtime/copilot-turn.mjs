@@ -644,7 +644,9 @@ export async function createNativeCopilotSession({
           }),
           github: {
             ...(github ? { token, mcp: { additionalToolsets: [nativeGithubTool] } } : {}),
-            capi: { enabled: allowCopilotInference },
+            capi: allowCopilotInference
+              ? { enabled: true, enableWebSocketResponses: false }
+              : { enabled: false },
             telemetryEnabled: false,
           },
           inference: {

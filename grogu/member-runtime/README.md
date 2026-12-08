@@ -118,6 +118,9 @@ echoes `prepareSdk: true` in `ready` only after finding that exact model.
 Ordinary opens omit the field. This prepares the SDK session and its catalog;
 it does not send an inference request, open an inference socket, or prime a
 provider prompt cache.
+Native GitHub Copilot sessions use streaming HTTP for CAPI Responses instead
+of negotiating a WebSocket on the first turn after an open or resume. The
+transport stays the same on later turns; Sparky uses its separate provider.
 A dropped socket retires the runtime, even before the first session is open.
 Successive turns on one socket reuse unchanged explicit model settings. A
 change to the model, reasoning, or context window still updates the SDK.

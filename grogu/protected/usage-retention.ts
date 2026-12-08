@@ -1,11 +1,11 @@
 import { GatewayScheduler, type GatewaySchedulerClock } from "../../src/infra/gateway-scheduler.js";
-import { expireProtectedReportEvidence } from "./feedback-store.js";
 import { pruneSeatsAeroUsage } from "./seats-aero-usage.js";
 
 const retentionIntervalMs = 5 * 60_000;
 
 export async function startProtectedUsageRetention(
   stateDir: string,
+  expireEvidence: (now: number) => Promise<void>,
   clock?: GatewaySchedulerClock,
 ) {
   const scheduler = new GatewayScheduler({ clock });
@@ -15,13 +15,13 @@ export async function startProtectedUsageRetention(
       signal: lifetime.signal,
       assertCurrent: () => lifetime.signal.throwIfAborted(),
     });
-  await expireProtectedReportEvidence(stateDir, scheduler.now());
+  await expireEvidence(scheduler.now());
   await pruneTravel();
   scheduler.schedule({
     id: "protected-report-evidence-retention",
     delayMs: retentionIntervalMs,
     everyMs: retentionIntervalMs,
-    run: () => expireProtectedReportEvidence(stateDir, scheduler.now()),
+    run: () => expireEvidence(scheduler.now()),
   });
   scheduler.schedule({
     id: "protected-seats-aero-usage-retention",

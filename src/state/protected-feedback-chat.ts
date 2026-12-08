@@ -37,6 +37,28 @@ export function protectedFeedbackRunStorageEntry(
   return { id: `run:${row.id}`, profileId: row.profile_id, bytes: overheadBytes + row.bytes };
 }
 
+function reportChatStorageQuery(db: DatabaseSync) {
+  return getNodeSqliteKysely<FeedbackDatabase>(db)
+    .selectFrom("protected_report_chat_evidence as c")
+    .innerJoin("protected_feedback_reports as r", "r.id", "c.report_id")
+    .select([
+      "c.report_id",
+      "r.profile_id",
+      sql<number>`coalesce(length(CAST(c.reference AS BLOB)), 0) + 64`.as("bytes"),
+    ]);
+}
+
+function reportChatStorageEntry(
+  row: { report_id: string; profile_id: string; bytes: number },
+  overheadBytes: number,
+): ProtectedStoredDataEntry {
+  return {
+    id: `report-chat:${row.report_id}`,
+    profileId: row.profile_id,
+    bytes: overheadBytes + row.bytes,
+  };
+}
+
 export function readProtectedReportChatStoredData(
   db: DatabaseSync,
   overheadBytes: number,
@@ -50,25 +72,34 @@ export function readProtectedReportChatStoredData(
   if (!schema.tables.has("protected_report_chat_evidence")) {
     return [];
   }
-  let query = getNodeSqliteKysely<FeedbackDatabase>(db)
-    .selectFrom("protected_report_chat_evidence as c")
-    .innerJoin("protected_feedback_reports as r", "r.id", "c.report_id")
-    .select([
-      "c.report_id",
-      "r.profile_id",
-      sql<number>`coalesce(length(CAST(c.reference AS BLOB)), 0) + 64`.as("bytes"),
-    ]);
+  let query = reportChatStorageQuery(db);
   if (profileId !== undefined) {
     query = query.where("r.profile_id", "=", profileId);
   }
   if (chatId !== undefined) {
     query = query.where("r.chat_id", "=", chatId);
   }
-  return executeSqliteQuerySync(db, query).rows.map((row) => ({
-    id: `report-chat:${row.report_id}`,
-    profileId: row.profile_id,
-    bytes: overheadBytes + row.bytes,
-  }));
+  return executeSqliteQuerySync(db, query).rows.map((row) =>
+    reportChatStorageEntry(row, overheadBytes),
+  );
+}
+
+function shrunkEvidence(
+  removed: readonly ProtectedStoredDataEntry[],
+  retained: readonly ProtectedStoredDataEntry[],
+): ProtectedStoredDataRetirement[] {
+  const byId = new Map(retained.map((entry) => [entry.id, entry]));
+  const changes: ProtectedStoredDataRetirement[] = [];
+  for (const entry of removed) {
+    const current = byId.get(entry.id);
+    if (!current || current.bytes > entry.bytes) {
+      throw new Error("Protected feedback cleanup disagrees with measured storage.");
+    }
+    if (current.bytes < entry.bytes) {
+      changes.push({ removed: entry, retained: current });
+    }
+  }
+  return changes;
 }
 
 export function reportChatReferenceContext(id: string) {
@@ -208,82 +239,91 @@ export function removeProtectedChatFeedbackEvidence(
           .where("chat_id", "=", chatId)
           .returning(protectedFeedbackRunStorageColumns),
       ).rows.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes));
-      const retained = new Map(
+      // A pending writer can recreate a rating slot; only credit retained evidence.
+      return shrunkEvidence(
+        [...removedReports, ...removedRuns],
         [
           ...readProtectedReportChatStoredData(db, overheadBytes, profileId, chatId),
           ...retainedRuns,
-        ].map((entry) => [entry.id, entry]),
+        ],
       );
-      // A pending writer can recreate a rating slot; only credit retained evidence.
-      const changes: ProtectedStoredDataRetirement[] = [];
-      for (const removed of [...removedReports, ...removedRuns]) {
-        const current = retained.get(removed.id);
-        if (!current || current.bytes > removed.bytes) {
-          throw new Error("Protected chat feedback cleanup disagrees with measured storage.");
-        }
-        if (current.bytes < removed.bytes) {
-          changes.push({ removed, retained: current });
-        }
-      }
-      return changes;
     },
     { path: database.path },
     { operationLabel: "protected.feedback.chat.deleted" },
   );
 }
 
-export function expireProtectedReportEvidence(database: OpenClawStateDatabase, now: number): void {
+export function expireProtectedReportEvidence(
+  database: OpenClawStateDatabase,
+  { now, overheadBytes }: { now: number; overheadBytes: number },
+): ProtectedStoredDataRetirement[] {
   const schema = getAdmittedSqliteSchemaFacts(database.db);
   if (!schema) {
     throw new Error("Protected report cleanup requires an admitted database.");
   }
   if (!schema.tables.has("protected_feedback_runs")) {
-    return;
+    return [];
   }
   ensureProtectedFeedbackSchema(database);
-  runOpenClawStateWriteTransaction(
+  return runOpenClawStateWriteTransaction(
     ({ db }) => {
       const queries = getNodeSqliteKysely<FeedbackDatabase>(db);
       const cutoff = now - protectedFeedbackRetentionMs;
-      executeSqliteQuerySync(
+      const reports = executeSqliteQuerySync(
         db,
-        queries
-          .deleteFrom("protected_report_chat_evidence")
-          .where(
+        reportChatStorageQuery(db).where("r.created_at", "<=", cutoff).limit(128),
+      ).rows;
+      if (reports.length > 0) {
+        executeSqliteQuerySync(
+          db,
+          queries.deleteFrom("protected_report_chat_evidence").where(
             "report_id",
             "in",
-            queries
-              .selectFrom("protected_report_chat_evidence as evidence")
-              .innerJoin("protected_feedback_reports as report", "report.id", "evidence.report_id")
-              .select("evidence.report_id")
-              .where("report.created_at", "<=", cutoff)
-              .limit(128),
+            reports.map((report) => report.report_id),
           ),
-      );
-      executeSqliteQuerySync(
+        );
+      }
+      const runs = executeSqliteQuerySync(
         db,
         queries
-          .updateTable("protected_feedback_runs")
-          .set(clearedProtectedRunEvidence)
+          .selectFrom("protected_feedback_runs")
+          .select(protectedFeedbackRunStorageColumns)
+          .where("created_at", "<=", cutoff)
           .where(
-            "id",
-            "in",
-            queries
-              .selectFrom("protected_feedback_runs")
-              .select("id")
-              .where("created_at", "<=", cutoff)
-              .where(
-                sql<boolean>`(chat_id is not null or response_id is not null or files_json != '[]' or error_diagnostic is not null or diagnostics_json is not null)`,
-              )
-              .where(sql<boolean>`not exists (
+            sql<boolean>`(chat_id is not null or response_id is not null or files_json != '[]' or error_diagnostic is not null or diagnostics_json is not null)`,
+          )
+          .where(sql<boolean>`not exists (
                 select 1 from protected_feedback_reports as report
                 where report.run_id = protected_feedback_runs.id
                   and report.evidence_state = 'available'
                   and report.created_at > ${cutoff}
               )`)
-              .limit(128),
+          .limit(128),
+      ).rows;
+      const changes = reports.map((row): ProtectedStoredDataRetirement => ({
+        removed: reportChatStorageEntry(row, overheadBytes),
+      }));
+      if (runs.length > 0) {
+        const retained = executeSqliteQuerySync(
+          db,
+          queries
+            .updateTable("protected_feedback_runs")
+            .set(clearedProtectedRunEvidence)
+            .where(
+              "id",
+              "in",
+              runs.map((run) => run.id),
+            )
+            .returning(protectedFeedbackRunStorageColumns),
+        ).rows;
+        changes.push(
+          ...shrunkEvidence(
+            runs.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes)),
+            retained.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes)),
           ),
-      );
+        );
+      }
+      return changes;
     },
     { path: database.path },
     { operationLabel: "protected.feedback.expireEvidence" },

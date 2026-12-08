@@ -364,6 +364,7 @@ import type {
 } from "./deployment-control.js";
 import { ProtectedError, publicError, unavailable } from "./errors.js";
 import {
+  expireProtectedReportEvidence,
   findProtectedFeedbackSubmission,
   findProtectedFeedbackForResponse,
   listProtectedFeedback,
@@ -15796,6 +15797,14 @@ export function createProtectedHttp(options: {
   }
   return {
     seedDelegatedUsage,
+    async expireFeedbackEvidence(now: number) {
+      const retired = await expireProtectedReportEvidence(
+        options.stateDir,
+        now,
+        storageEntryOverheadBytes,
+      );
+      admitStorage?.retiredStoredData(retired);
+    },
     chatDisclosures: {
       hasActive: chatDisclosures.hasActive,
       closeTrackedAdmission: (

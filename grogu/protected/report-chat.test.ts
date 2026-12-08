@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ProtectedChat } from "@openclaw/gateway-protocol/protected";
-import { captureProtectedReportChatReference, projectProtectedReportChat } from "./report-chat.js";
+import {
+  captureProtectedReportChatReference,
+  projectProtectedReportChat,
+  projectReportReaderActivity,
+} from "./report-chat.js";
+import { projectNativeToolActivity } from "./tool-events.js";
 
 const chat: ProtectedChat = {
   id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -11,6 +16,41 @@ const chat: ProtectedChat = {
   selectedAgentId: "research",
   messages: [{ id: "reply", role: "assistant", text: "Saved answer", status: "complete" }],
 };
+
+void test("report telemetry keeps bounded reasons for failed tools without copying targets", () => {
+  const navigation = projectNativeToolActivity(
+    "browser_navigate",
+    "navigate",
+    "failed",
+    undefined,
+    {
+      stage: "navigate",
+      error: "navigation-in-progress",
+      pageState: "requested",
+      origin: "https://private.example",
+    },
+  );
+  const fetch = projectNativeToolActivity("web_fetch", "fetch", "failed", {
+    target: "https://private.example",
+    status: 403,
+  });
+  const shell = projectNativeToolActivity("bash", "shell", "failed");
+  const completed = projectNativeToolActivity("bash", "complete", "done");
+  const [message] = chat.messages;
+  assert.ok(message && navigation && fetch && shell && completed);
+  const rows = projectReportReaderActivity(
+    {
+      ...chat,
+      messages: [{ ...message, activity: [navigation, fetch, shell, completed] }],
+    },
+    new Set(["reply"]),
+  );
+  assert.deepEqual(
+    rows[0]?.tools?.map(({ failure }) => failure),
+    ["navigation-in-progress", "http-403", "not-reported", undefined],
+  );
+  assert.doesNotMatch(JSON.stringify(rows), /private\.example/u);
+});
 
 void test("full-chat pages retain tools and compaction without secrets or private reasoning", () => {
   const events = [

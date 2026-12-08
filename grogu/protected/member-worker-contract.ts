@@ -227,6 +227,7 @@ export const NativeBrowserFailureSchema = Type.Object(
       Type.Literal("not-actionable"),
       Type.Literal("input-timeout"),
       Type.Literal("navigation-timeout"),
+      Type.Literal("navigation-in-progress"),
       Type.Literal("target-missing"),
       Type.Literal("unknown"),
     ]),

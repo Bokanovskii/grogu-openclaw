@@ -248,17 +248,19 @@ const nativeBrowserToolName = /^browser_[a-z0-9_]{1,56}$/u;
 const isNativeBrowserTool = (name: string) =>
   name === "open_alcove_browser" || nativeBrowserToolName.test(name);
 
+const browserFailureLabels = {
+  "no-page": "No open page",
+  closed: "Page or browser closed",
+  timeout: "Timed out",
+  "not-actionable": "Target not actionable",
+  "input-timeout": "Click input timed out",
+  "navigation-timeout": "Navigation timed out",
+  "navigation-in-progress": "Navigation already in progress",
+  "target-missing": "Target not found",
+  unknown: "Error not reported",
+} satisfies Record<NativeBrowserFailure["error"], string>;
+
 function browserFailureText(failure: NativeBrowserFailure) {
-  const reason = {
-    "no-page": "No open page",
-    closed: "Page or browser closed",
-    timeout: "Timed out",
-    "not-actionable": "Target not actionable",
-    "input-timeout": "Click input timed out",
-    "navigation-timeout": "Navigation timed out",
-    "target-missing": "Target not found",
-    unknown: "Error not reported",
-  }[failure.error];
   const page = failure.origin
     ? `${failure.pageState === "requested" ? "To" : "Last nav"}: ${failure.origin}`
     : {
@@ -269,13 +271,34 @@ function browserFailureText(failure: NativeBrowserFailure) {
         unknown: "Page unknown",
       }[failure.pageState];
   return [
-    reason,
+    browserFailureLabels[failure.error],
     failure.timeoutMs === undefined ? undefined : `${failure.timeoutMs / 1000}s limit`,
     page,
   ]
     .filter(Boolean)
     .join(" · ")
     .slice(0, 300);
+}
+
+export function activityFailureReason(
+  tool: ProtectedActivity["tool"],
+  detail: ProtectedActivityDetail | undefined,
+) {
+  if (detail?.failure) {
+    return detail.failure;
+  }
+  if (detail?.httpStatus !== undefined && detail.httpStatus >= 400) {
+    return `http-${detail.httpStatus}`;
+  }
+  if (tool && isNativeBrowserTool(tool) && detail?.target) {
+    // Saved browser rows carry the fixed display label plus optional page context.
+    const label = detail.target.split(" · ", 1)[0];
+    const reason = Object.entries(browserFailureLabels).find(([, text]) => text === label)?.[0];
+    if (reason) {
+      return reason;
+    }
+  }
+  return "not-reported";
 }
 
 export function projectNativeBrowserFailure(name: unknown, value: unknown) {

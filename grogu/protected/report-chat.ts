@@ -9,6 +9,7 @@ import {
 import type { ProtectedReportChatReference } from "../../src/state/protected-feedback.js";
 import { ProtectedError } from "./errors.js";
 import { maskProtectedReportReaderTokens } from "./report-reader.js";
+import { activityFailureReason } from "./tool-events.js";
 import { digestTranscriptRecords } from "./transcript-prefix.js";
 
 export function redactReportReaderResponse(data: Record<string, unknown>) {
@@ -35,7 +36,7 @@ export function projectReportReaderActivity(chat: ProtectedChat, responseIds: Re
           status,
           durationMs: toolDurationMs,
           finishedAt,
-          failure: detail?.failure,
+          failure: status === "failed" ? activityFailureReason(tool, detail) : undefined,
         }),
       ),
     }));

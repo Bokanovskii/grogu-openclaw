@@ -1703,6 +1703,7 @@ export function createProtectedScriptBroker(options: {
       github: NativeOpening["github"],
       traceSdk?: true,
       journalGeneration?: string,
+      startupBinding?: string,
     ): Promise<
       | { outcome: "no-lease"; reason?: HotMissReason; workerFailure?: ProtectedWorkerStartFailure }
       | { outcome: "binding-mismatch" }
@@ -1727,7 +1728,15 @@ export function createProtectedScriptBroker(options: {
       if (!lease) {
         return noLease();
       }
-      if (lease.key !== key) {
+      if (
+        lease.key !== key &&
+        !(
+          startupBinding &&
+          journalGeneration === undefined &&
+          !traceSdk &&
+          lease.key === hotLeaseKey(startupBinding, model, github)
+        )
+      ) {
         if (
           journalGeneration !== undefined &&
           lease.journalGeneration !== undefined &&

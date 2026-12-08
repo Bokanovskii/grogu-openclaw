@@ -228,6 +228,7 @@ export type ProtectedTurn = {
   preloadSkill?: "automations";
   nativeOwner?: true;
   nativeHotBinding?: string;
+  nativeHotStartupBinding?: string;
   recordWarmWorkerFailure?: (failure: ProtectedWorkerStartFailure) => void;
   prepareNativeGithubTools?: () => Promise<
     | {

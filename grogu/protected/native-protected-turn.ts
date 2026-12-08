@@ -1495,20 +1495,28 @@ export async function runNativeProtectedTurn(options: {
       }
     }
     retirePrevious();
-    const hot =
-      selected === selection && turn.nativeHotBinding && !(journalRequestId && turn.traceNativeSdk)
-        ? await scriptBroker.takeReadyHot(
-            invocation,
-            turn.nativeHotBinding,
-            model,
-            github,
-            traceSdk,
-            turn.prepareMainJournal?.generation,
-          )
+    const hotBinding =
+      selected === selection && !(journalRequestId && turn.traceNativeSdk)
+        ? turn.nativeHotBinding
         : undefined;
+    if (hotBinding) {
+      turn.markStep("nativeHotLookupStarted");
+    }
+    const hot = hotBinding
+      ? await scriptBroker.takeReadyHot(
+          invocation,
+          hotBinding,
+          model,
+          github,
+          traceSdk,
+          turn.prepareMainJournal?.generation,
+          turn.nativeHotStartupBinding,
+        )
+      : undefined;
     let claimed: NativeSession | undefined;
     if (hot?.outcome === "ready") {
       const { session } = hot;
+      turn.markStep("nativeHotLeaseReady");
       if (await session.claim(attemptAuthority, sparkyRoute?.resolveCredential)) {
         turn.markStep("nativeHotClaimed");
         claimed = session;

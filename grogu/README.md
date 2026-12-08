@@ -662,106 +662,90 @@ the profile's recovery directory need a separate, reviewed one-time cleanup.
 
 ### GroguBot host scratch cleanup
 
-The host job is separate from the personal Gateway's cleanup job. The job
-checks free space every five minutes and sweeps daily at 03:15 local time.
-If free space stays below 34 GiB, the job can sweep once an hour.
-This gives a disposable worker proof room to meet its 33 GiB start requirement.
-It sends one owner push below 30 GiB and another below 20 GiB. Each threshold
-stays claimed until free space returns to 30 GiB. The job does not retry an
-uncertain send. Treat its log as an attempt record, not a delivery receipt.
-The job asks the running Alcove service to send the push through its private
-control socket. The Alcove runtime log records the send phase and any HTTP
-status from the push provider. A failed push does not undo or hide the sweep.
+The host job is separate from the personal Gateway's cleanup job. It runs
+every five minutes and at 03:15 local time. Each run removes finished scratch
+and proof media at once. There is no age wait. Leases are the custody record:
+the job removes a directory only when no process holds its lease.
 
-The job scans managed scratch under `~/.grogu-release-scratch` and allowlisted
-legacy stages in the operator's home. It
-holds the protected release lock while it checks pins and removes scratch.
-The job requires an explicit, empty `.grogu-scratch-settled` receipt and an idle
-`.grogu-scratch-lease`. The directory and receipt must both be at least 24 hours
-old. The job keeps missing receipts, failed proofs, recovery material, release
-pins, disk images, and lock or socket markers. It does not scan the protected
-service home or the production disk locations. The host job does not adopt
-legacy scratch by name alone. Review those directories separately.
+The job sends one owner push below 30 GiB and another below 20 GiB. Each
+threshold stays claimed until free space returns to 30 GiB. The job does not
+retry an uncertain send. The job asks the running Alcove service to send the
+push through its private control socket. A failed push does not undo cleanup.
 
-Do not create scratch directly in the operator's home. Run each build,
-measurement, or probe through the installed helper. Use `stage build` or
-`stage proof` followed by the command. For P0
-worker scratch, use `stage p0-builder`, `stage p0-overlay`, or `stage p0-qualify`. Use
-`GROGU_STAGE` as its scratch path. If the command fails or leaves a custody
-marker, the helper keeps the stage. If the command succeeds, the helper
-removes its own disposable stage. For output that needs a short retention
-window, put `--keep-completed` before the command. A successful stage in this
-mode becomes eligible for removal after 24 hours. Do not use it for release
-or recovery material. Hold `cache-use` around operator builds that use the
-default package caches. The sweep runs pnpm store and cache pruning and npm
-cache verification as that same operator, with no root access to those caches.
-The job also runs `pnpm store prune` as `groguProtected` against only that
-account's package store. It holds the protected release lock during that prune.
-The five-minute job also prunes this store after each settled backend activation,
-even if the daily prune already ran. It waits for Alcove to report ready and
-records the activation only after the prune succeeds.
+Run each build, measurement, or probe through the installed helper. Use
+`stage build`, `stage proof`, `stage soak`, or `stage release FULL_SOURCE_COMMIT`
+followed by the command. For P0 worker scratch, use `stage p0-builder`,
+`stage p0-overlay`, or `stage p0-qualify`. The helper creates the stage under
+`~/.grogu-release-scratch` and exports it as `GROGU_STAGE`. The producer holds
+the stage lease for as long as it runs. When it exits on success, failure, or a
+signal, the helper settles the stage and removes it. If a child process still
+holds the lease, the five-minute job removes the stage after that process
+exits. Do not create scratch anywhere else in the operator's home. The job
+does not adopt other home directories by name.
 
-Run the release producer with `stage release FULL_SOURCE_COMMIT COMMAND`.
-Use `GROGU_STAGE` for temporary release inputs and receipts. A successful
-release keeps scratch for the latest three distinct successful commits. The
-older stage must be closed and free of disk or recovery custody before removal.
-The release command reports failure if an older closed stage cannot be removed.
-The regular job retries with the same rules. Do not put installed payloads or
-state disks in this directory. The image retirement queue owns those files.
+Before a stage starts, the helper removes the operator's finished scratch. It
+refuses to start if free space is still below the 33,564,160 KiB build floor.
+The error names the next step.
 
-### Retire settled worker images
+Hold `cache-use` around operator builds that use the default package caches.
+The daily run prunes the pnpm store and cache and verifies the npm cache as that
+same operator. It also runs early, at most hourly, while free space is below
+34 GiB. The job also runs `pnpm store prune` as `groguProtected` against only
+that account's package store, under the protected release lock. The five-minute
+job also prunes this store after each settled backend activation. It waits for
+Alcove to report ready and records the activation only after the prune succeeds.
 
-The general scratch sweep keeps state disks and unknown images. In managed
-scratch, it can remove a copy of the pinned, immutable worker boot template.
-Store that copy as `runtime/root.img`, `qualified-runtime/root.img`, or
-`measurement-inputs/baseline/root.img`, at the stage root or under `work/`.
-Only a managed release stage can also settle `final-service/root.img`.
-Legacy folders do not get this exception. The sweep does not add a missing
-settlement receipt. For old stages without a receipt, establish closure and
-retire each exact stage separately.
+### Retire proof and release media
 
-Use the image retirement
-queue for a superseded Alcove proof or recovery image under `/private/var/db`.
-You can also queue `root.img`, `control.iso`, and `seed.iso` from a named
-retired worker payload directory. The active and incoming payloads stay out
-of the queue. You can queue control and seed copies from closed matched measurements.
-The queue does not admit the matched releases' production media or inputs.
-For old AIARE timeout and worker capacity releases, you can queue control and
-seed images from the predecessor or displaced inputs.
-The release owner must verify that the producer stopped and released the
-image. A directory name, file age, or lack of an open file does not prove that.
+Run each proof or measurement that writes worker media under
+`/private/var/db` through the helper as root:
 
-The helper stores private records in
-`/private/var/db/ai.grogu.host-storage/images`. Do not write to this queue
-directly. Use the installed helper to change the records under the cleanup
-and release locks.
+```sh
+sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
+  media FULL_SOURCE_COMMIT COMMAND...
+```
 
-1. Prepare a JSON object with the keys `current`, `predecessor`, and `recovery`.
-2. Give each key a record with `path` and `identity`.
-3. Use a path relative to `/private/var/db`.
-4. Set each protected identity to `[device, inode, bytes]`.
-5. Set `current` to `ai.grogu.member-worker/state/disk.img`.
+The helper creates `/private/var/db/ai.grogu.media-<commit>-<suffix>`, holds its
+lease, and exports it as `GROGU_MEDIA`. When the command exits for any reason,
+the helper removes the directory. If a process still has it open, the
+five-minute job removes it later.
 
-Pass the JSON to `images protect` on standard input as root.
-If any protected pin is missing or stale, the cleaner does not retire images.
-Update the protected pins when the retained worker disk lineage changes.
+The job keeps release media only for the commits named by the installed
+release manifests: `/Users/groguProtected/service` (live),
+`releases/previous` (predecessor), and `releases/candidate`. It reads
+`sourceCommit` from each `grogu-release.json`. Commit-keyed media from older
+proofs (`ai.grogu.matched-*`, `ai.grogu.aiare-timeout-*`,
+`ai.grogu.aiare-browser-source-*`, `ai.grogu.member-worker-cap-*`) outside that
+set is removed when no process has it open. The live worker disk
+(`ai.grogu.member-worker`) and payload are always kept. Other names are
+reported as unmanaged and left alone. If the live manifest is missing or
+invalid, the job removes no release media and records a failure.
 
-For each image ready to retire, set `path`, `identity`, `sha256`, and `settlement`
-in JSON. Set `identity` to `[device, inode, bytes, modifiedTimeNs]`. Set `sha256`
-to the image hash. Put the verified terminal receipt in `settlement` as short
-text. Do not include credentials, member data, or raw logs. Pass the JSON to
-`images settle` on standard input as root.
+The guest worker prunes its own OCI image cache to the live and predecessor
+images at boot and during maintenance.
 
-Do not open or reuse a settled image. To cancel a settlement, pass an object
-with only `path` to `images revoke` as root. Reuse the image only if revocation
-succeeds and the original file still matches its recorded identity.
+### Release cleanup step
 
-The cleaner checks file identity, hash, and open holders. It moves the
-image into the private queue before it checks again and removes the file.
-If a holder appears, the cleaner keeps the image there for a later scan.
-The JSON receipt stays after removal. The scheduled sweep retires up to
-four images per scan. Use `images preview` and `images apply` as root for an
-explicit pass. These commands do not prune caches or send alerts.
+Every release and activation runs cleanup first:
+
+```sh
+sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
+  release charlieward
+```
+
+This waits for a running scheduled pass, then runs the same cleanup. It exits
+with an error if free space stays below the 33,564,160 KiB build floor or if
+the protected release lock is held. Do not continue the release after that
+error. Read the telemetry to see what was kept and why.
+
+### Cleanup telemetry
+
+Each run appends one JSON line to `/private/var/log/ai.grogu.host-storage.jsonl`.
+The record has `freeBefore`, `freeAfter`, `freedBytes`, `buildFloor`, the
+`releases` keep set, and `removed`, `kept`, and `failures` lists. Each item
+names the path, the reason, and the bytes for removals. Read the last run with
+`tail -n 1 /private/var/log/ai.grogu.host-storage.jsonl`. The file is trimmed
+when it passes 4 MiB.
 
 Install only from a verified release revision. Install the protected runtime
 and the compatible Alcove service worker before enabling the host job. The
@@ -782,15 +766,15 @@ sudo plutil -lint /Library/LaunchDaemons/ai.grogu.host-storage.plist
 sudo launchctl bootstrap system /Library/LaunchDaemons/ai.grogu.host-storage.plist
 ```
 
-Preview does not remove files, prune caches, or send alerts. Use
-`sudo launchctl print system/ai.grogu.host-storage` to check the installation.
-Read `/var/log/ai.grogu.host-storage.log` for cleanup and send failures. To stop
-the job, use `sudo launchctl bootout system/ai.grogu.host-storage`. Keep the
-root-owned alert state so that reinstallation does not repeat a warning.
-If forced termination leaves the protected release lock in place, follow the
-protected release lock recovery procedure. Do not remove the lock while either
-operation is active. If the job reports a `.grogu-scratch-quarantine-*` path,
-review that path manually. The job does not sweep quarantined data.
+Preview prints the cleanup record without removing files, pruning caches, or
+sending alerts. Use `sudo launchctl print system/ai.grogu.host-storage` to check
+the installation. Read `/var/log/ai.grogu.host-storage.log` and the telemetry
+file for cleanup and send failures. To stop the job, use
+`sudo launchctl bootout system/ai.grogu.host-storage`. Keep the root-owned alert
+state so that reinstallation does not repeat a warning. If forced termination
+leaves the protected release lock in place, follow the protected release lock
+recovery procedure. Do not remove the lock while either operation is active.
+The job finishes interrupted removals on its next run.
 
 Worker prompt contracts live under `grogu/templates/workers/`. Private job
 definitions may consume them after review. They keep unchanged polls

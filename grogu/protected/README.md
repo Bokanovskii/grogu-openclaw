@@ -1051,9 +1051,14 @@ the retained complete bundles and active work before removing its staging or loc
 
 ### Release through one command
 
-After adoption, select the full source commit and exact archive digest:
+After adoption, run the host cleanup step, then select the full source commit
+and exact archive digest. Stop if the cleanup step fails; it means free space
+is below the build floor after cleanup
+([release cleanup step](../README.md#release-cleanup-step)).
 
 ```sh
+sudo /usr/bin/python3 -I -S /Library/PrivilegedHelperTools/ai.grogu.host-storage.py \
+  release charlieward
 sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \
   frontend <full frontend commit> <archive SHA256> < frontend.tar
 sudo -n /Library/PrivilegedHelperTools/ai.grogu.protected-release \

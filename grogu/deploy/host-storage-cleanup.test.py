@@ -364,12 +364,13 @@ class HostStorageCleanup(unittest.TestCase):
         with (patch.object(cleanup, "PROTECTED", protected),
               patch.object(cleanup, "RELEASE_LOCK", release_lock),
               patch.object(cleanup.pwd, "getpwnam", return_value=service) as account,
+              patch.object(cleanup, "save"),
               patch.object(cleanup, "as_user", side_effect=run) as invoke):
             release_lock.mkdir()
-            self.assertFalse(cleanup.prune_protected_store())
+            cleanup.maintain_protected_store({}, "today", True)
             invoke.assert_not_called()
             release_lock.rmdir()
-            self.assertTrue(cleanup.prune_protected_store())
+            cleanup.maintain_protected_store({}, "today", True)
             self.assertEqual([call.args[1][-1] for call in invoke.call_args_list],
                              ["path", "prune"])
             account.assert_called_once_with("groguProtected")
@@ -377,20 +378,63 @@ class HostStorageCleanup(unittest.TestCase):
             target.rmdir()
             target.symlink_to(self.home)
             with self.assertRaisesRegex(ValueError, "Invalid protected pnpm versioned store"):
-                cleanup.prune_protected_store()
+                cleanup.maintain_protected_store({}, "today", True)
             target.unlink()
             target.mkdir()
             alias = target / "files"
             alias.symlink_to(self.home)
             with self.assertRaisesRegex(ValueError, "Protected pnpm store has an aliased entry"):
-                cleanup.prune_protected_store()
+                cleanup.maintain_protected_store({}, "today", True)
             alias.unlink()
             target.rmdir()
             store.rmdir()
             store.symlink_to(self.home)
             with self.assertRaisesRegex(ValueError, "Invalid protected pnpm store"):
-                cleanup.prune_protected_store()
+                cleanup.maintain_protected_store({}, "today", True)
             self.assertFalse(release_lock.exists())
+
+    def test_prune_once_per_settled_activation_even_after_daily_prune(self):
+        protected = self.home / "protected"
+        releases = protected / "releases"
+        manifest = protected / "service/grogu-release.json"
+        releases.mkdir(parents=True)
+        manifest.parent.mkdir()
+        manifest.write_text("first")
+        receipt = {"protectedPruned": "today"}
+
+        with (patch.object(cleanup, "PROTECTED", protected),
+              patch.object(cleanup, "RELEASE_LOCK", self.home / "release.lock"),
+              patch.object(cleanup, "protected_entry_ready", return_value=False) as ready,
+              patch.object(cleanup, "prune_protected_store") as prune,
+              patch.object(cleanup, "save") as save):
+            generation = releases / "generation.json"
+            generation.touch()
+            cleanup.maintain_protected_store(receipt, "today", False)
+            ready.assert_not_called()
+            generation.unlink()
+            cleanup.maintain_protected_store(receipt, "today", False)
+            prune.assert_not_called()
+            save.assert_not_called()
+
+            ready.return_value = True
+            prune.side_effect = OSError("store unavailable")
+            with self.assertRaisesRegex(OSError, "store unavailable"):
+                cleanup.maintain_protected_store(receipt, "today", False)
+            self.assertNotIn("protectedActivation", receipt)
+            save.assert_not_called()
+            prune.side_effect = None
+            prune.reset_mock()
+            cleanup.maintain_protected_store(receipt, "today", False)
+            cleanup.maintain_protected_store(receipt, "today", False)
+            prune.assert_called_once()
+            save.assert_called_once_with(receipt)
+
+            replacement = releases / "next.json"
+            replacement.write_text("second")
+            replacement.replace(manifest)
+            cleanup.maintain_protected_store(receipt, "today", False)
+            self.assertEqual(prune.call_count, 2)
+            self.assertEqual(save.call_count, 2)
 
     def test_early_sweep_retries_during_sustained_pressure(self):
         free = cleanup.CLEANUP_FLOOR - 1

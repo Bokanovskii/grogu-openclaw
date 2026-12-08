@@ -3,6 +3,7 @@
 import errno
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import pwd
@@ -567,33 +568,80 @@ def image_driver(action):
                       flush=True)
 
 
-def prune_protected_store():
+def protected_release_pending():
+    releases = PROTECTED / "releases"
+    return any(os.path.lexists(releases / name)
+               for name in ("generation.json", "candidate", "candidate.tar", "preflight-home"))
+
+
+def protected_activation():
+    try:
+        manifest = (PROTECTED / "service/grogu-release.json").lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(manifest.st_mode):
+        raise ValueError("Invalid installed release manifest.")
+    return [manifest.st_dev, manifest.st_ino, manifest.st_mtime_ns]
+
+
+def protected_entry_ready():
+    connection = http.client.HTTPConnection("127.0.0.1", 19789, timeout=5)
+    try:
+        connection.request("GET", "/api/protected/v1/service-status")
+        response = connection.getresponse()
+        return response.status == 200 and response.read(64) == b'{"status":"ready"}'
+    finally:
+        connection.close()
+
+
+def maintain_protected_store(receipt, day, daily):
+    activation = protected_activation()
+    if not daily and (activation is None or activation == receipt.get("protectedActivation")):
+        return
     with release_lock(True) as acquired:
         if not acquired:
             print("Protected pnpm prune deferred: protected release lock exists.", flush=True)
-            return False
-        service = pwd.getpwnam("groguProtected")
-        if (Path(service.pw_dir) != PROTECTED or PROTECTED.resolve(strict=True) != PROTECTED
-                or service.pw_uid == 0 or PROTECTED.stat().st_uid != service.pw_uid):
-            raise ValueError("Invalid protected account home.")
-        tools = PROTECTED / "runtime"
-        store = PROTECTED / "Library/pnpm/store"
-        if store.resolve() != store or (store.exists()
-                                        and (not store.is_dir() or store.stat().st_uid != service.pw_uid)):
-            raise ValueError("Invalid protected pnpm store.")
-        if not store.exists():
-            return True
-        command = [str(tools / "node/bin/node"), str(tools / "pnpm/lib/node_modules/pnpm/bin/pnpm.mjs"),
-                   "--store-dir", str(store), "store"]
-        target = Path(os.fsdecode(as_user(service, [*command, "path"], timeout=20).strip()))
-        if (target.parent != store or not re.fullmatch(r"v[0-9]+", target.name)
-                or target.resolve() != target or not target.is_dir()
-                or target.stat().st_uid != service.pw_uid):
-            raise ValueError("Invalid protected pnpm versioned store.")
-        if any(entry.is_symlink() for entry in target.iterdir()):
-            raise ValueError("Protected pnpm store has an aliased entry.")
-        as_user(service, [*command, "prune"], timeout=550)
-        return True
+            return
+        if protected_release_pending():
+            print("Protected pnpm prune deferred: protected release is unsettled.", flush=True)
+            return
+        activation = protected_activation()
+        changed = activation is not None and activation != receipt.get("protectedActivation")
+        if changed and not protected_entry_ready():
+            print("Protected pnpm prune deferred: protected entry is not ready.", flush=True)
+            return
+        if not daily and not changed:
+            return
+        prune_protected_store()
+        next_receipt = {**receipt, "protectedPruned": day}
+        if changed:
+            next_receipt["protectedActivation"] = activation
+        save(next_receipt)
+        receipt.update(next_receipt)
+
+
+def prune_protected_store():
+    service = pwd.getpwnam("groguProtected")
+    if (Path(service.pw_dir) != PROTECTED or PROTECTED.resolve(strict=True) != PROTECTED
+            or service.pw_uid == 0 or PROTECTED.stat().st_uid != service.pw_uid):
+        raise ValueError("Invalid protected account home.")
+    tools = PROTECTED / "runtime"
+    store = PROTECTED / "Library/pnpm/store"
+    if store.resolve() != store or (store.exists()
+                                    and (not store.is_dir() or store.stat().st_uid != service.pw_uid)):
+        raise ValueError("Invalid protected pnpm store.")
+    if not store.exists():
+        return
+    command = [str(tools / "node/bin/node"), str(tools / "pnpm/lib/node_modules/pnpm/bin/pnpm.mjs"),
+               "--store-dir", str(store), "store"]
+    target = Path(os.fsdecode(as_user(service, [*command, "path"], timeout=20).strip()))
+    if (target.parent != store or not re.fullmatch(r"v[0-9]+", target.name)
+            or target.resolve() != target or not target.is_dir()
+            or target.stat().st_uid != service.pw_uid):
+        raise ValueError("Invalid protected pnpm versioned store.")
+    if any(entry.is_symlink() for entry in target.iterdir()):
+        raise ValueError("Protected pnpm store has an aliased entry.")
+    as_user(service, [*command, "prune"], timeout=550)
 
 
 def early_sweep_due(free, now, last_sweep):
@@ -661,14 +709,13 @@ def driver(operator, apply):
             except (subprocess.SubprocessError, OSError):
                 print("Host package cache cleanup did not finish.", file=sys.stderr, flush=True)
                 problems = True
-        if (receipt["swept"] == day or receipt.get("early") == day) and receipt.get("protectedPruned") != day:
-            try:
-                if prune_protected_store():
-                    receipt["protectedPruned"] = day
-                    save(receipt)
-            except (subprocess.SubprocessError, OSError, ValueError, KeyError):
-                print("Protected pnpm store cleanup did not finish.", file=sys.stderr, flush=True)
-                problems = True
+        protected_daily = ((receipt["swept"] == day or receipt.get("early") == day)
+                           and receipt.get("protectedPruned") != day)
+        try:
+            maintain_protected_store(receipt, day, protected_daily)
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError, http.client.HTTPException):
+            print("Protected pnpm store cleanup did not finish.", file=sys.stderr, flush=True)
+            problems = True
         if problems:
             raise SystemExit(1)
 

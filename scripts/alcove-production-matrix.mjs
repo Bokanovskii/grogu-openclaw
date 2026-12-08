@@ -199,7 +199,7 @@ async function main() {
   requireFact(uuid.test(me.user?.id ?? ""), "No admitted test profile.");
   headers["X-Grogu-Profile"] = me.user.id;
   let catalogProfile = me;
-  if (values["owner-tools"]) {
+  if (values["owner-test"]) {
     const token = execFileSync(
       "/usr/bin/security",
       ["find-generic-password", "-s", "ai.grogu.alcove-owner-test", "-a", origin, "-w"],
@@ -532,7 +532,7 @@ async function main() {
         "Resumed reply did not recover the exact challenge.",
       );
     });
-    if (values["owner-test"]) {
+    if (values["owner-tools"]) {
       await fixture("owner-tool", model, async (send, record) => {
         const nonce = `TOOL-${randomUUID()}`;
         const reply = await send(

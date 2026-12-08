@@ -175,6 +175,9 @@ export function turnErrorIssue(
     case "provider_timeout":
       return providerTurnIssue({ reason: "timeout", status: null });
     case "provider_busy":
+      if (error.providerRefusal) {
+        return { ...providerTurnIssue(error.providerRefusal), summary: error.message };
+      }
       return providerTurnIssue({ reason: "overloaded", status: null });
     case "provider_rate_limited":
     case "rate_limit":

@@ -181,8 +181,21 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     { code: "turn_already_admitted" },
   );
   const answer = "Synthetic answer.";
+  const preamble = "I’ll check the source.";
+  const toolTurnId = randomUUID();
   const completed = snapshot(
     user,
+    { type: "assistant.turn_start", id: randomUUID(), data: { turnId: toolTurnId } },
+    {
+      type: "assistant.message",
+      id: randomUUID(),
+      data: {
+        turnId: toolTurnId,
+        content: preamble,
+        toolRequests: [{ name: "get_flights" }],
+      },
+    },
+    { type: "assistant.turn_end", id: randomUUID(), data: { turnId: toolTurnId } },
     { type: "assistant.turn_start", id: randomUUID(), data: { turnId } },
     { type: "assistant.message", id: randomUUID(), data: { turnId, content: answer } },
     { type: "assistant.turn_end", id: randomUUID(), data: { turnId } },
@@ -192,7 +205,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
     (await chats.read(authority, chatId)).messages.map(({ role, text }) => ({ role, text })),
     [
       { role: "user", text: userText },
-      { role: "assistant", text: answer },
+      { role: "assistant", text: `${preamble}\n\n${answer}` },
     ],
   );
 });

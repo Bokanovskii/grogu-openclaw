@@ -2553,7 +2553,7 @@ export function createProtectedChats(options: {
                 user.requestId !== expected.requestId ||
                 assistant?.role !== "assistant" ||
                 assistant.status !== "complete" ||
-                assistant.text !== expected.answer ||
+                projected.lastNativeReplyText !== expected.answer ||
                 !nativeUser ||
                 !nativeReply ||
                 !sdkJournalTailBoundary(projected, user.id, assistant.id) ||

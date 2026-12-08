@@ -19,6 +19,7 @@ export type SdkJournalProjection = {
   images: ReadonlyMap<string, SdkJournalImage>;
   firstMessageCheckpointErrorId?: string;
   lastMessageId?: string;
+  lastNativeReplyText?: string;
   replyUserByMessageId: ReadonlyMap<string, string>;
   replyEventByMessageId: ReadonlyMap<string, string>;
 };
@@ -204,6 +205,7 @@ export async function projectSdkJournal(
   let checkpointMessageId = checkpoint?.firstMessageId;
   let firstMessageCheckpointErrorId: string | undefined;
   let lastMessageId: string | undefined;
+  let lastNativeReplyText: string | undefined;
   let activeTurn: { userId: string; turnId: string } | undefined;
   const markOutcome = (
     userId: string,
@@ -369,6 +371,7 @@ export async function projectSdkJournal(
       if (!userId || !userEventByMessageId.has(userId) || !data.content.trim()) {
         continue;
       }
+      lastNativeReplyText = data.content;
       const prior = replyByUserId.get(userId);
       const thought = turnId ? reasoning.get(turnId)?.join("\n") : undefined;
       if (prior) {
@@ -457,6 +460,7 @@ export async function projectSdkJournal(
     images,
     ...(firstMessageCheckpointErrorId && { firstMessageCheckpointErrorId }),
     lastMessageId,
+    lastNativeReplyText,
     replyUserByMessageId,
     replyEventByMessageId,
   };

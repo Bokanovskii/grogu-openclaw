@@ -1974,6 +1974,19 @@ export function createProtectedChats(options: {
     storePath,
     scope,
     readEntry,
+    withFeedbackWrite<T>(
+      authority: ProtectedChatAuthority,
+      chatId: string,
+      signal: AbortSignal,
+      write: () => Promise<T>,
+    ) {
+      return runExclusiveSessionLifecycle({
+        scope: storePath,
+        identities: [chatId, scope(authority, chatId).sessionKey],
+        signal,
+        run: write,
+      });
+    },
     withExistingMainTarget<T>(
       authority: ProtectedChatAuthority,
       chatId: string,

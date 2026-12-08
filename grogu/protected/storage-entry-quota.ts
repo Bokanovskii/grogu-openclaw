@@ -51,6 +51,19 @@ export function storedDataRetirementKey(change: StoredDataRetirement): string {
 export function retireStoredData(account: StoredDataLedger, change: StoredDataRetirement): void {
   const key = storedDataRetirementKey(change);
   const retained = change.retained ?? null;
+  if (change.reusable) {
+    // The producer holds the slot lifecycle through commit and settlement.
+    const known = account.storedEntries.get(key);
+    if (known) {
+      if (known.bytes !== change.removed.bytes) {
+        throw new Error("Reusable stored data removal disagrees with measured storage.");
+      }
+      account.storedEntries.delete(key);
+      account.globalBytes -= known.bytes;
+      account.users.set(known.profileId, (account.users.get(known.profileId) ?? 0) - known.bytes);
+    }
+    return;
+  }
   const previous = account.retiredStoredEntries.get(key);
   if (
     account.retiredStoredEntries.has(key) &&

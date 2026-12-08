@@ -3806,7 +3806,9 @@ current measurement and enough quota for the full reservation. A turn still chec
 measures storage directly
 if it cannot reuse the previous measurement, such as after a file removal that
 does not settle its exact charge. A committed stored-data retirement updates the
-prepared totals without forcing a new scan. An idle scan that overlaps an
+prepared totals without forcing a new scan. Clearing a rating frees its charge
+without preventing the same reply from being rated again. Rating and report
+writes settle before chat removal can retire the same rows. An idle scan that overlaps an
 admission cannot publish its old totals.
 Native turns mark when host tools and the prompt are ready, when the scratch
 workspace and worker socket are ready, and when the SDK session acknowledges

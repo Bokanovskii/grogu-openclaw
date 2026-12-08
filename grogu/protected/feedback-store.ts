@@ -44,6 +44,7 @@ export function setProtectedFeedback(
     rating: ProtectedFeedbackRating | null;
     now: number;
     storageOverheadBytes: number;
+    requireActiveMember?: boolean;
   },
 ) {
   return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
@@ -87,6 +88,7 @@ export function submitProtectedFeedbackReport(
     description: string;
     now: number;
     storageOverheadBytes: number;
+    requireActiveMember?: boolean;
     automation?: ProtectedReportRecord["automation"];
     chatReference?: ProtectedReportChatReference;
   },

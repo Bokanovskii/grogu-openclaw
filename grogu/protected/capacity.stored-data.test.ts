@@ -7,6 +7,24 @@ import { root } from "../../src/infra/fs-safe.js";
 import { createStorageAdmission } from "./capacity.js";
 import type { StoredDataEntry } from "./storage-entry-quota.js";
 
+void test("clearing a reusable rating frees its charge and rating again charges the same slot", async (t) => {
+  const rating = { id: "feedback:chat:reply", profileId: "owner", bytes: 60 };
+  const admit = await createFixture(t, 60, async () => [rating]);
+  const storage = await admit("owner", () => {}, "stored-data");
+  try {
+    assert.throws(() => storage.reserveStoredData(1), { code: "quota_exceeded" });
+    const cleared = { removed: rating, reusable: true } as const;
+    admit.retiredStoredData([cleared]);
+    const rerate = storage.reserveStoredData(rating.bytes);
+    rerate.settle({ created: true, entries: [rating] });
+    assert.throws(() => storage.reserveStoredData(1), { code: "quota_exceeded" });
+    admit.retiredStoredData([cleared]);
+    storage.reserveStoredData(rating.bytes).release();
+  } finally {
+    storage.release();
+  }
+});
+
 void test("batch replacement funds one pool from measured entries at full quota without double charging its retained identity", async (t) => {
   const anchor = { id: "automation:pool", profileId: "owner", bytes: 40 };
   const legacy = { id: "automation:legacy-run", profileId: "owner", bytes: 60 };

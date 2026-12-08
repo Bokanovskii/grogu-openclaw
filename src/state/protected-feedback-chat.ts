@@ -15,6 +15,7 @@ import {
   clearedProtectedRunEvidence,
   ensureProtectedFeedbackSchema,
   protectedFeedbackRetentionMs,
+  protectedRatingStorageEntry,
   type FeedbackDatabase,
   type ProtectedProducedFile,
   type ProtectedReportChatReference,
@@ -214,13 +215,14 @@ export function removeProtectedChatFeedbackEvidence(
           .where("chat_id", "=", chatId),
       ).rows.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes));
       clearReportChatReferences(db, input);
-      executeSqliteQuerySync(
+      const removedRatings = executeSqliteQuerySync(
         db,
         queries
           .deleteFrom("protected_response_feedback")
           .where("profile_id", "=", profileId)
-          .where("chat_id", "=", chatId),
-      );
+          .where("chat_id", "=", chatId)
+          .returning("response_id"),
+      ).rows;
       executeSqliteQuerySync(
         db,
         queries
@@ -239,14 +241,24 @@ export function removeProtectedChatFeedbackEvidence(
           .where("chat_id", "=", chatId)
           .returning(protectedFeedbackRunStorageColumns),
       ).rows.map((row) => protectedFeedbackRunStorageEntry(row, overheadBytes));
-      // A pending writer can recreate a rating slot; only credit retained evidence.
-      return shrunkEvidence(
-        [...removedReports, ...removedRuns],
-        [
-          ...readProtectedReportChatStoredData(db, overheadBytes, profileId, chatId),
-          ...retainedRuns,
-        ],
-      );
+      return [
+        ...removedRatings.map(({ response_id }) => ({
+          removed: protectedRatingStorageEntry({
+            profileId,
+            chatId,
+            responseId: response_id,
+            storageOverheadBytes: overheadBytes,
+          }),
+          reusable: true as const,
+        })),
+        ...shrunkEvidence(
+          [...removedReports, ...removedRuns],
+          [
+            ...readProtectedReportChatStoredData(db, overheadBytes, profileId, chatId),
+            ...retainedRuns,
+          ],
+        ),
+      ];
     },
     { path: database.path },
     { operationLabel: "protected.feedback.chat.deleted" },

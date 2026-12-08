@@ -1138,7 +1138,7 @@ export function createProtectedHttp(options: {
     await revalidateCopilotTestAdmission(owner);
     return owner.profileId;
   };
-  const prepareNativeGithubTools = async (
+  const prepareOwnNativeGithubTools = async (
     authority: Parameters<typeof modelAccounts.prepare>[0],
   ) => {
     const own = await modelAccounts.prepare(authority).catch((error: unknown) => {
@@ -1151,6 +1151,15 @@ export function createProtectedHttp(options: {
     if (own && ownGithub) {
       await own.revalidateOwnSelection();
       return { github: ownGithub, assertCurrent: own.assertCurrent };
+    }
+    return undefined;
+  };
+  const prepareNativeGithubTools = async (
+    authority: Parameters<typeof modelAccounts.prepare>[0],
+  ) => {
+    const own = await prepareOwnNativeGithubTools(authority);
+    if (own) {
+      return own;
     }
     if (await isDevelopmentModelRecipient(authority.profileId)) {
       throw new ProtectedError(
@@ -8326,10 +8335,10 @@ export function createProtectedHttp(options: {
       timing.at("accessAdmitted");
       timing.at("accessBound");
       assertCurrent();
+      const usesNativeChatWarm =
+        identity.kind === "human" && options.turns.requestNativeChatWarm !== undefined;
       const canWarmChat =
-        identity.kind === "human" &&
-        options.turns.requestNativeChatWarm !== undefined &&
-        hasClientCapability(request.headers, PROTECTED_CHAT_WARM_CAPABILITY);
+        usesNativeChatWarm && hasClientCapability(request.headers, PROTECTED_CHAT_WARM_CAPABILITY);
       const traceNativeSdk =
         isOwner &&
         identity.ownerTestLane &&
@@ -11100,6 +11109,7 @@ export function createProtectedHttp(options: {
         return { id: profile.id, displayName: name.slice(0, 40), setupRequired: !name, icon };
       };
       if (pathname === "/me" && method === "GET") {
+        primeChatDefault(protectedConversationId(profile.id, "main"));
         let personalConnectionsSettings: ProtectedPersonalConnectionsSettings | undefined;
         let settingsMainExists = false;
         if (canAccessPersonalConnectionsSettings && privacyRegister) {
@@ -13691,6 +13701,25 @@ export function createProtectedHttp(options: {
         if (main && (!journalGeneration || traceNativeSdk)) {
           return noContent();
         }
+        await prepareChatWarm(
+          { provider: input.provider, accountGrantId: input.accountGrantId },
+          id,
+          model,
+          journalGeneration,
+        );
+        return noContent();
+      }
+      async function prepareChatWarm(
+        input: { provider: "github-copilot" | "sparky"; accountGrantId?: string },
+        id: string,
+        model: string,
+        journalGeneration?: string,
+        prime?: true,
+      ) {
+        const warm = options.turns.requestNativeChatWarm;
+        if (!warm) {
+          return;
+        }
         const warmAuthority = {
           profileId: profile.id,
           assertCurrent: assertGrant,
@@ -13704,7 +13733,12 @@ export function createProtectedHttp(options: {
               })
             : undefined;
         const githubTools =
-          input.provider === "sparky" ? await prepareNativeGithubTools(warmAuthority) : undefined;
+          input.provider === "sparky"
+            ? await (prime ? prepareOwnNativeGithubTools : prepareNativeGithubTools)(warmAuthority)
+            : undefined;
+        if (prime && input.provider === "sparky" && !githubTools) {
+          return;
+        }
         if (account?.grant) {
           if (!delegatedUsageReady) {
             await seedDelegatedUsage();
@@ -13724,8 +13758,12 @@ export function createProtectedHttp(options: {
             "Connect this provider first.",
           );
         }
-        await revalidate();
-        if (!runs.has(id) && !mutations.has(id)) {
+        await (prime ? checkGrant() : revalidate());
+        if (
+          !runs.has(id) &&
+          !mutations.has(id) &&
+          (!prime || options.turns.canPrimeNativeChatWarm?.(profile.id))
+        ) {
           const assertWarmCurrent =
             account?.assertCurrent ?? githubTools?.assertCurrent ?? assertGrant;
           assertWarmCurrent();
@@ -13794,9 +13832,50 @@ export function createProtectedHttp(options: {
                     ),
                 }
               : undefined,
+            prime,
           );
         }
-        return noContent();
+      }
+      function primeChatDefault(id: string) {
+        const canPrime = () =>
+          usesNativeChatWarm && options.turns.canPrimeNativeChatWarm?.(profile.id);
+        if (!canPrime()) {
+          return;
+        }
+        void track(
+          (async () => {
+            const preferences = await getCanonicalUserPreferences(
+              profile.id,
+              [chatModelDefaultPreference],
+              { env: chats.env, requireExactProfile: true },
+            );
+            const selected = preferences?.entries[chatModelDefaultPreference];
+            if (
+              !canPrime() ||
+              !isProtectedChatModelDefault(selected) ||
+              selected.accountGrantId ||
+              (selected.provider !== "github-copilot" && selected.provider !== "sparky") ||
+              (selected.provider === "github-copilot" && !modelAccounts.available()) ||
+              (selected.provider === "sparky" &&
+                !configuredTurnModel({ provider: selected.provider, model: selected.id }))
+            ) {
+              return;
+            }
+            assertGrant();
+            await prepareChatWarm(
+              { provider: selected.provider },
+              id,
+              selected.id,
+              undefined,
+              true,
+            );
+          })(),
+        ).catch((error: unknown) => {
+          console.warn(
+            "[protected-chat-default-warm]",
+            error instanceof ProtectedError ? error.status : "failed",
+          );
+        });
       }
       const postTurn = async (
         id: string,
@@ -13810,7 +13889,7 @@ export function createProtectedHttp(options: {
           profile,
           ...(isOwner && identity.kind === "human" ? { interactiveOwner: true as const } : {}),
           ...(identity.kind === "human" && !identity.ownerTestLane && { humanChat: true as const }),
-          ...(canWarmChat && { allowNativeHot: true as const }),
+          ...(usesNativeChatWarm && { allowNativeHot: true as const }),
           ...(traceNativeSdk && { traceNativeSdk }),
           ...(isOwner &&
           identity.kind === "human" &&
@@ -14550,6 +14629,17 @@ export function createProtectedHttp(options: {
             "pacing_unavailable",
             "Update Alcove to recover this model-chosen schedule.",
           );
+        }
+        if (
+          entry.archivedAt === undefined &&
+          !isProtectedMainChat(entry) &&
+          !entry.protectedSideForkedAt &&
+          !entry.protectedAutomationRunId &&
+          !entry.protectedAuthoringKind &&
+          !wasBusy &&
+          !active
+        ) {
+          primeChatDefault(id);
         }
         return profileJson({
           chat,

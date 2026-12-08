@@ -84,7 +84,10 @@ test("native send diagnostics include only fixed trusted sessions_send input err
 // the HTTP request that admitted the turn.
 async function serverAccountFixture(
   t: TestContext,
-  turns: Pick<ProtectedTurns, "run" | "requestNativeChatWarm" | "retireIdleNativeChat">,
+  turns: Pick<
+    ProtectedTurns,
+    "run" | "requestNativeChatWarm" | "canPrimeNativeChatWarm" | "retireIdleNativeChat"
+  >,
 ) {
   t.mock.method(globalThis, "fetch", () => assert.fail("This fixture never calls a provider."));
   const account = { revoked: false };
@@ -219,10 +222,12 @@ async function serverAccountFixture(
     const headers = new Headers(init?.headers);
     headers.set("origin", origin);
     headers.set("content-type", "application/json");
-    headers.set(
-      "x-alcove-capabilities",
-      "first-turn-v1, model-accounts-server-v1, model-context-v1, chat-warm-v1, automation-runs-v1, automation-results-v1, automations-context-v1, automation-conversations-v1",
-    );
+    if (!headers.has("x-alcove-capabilities")) {
+      headers.set(
+        "x-alcove-capabilities",
+        "first-turn-v1, model-accounts-server-v1, model-context-v1, model-defaults-v1, chat-warm-v1, automation-runs-v1, automation-results-v1, automations-context-v1, automation-conversations-v1",
+      );
+    }
     return app.fetch(new Request(`${origin}/api/protected/v1${route}`, { ...init, headers }));
   };
   const me = await call("/me");
@@ -295,7 +300,7 @@ void test("server-account first turns preserve warm routing and account lifetime
   const coldSetupMarks: string[] = [];
   const coldSetupNotes: Record<string, number> = {};
   let discardedWorkspace: string | undefined;
-  const ready = createDeferred<void>();
+  let ready = createDeferred<void>();
   const claims: string[] = [];
   const automationToolAccess = {
     member: createDeferred<boolean>(),
@@ -315,7 +320,7 @@ void test("server-account first turns preserve warm routing and account lifetime
   let warmWorkspace: string | undefined;
   let holdWarm = true;
   const warmErrors: unknown[] = [];
-  const broker = createProtectedScriptBroker({
+  const brokerOptions: Parameters<typeof createProtectedScriptBroker>[0] = {
     enabled: true,
     onCleanupError(error) {
       assert.ok(error instanceof MemberWorkerConnectionLost, String(error));
@@ -436,18 +441,20 @@ void test("server-account first turns preserve warm routing and account lifetime
         }
       },
     },
-  });
+  };
+  let broker = createProtectedScriptBroker(brokerOptions);
   t.after(() => {
     finishWarmPreparation.resolve();
     return broker.shutdown();
   });
   const fixture = await serverAccountFixture(t, {
     retireIdleNativeChat: (profileId, chatId) => retireIdleNativeChat(broker, profileId, chatId),
+    canPrimeNativeChatWarm: (memberId) => nativeDraftProof && broker.canPrimeHot(memberId),
     requestNativeChatWarm: (...args) => {
       if (nativeDraftProof) {
-        const [invocation, binding, model, github, traceSdk, provider] = args;
+        const [invocation, binding, model, github, traceSdk, provider, journal, prime] = args;
         assert.equal(provider, "github-copilot");
-        broker.requestHot(invocation, binding, model, github, traceSdk);
+        broker.requestHot(invocation, binding, model, github, traceSdk, undefined, journal, prime);
       } else {
         warmups.push(args);
       }
@@ -787,6 +794,54 @@ void test("server-account first turns preserve warm routing and account lifetime
       }
       assert.equal(sends.length, 7);
       assert.deepEqual(warmErrors, [closeDisconnected]);
+    },
+  );
+  await t.test(
+    "opening a persisted chat prepares the spare that ordinary Send claims",
+    async () => {
+      await broker.shutdown();
+      broker = createProtectedScriptBroker(brokerOptions);
+      evictResident = false;
+      warmWorkspace = undefined;
+      ready = createDeferred<void>();
+      const defaults = await fixture.memberRequest("/account/model-defaults", {
+        method: "PUT",
+        body: JSON.stringify({ chat: { provider: "github-copilot", id: modelId } }),
+      });
+      assert.equal(defaults.status, 200, await defaults.text());
+      const created = await fixture.memberRequest("/chats", {
+        method: "POST",
+        body: JSON.stringify({ title: "Persisted cold chat" }),
+      });
+      assert.equal(created.status, 200, created.ok ? "" : await created.text());
+      const { chat } = await created.json();
+      assert.equal(warmWorkspace, undefined);
+      const headers = { "x-alcove-capabilities": "model-accounts-server-v1" };
+      const opened = await fixture.memberRequest(`/chats/${chat.id}`, { headers });
+      assert.equal(opened.status, 200, await opened.text());
+      await withinTest(ready.promise, AbortSignal.any([t.signal, AbortSignal.timeout(5_000)]));
+      await setImmediate();
+      const offeredWorkspace = warmWorkspace;
+      assert.ok(offeredWorkspace);
+      assert.equal(warmModels.get(offeredWorkspace), modelId);
+      const sent = await fixture.memberRequest(`/chats/${chat.id}/turns`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          provider: "github-copilot",
+          model: secondModelId,
+          account: "server",
+          thinking: "medium",
+          text: "Reply with only the exact local reply.",
+        }),
+      });
+      const stream = await sent.text();
+      assert.equal(sent.status, 200, stream);
+      assert.doesNotMatch(stream, /"type":"error"/u);
+      assert.match(stream, /"type":"done"/u);
+      assert.equal(claims.at(-1), offeredWorkspace);
+      assert.equal(sends.at(-1), offeredWorkspace);
+      assert.equal(lastModel, secondModelId);
     },
   );
   nativeDraftProof = false;

@@ -21,7 +21,7 @@ from member_worker_relay_engine import MAX_WORKSPACE_CUSTODY, Job, Workspace
 from member_worker_relay_files import NativeJournalTransfer
 from member_worker_relay_protocol import (
     BOOT_FRAME_BYTES, ERROR_CODES, FRAME_SECONDS, IDLE_SECONDS, PORT, Refused,
-    receive, response, send, validate_boot_request, validate_boot_response, validate_request,
+    handle, receive, response, send, validate_boot_request, validate_boot_response, validate_request,
 )
 
 
@@ -129,7 +129,7 @@ class Relay:
                       "readiness.owner", "readiness.ownerScripts", "readiness.ownerSkills",
                       "readiness.ownerScheduled", "readiness.ownerResearch", "readiness.ownerMemberContext",
                       "readiness.ownerDocuments", "readiness.ownerWeb", "readiness.ownerFetch"):
-                return {"ready": True}
+                return {"ready": True, **({"journalRouting": True} if request.get("journalRouting") else {})}
             execution = op in ("workspace.execute", "workspace.executeLocal", "orchestration.start",
                                "owner.start", "native.start")
             identity = request["workspaceId"]
@@ -184,8 +184,11 @@ class Relay:
                         if job.journal is None or job.cancel.is_set():
                             raise Refused("not-ready")
                         if op != "native.journal.restore":
-                            if not job.settled or job.state != "exited" or job.exit_code != 0:
-                                raise Refused("not-ready")
+                            if job.first_journal_message is None:
+                                if not job.settled or job.state != "exited" or job.exit_code != 0:
+                                    raise Refused("not-ready")
+                            else:
+                                job._require_current(workspace, request["jobId"])
                             return (job.journal.read(request) if op == "native.journal.read"
                                     else job.journal.manifest(request))
                         job._require_current(workspace, request["jobId"])
@@ -352,15 +355,38 @@ class Relay:
                 warm = self.warm.get(workspace.identity)
                 if (job.journal is None and outbound is not None and
                         (outbound["type"] in ("historyImport", "historyImportChunk",
-                                              "historyCompact", "historyTruncate")
+                                              "historyCompact", "historyTruncate", "historyFork",
+                                              "firstMessageCommitted")
                          or "historyOnly" in outbound or "clientTurnId" in outbound)):
                     raise Refused("not-ready")
                 if job.journal is not None and outbound is not None:
                     kind = outbound["type"]
+                    if job.journal_fork_turn is not None and (
+                            not job.journal_forked or kind != "close"):
+                        raise Refused("not-ready")
+                    if kind == "historyFork":
+                        if not job.journal.restored or job.journal.phase != "running":
+                            raise Refused("not-ready")
+                        job.journal_fork_turn = outbound["turnId"]
                     if (kind == "park" or kind == "open" and
                             (outbound["sessionId"] != job.journal.session_id
                              or (outbound.get("prepareSdk") is True) != (warm is not None))):
                         raise Refused("not-ready")
+                    if kind == "firstMessageCommitted":
+                        if (outbound["turnId"] != job.first_journal_turn
+                                or outbound["messageId"] != job.first_journal_message):
+                            raise Refused("not-ready")
+                        job.journal.resume_after_admission()
+                        job.first_journal_message = None
+                    elif job.first_journal_message is not None:
+                        raise Refused("not-ready")
+                    if kind == "turn" and outbound.get("commitFirstMessage") is True:
+                        if job.first_journal_turn is not None or job.journal.restored:
+                            raise Refused("not-ready")
+                        job.first_journal_turn = outbound["turnId"]
+                    if kind == "turn" and outbound.get("resumeFirstMessage") is True:
+                        if not job.journal.restored or job.journal.phase != "running":
+                            raise Refused("not-ready")
                     if kind == "close":
                         job.journal_close_requested = True
                 if job.sdk_park_resident and job.sdk_parked:
@@ -435,6 +461,22 @@ class Relay:
                     "containerPidMs": round((pid - launch) * 1000),
                     "peerAdmissionMs": round((channel.connected_at - pid) * 1000),
                 }}
+            if isinstance(frame, dict) and frame.get("type") == "firstMessageSaved":
+                if (job.journal is None or job.first_journal_turn is None
+                        or job.first_journal_message is not None
+                        or set(frame) != {"type", "turnId", "messageId"}
+                        or frame["turnId"] != job.first_journal_turn):
+                    raise Refused("invalid-request")
+                message_id = handle(frame["messageId"])
+                job.journal.seal()
+                job.first_journal_message = message_id
+            if isinstance(frame, dict) and frame.get("type") == "historyForked":
+                if (job.journal is None or job.journal_fork_turn is None or job.journal_forked
+                        or set(frame) != {"type", "turnId", "sdkSessionId"}
+                        or frame["turnId"] != job.journal_fork_turn):
+                    raise Refused("invalid-request")
+                job.journal.select_fork(frame["sdkSessionId"])
+                job.journal_forked = True
             if isinstance(frame, dict) and frame.get("type") in ("parked", "parkSkipped"):
                 if (job.sdk_park_turn is None or job.sdk_parked
                         or set(frame) != {"type", "turnId"} or frame["turnId"] != job.sdk_park_turn):

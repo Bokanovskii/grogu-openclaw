@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { addAbortListener, once } from "node:events";
 import { constants } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -868,6 +868,7 @@ export async function runNativeCopilotSocket(
     let historyOnly = false;
     let compaction;
     let compacted = false;
+    let forked = false;
     let pendingHistory;
     for await (let frame of readFrames(socket)) {
       if (!frame || typeof frame !== "object") {
@@ -888,6 +889,9 @@ export async function runNativeCopilotSocket(
         }
         journalClosing = true;
         break;
+      }
+      if (forked) {
+        throw new Error("A forked journal can only be sealed.");
       }
       if (admissionFailed) {
         throw new Error("The native session could not open.");
@@ -911,7 +915,7 @@ export async function runNativeCopilotSocket(
           throw new Error("Invalid native session admission.");
         }
         historyOnly = frame.historyOnly === true;
-        if (frame.historyCompaction) {
+        if (historyOnly) {
           await runtime.stop();
           runtime = undefined;
         }
@@ -1079,6 +1083,19 @@ export async function runNativeCopilotSocket(
         await sparky.accept(frame);
         continue;
       }
+      if (frame.type === "firstMessageCommitted") {
+        if (
+          !turn?.firstMessage ||
+          frame.turnId !== turn.id ||
+          frame.messageId !== turn.firstMessage.messageId
+        ) {
+          throw new Error("Unbound native first-message publication.");
+        }
+        const { resolve } = turn.firstMessage;
+        turn.firstMessage = undefined;
+        resolve();
+        continue;
+      }
       if (frame.type === "historyCompact" && historyOnly) {
         if (!session.compactHistory || !isId(frame.turnId) || pendingImages || compacted) {
           throw new Error("Invalid native journal compaction.");
@@ -1241,6 +1258,22 @@ export async function runNativeCopilotSocket(
         writeFrame(socket, { type: "historyImported", turnId });
         continue;
       }
+      if (frame.type === "historyFork" && historyOnly) {
+        if (
+          pendingImages ||
+          !isId(frame.turnId) ||
+          (frame.eventId !== undefined && !isId(frame.eventId))
+        ) {
+          throw new Error("Invalid native journal fork.");
+        }
+        const sdkSessionId = await session.forkHistory(frame.eventId);
+        if (!isId(sdkSessionId)) {
+          throw new Error("The SDK did not create a new session.");
+        }
+        forked = true;
+        writeFrame(socket, { type: "historyForked", turnId: frame.turnId, sdkSessionId });
+        continue;
+      }
       if (frame.type === "historyTruncate" && historyOnly) {
         if (pendingImages || !isId(frame.turnId) || !isId(frame.eventId)) {
           throw new Error("Invalid native journal truncate.");
@@ -1317,6 +1350,14 @@ export async function runNativeCopilotSocket(
         !isId(frame.turnId) ||
         (frame.clientTurnId !== undefined &&
           (!retainedState?.journal || !isId(frame.clientTurnId))) ||
+        (frame.commitFirstMessage !== undefined &&
+          (frame.commitFirstMessage !== true || !frame.clientTurnId || retainedState?.resume)) ||
+        (frame.resumeFirstMessage !== undefined &&
+          (frame.resumeFirstMessage !== true ||
+            !frame.clientTurnId ||
+            !retainedState?.resume ||
+            frame.commitFirstMessage !== undefined ||
+            frame.imageCount !== undefined)) ||
         (frame.displayPrompt !== undefined &&
           (!frame.clientTurnId ||
             typeof frame.displayPrompt !== "string" ||
@@ -1450,10 +1491,29 @@ export async function runNativeCopilotSocket(
             prompt: frame.prompt,
             displayPrompt: frame.displayPrompt,
             clientTurnId: frame.clientTurnId,
+            resumeFirstMessage: frame.resumeFirstMessage,
             promptContext: frame.promptContext,
             preloadSkill: frame.preloadSkill,
             attachments,
             signal: lifetime.signal,
+            ...(frame.commitFirstMessage && {
+              async onFirstMessage(messageId, signal) {
+                if (!isId(messageId) || accepted.firstMessage) {
+                  throw new Error("Invalid native first-message receipt.");
+                }
+                const { promise, resolve, reject } = Promise.withResolvers();
+                const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+                const canceled = addAbortListener(deadline, () => reject(deadline.reason));
+                accepted.firstMessage = { messageId, resolve };
+                try {
+                  writeFrame(socket, { type: "firstMessageSaved", turnId: accepted.id, messageId });
+                  await promise;
+                } finally {
+                  accepted.firstMessage = undefined;
+                  canceled[Symbol.dispose]();
+                }
+              },
+            }),
             ...(accepted.seatsAero && {
               async openSeats() {
                 seatsEndpoint ??= await openNativeSeatsEndpoint({

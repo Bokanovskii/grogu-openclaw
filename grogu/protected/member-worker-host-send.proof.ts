@@ -29,11 +29,13 @@ test("the protected host sends its real automation tool catalog through the disp
   const { canonicalProtectedTurns } = await import("./canonical-turns.test-support.js");
   const { createProtectedScriptBroker } = await import("./member-scripts.js");
   const { createProtectedModelAccounts } = await import("./model-accounts.js");
+  const { protectedMaxFileBytes } = await import("./settings.js");
   const { createSharingFixture } = await import("./sharing-fixture.test-support.js");
   const { useTestStorageKey } = await import("./storage-key.test-support.js");
 
   let sentTurns = 0;
   let toolCount = 0;
+  let largestJournalChunk = 0;
   const control: MemberWorkerControl = {
     async exchange(request, assertCurrent, signal, onDispatch) {
       assertCurrent();
@@ -57,6 +59,8 @@ test("the protected host sends its real automation tool catalog through the disp
       assert.ok(bytes.length > 0 && bytes.length <= frameLimit);
       if (request.op === "native.exchange" && request.frame?.type === "turn") {
         assert.equal(++sentTurns, 1);
+        assert.equal(request.frame.clientTurnId, turnRequestId);
+        assert.equal(request.frame.prompt, userText);
         toolCount = request.frame.tools.length;
         assert.ok(toolCount > 1, "The proof must carry the normal host tool catalog.");
         assert.ok(request.frame.tools.some((tool) => tool.name === "automations_propose"));
@@ -84,7 +88,16 @@ test("the protected host sends its real automation tool catalog through the disp
         const response = Buffer.concat(chunks);
         assert.ok(response.length > 4 && response.readUInt32BE() === response.length - 4);
         assertCurrent();
-        return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(response.subarray(4)));
+        const reply = JSON.parse(
+          new TextDecoder("utf-8", { fatal: true }).decode(response.subarray(4)),
+        );
+        if (request.op === "native.journal.read" && typeof reply.data === "string") {
+          largestJournalChunk = Math.max(
+            largestJournalChunk,
+            Buffer.from(reply.data, "base64").length,
+          );
+        }
+        return reply;
       } finally {
         socket.destroy();
       }
@@ -100,21 +113,16 @@ test("the protected host sends its real automation tool catalog through the disp
   const stateDir = await mkdtemp(path.resolve(".artifacts/member-worker-host-send-"));
   const cleanup = await useTestStorageKey(t, stateDir);
   const fixtureCleanup = { after: cleanup.defer.bind(cleanup) };
-  const fixture = await createSharingFixture(fixtureCleanup, undefined, undefined, { stateDir });
+  const fixture = await createSharingFixture(fixtureCleanup, undefined, undefined, {
+    stateDir,
+    maxFileBytes: protectedMaxFileBytes,
+  });
   await createProtectedModelAccounts(stateDir, () => {}).connect(
     { profileId: fixture.id("admin"), assertCurrent() {}, async revalidate() {} },
     { accessToken: fixtureToken },
   );
   cleanup.defer(() => scripts.shutdown());
   await scripts.start();
-  let provider: URL | undefined;
-  const fetch = globalThis.fetch;
-  t.mock.method(globalThis, "fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    assert.equal(url.origin, provider?.origin, "The proof must not reach a non-fixture provider.");
-    url.protocol = "http:";
-    return fetch(url, init);
-  });
   const canonical = await canonicalProtectedTurns(
     fixtureCleanup,
     stateDir,
@@ -127,8 +135,17 @@ test("the protected host sends its real automation tool catalog through the disp
     "owner-proof",
   );
   assert.ok(canonical.modelBaseUrl);
-  provider = new URL(canonical.modelBaseUrl);
+  const provider = new URL(canonical.modelBaseUrl);
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    assert.equal(url.origin, provider.origin, "The proof must not reach a non-fixture provider.");
+    url.protocol = "http:";
+    return fetch(url, init);
+  });
   fixture.useCanonicalTurns(canonical.turns);
+  const turnRequestId = randomUUID();
+  const userText = "Reply with the fixture text. Do not create or save an automation.";
   const response = await fixture.call(
     "admin",
     "/first-turns",
@@ -138,8 +155,8 @@ test("the protected host sends its real automation tool catalog through the disp
         setup: "automation",
         provider: "sparky",
         model: "owner-proof",
-        text: "Reply with the fixture text. Do not create or save an automation.",
-        requestId: randomUUID(),
+        text: userText,
+        requestId: turnRequestId,
       },
     },
     "first-turn-v1,automations-chat-v1",
@@ -160,6 +177,17 @@ test("the protected host sends its real automation tool catalog through the disp
   );
   assert.equal(canonical.completedRequests, 1);
   assert.equal(sentTurns, 1);
+  assert.ok(largestJournalChunk > 4096, "Exercise journal data larger than the old fixture cap.");
+  const receipt = await fixture.ok(
+    await fixture.call("admin", `/first-turns/${turnRequestId}`, {}, "first-turn-v1"),
+  );
+  assert.deepEqual(
+    receipt.chat.messages.map(({ role, text }: { role: string; text: string }) => ({ role, text })),
+    [
+      { role: "user", text: userText },
+      { role: "assistant", text: expectedReply },
+    ],
+  );
   await scripts.shutdown();
   assert.deepEqual(cleanupErrors, []);
   console.log(JSON.stringify({ realHostSend: true, toolCount }));

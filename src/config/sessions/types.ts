@@ -82,6 +82,9 @@ export type ProtectedSdkJournalMessage = Omit<ProtectedMessage, "text"> & {
   sourceRunIds?: readonly string[];
   modelOnly?: true;
   native?: true;
+  /** The SDK continues this already committed first user message without appending another. */
+  nativeFirstMessage?: true;
+  firstMessageCheckpointErrorId?: string;
 };
 export const SESSION_TOTAL_TOKENS_VERSION = 1 as const;
 
@@ -539,6 +542,8 @@ type SessionEntryCore = SessionRestartRecoveryState &
     protectedAutomationId?: string;
     /** Automation whose scheduled and manual runs share this protected chat. */
     protectedAutomationRunId?: string;
+    /** New native chat with no committed message or SDK journal yet. */
+    protectedSdkJournalPending?: true;
     /** Committed SDK journal generation for this exact protected chat lifecycle. */
     protectedSdkJournal?: {
       generation: string;

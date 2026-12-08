@@ -181,7 +181,8 @@ export async function mintMemberMemoryAudience(params: {
   storePath: string;
   workspaceKey: string;
   assertOwnerCurrent: () => void;
-}): Promise<MemoryAudienceGrant> {
+  awaitingFirstCommit?: boolean;
+}): Promise<MemoryAudienceGrant & { bindCommittedSession(): Promise<void> }> {
   params.assertOwnerCurrent();
   if (
     !params.workspaceKey ||
@@ -190,11 +191,15 @@ export async function mintMemberMemoryAudience(params: {
   ) {
     throw new Error("Member memory audience requires an admitted workspace and session.");
   }
-  const lease = await leaseSessionGeneration({
+  const entry = { sessionId: params.sessionId, lifecycleRevision: params.lifecycleRevision };
+  const scope = {
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
-    entry: { sessionId: params.sessionId, lifecycleRevision: params.lifecycleRevision },
+  };
+  const lease = await leaseSessionGeneration({
+    ...scope,
+    entry: params.awaitingFirstCommit ? undefined : entry,
   });
   if (!lease) {
     throw new Error("Member memory session changed while its audience was prepared.");
@@ -207,11 +212,41 @@ export async function mintMemberMemoryAudience(params: {
   };
   try {
     assertRecordCurrent(record);
-    return mintMemoryAudience(
+    const grant = mintMemoryAudience(
       { kind: "member-private", agentId: params.agentId, workspaceKey: params.workspaceKey },
       params.sessionKey,
       record,
     );
+    return {
+      ...grant,
+      async bindCommittedSession() {
+        if (
+          !params.awaitingFirstCommit ||
+          record.state !== "current" ||
+          record.leases[0] !== lease
+        ) {
+          throw new Error("Member memory audience cannot bind a first session.");
+        }
+        params.assertOwnerCurrent();
+        const committed = await leaseSessionGeneration({ ...scope, entry });
+        if (!committed) {
+          throw new Error("The first committed session no longer matches its memory audience.");
+        }
+        try {
+          params.assertOwnerCurrent();
+          committed.assertCurrent();
+          if (record.state !== "current" || record.leases[0] !== lease) {
+            throw new Error("Member memory audience ended during first-session publication.");
+          }
+        } catch (error) {
+          committed.release();
+          throw error;
+        }
+        // Publication revokes the absence lease; continuing requires the exact new incarnation.
+        record.leases[0] = committed;
+        lease.release();
+      },
+    };
   } catch (error) {
     releaseRecordLeases(record);
     throw error;

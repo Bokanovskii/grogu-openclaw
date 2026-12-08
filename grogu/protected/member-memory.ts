@@ -89,6 +89,7 @@ export function createProtectedMemberMemory() {
       storePath: string;
       files: StorageFiles;
       assertCurrent: () => void;
+      awaitingFirstCommit?: boolean;
     }) {
       const revision = readUserProfileAliasRevision();
       const assertCurrent = () => {
@@ -107,6 +108,7 @@ export function createProtectedMemberMemory() {
         storePath: params.storePath,
         workspaceKey: generation,
         assertOwnerCurrent: assertCurrent,
+        awaitingFirstCommit: params.awaitingFirstCommit,
       });
       try {
         if (grant.audience.kind !== "member-private") {
@@ -130,6 +132,7 @@ export function createProtectedMemberMemory() {
         let released = false;
         return {
           binding,
+          bindCommittedSession: grant.bindCommittedSession,
           async readHomeLocation() {
             assertCurrent();
             assertMemoryAudienceCurrent(binding.audience);

@@ -713,7 +713,7 @@ def released_host_inputs(checkout, revision, backend, backend_pin):
             "Build the protected gateway protocol before the host proof.")
     runtime = json.loads((checkout / "dist/protected-runtime-source/manifest.json").read_bytes())
     require(all(f"grogu/protected/{name}.ts" in runtime["files"] for name in (
-        "http", "turns", "automations-chat", "member-scripts", "native-protected-turn",
+        "http", "native-turn-runner", "automations-chat", "member-scripts", "native-protected-turn",
         "member-worker-contract", "member-worker-native-session",
     )), "The compiled runtime does not cover the native Send path.")
     source_pins = {name: entry[3] for name, entry in runtime["files"].items()}

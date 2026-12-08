@@ -107,7 +107,7 @@ class NativeJournalTransfer:
                 and all(offset == total for offset, total in self.restored.values()))
 
     def seal(self):
-        # The native job calls this only after its SDK writer settles.
+        # The native job calls this only after its SDK writer settles or waits for admission.
         if self.phase != "running":
             raise Refused("not-ready")
         sealed = {}
@@ -134,6 +134,18 @@ class NativeJournalTransfer:
             raise Refused("invalid_range")
         self.sealed = sealed
         self.phase = "sealed"
+
+    def resume_after_admission(self):
+        if self.phase != "sealed":
+            raise Refused("not-ready")
+        self.sealed = {}
+        self.phase = "running"
+
+    def select_fork(self, session_id):
+        session_id = handle(session_id)
+        if self.phase != "running" or session_id == self.session_id:
+            raise Refused("not-ready")
+        self.session_id = session_id
 
     def manifest(self, request):
         if self.phase != "sealed" or request["leaseId"] != self.lease_id:

@@ -158,6 +158,8 @@ def validate_request(value):
     if not isinstance(op, str) or op not in FIELDS:
         raise Refused("unknown_operation")
     optional = {key for key in ("webSearch", "skillsRead") if value.get(key) is True} if op == "owner.start" else set()
+    if op == "readiness.nativeJournal" and value.get("journalRouting") is True:
+        optional.add("journalRouting")
     if op == "native.start" and value.get("traceSdk") is True:
         optional.add("traceSdk")
     if op == "native.start" and "chatWorkspace" in value:
@@ -287,14 +289,18 @@ def validate_request(value):
                 "historyImport": {"turnId", "text", "message"},
                 "historyImportChunk": {"turnId", "data", "last"},
                 "historyCompact": {"turnId"},
+                "historyFork": {"turnId"},
                 "historyTruncate": {"turnId", "eventId"},
+                "firstMessageCommitted": {"turnId", "messageId"},
                 "park": {"turnId"},
                 "close": set(),
             }.get(frame["type"])
             optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "contextTier",
                          "imageCount", "traceWarmSdk", "clientTurnId", "promptContext", "preloadSkill",
-                         "seatsAero"}
+                         "seatsAero", "commitFirstMessage", "resumeFirstMessage", "displayPrompt"}
                         if frame["type"] == "turn" else set())
+            if frame["type"] == "historyFork":
+                optional.add("eventId")
             if frame["type"] == "open":
                 optional = {"prepareSdk", "historyOnly", "historyCompaction"}
                 if "prepareSdk" in frame and frame["prepareSdk"] is not True:
@@ -359,13 +365,16 @@ def validate_request(value):
                 raise Refused("invalid-request")
             if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "seatsResponse", "park",
                                  "historyImport", "historyImportChunk", "historyCompact",
-                                 "historyTruncate", "workspaceFileRead"):
+                                 "historyTruncate", "historyFork", "workspaceFileRead",
+                                 "firstMessageCommitted"):
                 handle(frame["turnId"])
+            if frame["type"] == "firstMessageCommitted":
+                handle(frame["messageId"])
             if frame["type"] == "workspaceFileRead":
                 if not isinstance(frame["callId"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", frame["callId"]):
                     raise Refused("invalid-request")
                 integer(frame["offset"], 0, 8 * 1024 * 1024 - 1)
-            if frame["type"] == "historyTruncate":
+            if frame["type"] == "historyTruncate" or (frame["type"] == "historyFork" and "eventId" in frame):
                 handle(frame["eventId"])
             if frame["type"] == "historyImportChunk" and (
                     type(frame["last"]) is not bool or not decode_chunk(frame["data"])):
@@ -404,9 +413,23 @@ def validate_request(value):
                     raise Refused("invalid-request")
             if "clientTurnId" in frame:
                 handle(frame["clientTurnId"])
+            if "commitFirstMessage" in frame and (
+                frame["commitFirstMessage"] is not True or "clientTurnId" not in frame
+            ):
+                raise Refused("invalid-request")
+            if "resumeFirstMessage" in frame and (
+                frame["resumeFirstMessage"] is not True or "clientTurnId" not in frame
+                or "commitFirstMessage" in frame or "imageCount" in frame
+            ):
+                raise Refused("invalid-request")
             if "promptContext" in frame and (
                 "clientTurnId" not in frame or not isinstance(frame["promptContext"], str)
                 or not 0 < len(frame["promptContext"].encode()) <= 64 * 1024
+            ):
+                raise Refused("invalid-request")
+            if "displayPrompt" in frame and (
+                "clientTurnId" not in frame or not isinstance(frame["displayPrompt"], str)
+                or len(frame["displayPrompt"].encode()) > 64 * 1024
             ):
                 raise Refused("invalid-request")
             if "preloadSkill" in frame and frame["preloadSkill"] != "automations":

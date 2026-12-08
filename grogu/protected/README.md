@@ -1210,47 +1210,20 @@ The configuration is a non-writable-by-group/others JSON file with these keys:
 | `sparkySecret`          | `{"source":"env","provider":"default","id":"SPARKY_API_KEY"}`.                                                                                                                                                                                                                        |
 | `storageLimits`         | Integer byte limits: `userBytes`, `globalBytes`, and `freeFloorBytes`.                                                                                                                                                                                                                |
 
-Install matching worker media before starting the runtime. Native dispatch
-cannot be turned off for eligible turns. Remove `nativeDispatcher: false`
-from older settings before upgrading; an explicit `true` is accepted during
-the transition. If the worker is unavailable, native turns report an error
-instead of replaying on the old runner. For long chats, the native request keeps
-the newest turns that fit without removing anything from the saved transcript.
+Main, ordinary, side, and automation chats use the native SDK journal. Install
+matching worker media and complete the [journal import](#import-one-chats-sdk-journal)
+before starting the cutover runtime. Remove `nativeDispatcher: false` from older
+settings; an explicit `true` is accepted during the transition. An unavailable
+worker or unmigrated history returns an error rather than replaying the turn
+on a legacy runner. Reading a chat does not open an SDK worker.
 
-The owner pilot selects a runner before starting the turn. Unsupported
-attachments, reasoning, and other features the SDK cannot handle stay on the
-embedded runner. The serialized worker input is limited to 32
-KiB. An SDK error after selection does not retry the turn on the embedded
-runner. The hidden test grant remains SDK-only.
-
-The SDK supports plain Sparky with reasoning Off, or a compatible Responses
-model on the owner's own server GitHub Copilot account. Copilot uses the selected
-reasoning level and streams any summary the provider sends. The host keeps the
-account credential. Leave the owner-wide switch off until the matching runtime
-and worker media are qualified. Turning it on does not enable additional tools
-or grant access to any connector.
-
-Ordinary owner text chats can select an extended context size offered by the
-Copilot model. The host sends the conversation to Copilot and reports the
-selected budget with provider usage. The worker receives a short placeholder,
-not the conversation history. The host applies a conservative byte limit to
-leave room for output and tool calls. Chats that exceed the initial limit or
-combine extended context with attachments still use the embedded runner.
-
-With compatible worker media, an ordinary owner Copilot chat with up to four
-text documents totaling at most 12 KiB can use the SDK route. The worker sees
-the current chat's document list and requests bounded text pages from the host.
-It does not get filesystem access. Larger document sets, private chats,
-delegated accounts, and older worker media keep their existing routes.
-
-An eligible owner turn can use the SDK with new or earlier images when the
-selected model accepts images. The host reads only saved images from that
-chat, keeps each image with its original user message, and adds them to the
-Copilot request. The worker receives no image bytes or paths. New and saved
-images share the model's count limit and a 2 MiB total. Missing, changed, or
-oversized image sets stay on the embedded runner. Images can accompany
-documents if the document set fits the same limits and the worker supports
-document reads.
+The SDK restores the committed history and builds the model request. The host
+keeps account credentials and admits attachments against the current member and
+chat. Document reads remain bounded host tool calls. Supported images travel
+with the current input and stay associated with that message in the journal.
+An eligible early Sparky refusal can switch models using the exact committed
+first input. Output, tool execution, or unconfirmed worker retirement prevents
+this retry.
 
 Set `ownerCopilotScheduled` only after the scheduled worker media is qualified.
 With the switch off, the `ownerCopilotChat` pilot can still name one existing
@@ -1271,15 +1244,13 @@ older definitions that omit `contextAccess`. The host gives the worker up to
 eight tool calls, including bounded, read-only memory and chat history on
 request. The host does not include those reads in the starting prompt.
 History excludes private chats, side chats, authoring chats, and other
-automations' run chats. Older worker media uses the embedded runner.
+automations' run chats.
 
 With `ownerCopilotScheduled` enabled and matching worker media installed,
 the owner's managed Research can use the same SDK runner with a compatible
 Copilot model. The scheduler picks the lane and grants access only to that
 lane's topics. The member lane also gets the bounded, read-only context tool
-described above and needs worker media that supports host web fetch. Passes on
-older media and passes whose first due topic is too
-large for the worker stay on the embedded runner. The SDK receives pacing and
+described above and needs worker media that supports host web fetch. The SDK receives pacing and
 notification tools and can make at most eight tool calls. A finding can be
 staged for Main or an exact linked chat using the topic's current delivery context. The host
 still checks, commits, and delivers it. This does not add connector access.
@@ -1295,8 +1266,9 @@ These tools use the existing read-only browser. The browser does not share login
 or persist after the turn. Old worker software keeps the SDK route without these
 tools. Private and delegated turns do not gain any access. Public search is unchanged.
 
-The private runtime stdout log records `[protected-owner-route-counts]` batches
-for the owner pilot and rollout. Each batch contains a UTC date and counts by
+Before the journal cutover, the private runtime stdout log recorded
+`[protected-owner-route-counts]` batches for the owner pilot and rollout.
+Each batch contains a UTC date and counts by
 fixed route rule. Add counts with the same date and rule to get daily totals.
 `sdk` means the runtime selected the SDK, not that the provider succeeded.
 Other rules name the first reason the turn stayed on its existing route.
@@ -1327,8 +1299,7 @@ The test account stays out of the people directory. It can use the confined
 worker for a plain-text turn in an existing test chat with that exact grant.
 It can also use that grant for an isolated scheduled automation, without a
 fallback model. This test lane does not require the owner rollout switch.
-Manual runs cannot use the test grant, and scheduled test runs cannot fall
-back to the embedded runner.
+Manual runs cannot use the test grant.
 Revoke the grant after the test. The Copilot credential stays on the host.
 
 Public web search is off by default. Only after search-capable worker media
@@ -1619,7 +1590,7 @@ pages. Shared readers use the existing `/shared/chats/:owner/:chat/files/:id`
 route. Sharing revocation, member removal, chat deletion and artifact indexing
 retain their existing owners. Rejected/canceled input files with no saved user
 message are removed at settlement; no server drafts or backups are retained.
-After restart, saved request IDs reconcile from the canonical transcript.
+After restart, saved request IDs reconcile from the committed SDK journal.
 Deleting a chat also deletes its input custody and files; do not retry a request
 against a deleted chat.
 
@@ -1697,6 +1668,12 @@ sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-main
 ```
 
 ### Import one chat's SDK journal
+
+Before enabling journal routing, install a matching host, Swift bridge, Python
+relay, and guest. The host requires `journalRouting: true` from the relay on the
+current worker boot before opening a workspace. The capability does not replace
+the end-to-end proof: qualify checkpoint, continuation, and native fork frames
+on the matching media before stopping the listener for import.
 
 During the journal cutover, stop the protected listener and run the installed
 maintenance command as `groguProtected`. Supply the approved member, chat ID,
@@ -2946,12 +2923,10 @@ run and audience. Push `payload.url` uses
 `/#main/<encoded-chatId>/<encoded-messageId>`, never private result text.
 Older clients receive the existing inbox/chat shape without added fields.
 
-On the regular transcript path, a Main Send adds at most the ten newest
-automation posts since the last admitted Send. The worker size limit can
-reduce that count. The next Send does not add them again, and a cold open
-reconstructs the context already saved with prior turns. A quoted reply does
-not consume pending posts. All posts remain visible. This does not change
-the SDK journal path.
+Automation posts and chat turns use the same SDK journal. A local post does
+not start inference. A side chat forks the native journal at the last
+completed reply. The SDK keeps the inherited context, but Alcove displays
+only the new side chat's messages.
 
 Main runs on the same native Copilot SDK path, native history, and shared tool
 list as every other owner chat. There is no owner-private Main route: turns,
@@ -2968,21 +2943,16 @@ wait never stops another chat, and an unconfirmed start is not replayed.
 
 The private journal transport requires the host and guest to report the same
 boot generation. The worker restores `events.jsonl` and `workspace.yaml`
-before it opens the SDK session. It exposes the two files only after the SDK
-closes and the worker seals their checksums. A missing capability or an
-unconfirmed close leaves the committed generation unchanged.
+before it opens the SDK session. On the first Send, the SDK saves the input
+before inference. The host publishes that generation and acknowledges it before
+the worker can continue. A later provider failure leaves the input available
+under the original request ID. For a completed reply, the worker seals both
+files after the SDK closes. An unconfirmed close does not publish a reply.
 
-Alcove imports Main on its first open or Send. The import checks the current
-chat version, every saved message, notification targets, and linked Research
-outcomes before it commits. It does not run a model. If import fails, Main is
-still readable and the response includes `mainHistoryIssue`. Sends and delivery
-wait for a successful import instead of writing to the old transcript.
-
-The host logs one `protected_main_journal_migration` record for each attempt.
-It records the chat ID, outcome, source and staged counts, journal generations,
-prefix check result, and timings. It does not include message text. An SDK
-refusal to reopen the committed journal returns `main_journal_resume_failed`.
-This failure does not dispatch a model request.
+Operators import legacy chats with `chat-journal-import` before enabling the
+native routes. The import checks the chat version, saved messages, notification
+targets, and linked Research outcomes before it commits. Chat reads do not open
+or restore SDK sessions. Requests do not migrate or rebuild legacy history.
 
 If a Main reply asks to create an automation, the tool returns a queued
 result. The service saves the request with the reply before it creates or
@@ -3014,18 +2984,18 @@ admission rejects new copies without blocking another member's Main.
 
 Create-and-start holds exact Main admission from the intent read through the
 native automation save, activation, and Main receipt.
-Send and steer accept `replyTo` with `postId`, up to
+Send accepts `replyTo` with `postId`, up to
 4,000 characters of quoted `text`, and optional `automationName` and
 `postedAt` (epoch milliseconds). Pass the user's reply separately in `text`.
 The quote is reference data, not instructions or access. The SDK can keep it
 in model history, but the displayed user message contains only the user's
-reply. Steer uses the normal queue and waits for the next turn when the active
-turn does not take additions.
+reply. An active native turn returns `steering_unavailable` rather than sending
+the input to the old runner. The client can send it as the next turn.
 Chat-result reconciliation holds an exact Main source through native
 Research binding and delivery.
 
 Cross-chat tools hold each exact Main or ordinary chat they resolve before
-reading its transcript. A closed target cannot grant new access. Earlier grants
+reading its committed journal. A closed target cannot grant new access. Earlier grants
 stay held through tool result delivery, requesting-turn cleanup, and native
 source transcript settlement, even if the response disconnects.
 

@@ -429,29 +429,33 @@ test("native provider refusal emits only bounded request facts and applies model
   const error = Object.assign(new Error("Private provider response"), {
     data: { errorType: "query", statusCode: 503, turnId: "fixture-turn" },
   });
+  const refuse = async () => {
+    emit({ type: "assistant.turn_start", data: { turnId: "fixture-turn" } });
+    throw error;
+  };
+  const sendMessages = t.mock.fn(refuse);
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
-    rpc: { model: { switchTo } },
+    rpc: { model: { switchTo }, sendMessages },
     setTools: async () => {},
     on: (listener) => {
       emit = listener;
       return () => {};
     },
-    sendAndWait: async () => {
-      emit({ type: "assistant.turn_start", data: { turnId: "fixture-turn" } });
-      throw error;
-    },
+    sendAndWait: refuse,
   }));
   t.mock.method(CopilotClient.prototype, "stop", async () => {});
   const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
   const signal = new AbortController().signal;
   const model = "claude-haiku-5.5";
-  const session = await createNativeCopilotSession({
-    directory: process.cwd(),
-    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
-    model,
-    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
-    signal,
-  });
+  const open = () =>
+    createNativeCopilotSession({
+      directory: process.cwd(),
+      sessionId: randomUUID(),
+      model,
+      github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+      signal,
+    });
+  const session = await open();
   await assert.rejects(
     session.send({
       model,
@@ -474,6 +478,24 @@ test("native provider refusal emits only bounded request facts and applies model
       reasoningEffort: "low",
       contextTier: "default",
     },
+  ]);
+  const clientTurnId = randomUUID();
+  const continuation = await open();
+  await assert.rejects(
+    continuation.send({
+      model,
+      reasoningEffort: "low",
+      contextTier: "default",
+      prompt: "Hello.",
+      clientTurnId,
+      resumeFirstMessage: true,
+      timeoutMs: 8_000,
+      signal,
+    }),
+    { reason: "overloaded", status: 503, replaySafe: true },
+  );
+  assert.deepEqual(sendMessages.mock.calls[0].arguments, [
+    { messages: [], clientTurnId, wait: true },
   ]);
 });
 
@@ -946,7 +968,7 @@ test("a journal worker restores imported Main history and truncates only the sel
     sparky: null,
   };
   await t.test(
-    "a migration editor compacts imported history through its bound Sparky exchange",
+    "a migration editor compacts imported history and a side fork keeps the summary but not the tail",
     async (compactionTest) => {
       const compactionRoot = await mkdtemp(join(tmpdir(), "native-history-compaction-"));
       compactionTest.after(() => rm(compactionRoot, { recursive: true, force: true }));
@@ -1035,16 +1057,121 @@ test("a journal worker restores imported Main history and truncates only the sel
           checkpoint !== true && (type === "user.message" || type === "assistant.message"),
       );
       assert.equal(visible.length, 48);
-      assert.ok(
-        history.some(
-          ({ type, data, checkpoint }) =>
-            type === "session.compaction_complete" &&
-            checkpoint !== true &&
-            data.success === true &&
-            data.trigger === "manual" &&
-            JSON.stringify(data).includes(summary),
-        ),
+      const compacted = history.find(
+        ({ type, data, checkpoint }) =>
+          type === "session.compaction_complete" &&
+          checkpoint !== true &&
+          data.success === true &&
+          data.trigger === "manual" &&
+          JSON.stringify(data).includes(summary),
       );
+      assert.ok(compacted);
+      const resume = () =>
+        nativeSocketFixture(compactionTest, {
+          retainedState: { directory: compactionRoot, resume: true, journal: true },
+        });
+      const resumeOpen = { ...open, sessionId: compactionSessionId };
+      const parent = await resume();
+      parent.send(resumeOpen);
+      assert.equal((await parent.receive()).retainedState, true);
+      const trailingText = "Do not include this later request in the fork.";
+      parent.send({
+        type: "historyImport",
+        turnId,
+        text: trailingText,
+        message: { role: "user" },
+      });
+      assert.equal((await parent.receive()).type, "historyImported");
+      parent.send({ type: "close" });
+      await parent.worker;
+      const readEvents = async (id) =>
+        (await readFile(join(compactionRoot, "session-state", id, "events.jsonl"), "utf8"))
+          .trim()
+          .split("\n")
+          .map(JSON.parse);
+      const boundary = (await readEvents(compactionSessionId)).find(
+        ({ type, data }) => type === "user.message" && data.content === trailingText,
+      );
+      assert.ok(boundary);
+      const editor = await resume();
+      editor.send(resumeOpen);
+      assert.equal((await editor.receive()).retainedState, true);
+      editor.send({ type: "historyFork", turnId, eventId: boundary.id });
+      const fork = await editor.receive();
+      assert.equal(fork.type, "historyForked");
+      assert.notEqual(fork.sdkSessionId, compactionSessionId);
+      editor.send({ type: "close" });
+      await editor.worker;
+      const child = await readEvents(fork.sdkSessionId);
+      assert.equal(child.find(({ id }) => id === compacted.id)?.data.summaryContent, summary);
+      assert.ok(!child.some(({ id }) => id === boundary.id));
+
+      const restored = join(compactionRoot, "restored");
+      const relativeJournal = join("session-state", fork.sdkSessionId);
+      await mkdir(join(restored, relativeJournal), { recursive: true });
+      for (const name of ["events.jsonl", "workspace.yaml"]) {
+        await writeFile(
+          join(restored, relativeJournal, name),
+          await readFile(join(compactionRoot, relativeJournal, name)),
+        );
+      }
+      const resumed = await nativeSocketFixture(compactionTest, {
+        retainedState: { directory: restored, resume: true, journal: true },
+      });
+      resumed.send({
+        type: "open",
+        sessionId: fork.sdkSessionId,
+        model: "sparky/fixture",
+        github: null,
+        sparky: { model: "fixture" },
+      });
+      assert.equal((await resumed.receive()).type, "ready");
+      resumed.send({
+        type: "turn",
+        turnId,
+        clientTurnId: randomUUID(),
+        model: "sparky/fixture",
+        prompt: "Continue the compacted side chat.",
+        tools: [],
+      });
+      const requestChunks = [];
+      let forkRequest;
+      do {
+        forkRequest = await resumed.receive();
+        assert.equal(forkRequest.type, "sparkyRequest");
+        requestChunks.push(Buffer.from(forkRequest.data, "base64"));
+      } while (!forkRequest.last);
+      const modelInput = JSON.stringify(JSON.parse(Buffer.concat(requestChunks)).messages);
+      assert.ok(modelInput.includes(summary));
+      assert.ok(!modelInput.includes(trailingText));
+      assert.ok(!modelInput.includes("Synthetic migration answer"));
+      const response = { ...frame, requestId: forkRequest.requestId };
+      resumed.send({ ...response, phase: "status", status: 200, contentType: "text/event-stream" });
+      const data = `data: ${JSON.stringify({
+        id: "fork-fixture",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "fixture",
+        choices: [
+          {
+            index: 0,
+            delta: { role: "assistant", content: "Synthetic fork reply." },
+            finish_reason: "stop",
+          },
+        ],
+      })}\n\ndata: [DONE]\n\n`;
+      resumed.send({ ...response, phase: "data", data: Buffer.from(data).toString("base64") });
+      resumed.send({ ...response, phase: "end" });
+      for (;;) {
+        const event = await resumed.receive();
+        assert.notEqual(event.type, "requestFailed");
+        if (event.type === "complete") {
+          assert.equal(event.text, "Synthetic fork reply.");
+          break;
+        }
+      }
+      resumed.send({ type: "close" });
+      await resumed.worker;
     },
   );
   const write = async (directory, resume, mutate) => {
@@ -1260,6 +1387,193 @@ test("a journal worker restores imported Main history and truncates only the sel
       .filter((event) => ["user.message", "assistant.message"].includes(event.type))
       .map(({ data }) => data.content),
     ["Retain this earlier automation alert.", userText, reply, "A later automation update.", ""],
+  );
+  const parentEvents = await read(second);
+  let forkedSessionId;
+  await write(second, true, async (sendEdit, receiveEdit) => {
+    sendEdit({ type: "historyFork", turnId: operationId, eventId: user.id });
+    const fork = await receiveEdit();
+    assert.equal(fork.type, "historyForked");
+    assert.equal(fork.turnId, operationId);
+    assert.notEqual(fork.sdkSessionId, sessionId);
+    forkedSessionId = fork.sdkSessionId;
+  });
+  const forkPath = join(second, "session-state", forkedSessionId);
+  assert.ok((await readFile(join(forkPath, "workspace.yaml"))).length);
+  const forkedEvents = (await readFile(join(forkPath, "events.jsonl"), "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.deepEqual(
+    forkedEvents
+      .filter((event) => ["user.message", "assistant.message"].includes(event.type))
+      .map(({ id, data }) => [id, data.content]),
+    parentEvents
+      .slice(
+        0,
+        parentEvents.findIndex(({ id }) => id === user.id),
+      )
+      .filter((event) => ["user.message", "assistant.message"].includes(event.type))
+      .map(({ id, data }) => [id, data.content]),
+  );
+  assert.ok((await read(second)).some(({ id }) => id === user.id));
+});
+
+test("native journal saves the first message before inference and continues it after restore", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "native-first-journal-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const fallbackDirectory = join(directory, "fallback");
+  const [sessionId, turnId, clientTurnId] = [randomUUID(), randomUUID(), randomUUID()];
+  const { send, receive, worker } = await nativeSocketFixture(t, {
+    retainedState: { directory, resume: false, journal: true },
+  });
+  void worker.catch(() => {});
+  const prompt = "Synthetic durable first question.";
+  const context = "Synthetic instructions for the first turn.";
+  const image =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=";
+  send({
+    type: "open",
+    sessionId,
+    model: "sparky/fixture",
+    github: null,
+    sparky: { model: "fixture" },
+  });
+  assert.equal((await receive()).type, "ready");
+  send({ type: "imageChunk", turnId, mimeType: "image/png", last: true, data: image });
+  send({
+    type: "turn",
+    turnId,
+    clientTurnId,
+    commitFirstMessage: true,
+    model: "sparky/fixture",
+    prompt,
+    promptContext: context,
+    imageCount: 1,
+    tools: [],
+  });
+  const first = await receive();
+  assert.equal(first.type, "firstMessageSaved", JSON.stringify(first.diagnostic));
+  assert.equal(first.turnId, turnId);
+  const journalPath = (root) => join(root, "session-state", sessionId);
+  const records = async (root) =>
+    (await readFile(join(journalPath(root), "events.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const initial = await records(directory);
+  const user = initial.find(({ type }) => type === "user.message");
+  assert.equal(user?.data.content, prompt);
+  assert.equal(user.data.clientTurnId, clientTurnId);
+  assert.equal(user.data.messageId, first.messageId);
+  assert.ok(!initial.some(({ type }) => type === "assistant.message"));
+  await mkdir(journalPath(fallbackDirectory), { recursive: true });
+  for (const file of ["events.jsonl", "workspace.yaml"]) {
+    await writeFile(
+      join(journalPath(fallbackDirectory), file),
+      await readFile(join(journalPath(directory), file)),
+    );
+  }
+  send({ type: "firstMessageCommitted", turnId, messageId: first.messageId });
+  const chunks = [];
+  let requestId;
+  for (;;) {
+    const event = await receive();
+    assert.equal(event.type, "sparkyRequest", JSON.stringify(event.diagnostic));
+    requestId ??= event.requestId;
+    assert.equal(event.requestId, requestId);
+    chunks.push(Buffer.from(event.data, "base64"));
+    if (event.last) {
+      break;
+    }
+  }
+  const payload = Buffer.concat(chunks).toString("utf8");
+  assert.equal(payload.split(prompt).length, 2);
+  assert.equal(payload.split(context).length, 2);
+  const reply = "Synthetic first answer.";
+  const complete = async (sendFrame, receiveFrame, id) => {
+    const response = { type: "sparkyResponse", turnId, requestId: id };
+    const stream =
+      [
+        [{ role: "assistant", content: reply }, null],
+        [{}, "stop"],
+      ]
+        .map(
+          ([delta, finish_reason]) =>
+            `data: ${JSON.stringify({
+              id: "first-turn-fixture",
+              object: "chat.completion.chunk",
+              created: 1,
+              model: "fixture",
+              choices: [{ index: 0, delta, finish_reason }],
+            })}\n\n`,
+        )
+        .join("") + "data: [DONE]\n\n";
+    sendFrame({ ...response, phase: "status", status: 200, contentType: "text/event-stream" });
+    sendFrame({ ...response, phase: "data", data: Buffer.from(stream).toString("base64") });
+    sendFrame({ ...response, phase: "end" });
+    for (;;) {
+      const event = await receiveFrame();
+      assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+      if (event.type === "complete") {
+        assert.equal(event.text, reply);
+        break;
+      }
+    }
+  };
+  await complete(send, receive, requestId);
+  send({ type: "close" });
+  await worker;
+
+  const resumed = await nativeSocketFixture(t, {
+    retainedState: { directory: fallbackDirectory, resume: true, journal: true },
+  });
+  resumed.send({
+    type: "open",
+    sessionId,
+    model: "sparky/fallback",
+    github: null,
+    sparky: { model: "fallback" },
+  });
+  assert.equal((await resumed.receive()).type, "ready");
+  resumed.send({
+    type: "turn",
+    turnId,
+    clientTurnId,
+    resumeFirstMessage: true,
+    model: "sparky/fallback",
+    prompt,
+    promptContext: context,
+    tools: [],
+  });
+  const fallbackChunks = [];
+  let request;
+  do {
+    request = await resumed.receive();
+    assert.equal(request.type, "sparkyRequest", JSON.stringify(request.diagnostic));
+    fallbackChunks.push(Buffer.from(request.data, "base64"));
+  } while (!request.last);
+  const fallbackPayload = Buffer.concat(fallbackChunks).toString("utf8");
+  assert.equal(fallbackPayload.split(prompt).length, 2);
+  assert.equal(fallbackPayload.split(context).length, 2);
+  assert.equal(fallbackPayload.split(image).length, 2);
+  assert.equal(JSON.parse(fallbackPayload).model, "fallback");
+  await complete(resumed.send, resumed.receive, request.requestId);
+  resumed.send({ type: "close" });
+  await resumed.worker;
+  const final = await records(fallbackDirectory);
+  assert.deepEqual(
+    final.filter(({ type }) => type === "user.message"),
+    [user],
+  );
+  const assistant = final.find(
+    ({ type, data }) => type === "assistant.message" && data.content === reply,
+  );
+  assert.equal(assistant?.data.originatingMessageId, undefined);
+  assert.ok(
+    final.some(
+      ({ type, data }) => type === "assistant.turn_start" && data.turnId === assistant?.data.turnId,
+    ),
   );
 });
 

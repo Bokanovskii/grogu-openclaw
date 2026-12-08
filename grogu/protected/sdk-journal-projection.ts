@@ -18,6 +18,7 @@ export type SdkJournalProjection = {
   messageTimes: ReadonlyMap<string, number>;
   userEventByMessageId: ReadonlyMap<string, string>;
   images: ReadonlyMap<string, SdkJournalImage>;
+  firstMessageCheckpointErrorId?: string;
   lastMessageId?: string;
   replyUserByMessageId: ReadonlyMap<string, string>;
   replyEventByMessageId: ReadonlyMap<string, string>;
@@ -277,6 +278,8 @@ function publicImportedMessage(
     sourceRunIds: _sourceRunIds,
     modelOnly: _modelOnly,
     native: _native,
+    nativeFirstMessage: _nativeFirstMessage,
+    firstMessageCheckpointErrorId: _firstMessageCheckpointErrorId,
     ...message
   }: SdkJournalImportedMessage,
   text: string,
@@ -348,6 +351,7 @@ export async function projectSdkJournal(
   chatId: string,
   events: AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
   imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
+  checkpoint?: { firstMessageId: string },
 ): Promise<SdkJournalProjection> {
   const messages: ProtectedMessage[] = [];
   const messageTimes = new Map<string, number>();
@@ -367,6 +371,9 @@ export async function projectSdkJournal(
   const imageReferences = new Map<string, SdkJournalImageReference>();
   const imageRecords = new Map<string, SdkJournalRecordRange>();
   let currentUserId: string | undefined;
+  let nativeFirstMessage = false;
+  let checkpointMessageId = checkpoint?.firstMessageId;
+  let firstMessageCheckpointErrorId: string | undefined;
   let lastMessageId: string | undefined;
   let activeTurn: { userId: string; turnId: string } | undefined;
   const markOutcome = (
@@ -417,6 +424,7 @@ export async function projectSdkJournal(
       event.type === "session.shutdown"
     ) {
       currentUserId = undefined;
+      nativeFirstMessage = false;
       activeTurn = undefined;
     }
     if (isRecord(data.fusion)) {
@@ -460,6 +468,7 @@ export async function projectSdkJournal(
       userEventByMessageId.set(id, event.id);
       if (data.delivery !== "steering") {
         currentUserId = id;
+        nativeFirstMessage = legacy?.native === true && legacy.nativeFirstMessage === true;
         reasoning.clear();
       }
       const attachments = Array.isArray(data.attachments)
@@ -507,6 +516,7 @@ export async function projectSdkJournal(
       );
       lastMessageId = id;
     } else if (event.type === "assistant.turn_start" && typeof data.turnId === "string") {
+      checkpointMessageId = undefined;
       activeTurn = currentUserId ? { userId: currentUserId, turnId: data.turnId } : undefined;
     } else if (event.type === "abort" && activeTurn) {
       markOutcome(activeTurn.userId, event.id, "interrupted", event.timestamp);
@@ -519,15 +529,15 @@ export async function projectSdkJournal(
       const blocks = reasoning.get(data.turnId) ?? [];
       blocks.push(data.content);
       reasoning.set(data.turnId, blocks);
-    } else if (
-      event.type === "assistant.message" &&
-      typeof data.content === "string" &&
-      typeof data.originatingMessageId === "string" &&
-      userEventByMessageId.has(data.originatingMessageId)
-    ) {
-      const userId = data.originatingMessageId;
+    } else if (event.type === "assistant.message" && typeof data.content === "string") {
       const turnId = typeof data.turnId === "string" ? data.turnId : undefined;
-      if (!data.content.trim()) {
+      const userId =
+        typeof data.originatingMessageId === "string"
+          ? data.originatingMessageId
+          : nativeFirstMessage && activeTurn && activeTurn.turnId === turnId
+            ? activeTurn.userId
+            : undefined;
+      if (!userId || !userEventByMessageId.has(userId) || !data.content.trim()) {
         continue;
       }
       const prior = replyByUserId.get(userId);
@@ -570,6 +580,22 @@ export async function projectSdkJournal(
       typeof data.originatingMessageId === "string" &&
       userEventByMessageId.has(data.originatingMessageId)
     ) {
+      if (data.errorType === "max_tool_turns") {
+        const userEvent = userEventByMessageId.get(data.originatingMessageId)!;
+        if (imported?.get(userEvent)?.firstMessageCheckpointErrorId === event.id) {
+          continue;
+        }
+        // The SDK records a limit error when saving the first message with a zero-turn budget.
+        if (
+          data.originatingMessageId === checkpointMessageId &&
+          currentUserId === checkpointMessageId &&
+          messages.length === 1
+        ) {
+          firstMessageCheckpointErrorId = event.id;
+          checkpointMessageId = undefined;
+          continue;
+        }
+      }
       markOutcome(data.originatingMessageId, event.id, "failed", event.timestamp);
     }
   }
@@ -600,6 +626,7 @@ export async function projectSdkJournal(
     messageTimes,
     userEventByMessageId,
     images,
+    ...(firstMessageCheckpointErrorId && { firstMessageCheckpointErrorId }),
     lastMessageId,
     replyUserByMessageId,
     replyEventByMessageId,

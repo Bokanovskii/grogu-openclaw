@@ -101,6 +101,106 @@ function holdNextNativeAppendReply(t: TestContext, chatId: string) {
   );
 }
 
+test("a first SDK message creates the recoverable chat before its reply is published", async (t) => {
+  const chats = await createChats(t);
+  const authority = {
+    profileId: "first-journal-owner",
+    assertCurrent() {},
+    async revalidate() {},
+  };
+  const files = await createAuthorizedUserFiles({
+    usersRoot: chats.usersRoot,
+    ...authority,
+    maxBytes: 64_000,
+  });
+  t.after(() => files.dispose());
+  const chatId = randomUUID();
+  const sdkSessionId = randomUUID();
+  const requestId = randomUUID();
+  const messageId = randomUUID();
+  const turnId = randomUUID();
+  const userText = "Synthetic durable first question.";
+  const firstEntry = await chats.prepareNewEntry(authority, chatId, "New chat", "grogu", {
+    firstTurn: true,
+  });
+  const worker = { bootGeneration: randomUUID(), workspaceId: randomUUID(), jobId: randomUUID() };
+  const admitted = await chats.prepareSdkJournalTurn({
+    authority,
+    chatId,
+    expectedGeneration: null,
+    firstEntry,
+    worker,
+    readWorkerFence: () => worker,
+    files,
+    retainForRecovery: () => assert.fail("The test journal must settle."),
+  });
+  assert.equal(admitted.opening.restore, undefined);
+  const user = {
+    type: "user.message",
+    id: randomUUID(),
+    data: { messageId, clientTurnId: requestId, content: userText },
+  };
+  const snapshot = (...events: object[]) => {
+    const sources = {
+      "events.jsonl": Buffer.from(events.map((event) => `${JSON.stringify(event)}\n`).join("")),
+      "workspace.yaml": Buffer.from("fixture: true\n"),
+    };
+    return {
+      manifest: {
+        leaseId: admitted.opening.leaseId,
+        sdkSessionId,
+        files: Object.entries(sources).map(([name, content]) => ({
+          name,
+          bytes: content.length,
+          sha256: createHash("sha256").update(content).digest("hex"),
+        })),
+      },
+      async read(name: keyof typeof sources, offset: number, limit: number) {
+        const bytes = sources[name];
+        const data = bytes.subarray(offset, offset + limit);
+        return { data, totalBytes: bytes.length, eof: offset + data.length === bytes.length };
+      },
+    };
+  };
+  await assert.rejects(chats.read(authority, chatId), { status: 404 });
+  const first = snapshot(user);
+  assert.ok(admitted.publishFirstMessage);
+  await admitted.publishFirstMessage(first.manifest, first.read, {
+    messageId,
+    requestId,
+    userText,
+  });
+  assert.deepEqual(
+    (await chats.read(authority, chatId)).messages.map(
+      ({ id, text, requestId: savedRequestId }) => ({
+        id,
+        text,
+        requestId: savedRequestId,
+      }),
+    ),
+    [{ id: messageId, text: userText, requestId }],
+  );
+  await assert.rejects(
+    chats.prepareNewEntry(authority, chatId, "Duplicate", "grogu", { firstTurn: true }),
+    { code: "turn_already_admitted" },
+  );
+  const answer = "Synthetic answer.";
+  const completed = snapshot(
+    user,
+    { type: "assistant.turn_start", id: randomUUID(), data: { turnId } },
+    { type: "assistant.message", id: randomUUID(), data: { turnId, content: answer } },
+    { type: "assistant.turn_end", id: randomUUID(), data: { turnId } },
+  );
+  await admitted.publish(completed.manifest, completed.read, { requestId, userText, answer });
+  assert.deepEqual(
+    (await chats.read(authority, chatId)).messages.map(({ role, text }) => ({ role, text })),
+    [
+      { role: "user", text: userText },
+      { role: "assistant", text: answer },
+    ],
+  );
+});
+
 test("Main journal import must resolve stored notification targets before publishing", async (t) => {
   const chats = await createChats(t);
   const authority = {
@@ -173,6 +273,123 @@ test("Main journal import must resolve stored notification targets before publis
   const legacyUser = (await chats.read(authority, chatId)).messages.at(-1);
   assert.equal(legacyUser?.text, userText);
   let workerOpens = 0;
+  const scripts: Parameters<typeof chats.editSdkJournal>[0]["scripts"] = {
+    async openNativeCopilot(_invocation, opening, _sparky, _mark, _warm, _note, prepare) {
+      workerOpens++;
+      const worker = {
+        bootGeneration: randomUUID(),
+        workspaceId: randomUUID(),
+        jobId: randomUUID(),
+      };
+      const admission = await prepare!(worker, () => worker);
+      const sessionId = admission.sdkSessionId ?? opening.sessionId;
+      let sealedSessionId = sessionId;
+      const restored =
+        admission.restore &&
+        (await admission.restore.read("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES));
+      const contents = {
+        "events.jsonl": restored ? Buffer.from(restored.data) : Buffer.alloc(0),
+        "workspace.yaml": Buffer.from("fixture: true\n"),
+      };
+      const source = {
+        assertCurrent: authority.assertCurrent,
+        async read(name: keyof typeof contents, offset: number, limit: number) {
+          const file = contents[name];
+          const data = file.subarray(offset, offset + limit);
+          return { data, totalBytes: file.length, eof: offset + data.length === file.length };
+        },
+        async manifest() {
+          return {
+            leaseId: admission.leaseId,
+            sdkSessionId: sealedSessionId,
+            files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
+              name,
+              bytes: contents[name].length,
+              sha256: createHash("sha256").update(contents[name]).digest("hex"),
+            })),
+          };
+        },
+        async restore() {
+          assert.fail("An initial import cannot restore a previous journal.");
+        },
+      };
+      const appendSealedEvent = (type: string, data: object) => {
+        contents["events.jsonl"] = Buffer.concat([
+          contents["events.jsonl"],
+          Buffer.from(
+            `${JSON.stringify({ id: randomUUID(), type, data, timestamp: new Date().toISOString() })}\n`,
+          ),
+        ]);
+      };
+      return {
+        sessionId,
+        async forkHistory(eventId) {
+          assert.ok(restored);
+          assert.equal(eventId, undefined);
+          sealedSessionId = randomUUID();
+        },
+        async truncateHistory(eventId) {
+          const lines = contents["events.jsonl"].toString("utf8").trimEnd().split("\n");
+          const boundary = lines.findIndex((line) => JSON.parse(line).id === eventId);
+          assert.ok(boundary >= 0);
+          contents["events.jsonl"] = Buffer.from(`${lines.slice(0, boundary).join("\n")}\n`);
+        },
+        async importHistoryMessage(message) {
+          if (message.role === "user") {
+            appendSealedEvent("user.message", {
+              content: message.text,
+              attachments: message.images?.map(({ bytes, mimeType }) => ({
+                type: "blob",
+                mimeType,
+                data: Buffer.from(bytes).toString("base64"),
+              })),
+            });
+          } else if (message.role === "assistant") {
+            appendSealedEvent("assistant.message", {
+              messageId: message.messageId,
+              content: message.text,
+              turnId: message.sourceTurnId,
+              toolRequests: message.toolRequests,
+            });
+          } else if (message.phase === "start") {
+            const { name, toolCallId, arguments: args } = message.request;
+            appendSealedEvent("tool.execution_start", {
+              toolName: name,
+              toolCallId,
+              arguments: args,
+              turnId: message.sourceTurnId,
+            });
+          } else {
+            appendSealedEvent("tool.execution_complete", {
+              toolCallId: message.toolCallId,
+              turnId: message.sourceTurnId,
+              success: message.success,
+              ...(message.success
+                ? { result: { content: message.text } }
+                : { error: { message: message.text } }),
+            });
+          }
+        },
+        async compactHistory() {
+          assert.equal(opening.historyCompaction, true);
+          appendSealedEvent("session.compaction_complete", {
+            success: true,
+            trigger: "manual",
+          });
+        },
+        async sealJournal() {
+          return { manifest: await source.manifest(), source };
+        },
+        async claim() {
+          assert.fail("A history editor cannot claim a parked chat.");
+        },
+        async send() {
+          assert.fail("Main history import cannot run a model.");
+        },
+        async close() {},
+      };
+    },
+  };
   const runEdit = (
     edit: Parameters<typeof chats.editSdkJournal>[0]["edit"],
     targetChatId = chatId,
@@ -184,117 +401,7 @@ test("Main journal import must resolve stored notification targets before publis
       edit,
       retainForRecovery: () =>
         assert.fail("Unambiguous fixture must not retain an extra generation."),
-      scripts: {
-        async openNativeCopilot(_invocation, opening, _sparky, _mark, _warm, _note, prepare) {
-          workerOpens++;
-          const worker = {
-            bootGeneration: randomUUID(),
-            workspaceId: randomUUID(),
-            jobId: randomUUID(),
-          };
-          const admission = await prepare!(worker, () => worker);
-          const sessionId = admission.sdkSessionId ?? opening.sessionId;
-          const restored =
-            admission.restore &&
-            (await admission.restore.read("events.jsonl", 0, MEMBER_WORKER_CHUNK_BYTES));
-          const contents = {
-            "events.jsonl": restored ? Buffer.from(restored.data) : Buffer.alloc(0),
-            "workspace.yaml": Buffer.from("fixture: true\n"),
-          };
-          const source = {
-            assertCurrent: authority.assertCurrent,
-            async read(name: keyof typeof contents, offset: number, limit: number) {
-              const file = contents[name];
-              const data = file.subarray(offset, offset + limit);
-              return { data, totalBytes: file.length, eof: offset + data.length === file.length };
-            },
-            async manifest() {
-              return {
-                leaseId: admission.leaseId,
-                sdkSessionId: sessionId,
-                files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
-                  name,
-                  bytes: contents[name].length,
-                  sha256: createHash("sha256").update(contents[name]).digest("hex"),
-                })),
-              };
-            },
-            async restore() {
-              assert.fail("An initial import cannot restore a previous journal.");
-            },
-          };
-          const appendSealedEvent = (type: string, data: object) => {
-            contents["events.jsonl"] = Buffer.concat([
-              contents["events.jsonl"],
-              Buffer.from(
-                `${JSON.stringify({ id: randomUUID(), type, data, timestamp: new Date().toISOString() })}\n`,
-              ),
-            ]);
-          };
-          return {
-            sessionId,
-            async truncateHistory(eventId) {
-              const lines = contents["events.jsonl"].toString("utf8").trimEnd().split("\n");
-              const boundary = lines.findIndex((line) => JSON.parse(line).id === eventId);
-              assert.ok(boundary >= 0);
-              contents["events.jsonl"] = Buffer.from(`${lines.slice(0, boundary).join("\n")}\n`);
-            },
-            async importHistoryMessage(message) {
-              if (message.role === "user") {
-                appendSealedEvent("user.message", {
-                  content: message.text,
-                  attachments: message.images?.map(({ bytes, mimeType }) => ({
-                    type: "blob",
-                    mimeType,
-                    data: Buffer.from(bytes).toString("base64"),
-                  })),
-                });
-              } else if (message.role === "assistant") {
-                appendSealedEvent("assistant.message", {
-                  messageId: message.messageId,
-                  content: message.text,
-                  turnId: message.sourceTurnId,
-                  toolRequests: message.toolRequests,
-                });
-              } else if (message.phase === "start") {
-                const { name, toolCallId, arguments: args } = message.request;
-                appendSealedEvent("tool.execution_start", {
-                  toolName: name,
-                  toolCallId,
-                  arguments: args,
-                  turnId: message.sourceTurnId,
-                });
-              } else {
-                appendSealedEvent("tool.execution_complete", {
-                  toolCallId: message.toolCallId,
-                  turnId: message.sourceTurnId,
-                  success: message.success,
-                  ...(message.success
-                    ? { result: { content: message.text } }
-                    : { error: { message: message.text } }),
-                });
-              }
-            },
-            async compactHistory() {
-              assert.equal(opening.historyCompaction, true);
-              appendSealedEvent("session.compaction_complete", {
-                success: true,
-                trigger: "manual",
-              });
-            },
-            async sealJournal() {
-              return { manifest: await source.manifest(), source };
-            },
-            async claim() {
-              assert.fail("A history editor cannot claim a parked chat.");
-            },
-            async send() {
-              assert.fail("Main history import cannot run a model.");
-            },
-            async close() {},
-          };
-        },
-      },
+      scripts,
     });
   const runImport = (notificationTargets: string[]) =>
     runEdit({ type: "import", notificationTargets });
@@ -500,7 +607,7 @@ test("Main journal import must resolve stored notification targets before publis
     { responseId },
   );
   assert.deepEqual(
-    (await chats.readForTurn(authority, ordinary.id)).modelHistory,
+    (await chats.readWithUsage(authority, ordinary.id)).journalMessages,
     beforeDryRun.chat.messages,
   );
   const ordinaryWorker = {
@@ -545,7 +652,7 @@ test("Main journal import must resolve stored notification targets before publis
   );
   assert.equal(workerOpens, previousWorkerOpens);
   assert.equal((await reopened.read(authority, chatId)).messages[0]?.id, alert.messageId);
-  const legacyOperation = await chats.readMainJournalReceipt(authority, chatId, "test:main-alert");
+  const legacyOperation = await chats.readSdkJournalReceipt(authority, chatId, "test:main-alert");
   assert.equal(legacyOperation?.messageId, alert.messageId);
   const proposal = {
     id: randomUUID(),
@@ -570,7 +677,7 @@ test("Main journal import must resolve stored notification targets before publis
   const posted = await runEdit(append);
   assert.equal((await runEdit(append)).generation, posted.generation);
   assert.equal(workerOpens, previousWorkerOpens + 1);
-  const receipt = await reopened.readMainJournalReceipt(authority, chatId, append.operationId);
+  const receipt = await reopened.readSdkJournalReceipt(authority, chatId, append.operationId);
   const postedMessages = (await reopened.read(authority, chatId)).messages;
   assert.deepEqual(
     postedMessages.map(({ id }) => id),
@@ -590,9 +697,34 @@ test("Main journal import must resolve stored notification targets before publis
   const readerScope = chats.scope(authority, reader.id);
   assert.ok(receipt?.messageId);
   const postedMessageId = receipt.messageId;
-  for (const { requester, reference } of [
-    { requester: mainScope, reference: "current" },
-    { requester: readerScope, reference: "main" },
+  for (const { requester, reference, targetScope, targetId, messageId, expected, query } of [
+    {
+      requester: mainScope,
+      reference: "current",
+      targetScope: mainScope,
+      targetId: chatId,
+      messageId: postedMessageId,
+      expected: /A second synthetic result/,
+      query: "second synthet",
+    },
+    {
+      requester: readerScope,
+      reference: "main",
+      targetScope: mainScope,
+      targetId: chatId,
+      messageId: postedMessageId,
+      expected: /A second synthetic result/,
+      query: "second synthet",
+    },
+    {
+      requester: readerScope,
+      reference: ordinaryScope.sessionKey,
+      targetScope: ordinaryScope,
+      targetId: ordinary.id,
+      messageId: responseId,
+      expected: /Synthetic metered reply/,
+      query: "metered reply",
+    },
   ]) {
     const toolOptions = {
       agentSessionKey: requester.sessionKey,
@@ -606,17 +738,14 @@ test("Main journal import must resolve stored notification targets before publis
         ...authority,
         creatorProfileId: authority.profileId,
         transcriptSearchMatch: "prefix",
-        transcript: {
-          sessionKey: mainScope.sessionKey,
-          read: (expectedSessionId) =>
-            chats.readCommittedMainToolTranscript(authority, chatId, expectedSessionId),
-        },
+        readTranscript: (sessionKey, expectedSessionId) =>
+          chats.readCommittedToolTranscript(authority, sessionKey, expectedSessionId),
         async resolve({ requesterSessionKey, reference: target }) {
           if (
             requesterSessionKey === requester.sessionKey &&
-            (target === "main" || target === mainScope.sessionKey)
+            (target === reference || target === targetScope.sessionKey)
           ) {
-            return { ...mainScope, sessionId: chatId };
+            return { ...targetScope, sessionId: targetId };
           }
           return undefined;
         },
@@ -629,14 +758,14 @@ test("Main journal import must resolve stored notification targets before publis
       }> => {
         const history = createSessionsHistoryTool(toolOptions);
         const search = createSessionsSearchTool(toolOptions);
-        const anchor = { sessionKey: reference, messageId: postedMessageId };
+        const anchor = { sessionKey: reference, messageId };
         return {
           history: (await history.execute("history", { ...anchor, limit: 1 })).details,
           text: (await history.execute("text", { ...anchor, textCursor: "start" })).details,
           search: (
             await search.execute("search", {
               sessionKey: reference,
-              query: "second synthet",
+              query,
             })
           ).details,
           credentialSearch: (
@@ -648,11 +777,11 @@ test("Main journal import must resolve stored notification targets before publis
         };
       },
     );
-    assert.match(JSON.stringify(results.history), /A second synthetic result/);
-    assert.match(JSON.stringify(results.text), /A second synthetic result/);
+    assert.match(JSON.stringify(results.history), expected);
+    assert.match(JSON.stringify(results.text), expected);
     const search = results.search;
     assert.ok(isRecord(search) && Array.isArray(search.results));
-    assert.equal(search.results[0]?.messageId, postedMessageId);
+    assert.equal(search.results[0]?.messageId, messageId);
     assert.ok(search.results[0]?.timestamp > 0);
     assert.ok(isRecord(results.credentialSearch));
     assert.deepEqual(results.credentialSearch.results, []);
@@ -669,19 +798,22 @@ test("Main journal import must resolve stored notification targets before publis
     message: { text: "", operation: { kind: "binding", ...nextBinding } },
   });
   assert.equal((await reopened.read(authority, chatId)).messages.length, 3);
-  const side = await reopened.createSide(authority, chatId, { requestId: randomUUID() });
-  const sideHistory = await reopened.readForTurn(authority, side.chat.id);
-  assert.deepEqual(sideHistory.messages, []);
-  assert.deepEqual(
-    sideHistory.modelHistory.map(({ id, text }) => ({ id, text })),
-    [
-      { id: legacyUser?.id, text: userText },
-      { id: receipt?.messageId, text: append.message.text },
-    ],
+  const side = await reopened.createSide(
+    authority,
+    chatId,
+    { requestId: randomUUID() },
+    undefined,
+    { authority, files, scripts },
   );
-  assert.deepEqual(sideHistory.modelHistory[0]?.attachments, [image.metadata]);
+  const sideHistory = await reopened.readWithUsage(authority, side.chat.id);
+  assert.deepEqual(sideHistory.chat.messages, []);
+  assert.deepEqual(sideHistory.journalMessages, postedMessages);
+  assert.deepEqual(sideHistory.journalMessages?.[1]?.attachments, [image.metadata]);
   const current = (await reopened.readEntry(authority, chatId)).protectedSdkJournal;
   assert.ok(current);
+  const child = (await reopened.readEntry(authority, side.chat.id)).protectedSdkJournal;
+  assert.ok(child);
+  assert.notEqual(child.sdkSessionId, current.sdkSessionId);
   const requestId = randomUUID();
   const nativeRunId = randomUUID();
   const ownerTestSessionHash = createHash("sha256").update("fixture-owner-test").digest("hex");
@@ -951,6 +1083,54 @@ test("Main journal import must resolve stored notification targets before publis
       replyMessageId: newReply,
     }),
     { code: "main_tail_changed" },
+  );
+  await runEdit(
+    {
+      type: "append",
+      operationId: "test:side-result",
+      message: mainJournalPost({ text: "Synthetic side result." }),
+    },
+    side.chat.id,
+  );
+  const sideReply = (await reopened.read(authority, side.chat.id)).messages.at(-1);
+  assert.ok(sideReply);
+  const returnInput = { requestId: randomUUID(), messageIds: [sideReply.id] };
+  const appendReturn: NonNullable<Parameters<typeof reopened.returnSide>[4]> = async (
+    parentId,
+    edit,
+    admittedTurn,
+  ) => {
+    await reopened.editSdkJournal({
+      authority,
+      chatId: parentId,
+      files,
+      scripts,
+      edit: { type: "append", ...edit },
+      admittedTurn,
+      retainForRecovery: () => assert.fail("The returned side reply must settle."),
+    });
+    const returnedReceipt = await reopened.readSdkJournalReceipt(
+      authority,
+      parentId,
+      edit.operationId,
+    );
+    assert.ok(returnedReceipt);
+    return returnedReceipt;
+  };
+  const returned = await reopened.returnSide(
+    authority,
+    side.chat.id,
+    returnInput,
+    undefined,
+    appendReturn,
+  );
+  assert.match(returned.message.text, /Synthetic side result\./u);
+  assert.equal(returned.message.sideNote?.chatId, side.chat.id);
+  assert.deepEqual(
+    await reopened.returnSide(authority, side.chat.id, returnInput, undefined, () =>
+      assert.fail("A returned reply must not be written twice."),
+    ),
+    returned,
   );
 });
 

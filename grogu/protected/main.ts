@@ -9,7 +9,6 @@ import {
 import { createSubsystemLogger } from "../../src/logging/subsystem.js";
 import { withReleaseCompiledPluginEntrypoints } from "../../src/plugins/release-compiled-entrypoints.js";
 import { protectedResearchAgent } from "./agents.js";
-import { createProtectedBrowserBroker } from "./browser/broker.js";
 import { loadProtectedCompiledStartupPlugins } from "./compiled-startup-plugins.js";
 import {
   createProtectedDeploymentControl,
@@ -225,9 +224,12 @@ async function startProtectedRuntimeWithEntries({
   imports.record("providerRelayMs");
   imports.record("secretResolverMs");
   const turnsStart = startupHostSample("start");
-  const turnsImport = await traceProtectedStartupImport(serviceRoot, () => import("./turns.js"));
+  const turnsImport = await traceProtectedStartupImport(
+    serviceRoot,
+    () => import("./native-turn-runner.js"),
+  );
   const turnsEnd = startupHostSample("end");
-  const { createCanonicalProtectedTurns } = turnsImport.module;
+  const { createNativeProtectedTurns } = turnsImport.module;
   imports.record("turnsMs");
   const { withThinking } = await import("./models.js");
   imports.record("modelsMs");
@@ -390,7 +392,6 @@ async function startProtectedRuntimeWithEntries({
   }
   const memberMemory = createProtectedMemberMemory();
   startupTrace.mark("protected.owner-alias-reader");
-  const browser = settings.browser === "fresh" ? createProtectedBrowserBroker() : undefined;
   const copilotTestSubject =
     settings.memberScripts && settings.ownerSubject && settings.testClientId
       ? protectedTestClientSubject(settings.testClientId)
@@ -526,17 +527,14 @@ async function startProtectedRuntimeWithEntries({
     memoryReview: createProtectedMemoryReview(),
     ...personalConnection,
     ownerGmail,
-    turns: createCanonicalProtectedTurns({
+    turns: createNativeProtectedTurns({
       config,
       workspaceDir,
       agentDir,
       memberMemory,
-      ...(browser ? { browser } : {}),
       scripts,
-      nativeDispatcher: "public",
       models,
       sharedTurnRuntime,
-      copilotTestWebSearch: settings.copilotTestWebSearch,
       resolveSparkyKey,
     }),
   });
@@ -707,7 +705,7 @@ async function startProtectedRuntimeWithEntries({
           await Promise.all([
             app.shutdown().finally(async () => {
               await scriptAcceptance.shutdown().finally(async () => {
-                await Promise.all([browser?.shutdown(), scripts.shutdown()]);
+                await scripts.shutdown();
               });
             }),
             retention.stop(),

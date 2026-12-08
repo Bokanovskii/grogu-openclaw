@@ -15,6 +15,69 @@ const project = (events: unknown[]) =>
     events.map((event) => ({ event })),
   );
 
+test("the first SDK checkpoint keeps the saved input without a failed reply", async () => {
+  const limit = {
+    type: "session.error",
+    id: "zero-turn-limit",
+    data: { errorType: "max_tool_turns", originatingMessageId: "first" },
+  };
+  const records = [
+    {
+      type: "user.message",
+      id: "saved-user",
+      data: { messageId: "first", clientTurnId: "request", content: "Member text" },
+    },
+    { type: "system.message", id: "sdk-notice", data: { content: "Tool limit reached." } },
+    limit,
+  ].map((event) => ({ event }));
+  const checkpoint = await projectSdkJournal(chatId, records, undefined, {
+    firstMessageId: "first",
+  });
+  const user = { id: "first", role: "user", text: "Member text", requestId: "request" };
+  assert.deepEqual(checkpoint.messages, [user]);
+  const identities = new Map([
+    [
+      "saved-user",
+      {
+        id: "first",
+        role: "user" as const,
+        native: true as const,
+        nativeFirstMessage: true as const,
+        firstMessageCheckpointErrorId: checkpoint.firstMessageCheckpointErrorId,
+      },
+    ],
+  ]);
+  const completed = await projectSdkJournal(
+    chatId,
+    [
+      ...records,
+      { event: { type: "assistant.turn_start", id: "start", data: { turnId: "2" } } },
+      {
+        event: {
+          type: "assistant.message",
+          id: "answer",
+          data: { turnId: "2", content: "Answer after the checkpoint." },
+        },
+      },
+      { event: { type: "assistant.turn_end", id: "end", data: { turnId: "2" } } },
+    ],
+    identities,
+  );
+  assert.deepEqual(completed.messages, [
+    user,
+    { id: "answer", role: "assistant", text: "Answer after the checkpoint.", status: "complete" },
+  ]);
+  const failed = await projectSdkJournal(
+    chatId,
+    [...records, { event: { ...limit, id: "real-limit" } }],
+    identities,
+  );
+  assert.deepEqual(failed.messages, [
+    user,
+    { id: "real-limit", role: "assistant", text: "", status: "failed" },
+  ]);
+});
+
 test("import keeps Main message targets and the native cut boundary without reading the old transcript", async () => {
   const legacy = [
     {

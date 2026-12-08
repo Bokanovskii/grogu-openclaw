@@ -391,11 +391,14 @@ class Relay:
             else:
                 job._require_current(workspace, request["jobId"])
             if warm is not None and frame is not None:
+                received_at = time.monotonic()
                 if (not isinstance(frame, dict) or not warm.opening_sdk or warm.sdk_ready
-                        or time.monotonic() >= workspace.last_used + IDLE_SECONDS):
+                        or received_at >= workspace.last_used + IDLE_SECONDS):
                     raise Refused("invalid-request")
                 if frame.get("type") == "ready" and frame.get("prepareSdk") is True:
                     warm.sdk_ready = True
+                    # Spend the idle budget on prepared custody, not the SDK open exchange.
+                    workspace.last_used = received_at
                 elif (frame.get("type") != "prepareFailed" or set(frame) != {"type", "phase"}
                       or frame["phase"] not in ("session", "model-catalog", "github-catalog",
                                                 "github-auth", "github-tools")):

@@ -342,12 +342,11 @@ test("Main journal import must resolve stored notification targets before publis
   assert.deepEqual(
     sideHistory.modelHistory.map(({ id, text }) => ({ id, text })),
     [
-      { id: alert.messageId, text: alert.text },
       { id: legacyUser?.id, text: userText },
       { id: receipt?.messageId, text: append.message.text },
     ],
   );
-  assert.deepEqual(sideHistory.modelHistory[1]?.attachments, [image.metadata]);
+  assert.deepEqual(sideHistory.modelHistory[0]?.attachments, [image.metadata]);
   const current = (await reopened.readEntry(authority, chatId)).protectedSdkJournal;
   assert.ok(current);
   const requestId = randomUUID();

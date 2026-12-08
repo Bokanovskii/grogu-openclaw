@@ -1908,10 +1908,11 @@ export function createProtectedChats(options: {
             content: [{ type: "text", text: item.text }],
             api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
             provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-            model: "protected-main-fork",
+            model: item.automationAlert ? "protected-automation-alert" : "protected-main-fork",
             stopReason: "stop",
             timestamp: Date.parse(timestamp),
             usage: makeZeroUsageSnapshot(),
+            ...(item.automationAlert && { protectedAutomationAlert: item.automationAlert }),
           };
         }
         events.push({ type: "message", id: item.id, parentId, timestamp, message });

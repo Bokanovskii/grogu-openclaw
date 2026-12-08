@@ -50,6 +50,12 @@ not the automation list, when deciding what to check next.
 Version 6 adds an optional `shortTitle` of up to 40 characters. Set it with
 `add` or `update`. It does not replace the full `title`.
 
+Member `lookup` searches the worker's full-text index. It ranks matches across
+titles, short titles, aliases, tags, completion goals, notes, and the first
+4,000 characters of the brief. Its optional `status` limits the search before
+ranking. Results contain summaries, not private briefs. The member index
+stays in memory and is rebuilt from the encrypted topic ledger.
+
 One native storage-encryption envelope in `member_ledger` contains all relational rows, including
 source IDs, aliases, tags, session links, completion text, receipt data, and closed
 goal tombstones. Nonces are fresh per changed envelope. SQLite/WAL only receives
@@ -455,7 +461,7 @@ callers do not set service time.
 
 | Action               | Arguments besides `action`                                                                                       | Result                                                                                                            |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `lookup`             | `query`; optional `sessionKey`, `category`, `limit` (default 8, max 20)                                          | `{topics, match}`; bounded summaries, never briefs                                                                |
+| `lookup`             | `query`; optional `status`, `sessionKey`, `category`, `limit` (default 8, max 20)                                | `{topics, match}`; bounded summaries, never briefs                                                                |
 | `get`                | `id`                                                                                                             | Full topic, links, sources, and completion destinations                                                           |
 | `list`               | Optional `status`, `after`, `limit` (default 20, max 50)                                                         | `{topics, nextCursor}`, ordered by ID                                                                             |
 | `add`                | `id`, `title`, optional topic fields                                                                             | Full topic; duplicate IDs fail                                                                                    |

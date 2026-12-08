@@ -359,6 +359,9 @@ describe("encrypted MEMBER research owner", () => {
       action: "add",
       id: "shared-watch",
       title: "Course registration watch",
+      brief: "Track a verified enrollment confirmation for the winter avalanche course.",
+      completionRule: "The provider issues a registration permit.",
+      tags: ["snowsport"],
       observation: "The club has not posted dates.",
     };
     const chat = { kind: "chat", sessionId: caller.sessionId } as const;
@@ -374,7 +377,11 @@ describe("encrypted MEMBER research owner", () => {
         action: "update",
         id: "shared-watch",
         expectedRevision: 1,
-        changes: { observation: "Checked the club again; no dates. Recheck next week." },
+        changes: {
+          shortTitle: "Winter training",
+          notes: "Use the provider forecast page.",
+          observation: "Checked the club again; no dates. Recheck next week.",
+        },
       },
       admit,
       writer,
@@ -383,6 +390,11 @@ describe("encrypted MEMBER research owner", () => {
     );
     await writer.close();
     const reader = open(filename);
+    for (const query of ["avalanche", "training", "forecast", "permit", "snowsport"]) {
+      await expect(
+        run({ action: "lookup", query, status: "active" }, admit, reader),
+      ).resolves.toMatchObject({ topics: [{ id: "shared-watch" }], match: "terms" });
+    }
     await expect(run({ action: "get", id: "shared-watch" }, admit, reader)).resolves.toMatchObject({
       observations: [
         {

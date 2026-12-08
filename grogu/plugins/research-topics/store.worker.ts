@@ -413,6 +413,9 @@ class Ledger {
           .map((word) => `"${word}"`)
           .join(" OR ");
         let candidates = query.selectFrom("topics").select(summaryColumns);
+        if (request.status) {
+          candidates = candidates.where("topics.status", "=", request.status);
+        }
         if (request.sessionKey) {
           candidates = candidates.where((eb) =>
             eb.exists(

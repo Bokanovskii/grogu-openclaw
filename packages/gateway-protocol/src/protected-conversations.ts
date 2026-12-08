@@ -72,6 +72,9 @@ export const ProtectedResearchTopicSchema = node({
     Type.Literal("waiting"),
   ]),
   updatedAtMs: Type.Integer({ minimum: 0 }),
+  lastFindingAtMs: Type.Optional(Type.Union([Type.Integer({ minimum: 0 }), Type.Null()])),
+  lastCheckedAtMs: Type.Optional(Type.Union([Type.Integer({ minimum: 0 }), Type.Null()])),
+  createdAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 export const ProtectedResearchTopicsResponseSchema = node({
   topics: Type.Array(ProtectedResearchTopicSchema, { maxItems: 50 }),

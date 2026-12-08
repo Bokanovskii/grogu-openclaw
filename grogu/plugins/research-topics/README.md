@@ -31,7 +31,7 @@ the worker's existing storage-encryption owner loads and validates the key.
 authority belongs to the operation binding below, not the constructor.
 There is no inherited-environment or personal-key fallback. The worker refuses an existing
 plaintext ledger, incompatible schema, missing key, or unauthenticatable content.
-Member schema version 100 is separate from personal version 4. A new empty member
+Member schema version 100 is separate from personal version 5. A new empty member
 database establishes its key on the first admitted content commit. Later opens
 authenticate even an empty retained envelope. Do not rotate keys by simply
 changing this option; key rotation/migration is not implemented.

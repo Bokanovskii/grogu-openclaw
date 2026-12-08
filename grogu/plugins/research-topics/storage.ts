@@ -14,7 +14,7 @@ CREATE TABLE topics (
   serviceCount INTEGER NOT NULL CHECK(serviceCount >= 0), waitingSinceMs INTEGER NOT NULL,
   lastCheckOperationId TEXT, lastCheckFingerprint TEXT,
   completionId TEXT, completionReason TEXT, ownerText TEXT, completedAtMs INTEGER,
-  expiresAtMs INTEGER, observationsJson TEXT NOT NULL DEFAULT '[]'
+  expiresAtMs INTEGER, observationsJson TEXT NOT NULL DEFAULT '[]', lastFindingAtMs INTEGER
 ) STRICT;
 CREATE INDEX topics_due ON topics(status, workState, serviceCount, priority, waitingSinceMs, id);
 CREATE TABLE topic_sources (
@@ -65,7 +65,7 @@ CREATE TABLE sources (
 // Called once, inside the connection's admission transaction. DDL and migration roll back together.
 export function initializeLedgerDatabase(db: Database, now: number, search = true) {
   const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-  if (version > 4) {
+  if (version > 5) {
     throw new Error("Research ledger schema is newer than this plugin. Use the matching plugin.");
   }
   if (version === 0) {
@@ -123,8 +123,11 @@ export function initializeLedgerDatabase(db: Database, now: number, search = tru
     db.exec("ALTER TABLE topics ADD COLUMN observationsJson TEXT NOT NULL DEFAULT '[]'");
   } else if (version === 3) {
     db.exec("ALTER TABLE topics ADD COLUMN observationsJson TEXT NOT NULL DEFAULT '[]'");
-  } else if (version !== 4) {
+  } else if (version !== 4 && version !== 5) {
     throw new Error("Unsupported research ledger schema. Use a compatible forward repair.");
+  }
+  if (version >= 2 && version < 5) {
+    db.exec("ALTER TABLE topics ADD COLUMN lastFindingAtMs INTEGER");
   }
   if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {
     throw new Error("Research ledger integrity failed. Stop writes and arrange a forward repair.");
@@ -132,5 +135,5 @@ export function initializeLedgerDatabase(db: Database, now: number, search = tru
   if (db.prepare("PRAGMA foreign_key_check").get()) {
     throw new Error("Research ledger links failed integrity checks. Arrange a forward repair.");
   }
-  db.exec("PRAGMA user_version=4;");
+  db.exec("PRAGMA user_version=5;");
 }

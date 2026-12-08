@@ -349,6 +349,7 @@ export type Topic = {
   lastCheckedAtMs: number | null;
   nextDueAtMs: number | null;
   lastNotifiedAtMs: number | null;
+  lastFindingAtMs: number | null;
   serviceCount: number;
   waitingSinceMs: number;
   lastCheckOperationId: string | null;
@@ -430,6 +431,10 @@ export function recordTopicObservations(
   readTopicObservations(encoded);
   return encoded;
 }
+export type TopicActivityKey = Pick<
+  Topic,
+  "id" | "lastFindingAtMs" | "lastCheckedAtMs" | "createdAtMs"
+>;
 export type TopicRecord = Omit<Topic, "observationsJson"> & {
   observations: TopicObservation[];
   sessionRefs: SessionRef[];
@@ -530,11 +535,17 @@ export type LedgerOperations = {
     };
   };
   memberTopics: {
-    input: { limit: number; after?: string; automationEnd?: true };
+    input: {
+      limit: number;
+      after?: string;
+      automationEnd?: true;
+      activity?: { after?: TopicActivityKey; includeEqual?: true };
+    };
     output: {
-      topics: (Pick<Topic, "id" | "title" | "revision" | "status" | "workState" | "updatedAtMs"> & {
-        automationEndId?: string;
-      })[];
+      topics: (TopicActivityKey &
+        Pick<Topic, "title" | "revision" | "status" | "workState" | "updatedAtMs"> & {
+          automationEndId?: string;
+        })[];
       nextCursor: string | null;
     };
   };

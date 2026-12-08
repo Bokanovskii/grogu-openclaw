@@ -860,9 +860,15 @@ describe("encrypted MEMBER research owner", () => {
       }
       const aad = JSON.stringify(["research-member-storage-v1", "synthetic-member", "research"]);
       const state: unknown = JSON.parse(openSqliteStorageBytes(database, payload, aad).toString());
-      if (!Array.isArray(state) || !Array.isArray(state[8])) {
-        throw new Error("Expected the publication table in the encrypted fixture");
+      if (!Array.isArray(state) || !Array.isArray(state[1]) || !Array.isArray(state[8])) {
+        throw new Error("Expected the topic and publication tables in the encrypted fixture");
       }
+      state[1] = state[1].map((row: unknown) => {
+        if (!Array.isArray(row)) {
+          throw new Error("Expected a persisted topic row");
+        }
+        return row.slice(0, 30);
+      });
       // Existing automation envelopes used 17 cells before native chat sources were added.
       state[8] = state[8].map((row: unknown) => {
         if (!Array.isArray(row)) {

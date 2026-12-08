@@ -2530,6 +2530,20 @@ The checkpoint normally does not apply to a read-only query that preserves exist
 
 For an urgent data-loss, security, or recovery fix, a maintainer may authorize a narrowly scoped exception before implementation. The appropriate public or private review record must capture the reason, temporary scope, rollback and validation plan, and any follow-up needed for the full design decision. The exception accelerates the design record; it does not waive review before merge.
 
+## Research topic activity ordering
+
+The maintainer approved a forward-only change for Alcove's Research list (row 153).
+The Research ledger stores the most recent explicit finding time in one nullable
+field per topic. It preserves existing retention and records the time with the
+topic update. A routine check does not reset it.
+
+The member ledger stays encrypted. Its reader accepts older topic rows without
+the field and treats it as null. The list uses the latest explicit finding or
+legacy notification, then the latest check and creation time for ordering.
+Personal ledgers migrate to schema version 5. Older builds cannot read the new
+personal schema or the new encrypted row shape. Repair proceeds forward; do not
+roll back to those builds after a write.
+
 ## Protected Copilot model grants
 
 Protected schema v32 removes the personal account ID from each Copilot model

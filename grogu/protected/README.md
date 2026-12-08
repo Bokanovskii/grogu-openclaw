@@ -3866,20 +3866,25 @@ and `0` if the SDK reports that it did not. `nativeFirstRequestWsFallbackMs`
 reports the elapsed time of a WebSocket attempt that fell back during that call.
 The runtime omits measurements that it does not receive.
 
-An authenticated owner test request can add `X-Alcove-Native-SDK-Timing: 1` to
-trace one native GitHub Copilot turn. Other requests do not enable tracing.
-The trace leaves tools and model settings unchanged. The SDK writes without
-content capture to memory-backed scratch private to that worker. The worker
-removes the raw trace and sends only fixed phase names and elapsed times.
+Native SDK turns report timing when worker scratch is available, even when
+the turn is fast. An authenticated owner test request can add
+`X-Alcove-Native-SDK-Timing: 1` to collect a flushed trace for one native GitHub
+Copilot turn, including warm-up when it uses a prepared spare.
+Neither report changes the transport, tools, or model settings. The SDK
+writes without content capture to memory-backed scratch private to that worker.
+The worker removes the raw trace and sends only fixed phase names and elapsed times.
 `nativeSdk.sendMs` marks the start of worker-side turn preparation.
-`sdkSendMs` marks the call to the SDK, and `firstPublicDeltaMs` marks
-the first nonblank reasoning or answer delta forwarded by the worker.
+`sdkSendMs` marks the call to the SDK, `firstPublicDeltaMs` marks the first
+nonblank reasoning or answer delta forwarded by the worker, and
+`firstPublicTextMs` marks the first nonblank answer delta forwarded by the worker.
 These offsets and span start times share one clock. The SDK's transport
-spans report HTTP response headers or WebSocket first model output when
-available; they do not report the first raw response byte.
+spans can report HTTP response headers. The pinned SDK does not expose native
+WebSocket handshake or first raw frame timing; missing spans cannot be used to
+separate provider and SDK latency. An ordinary unflushed report can contain
+only worker boundaries.
 Spans can overlap. A phase that does not appear was not measured.
-If no trace was collected, the report records `unavailable`.
-Install a host that accepts `sdkFirstTextMs` before you activate worker media
+If an owner-requested trace could not be collected, the report records `unavailable`.
+Install a host that accepts `firstPublicTextMs` before you activate worker media
 that sends it. The new host accepts older worker media without this field.
 `modelRequests` counts the turn's finished model requests, and the other `model`
 fields add them up:

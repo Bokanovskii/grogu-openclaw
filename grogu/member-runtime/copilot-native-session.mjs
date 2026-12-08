@@ -946,6 +946,9 @@ export async function runNativeCopilotSocket(
               },
             }),
             tools: bindTools(frame.tools, accepted, socket),
+            onPluginLoad(event) {
+              writeFrame(socket, { type: "pluginLoad", turnId: accepted.id, ...event });
+            },
             ...(!traceSdk &&
               sdkTiming && {
                 async onBeforeFailureClose() {

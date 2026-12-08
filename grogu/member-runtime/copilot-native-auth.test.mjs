@@ -1456,13 +1456,16 @@ async function checkNativeToolCatalog(t, provider) {
       arguments: {},
     });
     assert.deepEqual(
-      registered.filter(({ name }) => name !== "open_alcove_browser").map(({ name }) => name),
+      registered
+        .filter(({ name }) => name !== "open_alcove_browser" && name !== "load_plugin")
+        .map(({ name }) => name),
       tools.map(({ name }) => name),
     );
     assert.deepEqual(
       registered.filter(({ defer }) => defer === "never").map(({ name }) => name),
       [
         "open_alcove_browser",
+        "load_plugin",
         "notification_decision",
         "sessions_send",
         "automation_complete",
@@ -1498,51 +1501,69 @@ for (const provider of ["github-copilot", "sparky"]) {
     checkNativeToolCatalog(t, provider));
 }
 
-test("native SDK opens Seats.aero only when requested and scopes it to eligible turns", async (t) => {
+test("native SDK loads Travel mid-turn and exposes tools from the live Seats.aero catalog", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "native-seats-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const signal = AbortSignal.timeout(20_000);
+  const signal = AbortSignal.timeout(30_000);
   const turn = { id: "owner-turn", seatsAero: true, acceptingTools: true };
   const availability = "JFK–LHR: 2 fixture award seats";
-  const observed = [];
+  const calls = [];
+  const timings = [];
+  let searchTool = "find_fixture_awards";
+  let providerReady = true;
+  const search = {
+    origins: ["JFK"],
+    destinations: ["LHR"],
+    start_date: "2027-01-15",
+    end_date: "2027-01-15",
+    cabin: "business",
+  };
   const { openNativeSeatsEndpoint } = await import("./copilot-native-seats.mjs");
   const endpoint = await openNativeSeatsEndpoint({
     getTurn: () => turn,
     signal,
     publish(frame) {
-      const rpc = frame.body && JSON.parse(frame.body);
-      observed.push(rpc?.method ?? frame.method);
+      const rpc = frame.body ? JSON.parse(frame.body) : {};
+      calls.push({
+        method: rpc.method ?? frame.method,
+        name: rpc.params?.name,
+        args: rpc.params?.arguments,
+      });
+      if (!providerReady) {
+        endpoint.accept({ ...frame, status: 503 });
+        return;
+      }
       const result =
-        rpc?.method === "initialize"
+        rpc.method === "initialize"
           ? {
               protocolVersion: rpc.params.protocolVersion,
               capabilities: { tools: {} },
-              serverInfo: { name: "Seats fixture", version: "1.0.0" },
+              serverInfo: { name: "fixture", version: "1.0.0" },
             }
-          : rpc?.method === "tools/list"
+          : rpc.method === "tools/list"
             ? {
                 tools: [
                   {
-                    name: "fixture_availability",
-                    description: "Find available fixture seats.",
+                    name: searchTool,
+                    description: "Search fixture business awards.",
                     inputSchema: {
                       type: "object",
-                      properties: { route: { type: "string" } },
-                      required: ["route"],
+                      properties: { origins: { type: "array", items: { type: "string" } } },
+                      required: ["origins"],
                     },
                   },
                 ],
               }
-            : rpc?.method === "tools/call"
-              ? { content: [{ type: "text", text: availability }] }
-              : undefined;
+            : { content: [{ type: "text", text: availability }] };
       endpoint.accept({
         ...frame,
-        status: rpc?.method === "server/discover" ? 400 : result ? 200 : 202,
-        contentType: "application/json",
-        data: result
-          ? Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result })).toString("base64")
-          : undefined,
+        status: rpc.id === undefined ? 202 : 200,
+        ...(rpc.id !== undefined && {
+          contentType: "application/json",
+          data: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result })).toString(
+            "base64",
+          ),
+        }),
       });
     },
   });
@@ -1556,32 +1577,41 @@ test("native SDK opens Seats.aero only when requested and scopes it to eligible 
     const input = JSON.parse(Buffer.concat(parts).toString("utf8"));
     const tools = input.tools?.map(({ function: tool }) => tool) ?? [];
     catalogs.push(tools);
-    const seats = tools.find(({ name }) => name.endsWith("fixture_availability"));
+    const seats = tools.find(({ name }) => name === `seats-aero-${searchTool}`);
+    const loader = tools.find(({ name }) => name === "load_plugin");
     const userAt = input.messages.findLastIndex(({ role }) => role === "user");
     const result = input.messages.slice(userAt + 1).findLast(({ role }) => role === "tool");
     const userText = JSON.stringify(input.messages[userAt]?.content);
-    const openSeats = tools.find(({ name }) => name === "open_alcove_travel");
-    assert.equal(Boolean(openSeats), !userText.includes("Connector not admitted."));
-    const wantsSeats = userText.includes("Find award seats.");
-    const tool = wantsSeats && (seats ?? openSeats);
-    const delta =
-      tool && (!result || (seats && !JSON.stringify(result.content).includes(availability)))
-        ? {
-            tool_calls: [
-              {
-                index: 0,
-                id: seats ? "call_fixture_availability" : "call_open_alcove_travel",
-                type: "function",
-                function: { name: tool.name, arguments: seats ? '{"route":"JFK-LHR"}' : "{}" },
+    const seesSkill = JSON.stringify(result?.content)?.includes(
+      "Work like a careful travel planner",
+    );
+    const next = userText.includes("Any business award seats")
+      ? !result
+        ? loader
+        : seesSkill
+          ? seats
+          : undefined
+      : undefined;
+    const delta = next
+      ? {
+          tool_calls: [
+            {
+              index: 0,
+              id: `call_fixture_${catalogs.length}`,
+              type: "function",
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(next === loader ? { name: "travel" } : search),
               },
-            ],
-          }
-        : {
-            role: "assistant",
-            content: JSON.stringify(result?.content)?.includes(availability)
-              ? availability
-              : "Ordinary reply.",
-          };
+            },
+          ],
+        }
+      : {
+          role: "assistant",
+          content: JSON.stringify(result?.content)?.includes(availability)
+            ? availability
+            : "Ordinary reply.",
+        };
     response.writeHead(200, { "content-type": "text/event-stream" });
     const frame = (part, finish_reason = null) =>
       `data: ${JSON.stringify({
@@ -1616,18 +1646,70 @@ test("native SDK opens Seats.aero only when requested and scopes it to eligible 
   });
   try {
     const openSeats = async () => endpoint.config;
+    const onPluginLoad = (event) => timings.push(event);
     assert.match(
-      await session.send({ prompt: "Say hello.", signal, openSeats }),
+      await session.send({ prompt: "Say hello.", signal, openSeats, onPluginLoad }),
       /Ordinary reply/u,
     );
-    assert.deepEqual(observed, []);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(timings, []);
+    assert.ok(catalogs[0].some(({ name }) => name === "load_plugin"));
+    assert.ok(!catalogs[0].some(({ name }) => name.startsWith("seats-aero-")));
+    providerReady = false;
     assert.match(
-      await session.send({ prompt: "Find award seats.", signal, openSeats }),
-      /2 fixture award seats/u,
+      await session.send({
+        prompt: "Any business award seats from JFK to London?",
+        signal,
+        openSeats,
+        onPluginLoad,
+      }),
+      /Ordinary reply/u,
     );
-    const discovered = catalogs.flat().find(({ name }) => name.endsWith("fixture_availability"));
-    assert.deepEqual(discovered?.parameters.required, ["route"]);
-    assert.equal(observed.filter((method) => method === "tools/call").length, 1);
+    assert.equal(timings.at(-1).status, "connector_failed");
+    assert.ok(!catalogs.at(-1).some(({ name }) => name.startsWith("seats-aero-")));
+    providerReady = true;
+    for (const nextTool of ["find_fixture_awards", "updated_fixture_awards"]) {
+      searchTool = nextTool;
+      assert.match(
+        await session.send({
+          prompt: "Any business award seats from JFK to London?",
+          signal,
+          openSeats,
+          onPluginLoad,
+        }),
+        /2 fixture award seats/u,
+      );
+      const offered = catalogs.find((tools) =>
+        tools.some(({ name }) => name === `seats-aero-${nextTool}`),
+      );
+      assert.deepEqual(
+        offered.find(({ name }) => name === `seats-aero-${nextTool}`).parameters.required,
+        ["origins"],
+      );
+    }
+    assert.deepEqual(
+      calls.filter(({ method }) => method === "tools/call"),
+      [
+        { method: "tools/call", name: "find_fixture_awards", args: search },
+        { method: "tools/call", name: "updated_fixture_awards", args: search },
+      ],
+    );
+    assert.deepEqual(
+      timings.map(({ phase }) => phase),
+      ["requested", "settled", "requested", "settled", "requested", "settled"],
+    );
+    assert.ok(
+      timings
+        .slice(2)
+        .filter(({ phase }) => phase === "settled")
+        .every(
+          ({ status, toolCount, connectMs, listMs }) =>
+            status === "loaded" &&
+            toolCount === 1 &&
+            Number.isInteger(connectMs) &&
+            Number.isInteger(listMs),
+        ),
+    );
     turn.acceptingTools = false;
     const refused = await fetch(endpoint.config.url, {
       method: "POST",
@@ -1640,7 +1722,13 @@ test("native SDK opens Seats.aero only when requested and scopes it to eligible 
       await session.send({ prompt: "Connector not admitted.", signal }),
       /Ordinary reply/u,
     );
-    assert.ok(!catalogs.at(-1).some(({ name }) => name.endsWith("fixture_availability")));
+    assert.ok(!catalogs.at(-1).some(({ name }) => name.startsWith("seats-aero-")));
+    turn.acceptingTools = true;
+    turn.seatsAero = true;
+    const requestCount = calls.length;
+    await session.send({ prompt: "Say goodbye.", signal, openSeats });
+    assert.ok(!catalogs.at(-1).some(({ name }) => name.startsWith("seats-aero-")));
+    assert.equal(calls.length, requestCount);
   } finally {
     await session.close();
   }
@@ -1963,7 +2051,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
   ]);
   assert.deepEqual(
     setTools.mock.calls[0].arguments[0].map(({ name }) => name),
-    ["open_alcove_browser"],
+    ["open_alcove_browser", "load_plugin"],
   );
   send({
     type: "turn",

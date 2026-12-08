@@ -5804,14 +5804,16 @@ is reported as `unknown`; writer quiescence is not established, and the command
 does not read transcript contents or delete files. This report does not authorize
 cleanup.
 
-Travel ships with its skill in `grogu/plugins/travel/skills/travel-dashboard/`.
+Travel ships with its skill and template in `grogu/member-runtime/travel/`.
+The [Travel plugin](../plugins/travel/README.md) loads live Seats.aero tools on
+request in native Copilot turns.
 Agent-specific skills live in `grogu/protected/agent-skills/<id>/SKILL.md`.
-Skill frontmatter supplies `name` and `description`. The catalog replaces a
-`{{template}}` marker with that directory's `template.html`. The prompt lists skill names
-and descriptions; `skills_read` loads the selected skill's complete guidance
-on request without granting general filesystem reads. Native chat, side chat,
-automation, and Research turns register this reader through the host's admitted
-skill catalog. They do not install a second copy of the skills in the VM.
+Skill frontmatter supplies `name` and `description`. The shared skill reader
+includes Travel's bundled `template.html`. The prompt lists skill names
+and descriptions; `skills_read` loads the selected host skill's complete
+guidance on request without granting general filesystem reads. In native
+Copilot turns, Travel is discovered through `load_plugin` instead. The
+Travel plugin and the non-native skill reader use the same source assets.
 After reload, a completed native skill activity shows the same bounded skill
 name as the live activity. The activity row does not store the skill instructions.
 The runtime archive must include the declared skill assets. The catalog fails
@@ -5844,9 +5846,10 @@ until the user selects an agent still present in the catalog. The selection
 does not change the protected OpenClaw agent identity or grant permissions
 beyond the protected runtime's existing policy.
 
-Travel planning uses the Travel skill in the current chat. When the owner connects
-Seats.aero, the native SDK loads its MCP tools on demand for award-flight requests
-in owner chats. Ordinary replies do not wait for Seats.aero discovery.
+Travel planning uses the Travel plugin in the current native session. When the owner
+connects Seats.aero, members can load its MCP tools on demand for award-flight
+requests in chats and scheduled runs, including isolated runs. Ordinary replies
+do not wait for Seats.aero discovery.
 Older saved replies and their files stay in chat history.
 
 ### Private browser

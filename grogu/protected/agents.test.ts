@@ -11,7 +11,7 @@ void test("every agent reports only actions a tool result confirmed", () => {
   }
 });
 
-void test("every chat can discover and read Travel without offering a Travel agent", () => {
+void test("the host skill reader offers Travel only outside the native plugin path", () => {
   const catalog = createProtectedAgentCatalog([
     { ...protectedResearchAgent, skills: ["travel-dashboard"] },
   ]);
@@ -31,5 +31,9 @@ void test("every chat can discover and read Travel without offering a Travel age
     assert.equal(skills?.length, 1);
     assert.match(skills?.[0]?.readContent ?? "", /Work like a careful travel planner/u);
     assert.match(skills?.[0]?.readContent ?? "", /trip-head/u);
+    assert.doesNotMatch(agent.native.systemPrompt, /Travel dashboard/u);
+    assert.doesNotMatch(agent.native.isolatedSystemPrompt, /Travel dashboard/u);
+    assert.ok(!agent.native.tools.includes("skills_read"));
+    assert.equal(agent.native.skillsSnapshot.discoverySkills?.length, 0);
   }
 });

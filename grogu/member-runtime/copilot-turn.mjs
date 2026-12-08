@@ -1,4 +1,5 @@
 import { addAbortListener } from "node:events";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
@@ -48,7 +49,21 @@ const nativeAssistantToolFilter = [
   `mcp:${nativeGithubServer}-${nativeGithubTool}`,
   ...nativeBrowserTools.map((name) => `mcp:${nativeBrowserServer}-browser_${name}`),
 ];
-const nativeSeatsServer = "seats-aero";
+const travelDirectory = new URL("./travel/", import.meta.url);
+const travelManifest = JSON.parse(readFileSync(new URL(".plugin/plugin.json", travelDirectory)));
+const travelConnectors = JSON.parse(readFileSync(new URL("connectors.json", travelDirectory)));
+const nativePlugins = {
+  [travelManifest.name]: {
+    ...travelManifest,
+    directory: travelDirectory,
+    skillDirectory: new URL("skills/travel-dashboard/", travelDirectory),
+    connector: { name: "seats-aero", config: travelConnectors.mcpServers["seats-aero"] },
+  },
+};
+const pluginNames = Object.keys(nativePlugins);
+const pluginCatalog = Object.values(nativePlugins)
+  .map(({ name, description }) => `${name}: ${description}`)
+  .join("; ");
 
 function nativeBrowserServerConfig(directory) {
   return {
@@ -103,6 +118,7 @@ const nativeSystemMessage = {
       action: "replace",
       content: [
         "Use the tools exposed to this session. Use tool search to load a tool that is not already in context.",
+        `Available plugins: ${pluginCatalog}. When a request matches a plugin, call load_plugin with its name before answering. Do not claim current availability without a live result.`,
         "A search result that only shows human verification, a sign-in page, or a search error is not evidence. If search is blocked or unavailable, use fetch or Playwright to look up the subject through an independent public source, such as its official website, a publisher, or a public directory. Do not retry or bypass the blocked source. Cite the pages you could actually read.",
         "If web_fetch returns an empty JavaScript shell or no readable page content, it has not read the rendered page. Unless access was denied, use Playwright to open the same URL in this turn and inspect its rendered content before answering. Search snippets alone do not verify that page's details.",
         "If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first.",
@@ -780,48 +796,82 @@ export async function createNativeCopilotSession({
     void close().catch(() => undefined);
   });
   let seatsAttached = false;
-  async function configureSeatsAero(config) {
-    if (!config && !seatsAttached) {
+  let seatsConfigured = false;
+  const installedPlugins = new Map();
+  const seatsConnector = nativePlugins[travelManifest.name].connector;
+  async function clearSeatsTools() {
+    if (!seatsAttached) {
       return;
     }
-    if (!config) {
-      await session.rpc.mcp.stopServer({ serverName: nativeSeatsServer });
-      seatsAttached = false;
+    const { success } = await session.rpc.options.update({
+      tools: { availableTools: nativeAssistantToolFilter },
+    });
+    if (!success) {
+      throw new Error("The SDK could not remove the Seats.aero tools.");
     }
+    await session.rpc.mcp.stopServer({ serverName: seatsConnector.name });
+    seatsAttached = false;
+  }
+  async function addPlugin(plugin) {
+    if (installedPlugins.has(plugin.name)) {
+      return;
+    }
+    const pluginPath = fileURLToPath(plugin.directory);
+    const record = {
+      name: plugin.name,
+      marketplace: "",
+      installed_at: "1970-01-01T00:00:00.000Z",
+      enabled: true,
+      cache_path: pluginPath,
+      source: { source: "local", path: pluginPath },
+    };
+    const { success } = await session.rpc.options.update({
+      skills: { enabled: true },
+      plugins: { installed: [...installedPlugins.values(), record] },
+    });
+    if (!success) {
+      throw new Error("The SDK could not mount the plugin.");
+    }
+    installedPlugins.set(plugin.name, record);
+  }
+  async function attachSeats(openSeats, signal, timing) {
+    const config = await openSeats();
+    signal.throwIfAborted();
+    const { name: serverName } = seatsConnector;
+    const connectStarted = performance.now();
+    try {
+      await session.rpc.mcp.startServer({
+        serverName,
+        // The SDK retains the server configuration after a stop.
+        ...(!seatsConfigured && { config: { ...seatsConnector.config, ...config } }),
+      });
+      seatsConfigured = true;
+      seatsAttached = true;
+    } finally {
+      timing.connectMs = Math.round(performance.now() - connectStarted);
+    }
+    signal.throwIfAborted();
+    const listStarted = performance.now();
     const availableTools = [...nativeAssistantToolFilter];
-    let unavailable = false;
-    if (config) {
-      try {
-        if (!seatsAttached) {
-          await session.rpc.mcp.startServer({
-            serverName: nativeSeatsServer,
-            config: { ...config, disableToolCache: true, deferTools: "never", timeout: 15_000 },
-          });
-          seatsAttached = true;
-        }
-        const { tools } = await session.rpc.mcp.listTools({ serverName: nativeSeatsServer });
-        for (const { name } of tools) {
-          if (/^[A-Za-z0-9_.:-]{1,128}$/u.test(name)) {
-            availableTools.push(`mcp:${nativeSeatsServer}-${name}`);
-          }
-        }
-      } catch (error) {
-        sessionSignal.throwIfAborted();
-        if (!(error instanceof Error)) {
-          throw error;
-        }
-        unavailable = true;
-        if (seatsAttached) {
-          await session.rpc.mcp.stopServer({ serverName: nativeSeatsServer });
-          seatsAttached = false;
+    try {
+      const { tools } = await session.rpc.mcp.listTools({ serverName });
+      for (const { name } of tools) {
+        if (/^[A-Za-z0-9_.:-]{1,128}$/u.test(name)) {
+          availableTools.push(`mcp:${serverName}-${name}`);
         }
       }
+      timing.toolCount = availableTools.length - nativeAssistantToolFilter.length;
+      if (!timing.toolCount) {
+        throw new Error("Seats.aero returned no tools.");
+      }
+    } finally {
+      timing.listMs = Math.round(performance.now() - listStarted);
     }
+    signal.throwIfAborted();
     const { success } = await session.rpc.options.update({ tools: { availableTools } });
     if (!success) {
       throw new Error("The SDK could not apply the Seats.aero tool filter.");
     }
-    return unavailable ? "unavailable" : undefined;
   }
   return {
     ...(historyOnly && {
@@ -853,6 +903,7 @@ export async function createNativeCopilotSession({
       onToolExposure,
       onBeforeFailureClose,
       openSeats,
+      onPluginLoad,
       tools = [],
       ...turn
     }) {
@@ -903,9 +954,6 @@ export async function createNativeCopilotSession({
         }
       };
       try {
-        if (seatsAttached && !openSeats) {
-          await Promise.race([setup.promise, configureSeatsAero(undefined)]);
-        }
         const effectiveTier =
           contextTier ?? (selectedModel?.contextTier === "long_context" ? "default" : undefined);
         if (reasoningSummary && !allowCopilotInference) {
@@ -947,26 +995,83 @@ export async function createNativeCopilotSession({
           };
         }
         signal.throwIfAborted();
-        let seatsStarting;
-        const openTravel = openSeats && {
-          name: "open_alcove_travel",
-          description: "Load the connected Seats.aero tools for award-flight availability.",
+        const loads = new Map();
+        const loadPlugin = {
+          name: "load_plugin",
+          description: `Load a plugin's skills and any connected tools before doing matching work. ${pluginCatalog}`,
           defer: "never",
-          parameters: { type: "object", properties: {}, additionalProperties: false },
-          async handler(_args, { signal: toolSignal }) {
-            seatsStarting ??= (async () => {
-              const config = await openSeats();
-              toolSignal.throwIfAborted();
-              if ((await configureSeatsAero(config)) === "unavailable") {
-                throw new Error("Seats.aero is unavailable.");
-              }
-              return "Seats.aero is ready. Use the matching tool to check award-flight availability.";
-            })();
-            return await seatsStarting;
+          parameters: {
+            type: "object",
+            properties: { name: { type: "string", enum: pluginNames } },
+            required: ["name"],
+            additionalProperties: false,
+          },
+          async handler({ name }, { signal: toolSignal }) {
+            if (!Object.hasOwn(nativePlugins, name)) {
+              throw new Error("Unknown plugin.");
+            }
+            const plugin = nativePlugins[name];
+            if (!loads.has(name)) {
+              loads.set(
+                name,
+                (async () => {
+                  const started = performance.now();
+                  const timing = { status: "failed", connectMs: null, listMs: null, toolCount: 0 };
+                  onPluginLoad?.({ plugin: name, phase: "requested" });
+                  try {
+                    await addPlugin(plugin);
+                    toolSignal.throwIfAborted();
+                    const { skills } = await session.rpc.skills.getDefinitions();
+                    toolSignal.throwIfAborted();
+                    const skillPath = fileURLToPath(new URL("SKILL.md", plugin.skillDirectory));
+                    const skill = skills.find(
+                      (definition) =>
+                        definition.pluginName === name && definition.filePath === skillPath,
+                    );
+                    if (!skill) {
+                      throw new Error("The SDK did not expose the mounted plugin skill.");
+                    }
+                    const template = readFileSync(
+                      new URL("template.html", plugin.skillDirectory),
+                      "utf8",
+                    );
+                    timing.status = "loaded";
+                    let connection =
+                      "Do not claim live Seats.aero results; this turn has no connection.";
+                    if (plugin.connector && openSeats) {
+                      try {
+                        await attachSeats(openSeats, toolSignal, timing);
+                        connection =
+                          "Seats.aero tools are ready. Use the matching live tool for award availability.";
+                      } catch {
+                        timing.status = "connector_failed";
+                        await clearSeatsTools();
+                        toolSignal.throwIfAborted();
+                        connection =
+                          "Seats.aero could not connect. Do not claim live Seats.aero results.";
+                      }
+                    }
+                    return `${connection}\n\n${skill.content}\n\n\`\`\`html\n${template}\n\`\`\``;
+                  } catch (error) {
+                    timing.status = "failed";
+                    toolSignal.throwIfAborted();
+                    throw new Error("The plugin could not load.", { cause: error });
+                  } finally {
+                    onPluginLoad?.({
+                      plugin: name,
+                      phase: "settled",
+                      ...timing,
+                      loadMs: Math.round(performance.now() - started),
+                    });
+                  }
+                })(),
+              );
+            }
+            return await loads.get(name);
           },
         };
         const boundTools = [];
-        for (const tool of [openBrowser, ...(openTravel ? [openTravel] : []), ...tools]) {
+        for (const tool of [openBrowser, loadPlugin, ...tools]) {
           const handler = tool.handler;
           if (typeof handler !== "function") {
             throw new Error("Native Copilot host tools require a turn-bound handler.");
@@ -1030,6 +1135,9 @@ export async function createNativeCopilotSession({
           signal,
           native: true,
         });
+        if (seatsAttached) {
+          await clearSeatsTools();
+        }
         completed = true;
         return reply;
       } catch (error) {

@@ -1217,21 +1217,24 @@ else:
 
     def test_build_admits_canonical_recipe_but_refuses_unknown_files_before_inputs(self):
         recipe = Path(__file__).resolve().parents[1] / "member-runtime"
-        for unknown in (False, True):
+        for unknown in (None, "unknown.mjs", "travel/unknown.mjs"):
             with self.subTest(unknown=unknown), tempfile.TemporaryDirectory() as directory:
                 root, inputs = Path(directory) / "root", Path(directory) / "media"
                 root.mkdir()
                 inputs.mkdir()
                 with tarfile.open(inputs / "recipe.tar", "w") as archive:
                     for source in sorted(recipe.iterdir()):
-                        if source.is_file():
+                        if source.is_file() or source.name == "travel":
                             archive.add(source, arcname=source.name)
                     if unknown:
-                        archive.addfile(tarfile.TarInfo("unknown.mjs"))
+                        archive.addfile(tarfile.TarInfo(unknown))
                 with tarfile.open(inputs / "inputs.tar", "w"):
                     pass
-                refusal = "reviewed recipe has unknown or missing files" if unknown \
-                    else "image handoff has unknown artifact roots"
+                refusal = {
+                    None: "image handoff has unknown artifact roots",
+                    "unknown.mjs": "reviewed recipe has unknown or missing files",
+                    "travel/unknown.mjs": "reviewed Travel plugin has unknown or missing files",
+                }[unknown]
                 with patch.multiple(control, ROOT=root, MEDIA=inputs, EVIDENCE={}):
                     with self.assertRaisesRegex(ValueError, refusal):
                         control.build()

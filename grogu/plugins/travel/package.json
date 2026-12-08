@@ -1,6 +1,5 @@
 {
   "name": "@grogu/travel",
   "private": true,
-  "type": "module",
-  "openclaw": { "extensions": ["./tool.ts"] }
+  "type": "module"
 }

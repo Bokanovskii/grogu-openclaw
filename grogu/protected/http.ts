@@ -4742,9 +4742,7 @@ export function createProtectedHttp(options: {
                     id,
                     runId: run.id,
                     profileId: profile.id,
-                    ...(context.interactiveOwner && !authoring
-                      ? { seatsAeroEligible: true as const }
-                      : {}),
+                    ...(!authoring ? { seatsAeroEligible: true as const } : {}),
                     ...(countOwnerRoute
                       ? {
                           countOwnerRoute: ownerRouteCounts.record,

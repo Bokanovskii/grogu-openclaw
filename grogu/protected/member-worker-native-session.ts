@@ -78,6 +78,7 @@ type TurnInput = {
   images?: NativeImages;
   authority: Authority;
   onSeatsAeroCall?(call: import("./seats-aero-mcp.js").SeatsAeroCall): void;
+  onPluginLoad?(event: Extract<NativeSessionEvent, { type: "pluginLoad" }>): void;
   onFrame?(type: NativeSessionEvent["type"], tool?: string): void;
   onToolExposure?(
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
@@ -938,6 +939,9 @@ export async function openMemberWorkerNativeSession(options: {
               }
               break;
             }
+            case "pluginLoad":
+              input.onPluginLoad?.(event);
+              break;
             case "seatsRequest": {
               if (!turn.seatsAero || !input.onSeatsAeroCall || seatsRequests.has(event.requestId)) {
                 throw unexpected();

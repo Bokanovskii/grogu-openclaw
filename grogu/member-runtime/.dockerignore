@@ -18,6 +18,8 @@
 !copilot-sdk-timing.mjs
 !copilot-turn.mjs
 !copilot-turn-proof.mjs
+!travel/
+!travel/**
 !artifacts/
 !artifacts/apt-repo/
 !artifacts/apt-repo/**

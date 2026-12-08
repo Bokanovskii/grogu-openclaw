@@ -42,6 +42,8 @@ export type SeatsAeroMcpResponse = {
 export type SeatsAeroCall = {
   tool: string;
   latencyMs: number;
+  credentialMs: number | null;
+  responseHeadersMs: number | null;
   httpStatus: number | null;
   relayStatus?: number;
 };
@@ -110,12 +112,16 @@ export async function relaySeatsAeroMcp(
     await import("../../src/agents/mcp-oauth.js");
   const identity = resolveTravelOAuthIdentity();
   const started = performance.now();
+  let credentialMs: number | null = null;
+  let responseHeadersMs: number | null = null;
   let response: Response | undefined;
   function finish(result: SeatsAeroMcpResponse) {
     if (tool) {
       onCall({
         tool,
         latencyMs: Math.round(performance.now() - started),
+        credentialMs,
+        responseHeadersMs,
         httpStatus: response?.status ?? null,
         ...(response?.status !== result.status && { relayStatus: result.status }),
       });
@@ -124,13 +130,16 @@ export async function relaySeatsAeroMcp(
   }
   await assertAdmitted();
   try {
+    const credentialStarted = performance.now();
     const credential = await resolveMcpOAuthAccessToken({ identity, signal });
+    credentialMs = Math.round(performance.now() - credentialStarted);
     await assertAdmitted();
     signal.throwIfAborted();
     if (!credential) {
       return finish({ status: 401 });
     }
     headers.set("authorization", `Bearer ${credential}`);
+    const fetchStarted = performance.now();
     response = await fetch(seatsAeroEndpoint, {
       method: request.method,
       headers,
@@ -139,6 +148,7 @@ export async function relaySeatsAeroMcp(
       credentials: "omit",
       signal,
     });
+    responseHeadersMs = Math.round(performance.now() - fetchStarted);
     await assertAdmitted();
     signal.throwIfAborted();
     if (

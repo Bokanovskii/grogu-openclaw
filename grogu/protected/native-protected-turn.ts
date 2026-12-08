@@ -373,19 +373,9 @@ export async function runNativeProtectedTurn(options: {
   resolveSparkyKey(): Promise<string>;
 }) {
   const { turn, scriptBroker } = options;
-  let seatsAero: true | undefined;
-  if (turn.seatsAeroEligible) {
-    const { readTravelOAuthStatus } = await import("./travel-oauth.js");
-    await turn.revalidate();
-    const status = await readTravelOAuthStatus();
-    turn.assertCurrent();
-    if (status === "connected") {
-      seatsAero = true;
-    }
-  }
-  const systemPrompt = seatsAero
-    ? `${options.systemPrompt}\n\nFor award-flight availability, call open_alcove_travel if the connected Seats.aero tools are not already available. Do not claim a Seats.aero result unless a tool returned it.`
-    : options.systemPrompt;
+  const seatsAero = turn.seatsAeroEligible === true;
+  let travelLoaderOffered: boolean | null = null;
+  const { systemPrompt } = options;
   const journalRequestId = turn.prepareMainJournal && (turn.input.requestId ?? turn.runId);
   const { images, messages } = await collectInput(turn, journalRequestId ? [] : options.history);
   let mainAutomationPostContext: string | undefined;
@@ -940,7 +930,7 @@ export async function runNativeProtectedTurn(options: {
       reasoningSummary,
       ...(streamReasoning && { streamReasoning: true }),
       ...(contextTier && { contextTier }),
-      ...(seatsAero && { seatsAero }),
+      ...(seatsAero && { seatsAero: true }),
       ...(sparky && { contextSize: selected.contextSize }),
       ...(journalRequestId
         ? {
@@ -1019,11 +1009,21 @@ export async function runNativeProtectedTurn(options: {
           turn: request,
           images: turnImages,
           authority: attemptAuthority,
+          onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
+            console.info(
+              "[protected-plugin-load]",
+              JSON.stringify({ requestId: turn.input.requestId ?? turn.runId, ...event }),
+            );
+          },
           ...(seatsAero && {
             onSeatsAeroCall(call) {
               console.info(
                 "[protected-seats-aero-call]",
-                JSON.stringify({ requestId: turn.input.requestId ?? turn.runId, ...call }),
+                JSON.stringify({
+                  requestId: turn.input.requestId ?? turn.runId,
+                  memberId: turn.profileId,
+                  ...call,
+                }),
               );
             },
           }),
@@ -1032,7 +1032,12 @@ export async function runNativeProtectedTurn(options: {
               await onEvent(event);
             }
           },
-          onToolExposure: turn.noteNativeToolExposure,
+          onToolExposure(snapshots) {
+            turn.noteNativeToolExposure?.(snapshots);
+            const dispatchCatalog = snapshots.find(({ phase }) => phase === "dispatch");
+            travelLoaderOffered =
+              dispatchCatalog?.tools?.some(({ name }) => name === "load_plugin") ?? null;
+          },
           onFrame(type, tool) {
             lastNativeEvent = type;
             if (tool) {
@@ -1481,6 +1486,14 @@ export async function runNativeProtectedTurn(options: {
     }
     throw error;
   } finally {
+    console.info(
+      "[protected-seats-aero-exposure]",
+      JSON.stringify({
+        requestId: turn.input.requestId ?? turn.runId,
+        eligible: seatsAero,
+        pluginOffered: travelLoaderOffered,
+      }),
+    );
     if (!parkPrimary) {
       await primary.session.close();
     }

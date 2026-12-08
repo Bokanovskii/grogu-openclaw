@@ -200,6 +200,9 @@ sessions left idle by a saved reply. It frees the least recently used hot
 session first.
 Status reads do not renew an idle session. Capacity stays charged until cleanup
 settles. A cold chat has no live workspace and takes the normal Send path.
+On a capacity-admitting guest, a foreground native workspace can request
+admission while a previous close is in progress. A failed close still has to
+be retried, and legacy workers still require the host to wait for settlement.
 If capacity is tight and cleanup is in progress, the guest can hold a
 foreground workspace request for up to half a second. It wakes the request
 when cleanup settles and measures capacity again before it admits the

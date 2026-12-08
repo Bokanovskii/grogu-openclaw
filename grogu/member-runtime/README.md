@@ -46,8 +46,10 @@ content checks.
 No package installation is permitted during member runs.
 
 The image contains the bundled Travel and Automations plugins. Native chats
-load the Automations skill on demand through `load_plugin`; it adds guidance,
-not tools or network access.
+load the Automations skill on demand through `load_plugin`. This makes the
+current turn's admitted proposal tools directly available to the model after
+loading, without adding tools to the shared first-request catalog or granting
+network access.
 
 An unmeasured build clears the inherited `ai.grogu.native-workspace-peak-bytes`
 label. The build refuses to export a runtime with a nonempty peak label.

@@ -40,8 +40,10 @@ decision threshold.
 
 ## Show what happened
 
-Use the automation tools to propose a creation or edit before describing the
-change. The review card shows the proposal and lets the member decide whether
+Call `automations_propose_create` for a new automation or
+`automations_propose_patch` for a saved automation before describing the change.
+If the matching tool is not visible, look it up by its exact name with tool
+search. The review card shows the proposal and lets the member decide whether
 to save it. Keep the reply short. A proposal is not a save, and researching a
 proposal is not a test run. Do not say an automation was saved, activated, or
 run unless the app confirms that action.

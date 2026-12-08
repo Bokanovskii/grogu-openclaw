@@ -1883,10 +1883,15 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     let next;
     let args;
     if (automation) {
-      if (result) {
+      if (toolResult?.includes("Put progress markers")) {
         assert.match(toolResult, /Put progress markers.*automation_state/u);
         assert.doesNotMatch(toolResult, /Seats\.aero|```html/u);
-      } else {
+        next = tools.find(({ name }) => name === "automations_propose_create");
+        if (next) {
+          args = { name: "Ballard Clay openings" };
+        }
+      } else if (!result) {
+        assert.ok(!tools.some(({ name }) => name === "automations_propose_create"));
         next = loader;
         args = { name: "automations" };
       }
@@ -1922,7 +1927,9 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
           role: "assistant",
           content: JSON.stringify(result?.content)?.includes(availability)
             ? availability
-            : "Ordinary reply.",
+            : toolResult?.includes("Fixture proposal created")
+              ? "Proposal ready."
+              : "Ordinary reply.",
         };
     response.writeHead(200, { "content-type": "text/event-stream" });
     const frame = (part, finish_reason = null) =>
@@ -2082,15 +2089,33 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     await session.send({ prompt: "Say goodbye.", signal, openSeats });
     assert.ok(!catalogs.at(-1).some(({ name }) => name.startsWith("seats-aero-")));
     const priorLoads = timings.length;
+    const proposals = [];
+    const tools = [
+      {
+        name: "automations_propose_create",
+        description: "Propose a new automation for member approval.",
+        parameters: {
+          type: "object",
+          properties: { name: { type: "string" } },
+          required: ["name"],
+        },
+        handler(args) {
+          proposals.push(args);
+          return "Fixture proposal created.";
+        },
+      },
+    ];
     assert.match(
       await session.send({
         prompt: "Help me design an automation.",
         signal,
         openSeats,
         onPluginLoad,
+        tools,
       }),
-      /Ordinary reply/u,
+      /Proposal ready/u,
     );
+    assert.deepEqual(proposals, [{ name: "Ballard Clay openings" }]);
     assert.deepEqual(
       timings.slice(priorLoads).map(({ plugin, phase, status }) => ({
         plugin,
@@ -2103,6 +2128,8 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       ],
     );
     assert.equal(calls.length, requestCount);
+    await session.send({ prompt: "Say goodbye again.", signal, tools });
+    assert.ok(!catalogs.at(-1).some(({ name }) => name === "automations_propose_create"));
   } finally {
     await session.close();
   }

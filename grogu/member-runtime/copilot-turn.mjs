@@ -88,6 +88,7 @@ const nativePlugins = {
     ...automationsManifest,
     directory: automationsDirectory,
     skillDirectory: new URL("skills/automations/", automationsDirectory),
+    hostTools: new Set(["automations_propose_create", "automations_propose_patch"]),
   },
 };
 const pluginNames = Object.keys(nativePlugins);
@@ -1170,9 +1171,10 @@ export async function createNativeCopilotSession({
         }
         signal.throwIfAborted();
         const loads = new Map();
+        const boundTools = [];
         const loadPlugin = {
           name: "load_plugin",
-          description: `Load a plugin's skills and any connected tools before doing matching work. ${pluginCatalog}`,
+          description: `Load a plugin's skills and make its available tools usable before doing matching work. ${pluginCatalog}`,
           defer: "never",
           parameters: {
             type: "object",
@@ -1195,6 +1197,22 @@ export async function createNativeCopilotSession({
                   try {
                     const skill = await loadPluginSkill(plugin, toolSignal);
                     const template = plugin.template && readFileSync(plugin.template, "utf8");
+                    if (plugin.hostTools) {
+                      let count = 0;
+                      const activated = boundTools.map((tool) => {
+                        if (!plugin.hostTools.has(tool.name)) {
+                          return tool;
+                        }
+                        count++;
+                        return { ...tool, defer: "never" };
+                      });
+                      if (count > 0) {
+                        toolSignal.throwIfAborted();
+                        await session.setTools(activated);
+                        toolSignal.throwIfAborted();
+                        timing.toolCount = count;
+                      }
+                    }
                     timing.status = "loaded";
                     let connection;
                     if (plugin.connector && !openSeats) {
@@ -1234,7 +1252,6 @@ export async function createNativeCopilotSession({
             return await loads.get(name);
           },
         };
-        const boundTools = [];
         for (const tool of [openBrowser, loadPlugin, ...tools]) {
           const handler = tool.handler;
           if (typeof handler !== "function") {

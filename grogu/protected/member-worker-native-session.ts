@@ -82,7 +82,7 @@ type TurnInput = {
   authority: Authority;
   onSeatsAeroCall?(call: import("./seats-aero-mcp.js").SeatsAeroCall): void;
   onSeatsAeroDiscovery?(result: import("./seats-aero-mcp.js").SeatsAeroDiscovery): void;
-  onPluginLoad?(event: Extract<NativeSessionEvent, { type: "pluginLoad" }>): void;
+  onPluginLoad?(event: Extract<NativeSessionEvent, { type: "pluginLoad" }>): void | Promise<void>;
   onFrame?(type: NativeSessionEvent["type"], tool?: string): void;
   onToolEvidenceTruncated?(): void;
   onToolExposure?(
@@ -1004,7 +1004,7 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             }
             case "pluginLoad":
-              input.onPluginLoad?.(event);
+              await input.onPluginLoad?.(event);
               break;
             case "seatsRequest": {
               if (!turn.seatsAero || !input.onSeatsAeroCall || seatsRequests.has(event.requestId)) {

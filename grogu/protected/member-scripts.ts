@@ -6,7 +6,6 @@ import { ProtectedFileMutationResponseSchema } from "@openclaw/gateway-protocol/
 import { Type, type Static, type TObject, type TProperties } from "typebox";
 import { Value } from "typebox/value";
 import type { ProtectedWorkerStartFailure } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
-import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../../src/infra/abort-signal.js";
 import { LruCache } from "../../src/infra/lru-cache.js";
 import { wrapExternalContent } from "../../src/security/external-content.js";
@@ -109,6 +108,7 @@ type Scope = {
   retiredBoot?: true;
   memoryAdmission?: true;
   warm?: string;
+  warmPrepared?: true;
   nativeResidentIdle?: true;
   inputs: Map<string, Buffer>;
   inputReservation: ScriptBufferReservation;
@@ -163,7 +163,6 @@ type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "s
 const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
 const HOT_LEASE_MS = 600_000;
-const HOT_RETRY_MS = 250;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
@@ -242,23 +241,44 @@ export function createProtectedScriptBroker(options: {
     expires: number;
     workerFailure?: ProtectedWorkerStartFailure;
   }>(HOT_MISS_LIMIT);
-  const deferredHot = new LruCache<{ start(): void; expires: number }>(HOT_MISS_LIMIT);
+  const deferredHot = new Map<
+    string,
+    {
+      key: string;
+      start(): void;
+      expires?: number;
+      waiting?: { reason: "capacity" | "not-ready"; epoch: number };
+    }
+  >();
   const warming = new Map<string, Promise<void>>();
+  let capacityRelease: { epoch: number; failedWarmMember?: string } = { epoch: 0 };
+  let previousDistinctReleaseEpoch = 0;
+  let lastUsableReleaseEpoch = 0;
+  const capacityEpochFor = (memberId: string, reason: "capacity" | "not-ready") =>
+    reason === "not-ready"
+      ? lastUsableReleaseEpoch
+      : capacityRelease.failedWarmMember === memberId
+        ? previousDistinctReleaseEpoch
+        : capacityRelease.epoch;
   let warmReadinessFailure: MemberWorkerConnectionLost | MemberWorkerFailure | undefined;
   let foregroundNativeOpens = 0;
   function hasWarmScope(memberId: string) {
     return [...scopes].some((scope) => scope.warm && scope.invocation.memberId === memberId);
   }
   function drainDeferredHot() {
-    if (foregroundNativeOpens) {
+    if (foregroundNativeOpens || testAdmission) {
       return;
     }
     const now = performance.now();
     for (const memberId of deferredHot.keys()) {
-      const hint = deferredHot.peek(memberId);
-      if (!hint || now >= hint.expires) {
+      const hint = deferredHot.get(memberId);
+      if (!hint || (hint.expires !== undefined && now >= hint.expires)) {
         deferredHot.delete(memberId);
-      } else if (!warming.has(memberId) && !hasWarmScope(memberId)) {
+      } else if (
+        (!hint.waiting || hint.waiting.epoch < capacityEpochFor(memberId, hint.waiting.reason)) &&
+        !warming.has(memberId) &&
+        !hasWarmScope(memberId)
+      ) {
         deferredHot.delete(memberId);
         hint.start();
       }
@@ -1197,6 +1217,7 @@ export function createProtectedScriptBroker(options: {
     }
     const closing = (async () => {
       const errors: unknown[] = [];
+      let capacityReleased = false;
       if (scope.job) {
         try {
           await finishNetwork(
@@ -1239,6 +1260,7 @@ export function createProtectedScriptBroker(options: {
             );
             if (result.settled) {
               settled = true;
+              capacityReleased = true;
               break;
             }
           } catch (error) {
@@ -1257,6 +1279,7 @@ export function createProtectedScriptBroker(options: {
               if (current.bootGeneration && current.bootGeneration !== scope.bootGeneration) {
                 scope.retiredBoot = true;
                 settled = true;
+                capacityReleased = true;
                 break;
               }
             }
@@ -1329,8 +1352,20 @@ export function createProtectedScriptBroker(options: {
           : { ...emptyStatus("cancelled", true), workspaceClosed: true };
       }
       scopes.delete(scope);
+      if (capacityReleased) {
+        // A failed preparation can release capacity for others, but must not wake itself.
+        const failedWarmMember =
+          scope.warm && !scope.warmPrepared ? scope.invocation.memberId : undefined;
+        if (capacityRelease.failedWarmMember !== failedWarmMember) {
+          previousDistinctReleaseEpoch = capacityRelease.epoch;
+        }
+        capacityRelease = { epoch: capacityRelease.epoch + 1, failedWarmMember };
+        if (!failedWarmMember) {
+          lastUsableReleaseEpoch = capacityRelease.epoch;
+        }
+      }
       await dispatch();
-      if (scope.warm) {
+      if (scope.warm || capacityReleased) {
         drainDeferredHot();
       }
     })().catch((error: unknown) => {
@@ -1521,6 +1556,7 @@ export function createProtectedScriptBroker(options: {
           broker.releaseTurn(invocation);
           if (testAdmission === token) {
             testAdmission = undefined;
+            drainDeferredHot();
           }
         },
       });
@@ -1532,7 +1568,7 @@ export function createProtectedScriptBroker(options: {
       return openSession(invocation);
     },
     canPrimeHot(memberId: string) {
-      const queued = deferredHot.peek(memberId);
+      const queued = deferredHot.get(memberId);
       return (
         !closed &&
         !failure &&
@@ -1540,7 +1576,7 @@ export function createProtectedScriptBroker(options: {
         Boolean(options.control) &&
         !hotLeases.has(memberId) &&
         !warming.has(memberId) &&
-        (!queued || queued.expires <= performance.now())
+        (!queued || (queued.expires !== undefined && queued.expires <= performance.now()))
       );
     },
     requestHot(
@@ -1615,11 +1651,22 @@ export function createProtectedScriptBroker(options: {
         );
       const defer = () => {
         deferredHot.set(target, {
+          key,
           start: () => refill(prime),
           expires: performance.now() + HOT_MISS_MS,
         });
         noteMiss("host-busy");
       };
+      const queued = deferredHot.get(target);
+      if (
+        queued?.key === key &&
+        queued.waiting?.reason === "capacity" &&
+        queued.waiting.epoch === capacityEpochFor(target, "capacity") &&
+        [...scopes].some((scope) => scope.opened || scope.opening)
+      ) {
+        queued.start = () => refill(prime);
+        return;
+      }
       if (foregroundNativeOpens) {
         if (existing?.prime) {
           existing.retire();
@@ -1697,21 +1744,9 @@ export function createProtectedScriptBroker(options: {
         );
       const prepareSpare = () =>
         journal ? journal.withRestore(openSpare, lifetime.signal) : openSpare();
+      const capacityBeforeAttempt = capacityEpochFor(target, "capacity");
+      const usableBeforeAttempt = capacityEpochFor(target, "not-ready");
       const preparation = prepareSpare()
-        .catch(async (error: unknown) => {
-          if (
-            !(error instanceof MemberWorkerFailure) ||
-            (error.operation !== "workspace.open" && error.operation !== "native.exchange") ||
-            (error.reason !== "capacity" && error.reason !== "not-ready")
-          ) {
-            throw error;
-          }
-          await sleepWithAbort(HOT_RETRY_MS, undefined, { ref: false });
-          if (closed || foregroundNativeOpens || testAdmission || hotLeases.get(target) !== lease) {
-            throw error;
-          }
-          return prepareSpare();
-        })
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
             lease.session = session;
@@ -1731,6 +1766,14 @@ export function createProtectedScriptBroker(options: {
                 warmReadinessFailure = error;
               }
               noteMiss(error.reason, nativeWorkerStartFailure(error));
+              deferredHot.set(target, {
+                key,
+                start: lease.refill,
+                waiting: {
+                  reason: error.reason,
+                  epoch: error.reason === "capacity" ? capacityBeforeAttempt : usableBeforeAttempt,
+                },
+              });
             } else {
               noteMiss("start-failed", nativeWorkerStartFailure(error));
               options.onCleanupError(error);
@@ -1834,7 +1877,7 @@ export function createProtectedScriptBroker(options: {
               if (claimed) {
                 drainDeferredHot();
               }
-              if (!hotLeases.has(target) && !deferredHot.peek(target)) {
+              if (!hotLeases.has(target) && !deferredHot.get(target)) {
                 lease.refill();
               }
             }
@@ -2027,6 +2070,9 @@ export function createProtectedScriptBroker(options: {
             },
           },
         });
+        if (warm) {
+          scope.warmPrepared = true;
+        }
         if (!warm && !session.holdResident) {
           return session;
         }

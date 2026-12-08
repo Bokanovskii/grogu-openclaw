@@ -614,40 +614,76 @@ test("a new focus hint prepares a lease after the worker recovers without a fore
 });
 
 test("a refused warm SDK exchange replaces its closed worker without another hint", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { scope } = invocation();
+  const other = invocation("member-b").scope;
   const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  const failedOpenStarted = Promise.withResolvers<void>();
+  const failOpen = Promise.withResolvers<void>();
+  let capacityHeld = false;
   let refuse = true;
   const { broker, calls } = fixture(async (request) => {
     if (request.op === "readiness.native") {
-      return { ready: true, warmAdmission: true };
+      return { ready: true, warmAdmission: true, memoryAdmission: true };
     }
     if (request.op === "native.start") {
       return { accepted: true };
     }
+    if (request.op === "workspace.open" && request.priority === "warm" && capacityHeld) {
+      return { error: "capacity" };
+    }
+    if (request.op === "workspace.close" && capacityHeld) {
+      capacityHeld = false;
+      return { closing: true, settled: true };
+    }
     if (request.op === "native.exchange") {
       if (request.frame?.type === "open") {
-        if (refuse) {
+        if (request.frame.prepareSdk && refuse) {
           refuse = false;
+          capacityHeld = true;
+          failedOpenStarted.resolve();
+          await failOpen.promise;
           return { error: "not-ready" };
         }
-        return { admitted: true, frame: { type: "ready", prepareSdk: true } };
+        return {
+          admitted: true,
+          frame: { type: "ready", ...(request.frame.prepareSdk && { prepareSdk: true }) },
+        };
       }
       assert.equal(request.frame, null, "Preparing a spare must not send a model turn.");
       return { admitted: true, frame: null };
     }
     return undefined;
   });
-  t.after(() => broker.shutdown());
+  t.after(() => {
+    failOpen.resolve();
+    return broker.shutdown();
+  });
+  const occupied = await broker.openNativeCopilot(invocation().scope, {
+    type: "open",
+    sessionId: randomUUID(),
+    model: "fixture",
+    github,
+    sparky: null,
+  });
   broker.requestHot(scope, "binding", "fixture", github);
+  await failedOpenStarted.promise;
+  broker.requestHot(other, "binding", "fixture", github);
   await setImmediate();
-  t.mock.timers.tick(250);
+  assert.deepEqual(await broker.takeReadyHot(other, "binding", "fixture", github), {
+    outcome: "no-lease",
+    reason: "capacity",
+  });
+  failOpen.resolve();
+  await setImmediate();
+  const awakened = await broker.takeReadyHot(other, "binding", "fixture", github);
+  assert.equal(awakened.outcome, "ready", "A failed open releases capacity for another member.");
+  await occupied.close();
   await setImmediate();
   const recovered = await broker.takeReadyHot(scope, "binding", "fixture", github);
   assert.equal(recovered.outcome, "ready");
-  const starts = calls.filter((request) => request.op === "native.start");
-  assert.equal(starts.length, 2);
-  const [first, replacement] = starts;
+  const starts = calls.filter((request) => request.op === "native.start").slice(1);
+  assert.equal(starts.length, 3);
+  const [first, , replacement] = starts;
   assert(first && replacement);
   assert.notEqual(first.workspaceId, replacement.workspaceId);
   assert(
@@ -659,6 +695,40 @@ test("a refused warm SDK exchange replaces its closed worker without another hin
     ),
   );
   await recovered.session.close();
+  await awakened.session.close();
+});
+
+test("focus restarts a pending warm refill after readiness recovers", async (t) => {
+  const { scope } = invocation();
+  const github = { kind: "member-oauth", token: "gho_synthetic" } as const;
+  let online = false;
+  const { broker } = fixture(async (request) => {
+    if (request.op === "readiness.native") {
+      return online ? { ready: true, warmAdmission: true } : { error: "not-ready" };
+    }
+    if (request.op === "native.start") {
+      return { accepted: true };
+    }
+    if (request.op === "native.exchange") {
+      return {
+        admitted: true,
+        frame: request.frame?.type === "open" ? { type: "ready", prepareSdk: true } : null,
+      };
+    }
+    return undefined;
+  });
+  t.after(() => broker.shutdown());
+  broker.requestHot(scope, "binding", "fixture", github);
+  await setImmediate();
+  assert.equal(
+    (await broker.takeReadyHot(scope, "binding", "fixture", github)).outcome,
+    "no-lease",
+  );
+  online = true;
+  broker.requestHot(scope, "binding", "fixture", github);
+  const result = await broker.takeReadyHot(scope, "binding", "fixture", github);
+  assert.equal(result.outcome, "ready", JSON.stringify(result));
+  await result.session.close();
 });
 
 test("interactive spare claims reuse dispatched preparation and refill after custody settles", async (t) => {
@@ -829,35 +899,33 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   await deferredSpare.session.close();
 
   for (const reason of ["capacity", "not-ready"] as const) {
+    const resident = await broker.openNativeCopilot(scope, opening);
     openFailure = reason;
-    broker.requestHot(scope, "binding", opening.model, github);
+    broker.requestHot(secondScope, "binding", opening.model, github);
     await setImmediate();
-    openFailure = undefined;
+    const refusedOpens = calls.filter(({ op }) => op === "workspace.open").length;
     t.mock.timers.tick(250);
     await setImmediate();
-    const spare = await broker.takeReadyHot(scope, "binding", opening.model, github);
     assert.equal(
-      spare.outcome,
-      "ready",
-      `Retry the transient ${reason} refusal without a new hint.`,
+      calls.filter(({ op }) => op === "workspace.open").length,
+      refusedOpens,
+      "A refused refill must wait for capacity, not retry on a timer.",
     );
-    await spare.session.close();
-  }
-  for (const reason of ["capacity", "not-ready"] as const) {
-    openFailure = reason;
-    broker.requestHot(scope, "binding", opening.model, github);
-    await setImmediate();
-    t.mock.timers.tick(250);
-    await setImmediate();
-    assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
+    assert.deepEqual(await broker.takeReadyHot(secondScope, "binding", opening.model, github), {
       outcome: "no-lease",
       reason,
     });
-    assert.deepEqual(await broker.takeReadyHot(scope, "binding", opening.model, github), {
-      outcome: "no-lease",
-    });
+    openFailure = undefined;
+    await resident.close();
+    await setImmediate();
+    const spare = await broker.takeReadyHot(secondScope, "binding", opening.model, github);
+    assert.equal(
+      spare.outcome,
+      "ready",
+      `Capacity released by a settled session must rearm ${reason} without a new hint.`,
+    );
+    await spare.session.close();
   }
-  openFailure = undefined;
   failStart = true;
   broker.requestHot(scope, "binding", opening.model, github);
   await setImmediate();

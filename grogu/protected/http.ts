@@ -1950,6 +1950,67 @@ export function createProtectedHttp(options: {
       );
     }
   };
+  const creationCatalog = async (
+    authority: ConversationAdmission,
+    draft: Pick<ProtectedAutomationDraft, "model" | "fallbackModel">,
+  ): Promise<AutomationValidationCatalog> => {
+    if (!pacingCatalog) {
+      throw new ProtectedError(503, "unavailable", "Automation creation is unavailable.");
+    }
+    const copilot =
+      draft.model.provider === "github-copilot" ||
+      draft.fallbackModel?.provider === "github-copilot";
+    const personalModels =
+      copilot && modelAccounts.available()
+        ? await memberCopilotCatalog(
+            new Request(options.origin, {
+              headers: {
+                "X-Alcove-Capabilities": PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+              },
+            }),
+            authority,
+            { includeContextSizes: true },
+          )
+        : [];
+    return {
+      ...pacingCatalog,
+      models: [...pacingCatalog.models, ...personalModels],
+      schedule: {
+        ...pacingCatalog.schedule,
+        ...(pacingCatalog.schedule.cron && { intraday: protectedAutomationIntradayLimits }),
+      },
+      capabilities: {
+        ...pacingCatalog.capabilities,
+        automations: { ...pacingCatalog.capabilities.automations, models: true },
+      },
+    };
+  };
+  const resolveCreationDraft = async (
+    authority: ConversationAdmission,
+    draft: ProtectedAutomationDraft,
+  ) => {
+    const validation = validateProtectedAutomationDraft(
+      draft,
+      await creationCatalog(authority, draft),
+      undefined,
+      {
+        defaultContextAccess: "isolated",
+      },
+    );
+    if (!validation.valid) {
+      throw new ProtectedError(
+        422,
+        "invalid_automation",
+        validation.errors
+          .map(({ field, code, message }) => `${field} (${code}): ${message}`)
+          .join(" "),
+      );
+    }
+    return {
+      ...validation.draft,
+      contextAccess: validation.draft.contextAccess ?? ("isolated" as const),
+    };
+  };
   const conversations = createProtectedAutomationConversations({
     chats,
     chatDisclosures,
@@ -2006,25 +2067,7 @@ export function createProtectedHttp(options: {
           automationId,
           authority,
         );
-        const validation = validateProtectedAutomationDraft(
-          request.draft,
-          pacingCatalog,
-          undefined,
-          {
-            defaultContextAccess: "isolated",
-          },
-        );
-        if (!validation.valid) {
-          throw new ProtectedError(
-            422,
-            "invalid_automation",
-            validation.errors.map((error) => error.message).join(" "),
-          );
-        }
-        const definition = {
-          ...validation.draft,
-          contextAccess: validation.draft.contextAccess ?? ("isolated" as const),
-        };
+        const definition = await resolveCreationDraft(authority, request.draft);
         if (existing) {
           if (!isDeepStrictEqual(existing.definition, definition)) {
             throw new ProtectedError(
@@ -2115,7 +2158,7 @@ export function createProtectedHttp(options: {
               automationId,
               expectedVersion: current.version,
               patch: { enabled: true },
-              catalog: pacingCatalog,
+              catalog: await creationCatalog(authority, current),
               retainedAgent: (agentId) => agentCatalog.get(agentId),
             },
             authority,
@@ -3883,6 +3926,10 @@ export function createProtectedHttp(options: {
                       throw new ProtectedError(409, "busy", "This turn has not started.");
                     }
                     if (sessionEntry.protectedSdkJournal && isProtectedMainChat(sessionEntry)) {
+                      await resolveCreationDraft(
+                        { ...runAuthority, revalidate: checkRun },
+                        startRequest.draft,
+                      );
                       const previous = mainCreationIntents.get(startRequest.requestId);
                       if (previous && !isDeepStrictEqual(previous, startRequest)) {
                         throw new ProtectedError(

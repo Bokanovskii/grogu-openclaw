@@ -6162,6 +6162,26 @@ Existing installations need this runtime command and the updated maintenance and
 control helpers before the automatic gates are available.
 Do not treat this child-recovery check as a complete release acceptance test.
 
+After the protected host is ready, run the production request matrix in a
+serial Release window with the ordinary service-token test member:
+
+```sh
+node scripts/alcove-production-matrix.mjs \
+  --host FULL_LIVE_HOST_SHA --until WINDOW_END_UTC \
+  --witness NEW_PRIVATE_JSON
+```
+
+Use `--model PROVIDER/ID --tools` for the separate public tool cases with an
+admitted model. The runner verifies actual streamed and saved replies, measured
+latency, tool activity where available, and fixture deletion. Keep the
+permission-restricted witness outside the repository. Stop on an unsettled
+fixture and reconcile that fixture before another run.
+
+Record refused, failed, and uncovered cases separately. A listed model that
+cannot start a turn is not verified. The ordinary member cannot use the
+owner-only telemetry reader or personal connectors. Do not weaken those access
+rules to fill gaps in this matrix.
+
 ### First adoption of the release check
 
 The canonical bootstrap provides `--adopt-release-check` for the reviewed

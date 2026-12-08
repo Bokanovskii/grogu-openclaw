@@ -46,8 +46,9 @@ ties that call to the loader offer, load request and result, MCP connection and
 catalog timings, and discovered tool count. The logs omit inputs, results, and
 credentials.
 
-Before you enable the new host, install the matching Swift worker service and
-guest image. The guest image must include the matching runtime and relay pins.
+The host accepts skill IDs on plugin load receipts before a guest sends them.
+Pair the host with the matching Swift worker service and guest image, including
+the matching runtime and relay pins.
 
 Test a natural award question on the native SDK route in disposable owner and
 non-owner chats and an isolated automation. Match each request ID to a real

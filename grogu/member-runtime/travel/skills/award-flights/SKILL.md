@@ -1,6 +1,7 @@
 ---
 name: Award flights
 description: Find Seats.aero award flights, miles, points transfers, deals, and upgrades.
+connectors: [seats-aero]
 ---
 
 # Award flights and points

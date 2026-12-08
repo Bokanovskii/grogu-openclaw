@@ -549,6 +549,7 @@ const nativeEvent = Type.Union([
       type: Type.Literal("pluginLoad"),
       turnId: nativeId,
       plugin: nativeId,
+      skill: Type.Optional(nativeId),
       phase: Type.Literal("requested"),
     },
     { additionalProperties: false },
@@ -558,6 +559,7 @@ const nativeEvent = Type.Union([
       type: Type.Literal("pluginLoad"),
       turnId: nativeId,
       plugin: nativeId,
+      skill: Type.Optional(nativeId),
       phase: Type.Literal("settled"),
       status: Type.Union([
         Type.Literal("loaded"),

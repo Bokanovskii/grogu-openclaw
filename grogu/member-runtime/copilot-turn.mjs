@@ -1,5 +1,5 @@
 import { addAbortListener } from "node:events";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
@@ -91,36 +91,86 @@ const nativeAssistantToolFilter = [
   ...nativeBrowserTools.map((name) => `mcp:${nativeBrowserServer}-browser_${name}`),
 ];
 const travelDirectory = new URL("./travel/", import.meta.url);
-const travelAwardSkill = "award-flights";
-const travelDashboardSkill = "travel-dashboard";
 const travelManifest = JSON.parse(readFileSync(new URL(".plugin/plugin.json", travelDirectory)));
 const travelConnectors = JSON.parse(readFileSync(new URL("connectors.json", travelDirectory)));
 const automationsDirectory = new URL("./automations/", import.meta.url);
 const automationsManifest = JSON.parse(
   readFileSync(new URL(".plugin/plugin.json", automationsDirectory)),
 );
+
+function bundledSkills(plugin) {
+  const root = new URL("skills/", plugin.directory);
+  return new Map(
+    readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && /^[a-z0-9-]+$/u.test(entry.name))
+      .toSorted((left, right) => left.name.localeCompare(right.name))
+      .map(({ name: id }) => {
+        const directory = new URL(`${id}/`, root);
+        const file = new URL("SKILL.md", directory);
+        const text = readFileSync(file, "utf8");
+        const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text)?.[1];
+        const name = /^name:\s*(.+)$/mu.exec(frontmatter ?? "")?.[1]?.trim();
+        const description = /^description:\s*(.+)$/mu.exec(frontmatter ?? "")?.[1]?.trim();
+        if (!name || !description) {
+          throw new Error("Bundled plugin skill has no name or description.");
+        }
+        const connectorLine = /^connectors:\s*(.*)$/mu.exec(frontmatter ?? "")?.[1];
+        const connector =
+          connectorLine === undefined
+            ? undefined
+            : /^\[([a-z0-9-]+)\]$/u.exec(connectorLine.trim())?.[1];
+        if (
+          connectorLine !== undefined &&
+          (!connector || !Object.hasOwn(plugin.connectors ?? {}, connector))
+        ) {
+          throw new Error("Bundled skill declares an unknown connector.");
+        }
+        const assets = readdirSync(directory, { withFileTypes: true })
+          .filter(
+            (entry) =>
+              entry.isFile() && entry.name !== "SKILL.md" && /^[a-zA-Z0-9_.-]+$/u.test(entry.name),
+          )
+          .map((entry) => entry.name)
+          .toSorted();
+        return [id, { id, name, description, directory, file, text, connector, assets }];
+      }),
+  );
+}
 const nativePlugins = {
   [travelManifest.name]: {
     ...travelManifest,
     directory: travelDirectory,
-    skillDirectory: new URL(`skills/${travelAwardSkill}/`, travelDirectory),
-    connector: { name: "seats-aero", config: travelConnectors.mcpServers["seats-aero"] },
+    connectors: travelConnectors.mcpServers,
   },
   [automationsManifest.name]: {
     ...automationsManifest,
     directory: automationsDirectory,
-    skillDirectory: new URL("skills/automations/", automationsDirectory),
     hostTools: new Set(["automations_propose"]),
   },
 };
+for (const plugin of Object.values(nativePlugins)) {
+  plugin.skills = bundledSkills(plugin);
+}
 const pluginNames = Object.keys(nativePlugins);
 const pluginCatalog = Object.values(nativePlugins)
-  .map(({ name, description }) =>
-    name === travelManifest.name
-      ? `${name}: use skill "${travelAwardSkill}" for Seats.aero award flights, deals, upgrades, or points; use skill "${travelDashboardSkill}" for trip planning or the HTML template.`
-      : `${name}: ${description}`,
+  .flatMap((plugin) =>
+    [...plugin.skills.values()].map((skill) => `${plugin.name}/${skill.id}: ${skill.description}`),
   )
   .join("; ");
+
+function selectPluginSkill(plugin, id) {
+  if (!plugin) {
+    throw new Error("Unknown plugin.");
+  }
+  const skill =
+    id === undefined && plugin.skills.size === 1
+      ? plugin.skills.values().next().value
+      : plugin.skills.get(id);
+  if (!skill) {
+    throw new Error(id === undefined ? "Select a skill for this plugin." : "Unknown plugin skill.");
+  }
+  return skill;
+}
 
 function nativeBrowserServerConfig(directory) {
   const sharedWorkspace = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1";
@@ -181,7 +231,7 @@ const nativeSystemMessage = {
       action: "replace",
       content: [
         "Use tool search for tools not already in context.",
-        `Available plugins: ${pluginCatalog}. When a request matches a plugin, call load_plugin with its name before answering. Do not claim current availability without a live result.`,
+        `Available plugin skills: ${pluginCatalog}. Call load_plugin with the matching plugin name and skill ID before answering. Do not claim current availability without a live result.`,
         "A search result that only shows human verification, a sign-in page, or a search error is not evidence. If search is blocked or unavailable, use fetch or Playwright to look up the subject through an independent public source, such as its official website, a publisher, or a public directory. Do not retry or bypass the blocked source. Cite the pages you could actually read.",
         "If web_fetch returns an empty JavaScript shell or no readable page content, it has not read the rendered page. Unless access was denied, use Playwright to open the same URL in this turn and inspect its rendered content before answering. Search snippets alone do not verify that page's details.",
         "If a browser action is needed and Playwright tools are not available yet, call open_alcove_browser first.",
@@ -966,7 +1016,7 @@ export async function createNativeCopilotSession({
   let seatsAttached = false;
   let seatsConfigured = false;
   const installedPlugins = new Map();
-  const seatsConnector = nativePlugins[travelManifest.name].connector;
+  const seatsConnector = { name: "seats-aero", config: travelConnectors.mcpServers["seats-aero"] };
   async function clearSeatsTools() {
     if (!seatsAttached) {
       return;
@@ -1002,16 +1052,15 @@ export async function createNativeCopilotSession({
     }
     installedPlugins.set(plugin.name, record);
   }
-  async function loadPluginSkill(plugin, signal) {
-    const skillFile = new URL("SKILL.md", plugin.skillDirectory);
-    if (!plugin.connector) {
-      return readFileSync(skillFile, "utf8");
+  async function loadPluginSkill(plugin, selected, signal) {
+    if (!selected.connector) {
+      return selected.text;
     }
     await addPlugin(plugin);
     signal.throwIfAborted();
     const { skills } = await session.rpc.skills.getDefinitions();
     signal.throwIfAborted();
-    const skillPath = fileURLToPath(skillFile);
+    const skillPath = fileURLToPath(selected.file);
     const skill = skills.find(
       (definition) => definition.pluginName === plugin.name && definition.filePath === skillPath,
     );
@@ -1061,6 +1110,9 @@ export async function createNativeCopilotSession({
       throw new Error("The SDK could not apply the Seats.aero tool filter.");
     }
   }
+  const connectorHandlers = new Map([
+    ["seats-aero", { attach: attachSeats, clear: clearSeatsTools, label: "Seats.aero" }],
+  ]);
   return {
     ...(historyOnly && {
       async importMessage(event) {
@@ -1210,7 +1262,8 @@ export async function createNativeCopilotSession({
       try {
         let prompt = turn.prompt;
         if (preloadSkill === "automations") {
-          const skill = await loadPluginSkill(nativePlugins[preloadSkill], signal);
+          const plugin = nativePlugins[preloadSkill];
+          const skill = await loadPluginSkill(plugin, selectPluginSkill(plugin), signal);
           if (retainedState?.journal) {
             promptContext = [promptContext, skill].filter(Boolean).join("\n\n");
           } else {
@@ -1308,8 +1361,8 @@ export async function createNativeCopilotSession({
               name: { type: "string", enum: pluginNames },
               skill: {
                 type: "string",
-                enum: [travelAwardSkill, travelDashboardSkill],
-                description: "Choose which skill to load when name is travel.",
+                description:
+                  "Skill ID from the plugin catalog. Required when the plugin has more than one skill.",
               },
             },
             required: ["name"],
@@ -1320,28 +1373,21 @@ export async function createNativeCopilotSession({
               throw new Error("Unknown plugin.");
             }
             const plugin = nativePlugins[name];
-            if (name !== travelManifest.name && selectedSkill !== undefined) {
-              throw new Error("Skill selection is only available for Travel.");
-            }
-            if (name === travelManifest.name && selectedSkill !== travelAwardSkill) {
-              const dashboardDirectory = new URL(
-                `skills/${travelDashboardSkill}/`,
-                travelDirectory,
-              );
-              return [
-                readFileSync(new URL("SKILL.md", dashboardDirectory), "utf8"),
-                `\`\`\`html\n${readFileSync(new URL("template.html", dashboardDirectory), "utf8")}\n\`\`\``,
-              ].join("\n\n");
-            }
-            if (!loads.has(name)) {
+            const selected = selectPluginSkill(plugin, selectedSkill);
+            const key = `${name}/${selected.id}`;
+            if (!loads.has(key)) {
               loads.set(
-                name,
+                key,
                 (async () => {
                   const started = performance.now();
                   const timing = { status: "failed", connectMs: null, listMs: null, toolCount: 0 };
-                  onPluginLoad?.({ plugin: name, phase: "requested" });
+                  onPluginLoad?.({ plugin: name, skill: selected.id, phase: "requested" });
                   try {
-                    const skill = await loadPluginSkill(plugin, toolSignal);
+                    const skill = await loadPluginSkill(plugin, selected, toolSignal);
+                    const assets = selected.assets.map((asset) => {
+                      const body = readFileSync(new URL(asset, selected.directory), "utf8");
+                      return `${asset}:\n\`\`\`${asset.endsWith(".html") ? "html" : ""}\n${body}\n\`\`\``;
+                    });
                     if (plugin.hostTools) {
                       let count = 0;
                       const activated = boundTools.map((tool) => {
@@ -1360,23 +1406,25 @@ export async function createNativeCopilotSession({
                     }
                     timing.status = "loaded";
                     let connection;
-                    if (plugin.connector && !openSeats) {
-                      connection =
-                        "Do not claim live Seats.aero results; this turn has no connection.";
-                    } else if (plugin.connector && openSeats) {
+                    const connector =
+                      selected.connector && connectorHandlers.get(selected.connector);
+                    if (selected.connector && !connector) {
+                      throw new Error("Bundled skill connector is not supported.");
+                    }
+                    if (connector && !openSeats) {
+                      connection = `Do not claim live ${connector.label} results; this turn has no connection.`;
+                    } else if (connector && openSeats) {
                       try {
-                        await attachSeats(openSeats, toolSignal, timing);
-                        connection =
-                          "Seats.aero is connected. Use tool search to find the matching award tool.";
+                        await connector.attach(openSeats, toolSignal, timing);
+                        connection = `${connector.label} is connected. Use tool search to find the matching tool.`;
                       } catch {
                         timing.status = "connector_failed";
-                        await clearSeatsTools();
+                        await connector.clear();
                         toolSignal.throwIfAborted();
-                        connection =
-                          "Seats.aero could not connect. Do not claim live Seats.aero results.";
+                        connection = `${connector.label} could not connect. Do not claim live ${connector.label} results.`;
                       }
                     }
-                    return [connection, skill].filter(Boolean).join("\n\n");
+                    return [connection, skill, ...assets].filter(Boolean).join("\n\n");
                   } catch (error) {
                     timing.status = "failed";
                     toolSignal.throwIfAborted();
@@ -1384,6 +1432,7 @@ export async function createNativeCopilotSession({
                   } finally {
                     onPluginLoad?.({
                       plugin: name,
+                      skill: selected.id,
                       phase: "settled",
                       ...timing,
                       loadMs: Math.round(performance.now() - started),
@@ -1392,7 +1441,7 @@ export async function createNativeCopilotSession({
                 })(),
               );
             }
-            return await loads.get(name);
+            return await loads.get(key);
           },
         };
         for (const tool of [openBrowser, loadPlugin, ...tools]) {

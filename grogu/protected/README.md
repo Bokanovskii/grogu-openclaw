@@ -6176,6 +6176,8 @@ Research starts paused after seed preparation. Before a controlled pass, read
 `GET /research`, prepare the responder's `mode` and `scene` through the Research
 control while paused (zero model calls), and resume its `automationId` through
 the native automation PATCH with `If-Match: version` and `{enabled: true}`.
+An edit that leaves the saved model and schedule unchanged does not select
+them again. Alcove validates settings that the edit changes or enables.
 Call the same Research control to await the pass. After the pass, read the
 current version and pause the same record with `{enabled: false}`. The Research
 control never resumes a paused record.

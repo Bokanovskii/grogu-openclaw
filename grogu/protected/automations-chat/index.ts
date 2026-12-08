@@ -69,13 +69,14 @@ const automationDefinitions = {
   },
   list: {
     name: "automations_list",
-    description: "List this member's private automations. This tool does not change anything.",
+    description:
+      "List this member's private automations and their current enabled state. Use this result instead of earlier chat messages or run reports when saying what is active or paused.",
     parameters: AutomationsChatListParametersSchema,
   },
   read: {
     name: "automations_read",
     description:
-      "Read one of this member's private automations. Other members' automations are not visible.",
+      "Read one of this member's private automations, including its current enabled state. Use this result instead of earlier chat messages or run reports. Other members' automations are not visible.",
     parameters: AutomationsChatReadParametersSchema,
   },
   proposeCreate: {

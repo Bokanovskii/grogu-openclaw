@@ -6424,9 +6424,14 @@ export function createProtectedHttp(options: {
       researchTopicIds,
       ...record
     } = automation;
+    const includeDelegation = hasClientCapability(
+      request.headers,
+      PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY,
+    );
     if (
+      !forTool &&
       (record.model.accountGrantId || fallbackModel?.accountGrantId) &&
-      !hasClientCapability(request.headers, PROTECTED_MODEL_ACCOUNT_DELEGATION_CAPABILITY)
+      !includeDelegation
     ) {
       throw new ProtectedError(
         409,
@@ -6435,6 +6440,7 @@ export function createProtectedHttp(options: {
       );
     }
     if (
+      !forTool &&
       record.model.provider !== "sparky" &&
       !hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY)
     ) {
@@ -6451,6 +6457,9 @@ export function createProtectedHttp(options: {
     );
     return {
       ...record,
+      ...(forTool && !includeDelegation && record.model.accountGrantId
+        ? { model: { provider: record.model.provider, id: record.model.id } }
+        : {}),
       ...(researchTopicIds &&
       (forTool ||
         hasClientCapability(request.headers, PROTECTED_AUTOMATION_RESEARCH_TOPICS_CAPABILITY))
@@ -6458,7 +6467,8 @@ export function createProtectedHttp(options: {
         : {}),
       ...(includeModelSettings && contextSize !== undefined ? { contextSize } : {}),
       ...(hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) &&
-      fallbackModel
+      fallbackModel &&
+      (!fallbackModel.accountGrantId || includeDelegation)
         ? {
             fallbackModel: includeModelSettings
               ? fallbackModel

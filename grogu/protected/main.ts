@@ -15,6 +15,7 @@ import {
   createProtectedDeploymentControl,
   createProtectedRuntimeDisclosureTransport,
   getStorageAlertAction,
+  getTurnToolEvidenceRunId,
   ownerCopilotQualificationAction,
   seatsAeroLoginAction,
 } from "./deployment-control.js";
@@ -606,11 +607,17 @@ async function startProtectedRuntimeWithEntries({
     async (action, signal, publishUrl) => {
       stateOwner.assertCurrent();
       const storageAlert = getStorageAlertAction(action);
+      const toolEvidenceRunId = getTurnToolEvidenceRunId(action);
       let result: unknown;
       if (action === "member-worker-acceptance") {
         result = await scriptAcceptance.run(signal);
       } else if (action === ownerCopilotQualificationAction) {
         result = await app.qualifyOwnerCopilot(signal);
+      } else if (toolEvidenceRunId) {
+        const { readProtectedTurnToolEvidence } = await import("./feedback-store.js");
+        stateOwner.assertCurrent();
+        signal.throwIfAborted();
+        result = await readProtectedTurnToolEvidence(stateDir, toolEvidenceRunId);
       } else if (action === seatsAeroLoginAction) {
         if (!settings.ownerSubject) {
           return {

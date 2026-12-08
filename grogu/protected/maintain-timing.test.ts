@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { closeOpenClawStateDatabaseByPath } from "../../src/state/openclaw-state-db-cache.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -17,7 +17,11 @@ import {
 } from "../../src/state/protected-feedback.js";
 import type { ProtectedToolEvidence } from "../../src/state/protected-tool-telemetry.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createProtectedDeploymentControl } from "./deployment-control.js";
+import {
+  createProtectedDeploymentControl,
+  getTurnToolEvidenceRunId,
+} from "./deployment-control.js";
+import { readProtectedTurnToolEvidence } from "./feedback-store.js";
 import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 
@@ -158,8 +162,22 @@ void test("worker maintenance emits bounded settlement failure evidence and refu
 });
 
 void test("maintenance returns only recent timing fields and allowlisted script evidence", async (t) => {
-  const home = path.resolve(".artifacts", `protected-timing-${randomUUID()}`);
+  const cleanup: { closeControl?: () => Promise<void>; releaseOwner?: () => void } = {};
+  const home = useAutoCleanupTempDirTracker((remove) =>
+    t.after(async () => {
+      try {
+        await cleanup.closeControl?.();
+        await closeOpenClawStateDatabaseByPathAsync(
+          resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: path.join(home, "state") }),
+        );
+      } finally {
+        cleanup.releaseOwner?.();
+        remove();
+      }
+    }),
+  ).make("gproof-");
   const stateDir = path.join(home, "state");
+  const configDir = path.join(home, "config");
   const requestId = randomUUID();
   const olderRequestId = randomUUID();
   const evidenceRunId = randomUUID();
@@ -169,16 +187,39 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     ...process.env,
     HOME: home,
     OPENCLAW_STATE_DIR: stateDir,
-    OPENCLAW_CONFIG_PATH: path.join(home, "config", "openclaw.json"),
+    OPENCLAW_CONFIG_PATH: path.join(configDir, "openclaw.json"),
     OPENCLAW_PROTECTED_STORAGE_KEY_FILE: path.join(home, "secrets", "storage-key"),
   };
   await mkdir(path.join(stateDir, "logs"), { recursive: true });
-  t.after(async () => {
-    closeOpenClawStateDatabaseByPath(resolveOpenClawStateSqlitePath(env));
-    await rm(home, { recursive: true, force: true });
-  });
+  const owner = await acquireProtectedStateOwner(stateDir);
+  assert.ok(owner);
+  cleanup.releaseOwner = () => owner.release();
   await mkdir(path.dirname(env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE), { mode: 0o700 });
   await writeFile(env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE, randomBytes(32), { mode: 0o600 });
+  await mkdir(configDir, { mode: 0o700 });
+  const control = await createProtectedDeploymentControl(
+    path.join(configDir, "runtime-control.sock"),
+    async (action) => {
+      const runId = getTurnToolEvidenceRunId(action);
+      assert.ok(runId);
+      const keys = ["OPENCLAW_STATE_DIR", "OPENCLAW_PROTECTED_STORAGE_KEY_FILE"] as const;
+      const previous = keys.map((key) => [key, process.env[key]] as const);
+      process.env.OPENCLAW_STATE_DIR = stateDir;
+      process.env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE = env.OPENCLAW_PROTECTED_STORAGE_KEY_FILE;
+      try {
+        return await readProtectedTurnToolEvidence(stateDir, runId);
+      } finally {
+        for (const [key, value] of previous) {
+          if (value === undefined) {
+            delete process.env[key];
+          } else {
+            process.env[key] = value;
+          }
+        }
+      }
+    },
+  );
+  cleanup.closeControl = () => control.close();
   const nativeSdk = {
     status: "recorded",
     sendMs: 15,
@@ -305,16 +346,16 @@ void test("maintenance returns only recent timing fields and allowlisted script 
       '[protected-turn-timing] {"admissionMs":"private text"}\n',
   );
   const run = (...args: string[]) =>
-    spawnSync(
-      process.execPath,
-      ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "turn-timings", ...args],
-      {
-        env,
-        encoding: "utf8",
-      },
-    );
-  const result = run();
-  assert.equal(result.status, 0, result.stderr);
+    new Promise<{ code: string | number; stdout: string; stderr: string }>((resolve) => {
+      execFile(
+        process.execPath,
+        ["--import", "./scripts/tsx.mjs", "grogu/protected/maintain.ts", "turn-timings", ...args],
+        { env, encoding: "utf8" },
+        (error, stdout, stderr) => resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr }),
+      );
+    });
+  const result = await run();
+  assert.equal(result.code, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /private|do-not-export/u);
   const returned = result.stdout
     .trim()
@@ -414,20 +455,20 @@ void test("maintenance returns only recent timing fields and allowlisted script 
       }),
     { database, env },
   );
-  const exact = run(requestId);
-  assert.equal(exact.status, 0, exact.stderr);
+  const exact = await run(requestId);
+  assert.equal(exact.code, 0, exact.stderr);
   assert.deepEqual(JSON.parse(exact.stdout), { ...record(19), toolEvidence });
   removeProtectedChatFeedbackEvidence(database, { profileId, chatId, overheadBytes: 0 });
-  const deleted = run(requestId);
-  assert.equal(deleted.status, 0, deleted.stderr);
+  const deleted = await run(requestId);
+  assert.equal(deleted.code, 0, deleted.stderr);
   assert.deepEqual(JSON.parse(deleted.stdout), record(19));
-  const older = run(olderRequestId);
-  assert.equal(older.status, 0, older.stderr);
+  const older = await run(olderRequestId);
+  assert.equal(older.code, 0, older.stderr);
   assert.equal(JSON.parse(older.stdout).requestId, olderRequestId);
   assert.equal(JSON.parse(older.stdout).accessChecks, 0);
   await writeFile(path.join(stateDir, "logs", "runtime.stdout.log"), "unrelated log text\n");
-  const empty = run();
-  assert.equal(empty.status, 0, empty.stderr);
+  const empty = await run();
+  assert.equal(empty.code, 0, empty.stderr);
   assert.equal(empty.stdout, "");
 });
 

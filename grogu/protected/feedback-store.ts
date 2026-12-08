@@ -160,6 +160,13 @@ export function readProtectedStoredTurnDiagnostics(
   });
 }
 
+export function readProtectedTurnToolEvidence(stateDir: string, runId: string) {
+  return executeOpenClawStateWorker(captureProtectedStateWorkerContext(stateDir), {
+    type: "protectedFeedback.turnToolEvidence",
+    input: runId,
+  });
+}
+
 export function replaceProtectedStoredTurnDiagnostics(
   stateDir: string,
   input: Parameters<typeof replaceStoredTurnDiagnostics>[1],

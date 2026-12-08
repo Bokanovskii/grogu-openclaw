@@ -3919,7 +3919,8 @@ The field does not contain prompts, arguments, output, or user identifiers.
 On the macOS host, the operator can read up to 20 recent timing records with
 `sudo -n -u groguProtected /Library/PrivilegedHelperTools/ai.grogu.protected-maintain run turn-timings`.
 Append a request UUID to read the latest matching record in the retained runtime
-log, including records outside the recent window. The command returns validated
+log, including records outside the recent window. Exact lookup asks the running
+service to read retained calls through its state worker. The command returns validated
 timings, request UUIDs, outcomes, tool names and bounded tool metadata. It does not
 return prompts, tool arguments or output. It prints nothing if no record matches.
 

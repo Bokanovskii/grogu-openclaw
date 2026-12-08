@@ -37,7 +37,7 @@ const evidence = Type.Object(
 export type ProtectedToolCall = Static<typeof call>;
 export type ProtectedToolEvidence = Static<typeof evidence>;
 
-function isProtectedToolEvidence(input: unknown): input is ProtectedToolEvidence {
+export function isProtectedToolEvidence(input: unknown): input is ProtectedToolEvidence {
   return (
     Value.Check(evidence, input) &&
     input.calls.every(({ tool, operation, requestedLimit, returnedCount }) => {

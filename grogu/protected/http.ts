@@ -1556,6 +1556,7 @@ export function createProtectedHttp(options: {
   // opening a chat waits on no connector I/O; each call reads lazily and may repeat.
   const bindNativeOwnerConnectors = (authority: {
     profileId: string;
+    testProfile?: true;
     sessionHash: string;
     runId: string;
     expiresAt: number;
@@ -1628,7 +1629,13 @@ export function createProtectedHttp(options: {
           if (!reader) {
             return { status: "unavailable", message: `The ${name} connection is not set up.` };
           }
-          return { status: "ok", text: await reader(args, signal) };
+          const output = await reader(args, signal);
+          if (authority.testProfile) {
+            process.stderr.write(
+              `${JSON.stringify({ event: "native-connector-read", testProfile: true, tool: name, runId: authority.runId, at: Date.now() })}\n`,
+            );
+          }
+          return { status: "ok", text: output };
         } catch (error) {
           const stage = connectorReadFailureStage(error);
           // Classified failures carry fixed host messages; others can echo connector content.
@@ -1639,6 +1646,7 @@ export function createProtectedHttp(options: {
           process.stderr.write(
             `${JSON.stringify({
               event: "native-connector-read-failed",
+              ...(authority.testProfile && { testProfile: true }),
               tool: name,
               stage,
               reason: message,
@@ -3103,6 +3111,8 @@ export function createProtectedHttp(options: {
       entry: Awaited<ReturnType<typeof chats.readEntry>>;
     };
     profile: { id: string; displayName?: string | null };
+    /** The owner test profile's acting member; `profile` remains its storage root. */
+    principal?: { id: string };
     ownerCopilot?: "owner" | "owner-wide" | "test-grant" | "scheduled" | "scheduled-test-grant";
     countOwnerRoute?: true;
     interactiveOwner?: true;
@@ -3231,7 +3241,9 @@ export function createProtectedHttp(options: {
       (context.ownerCopilot === "test-grant" || context.ownerCopilot === "scheduled-test-grant") &&
       data.accountGrantId !== undefined;
     if (data.accountGrantId || context.fallbackModel?.accountGrantId) {
-      const developmentRecipient = await isDevelopmentModelRecipient(profile.id);
+      const developmentRecipient = await isDevelopmentModelRecipient(
+        context.principal?.id ?? profile.id,
+      );
       if (
         (developmentRecipient || testCopilot) &&
         (!testCopilot ||
@@ -3288,7 +3300,7 @@ export function createProtectedHttp(options: {
     }
     // Admission checks the request separately; an admitted run and its title outlive it.
     const accountAuthority = {
-      profileId: authority.profileId,
+      profileId: context.principal?.id ?? authority.profileId,
       assertCurrent: assertGrant,
       revalidate: () => checkGrant(assertGrant),
     };
@@ -3702,6 +3714,11 @@ export function createProtectedHttp(options: {
         };
         runs.set(id, run);
         timing.note("activeTurns", runs.size);
+        if (context.principal) {
+          process.stderr.write(
+            `${JSON.stringify({ event: "protected-turn-started", testProfile: true, runId, at: Date.now() })}\n`,
+          );
+        }
         return {
           run,
           firstRecorder,
@@ -3864,6 +3881,7 @@ export function createProtectedHttp(options: {
     const researchOwner = researchStorage;
     const researchAuthority = {
       ...runAuthority,
+      ...(context.principal && { profileId: context.principal.id }),
       revalidate: checkRun,
       turnRunId: run.id,
       chatWrite,
@@ -3921,7 +3939,9 @@ export function createProtectedHttp(options: {
                   producerMainSession: resolveResearchMainSession,
                 }
               : {}),
-            ...(!producerPass
+            // Test-profile chats live outside the owner's storage, so they never become
+            // owner topic links or delivery destinations.
+            ...(!producerPass && !context.principal
               ? {
                   resultScope: {
                     source:
@@ -3944,7 +3964,7 @@ export function createProtectedHttp(options: {
                   },
                 }
               : {}),
-            ...(!context.automationId
+            ...(!context.automationId && !context.principal
               ? { conversation: { sessionKey: parentSessionKey, sessionId: parentSessionId } }
               : {}),
             assertCurrent: assertRun,
@@ -4689,7 +4709,8 @@ export function createProtectedHttp(options: {
                     ...((context.interactiveOwner || context.automationOwner) &&
                       context.automationContextAccess !== "isolated" && {
                         nativeConnectors: bindNativeOwnerConnectors({
-                          profileId: profile.id,
+                          profileId: context.principal?.id ?? profile.id,
+                          ...(context.principal && { testProfile: true as const }),
                           sessionHash: run.sessionHash ?? `run:${run.id}`,
                           runId: run.id,
                           expiresAt: Date.now() + protectedConnectorGrantTimeoutMs,
@@ -4701,7 +4722,11 @@ export function createProtectedHttp(options: {
                       }),
                     assertNativePrimaryAccount: serverAccount?.assertCurrent,
                     prepareNativeGithubTools: () =>
-                      prepareNativeGithubTools({ ...runAuthority, revalidate: checkRun }),
+                      prepareNativeGithubTools({
+                        ...runAuthority,
+                        profileId: context.principal?.id ?? profile.id,
+                        revalidate: checkRun,
+                      }),
                     ...(canUseChatFallback &&
                       fallbackSettings.enabled && {
                         prepareNativeFallback: prepareChatFallback,
@@ -8090,7 +8115,7 @@ export function createProtectedHttp(options: {
       }
       if (identity.ownerTestLane) {
         process.stderr.write(
-          `${JSON.stringify({ event: "protected-request", testLane: "owner", at: Date.now() })}\n`,
+          `${JSON.stringify({ event: "protected-request", testLane: "owner", testProfile: true, at: Date.now() })}\n`,
         );
       }
       const rawCurrent = () => {
@@ -8127,6 +8152,15 @@ export function createProtectedHttp(options: {
       const profile = await timing.admissionStep("profile", () =>
         resolveProtectedProfile(identity, { env: chats.env, assertCurrent: rawCurrent }),
       );
+      // Owner test profile: owner principal and permissions, the test member's storage.
+      const principal = identity.storageSubject
+        ? await resolveProtectedProfile(
+            identity,
+            { env: chats.env, assertCurrent: rawCurrent },
+            "principal",
+          )
+        : profile;
+      const testProfile = principal.id !== profile.id;
       timing.at("memberResolved");
       if (pathname === "/automations" || pathname.startsWith("/automations/")) {
         assertAutomationMemberNotStarting(profile.id);
@@ -8134,7 +8168,7 @@ export function createProtectedHttp(options: {
       const assertGrant = () => {
         shutdown.signal.throwIfAborted();
         rawCurrent();
-        if (deniedProfiles.has(profile.id)) {
+        if (deniedProfiles.has(profile.id) || deniedProfiles.has(principal.id)) {
           unauthorized();
         }
       };
@@ -8161,7 +8195,10 @@ export function createProtectedHttp(options: {
             ? {
                 action,
                 ...session,
-                protectedIdentity: { issuer: identity.issuer, subject: identity.subject },
+                protectedIdentity: {
+                  issuer: identity.issuer,
+                  subject: identity.storageSubject ?? identity.subject,
+                },
               }
             : { action, ...session },
           { env: chats.env, assertCurrent: assert },
@@ -11158,7 +11195,7 @@ export function createProtectedHttp(options: {
           await readProtectedResearchTopics(
             options.stateDir,
             { limit: Number(rawLimit ?? "50"), cursor: params.get("cursor") ?? undefined },
-            { ...authority, revalidate },
+            { ...authority, profileId: principal.id, revalidate },
             ownedEncryption,
           ),
         );
@@ -11206,7 +11243,7 @@ export function createProtectedHttp(options: {
                 },
               }),
             },
-            { ...authority, revalidate },
+            { ...authority, profileId: principal.id, revalidate },
           ),
         );
       }
@@ -13479,6 +13516,7 @@ export function createProtectedHttp(options: {
           personalMcpEligible: identity.kind === "human",
           sessionHash: session.sessionHash,
           ...(isOwner && identity.ownerTestLane && { ownerTestSessionHash: identity.sessionId }),
+          ...(testProfile && { principal }),
           authority,
           assertCurrent,
           assertGrant,

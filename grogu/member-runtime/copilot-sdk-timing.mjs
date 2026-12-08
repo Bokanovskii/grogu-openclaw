@@ -68,7 +68,6 @@ export const sdkTimingPhases = Object.freeze(
 const knownPhases = new Set(sdkTimingPhases);
 export const maxSdkTimingSpans = 96;
 export const maxSdkTimingMs = 120_000;
-export const slowSdkFirstOutputMs = 1_500;
 const maxTraceBytes = 4 * 1024 * 1024;
 
 function timestamp(value) {
@@ -142,7 +141,7 @@ export async function createNativeSdkTiming(scratch) {
     async report(
       sendMs,
       bufferedWarm = false,
-      { sdkSendMs, firstPublicDeltaMs, turnWindow = false } = {},
+      { sdkSendMs, firstPublicDeltaMs, firstPublicTextMs, turnWindow = false } = {},
     ) {
       const windowStart = turnWindow ? sendMs : 0;
       const sendOffset = sendMs - windowStart;
@@ -154,6 +153,10 @@ export async function createNativeSdkTiming(scratch) {
             ...(firstPublicDeltaMs >= sdkSendMs &&
               firstPublicDeltaMs - windowStart <= maxSdkTimingMs && {
                 firstPublicDeltaMs: firstPublicDeltaMs - windowStart,
+                ...(firstPublicTextMs >= firstPublicDeltaMs &&
+                  firstPublicTextMs - windowStart <= maxSdkTimingMs && {
+                    firstPublicTextMs: firstPublicTextMs - windowStart,
+                  }),
               }),
           }),
       };

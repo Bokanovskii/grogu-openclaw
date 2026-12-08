@@ -621,8 +621,7 @@ export async function runNativeCopilotSocket(
       return;
     }
     const directory = process.cwd();
-    const { createNativeSdkTiming, slowSdkFirstOutputMs } =
-      await import("./copilot-sdk-timing.mjs");
+    const { createNativeSdkTiming } = await import("./copilot-sdk-timing.mjs");
     if (timingScratch) {
       try {
         sdkTiming = await createNativeSdkTiming(timingScratch);
@@ -1020,25 +1019,26 @@ export async function runNativeCopilotSocket(
       const sendMs = sdkTiming?.startSend();
       let sdkSendMs;
       let firstPublicDeltaMs;
+      let firstPublicTextMs;
       let failureTiming;
-      const markPublicDelta = (text) => {
-        if (sdkTiming && firstPublicDeltaMs === undefined && text.trim()) {
-          firstPublicDeltaMs = sdkTiming.startSend();
-        }
-      };
-      const readSlowTiming = () => {
+      const markPublicDelta = (text, answer = false) => {
         if (
           sdkTiming &&
-          !lifetime.signal.aborted &&
-          (firstPublicDeltaMs ?? sdkTiming.startSend()) - sendMs >= slowSdkFirstOutputMs
+          (firstPublicDeltaMs === undefined || (answer && firstPublicTextMs === undefined)) &&
+          text.trim()
         ) {
-          return sdkTiming.report(sendMs, false, {
-            sdkSendMs,
-            firstPublicDeltaMs,
-            turnWindow: true,
-          });
+          const now = sdkTiming.startSend();
+          firstPublicDeltaMs ??= now;
+          if (answer) {
+            firstPublicTextMs ??= now;
+          }
         }
       };
+      const publicationTiming = () => ({ sdkSendMs, firstPublicDeltaMs, firstPublicTextMs });
+      const readTurnTiming = () =>
+        lifetime.signal.aborted
+          ? undefined
+          : sdkTiming?.report(sendMs, false, { ...publicationTiming(), turnWindow: true });
       const publishTiming = (report) => {
         lifetime.signal.throwIfAborted();
         writeFrame(socket, { type: "sdkTiming", turnId: accepted.id, report });
@@ -1049,7 +1049,7 @@ export async function runNativeCopilotSocket(
         try {
           // The SDK flushes the local exporter when the owned runtime stops.
           await session.close();
-          report = await sdkTiming?.report(sendMs, bufferedWarm, { sdkSendMs, firstPublicDeltaMs });
+          report = await sdkTiming?.report(sendMs, bufferedWarm, publicationTiming());
         } catch {
           report = undefined;
         }
@@ -1098,7 +1098,7 @@ export async function runNativeCopilotSocket(
             ...(!traceSdk &&
               sdkTiming && {
                 async onBeforeFailureClose() {
-                  failureTiming = await readSlowTiming();
+                  failureTiming = await readTurnTiming();
                 },
               }),
             onToolExposure(phase) {
@@ -1125,7 +1125,7 @@ export async function runNativeCopilotSocket(
             },
             ...(sdkTiming && { onSdkSend: () => (sdkSendMs = sdkTiming.startSend()) }),
             onDelta: (text, sdkFirstTextMs) => {
-              markPublicDelta(text);
+              markPublicDelta(text, true);
               writeFrame(socket, { type: "delta", turnId: accepted.id, text, sdkFirstTextMs });
             },
             onReasoning: (text) => {
@@ -1154,7 +1154,7 @@ export async function runNativeCopilotSocket(
             if (traceSdk) {
               await finishOwnerTiming();
             } else if (sdkTiming) {
-              const report = await readSlowTiming();
+              const report = await readTurnTiming();
               if (report) {
                 publishTiming(report);
               }

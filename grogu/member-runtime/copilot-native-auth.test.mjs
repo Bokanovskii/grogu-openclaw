@@ -1216,6 +1216,7 @@ test("the native socket acknowledges idle retention only for the last completed 
   let clock = 0;
   let sendDelay = 0;
   let failSend = false;
+  let emit;
   t.mock.method(performance, "now", () => clock);
   t.mock.method(CopilotClient.prototype, "start", async () => {});
   t.mock.method(CopilotClient.prototype, "stop", async () => {
@@ -1224,11 +1225,19 @@ test("the native socket acknowledges idle retention only for the last completed 
   const disconnect = t.mock.fn(async () => {});
   t.mock.method(CopilotClient.prototype, "createSession", async () => ({
     setTools: async () => {},
-    on: () => () => {},
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
     sendAndWait: async () => {
       clock += sendDelay;
       if (failSend) {
         throw new Error("Synthetic failure");
+      }
+      if (sendDelay === 7) {
+        emit({ type: "assistant.reasoning_delta", data: { deltaContent: "Thinking." } });
+        clock += 4;
+        emit({ type: "assistant.message_delta", data: { deltaContent: "Complete." } });
       }
       return { data: { content: "Complete." } };
     },
@@ -1238,10 +1247,10 @@ test("the native socket acknowledges idle retention only for the last completed 
     failSend = false;
     const resident = retention.startsWith("resident");
     const hasDisk = retention !== "resident-without-disk";
-    const slow = !hasDisk;
+    const withTiming = !hasDisk;
     const { send, receive, worker } = await nativeSocketFixture(t, {
       ...(hasDisk && { retainedState: { directory: "/unused-cache", resume: false } }),
-      ...(slow && { timingScratch: scratch }),
+      ...(withTiming && { timingScratch: scratch }),
     });
     const outcome = worker.then(
       () => null,
@@ -1256,7 +1265,7 @@ test("the native socket acknowledges idle retention only for the last completed 
       sparky: null,
     });
     assert.equal((await receive()).retainedState, hasDisk ? true : undefined);
-    sendDelay = slow ? 1_500 : 0;
+    sendDelay = 0;
     send({
       type: "turn",
       turnId: "saved-turn",
@@ -1265,7 +1274,7 @@ test("the native socket acknowledges idle retention only for the last completed 
       tools: [],
       ...(!hasDisk && { seatsAero: true }),
     });
-    if (slow) {
+    if (withTiming) {
       assert.deepEqual(await receive(), {
         type: "sdkTiming",
         turnId: "saved-turn",
@@ -1286,24 +1295,46 @@ test("the native socket acknowledges idle retention only for the last completed 
     assert.deepEqual(await receive(), { type: "parked", turnId: "saved-turn" });
     assert.equal(disconnect.mock.callCount(), retention === "disk" ? 1 : 0);
     if (resident) {
-      sendDelay = 1_499;
+      sendDelay = withTiming ? 7 : 0;
       send({
         type: "turn",
         turnId: "follow-up",
         model,
         prompt: "Continue.",
         tools: [],
+        streamReasoning: true,
         ...(!hasDisk && { seatsAero: true }),
       });
+      if (withTiming) {
+        assert.equal((await receive()).type, "reasoning");
+        assert.equal((await receive()).type, "delta");
+        assert.deepEqual(await receive(), {
+          type: "sdkTiming",
+          turnId: "follow-up",
+          report: {
+            status: "boundaries",
+            sendMs: 0,
+            sdkSendMs: 0,
+            firstPublicDeltaMs: 7,
+            firstPublicTextMs: 11,
+            spans: [],
+          },
+        });
+      }
       assert.deepEqual(await receive(), {
         type: "complete",
         turnId: "follow-up",
         text: "Complete.",
       });
     }
-    if (slow) {
+    if (withTiming) {
       failSend = true;
       send({ type: "turn", turnId: "fast-failure", model, prompt: "Fail.", tools: [] });
+      assert.deepEqual(await receive(), {
+        type: "sdkTiming",
+        turnId: "fast-failure",
+        report: { status: "boundaries", sendMs: 0, sdkSendMs: 0, spans: [] },
+      });
       const failure = await receive();
       assert.equal(failure.type, "requestFailed");
       assert.equal(failure.turnId, "fast-failure");

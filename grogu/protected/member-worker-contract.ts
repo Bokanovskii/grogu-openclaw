@@ -184,6 +184,7 @@ const nativeSdkTimingMs = Type.Integer({ minimum: 0, maximum: maxSdkTimingMs });
 const nativeSdkBoundaries = {
   sdkSendMs: Type.Optional(nativeSdkTimingMs),
   firstPublicDeltaMs: Type.Optional(nativeSdkTimingMs),
+  firstPublicTextMs: Type.Optional(nativeSdkTimingMs),
 };
 const nativeSdkTiming = Type.Union([
   Type.Object({ status: Type.Literal("unavailable") }, { additionalProperties: false }),

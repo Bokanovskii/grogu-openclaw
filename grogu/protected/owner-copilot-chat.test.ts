@@ -12,6 +12,10 @@ import type {
 import { Type } from "typebox";
 import * as copilotApi from "../../extensions/github-copilot/api.js";
 import {
+  isProtectedFileAction,
+  PROTECTED_FILES_CAPABILITY,
+} from "../../packages/gateway-protocol/src/protected-files.js";
+import {
   PROTECTED_AUTOMATION_MODELS_CAPABILITY,
   PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY,
   PROTECTED_DELEGATED_MODEL_LIMITS_CAPABILITY,
@@ -43,6 +47,7 @@ import {
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import { createStorageAdmission } from "./capacity.js";
 import { ProtectedError } from "./errors.js";
+import { alcoveFileDefinition } from "./files/contract.js";
 import { maintainLunaTestGrant } from "./maintain-luna-test-grant.js";
 import { managedResearchId } from "./managed-research.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
@@ -457,6 +462,8 @@ test("native idle cache uses only exact saved chat history and falls back before
     { resumed: boolean; memberKey: string; receipt?: string; sourceTurn?: string }
   >();
   const fixtureSources = [{ url: "https://studio.example/classes", title: "studio.example" }];
+  const filename = "studio.html";
+  const html = "<!doctype html><html><head><title>Studio</title></head><body>Studio</body></html>";
   let parkedMemberKey: string | undefined;
   let parkedReceipt: string | undefined;
   let refusal: "missing" | "corrupt" | undefined;
@@ -564,13 +571,14 @@ test("native idle cache uses only exact saved chat history and falls back before
               };
             }
             if (frame.prompt.includes("Cache fixture seed.")) {
-              job.sourceTurn = frame.turnId;
               return {
                 admitted: true,
                 frame: {
-                  type: "sources",
+                  type: "tool",
                   turnId: frame.turnId,
-                  sources: ["https://studio.example/classes?token=private#secret"],
+                  callId: "save-studio",
+                  name: "file",
+                  arguments: { action: "create", filename, encoding: "utf8", content: html },
                 },
               };
             }
@@ -590,6 +598,17 @@ test("native idle cache uses only exact saved chat history and falls back before
             };
           }
           case "toolResult":
+            if (frame.callId === "save-studio") {
+              job.sourceTurn = frame.turnId;
+              return {
+                admitted: true,
+                frame: {
+                  type: "sources",
+                  turnId: frame.turnId,
+                  sources: ["https://studio.example/classes?token=private#secret"],
+                },
+              };
+            }
             assert.equal(frame.callId, "rejected-main-post");
             assert.match(frame.text, /could not confirm success.*Do not claim it succeeded/u);
             assert.doesNotMatch(frame.text, /private downstream details/u);
@@ -721,7 +740,21 @@ test("native idle cache uses only exact saved chat history and falls back before
                 },
               },
             ]
-          : [],
+          : [
+              {
+                ...alcoveFileDefinition,
+                label: "File",
+                async execute(_callId, input) {
+                  assert.ok(turn.fileActions);
+                  assert.ok(isProtectedFileAction(input));
+                  const result = await turn.fileActions.execute(input);
+                  return {
+                    content: [{ type: "text", text: JSON.stringify(result) }],
+                    details: result,
+                  };
+                },
+              },
+            ],
         systemPrompt: "Answer from the admitted chat.",
         sparkyBaseUrl: "https://sparky.example/v1",
         resolveSparkyKey: async () => "synthetic-only",
@@ -745,7 +778,7 @@ test("native idle cache uses only exact saved chat history and falls back before
         method: "POST",
         body: { provider: "sparky", model: "synthetic", text, requestId: randomUUID(), replyTo },
       },
-      "side-chats-v1",
+      `side-chats-v1,${PROTECTED_FILES_CAPABILITY}`,
     );
     assert.equal(response.status, 200);
     const frames = await response.text();
@@ -758,16 +791,18 @@ test("native idle cache uses only exact saved chat history and falls back before
     return frames;
   };
   const seed = await send("Cache fixture seed.");
-  assert.deepEqual(
-    seed
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-      .find(({ type }) => type === "sources")?.sources,
-    fixtureSources,
+  const seedFrames = seed
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(seedFrames.find(({ type }) => type === "sources")?.sources, fixtureSources);
+  const savedFile = seedFrames.find(({ type }) => type === "file")?.file;
+  assert.equal(savedFile?.name, filename);
+  const { chat: savedSeed } = await ok(
+    await call("admin", `/chats/${chat.id}`, {}, PROTECTED_FILES_CAPABILITY),
   );
-  const { chat: savedSeed } = await ok(await call("admin", `/chats/${chat.id}`));
   assert.deepEqual(savedSeed.messages.at(-1)?.sources, fixtureSources);
+  assert.deepEqual(savedSeed.messages.at(-1)?.files, [savedFile]);
   await send("Cache fixture resume.");
   refusal = "missing";
   await send("Cache fixture missing.");

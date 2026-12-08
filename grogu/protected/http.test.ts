@@ -2673,7 +2673,7 @@ void test("a done-when watch pauses itself once and still delivers its result", 
   );
   assert.match(
     JSON.stringify(runRequests[0]?.messages),
-    /Put baseline, first-run, comparison or missing-interest notes outside the markers/u,
+    /Keep notes about scope, selected interests, baseline, first run, comparison, and source collection outside the markers\. Do not put those notes in parentheses, subtitles, story items, a preamble, or a footer/u,
   );
   const receipts = new Map(
     (runRequests.at(-1)?.messages ?? []).flatMap((message) => {

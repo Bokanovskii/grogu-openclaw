@@ -1278,6 +1278,7 @@ export async function createNativeCopilotSession({
         if (
           model !== undefined &&
           (model !== (selectedModel?.id ?? initialModel) ||
+            (selectedModel === undefined && retainedState?.resume && !sparky) ||
             reasoningEffort !== selectedModel?.reasoningEffort ||
             reasoningSummary !== selectedModel?.reasoningSummary ||
             contextSize !== selectedModel?.contextSize ||
@@ -1325,9 +1326,8 @@ export async function createNativeCopilotSession({
                 session.rpc.model.switchTo({
                   ...settings,
                   modelId: model,
-                  reasoningEffort:
-                    reasoningEffort ??
-                    (selectedModel?.reasoningEffort === undefined ? undefined : null),
+                  // Omission keeps the SDK's previous effort, including across resume.
+                  reasoningEffort: reasoningEffort ?? null,
                 }),
               ]);
               if (

@@ -34,18 +34,13 @@ import {
   type ProtectedModel,
   type ProtectedMessage,
   type ProtectedPeople,
+  type ProtectedTurnEvent,
+  type ProtectedTurnRequest,
   ProtectedTurnEventSchema,
   PROTECTED_MODEL_DEFAULTS_CAPABILITY,
 } from "@openclaw/gateway-protocol/protected";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
-import {
-  ProtectedDraftRecoveryCatalogSchema,
-  ProtectedDraftRecoveryChatSchema,
-  ProtectedIntradayAutomationCatalogSchema,
-  type ProtectedAuthoringTurnEvent,
-  type ProtectedAuthoringTurnRequest,
-} from "../../packages/gateway-protocol/src/protected-authoring.js";
 import {
   ProtectedAutomationInboxResponseSchema,
   ProtectedAutomationLifecycleListResponseSchema,
@@ -105,7 +100,6 @@ import {
   readProtectedAutomationLifecycleStorageUsage,
 } from "./automation-lifecycle-store.js";
 import { readProtectedAutomationResultStorageUsage } from "./automation-results-read.js";
-import { commitProtectedAutomationFinishedResult } from "./automation-results-store.js";
 import type { ProtectedBrowserBroker } from "./browser/broker.js";
 import { createProtectedChats } from "./chats.js";
 import { sweepCopilotTokenExpiry } from "./copilot-token.js";
@@ -3805,16 +3799,6 @@ async function exerciseMemberMemoryBoundary(
                         },
                       ]
                     : []),
-                  ...(command.includes("Recall in authoring")
-                    ? [
-                        {
-                          index: 1,
-                          id: "authoring-call",
-                          type: "function",
-                          function: { name: "automation_draft_read", arguments: "{}" },
-                        },
-                      ]
-                    : []),
                 ],
               };
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -4560,57 +4544,6 @@ async function exerciseMemberMemoryBoundary(
       ),
     );
     assert.ok(toolOutputs.some((output) => output.writeApplied === false));
-    const authoringCapabilities = "automations-chat-v1, automations-authoring-v1";
-    const authoringResponse = await call("alice", "/automations/authoring", {
-      method: "POST",
-      headers: {
-        "x-grogu-profile": alice.id,
-        "x-alcove-capabilities": authoringCapabilities,
-      },
-    });
-    assert.equal(authoringResponse.status, 201, await authoringResponse.clone().text());
-    const authoringChat = (await authoringResponse.json()).chat;
-    const beforeAuthoring = requests.length;
-    const authoringTurn = await call("alice", `/chats/${authoringChat.id}/turns`, {
-      method: "POST",
-      headers: {
-        "x-grogu-profile": alice.id,
-        "x-alcove-capabilities": authoringCapabilities,
-      },
-      body: JSON.stringify({
-        provider: "sparky",
-        text: "Recall in authoring",
-        authoring: {
-          draftRevision: "1",
-          draft: {
-            name: "Synthetic authoring draft",
-            instructions: "Summarize public project updates.",
-            whenToNotify: "Only when there is a meaningful update.",
-            agentId: "travel",
-            model: { provider: "sparky", id: "synthetic" },
-            thinking: "low",
-            schedule: { kind: "every", everyMs: 60_000 },
-          },
-        },
-      }),
-    });
-    assert.equal(authoringTurn.status, 200, await authoringTurn.clone().text());
-    assert.match(await authoringTurn.text(), /"type":"done"/u);
-    const authoringRequests = requests.slice(beforeAuthoring);
-    assert.ok(
-      authoringRequests.some((request) => {
-        const names = new Set((request.tools ?? []).map((tool) => tool.function.name));
-        return names.has("memory_search") && names.has("automation_draft_read");
-      }),
-      "authoring must offer both member memory and draft tools",
-    );
-    const authoringOutputs = authoringRequests.flatMap((request) =>
-      request.messages
-        .filter((message) => message.role === "tool" && typeof message.content === "string")
-        .map((message) => message.content),
-    );
-    assert.match(JSON.stringify(authoringOutputs), /Synthetic blue lighthouse preference/u);
-    assert.match(JSON.stringify(authoringOutputs), /Synthetic authoring draft/u);
     await turn("alice", alice.id, aliceGrogu, "Recall lighthouse");
     const list = await (
       await call("alice", "/memory", { headers: { "x-grogu-profile": alice.id } })
@@ -7319,14 +7252,6 @@ void test(
   },
 );
 
-void test("automation setup uses common chat tools and keeps its draft tools scoped", async (t) => {
-  await assert.doesNotReject(
-    access(new URL("../plugins/research-topics/dist/index.mjs", import.meta.url)),
-    "Build Research Topics first: npm run build --prefix grogu/plugins/research-topics",
-  );
-  await exerciseCanonicalTurns(t, "automation-setup-tools");
-});
-
 void test(
   "Family Copilot chat completes with the selected account model",
   { timeout: canonicalTurnsTimeoutMs },
@@ -7379,7 +7304,6 @@ async function exerciseCanonicalTurns(
   t: TestContext,
   scenario:
     | "conversation"
-    | "automation-setup-tools"
     | "copilot-account-model"
     | "server-accounts"
     | "server-account-delegation"
@@ -7938,38 +7862,6 @@ async function exerciseCanonicalTurns(
       const automationChatTurn = JSON.stringify(body.messages).includes(
         "Use private automation chat tools.",
       );
-      const setupToolsTurn = scenario === "automation-setup-tools";
-      const setupDraftTurn = setupToolsTurn && bodyText.includes("Inspect my current setup draft.");
-      const setupFrames = setupToolsTurn
-        ? setupDraftTurn && !hasToolResponse
-          ? [
-              [
-                {
-                  role: "assistant",
-                  tool_calls: [
-                    {
-                      index: 0,
-                      id: "call_setup_list",
-                      type: "function",
-                      function: { name: "automations_list", arguments: '{"limit":10}' },
-                    },
-                    {
-                      index: 1,
-                      id: "call_setup_read",
-                      type: "function",
-                      function: { name: "automation_draft_read", arguments: "{}" },
-                    },
-                  ],
-                },
-                null,
-              ],
-              [{}, "tool_calls"],
-            ]
-          : [
-              [{ role: "assistant", content: "Finished the tool check." }, null],
-              [{}, "stop"],
-            ]
-        : undefined;
       const frames =
         automationChatTurn && !hasToolResponse
           ? [
@@ -8206,7 +8098,7 @@ async function exerciseCanonicalTurns(
                       ],
                       [{}, "stop"],
                     ];
-      for (const [delta, finish_reason] of setupFrames ?? frames) {
+      for (const [delta, finish_reason] of frames) {
         response.write(
           `data: ${JSON.stringify({
             id: "synthetic",
@@ -8346,7 +8238,6 @@ async function exerciseCanonicalTurns(
         ),
       ],
       resolveSparkyKey: async () => "synthetic-request-only-key",
-      ...(scenario === "automation-setup-tools" || scenario === "server-accounts" ? {} : {}),
     }),
   };
   const generatedFileName = `artifact-${randomUUID()}-overview.html`;
@@ -8406,79 +8297,6 @@ async function exerciseCanonicalTurns(
   assert.equal(me.status, 200, await me.clone().text());
   const meBody = await me.json();
   const { user, models: fixedModels } = meBody;
-  if (scenario === "automation-setup-tools") {
-    const headers = {
-      "x-grogu-profile": user.id,
-      "x-alcove-capabilities":
-        "automations-chat-v1, automations-authoring-v1, automation-conversations-v1",
-    };
-    const created = await call("/automations/authoring", { method: "POST", headers });
-    assert.equal(created.status, 201, await created.clone().text());
-    const { chat: setup } = await created.json();
-    const ordinary = await call("/chats", { method: "POST", headers, body: "{}" });
-    assert.equal(ordinary.status, 200, await ordinary.clone().text());
-    const { chat } = await ordinary.json();
-    const send = async (
-      id: string,
-      text: string,
-      authoring?: ProtectedAuthoringTurnRequest["authoring"],
-    ) => {
-      const from = seen.length;
-      const result = await call(`/chats/${id}/turns`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ provider: "sparky", text, ...(authoring ? { authoring } : {}) }),
-      });
-      const stream = await result.text();
-      assert.equal(result.status, 200, stream);
-      assert.match(stream, /"type":"done"/u);
-      const requests = seen.slice(from);
-      const tools = requests[0]?.body.tools?.map((tool) => tool.function.name) ?? [];
-      return { requests, tools, stream };
-    };
-    const ordinaryTurn = await send(chat.id, "Answer in my ordinary chat.");
-    assert.ok(ordinaryTurn.tools.includes("research_topics"));
-    assert.ok(ordinaryTurn.tools.includes("automations_start"));
-    assert.ok(!ordinaryTurn.tools.includes("automation_draft_read"));
-    assert.ok(!ordinaryTurn.tools.includes("automation_complete"));
-
-    const result = await send(setup.id, "Inspect my current setup draft.", {
-      draftRevision: "1",
-      draft: {
-        name: "Synthetic setup draft",
-        instructions: "Summarize public project updates.",
-        whenToNotify: "Only when there is a meaningful update.",
-        agentId: "grogu",
-        model: { provider: "sparky", id: "synthetic" },
-        schedule: { kind: "every", everyMs: 60_000 },
-      },
-    });
-    assert.ok(result.tools.includes("sessions_history"));
-    assert.ok(result.tools.includes("research_topics"));
-    assert.ok(result.tools.includes("automations_propose_patch"));
-    assert.ok(!result.tools.includes("automations_start"));
-    assert.ok(!result.tools.includes("automation_complete"));
-    assert.match(
-      JSON.stringify(result.requests[0]?.body.messages),
-      /Seats\.aero is not available while editing a draft/u,
-    );
-    const toolResults = (result.requests.at(-1)?.body.messages ?? []).flatMap((message) => {
-      if (!isRecord(message) || message.role !== "tool" || typeof message.content !== "string") {
-        return [];
-      }
-      const receipt: unknown = JSON.parse(message.content);
-      assert.ok(isRecord(receipt) && receipt.status === "ok" && receipt.writeApplied === false);
-      return [receipt];
-    });
-    assert.equal(toolResults.length, 2);
-    assert.ok(
-      toolResults.some(({ draft }) => isRecord(draft) && draft.name === "Synthetic setup draft"),
-    );
-    assert.ok(toolResults.some(({ total }) => total === 0));
-    await shutdown();
-    fixtureCompleted = true;
-    return;
-  }
   if (serverAccountScenario) {
     const capabilities =
       "model-accounts-server-v1, model-account-delegation-v1, automations-models-v1, automation-runs-v1, automation-results-v1";
@@ -9691,8 +9509,8 @@ async function exerciseCanonicalTurns(
       )?.tools ?? [],
     );
     assert.match(copilotTools, /"automations_list"/);
-    assert.match(copilotTools, /"automations_update"/);
-    assert.match(copilotTools, /"automations_run"/);
+    assert.match(copilotTools, /"automations_propose_patch"/);
+    assert.doesNotMatch(copilotTools, /"automations_(update|run)"/u);
     fixtureCompleted = true;
     return;
   }
@@ -10790,7 +10608,6 @@ async function exerciseCanonicalTurns(
       "automations_propose_create",
       "automations_propose_patch",
       "automations_read",
-      "automations_update",
     ],
   );
   const patchTool = automationTools.find(
@@ -12282,7 +12099,7 @@ void test("the owner sets member storage limits and is exempt from them", async 
   assert.match(blockedError.message, /shared storage/u);
 });
 
-void test("automation setup uses an eligible chat model without changing the saved run model", async (t) => {
+void test("an automation update proposal keeps the run model and requires a versioned Save", async (t) => {
   const stateDir = path.resolve(".artifacts", `automation-setup-model-${randomUUID()}`);
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
@@ -12330,10 +12147,15 @@ void test("automation setup uses an eligible chat model without changing the sav
       async run(turn) {
         const { provider, model } = turn.input;
         usedModels.push({ provider, id: model });
-        const tools = turn.automationDraft;
+        const tools = turn.automationChat;
         assert.ok(tools);
-        assert.equal((await tools.save({ draftRevision: "1" })).status, "saved");
-        const reply = "Saved for review.";
+        const proposal = await tools.proposePatch({
+          automationId: automation.id,
+          expectedVersion: automation.version,
+          patch: { name: "Revised project updates" },
+        });
+        assert.equal(proposal.status, "proposed");
+        const reply = "Ready for review.";
         await turn.delta(reply);
         await appendTranscriptMessages(
           { ...turn.target, sessionId: turn.id },
@@ -12362,9 +12184,8 @@ void test("automation setup uses an eligible chat model without changing the sav
     },
   });
   t.after(() => app.shutdown());
-  const legacy = "automations-chat-v1, automations-authoring-v1";
-  const negotiated = `${legacy}, automation-authoring-models-v1`;
-  let profileId: string | undefined;
+  const negotiated = "automations-chat-v1";
+  const profile = { id: undefined as string | undefined };
   const call = (route: string, init?: RequestInit, capabilities = negotiated) =>
     app.fetch(
       new Request(`${origin}/api/protected/v1${route}`, {
@@ -12374,13 +12195,14 @@ void test("automation setup uses an eligible chat model without changing the sav
           cookie: `synthetic=${subject}`,
           "content-type": "application/json",
           "x-alcove-capabilities": capabilities,
-          ...(profileId ? { "x-grogu-profile": profileId } : {}),
+          ...(profile.id ? { "x-grogu-profile": profile.id } : {}),
+          ...init?.headers,
         },
       }),
     );
   const me = await call("/me");
   assert.equal(me.status, 200, await me.clone().text());
-  profileId = (await me.json()).user.id;
+  profile.id = (await me.json()).user.id;
   const draft = {
     name: "Synthetic project updates",
     instructions: "Summarize public project updates.",
@@ -12392,11 +12214,11 @@ void test("automation setup uses an eligible chat model without changing the sav
   const created = await call("/automations", { method: "POST", body: JSON.stringify(draft) });
   assert.equal(created.status, 201, await created.clone().text());
   const { automation } = await created.json();
-  const opened = await call(`/automations/${automation.id}/authoring`, { method: "POST" });
-  assert.equal(opened.status, 201, await opened.clone().text());
+  const opened = await call("/chats", { method: "POST", body: "{}" });
+  assert.equal(opened.status, 200, await opened.clone().text());
   const { chat } = await opened.json();
   const turn = (
-    selection: Pick<ProtectedAuthoringTurnRequest, "provider" | "model" | "credential">,
+    selection: Pick<ProtectedTurnRequest, "provider" | "model" | "credential">,
     capabilities = negotiated,
   ) =>
     call(
@@ -12405,12 +12227,7 @@ void test("automation setup uses an eligible chat model without changing the sav
         method: "POST",
         body: JSON.stringify({
           ...selection,
-          text: "Save this draft with the revised name.",
-          authoring: {
-            draft: { ...draft, name: "Revised project updates" },
-            draftRevision: "1",
-            automationVersion: automation.version,
-          },
+          text: "Propose a revised name for this automation.",
         }),
       },
       capabilities,
@@ -12423,19 +12240,30 @@ void test("automation setup uses an eligible chat model without changing the sav
     model: setupModel.id,
     credential: { accessToken: "synthetic-openai-credential" },
   };
-  const notNegotiated = await turn(selection, legacy);
-  assert.equal(notNegotiated.status, 409);
-  assert.equal((await notNegotiated.json()).error.code, "authoring_required");
   const streamed = await turn(selection);
   const streamBody = await streamed.text();
   assert.equal(streamed.status, 200, streamBody);
   const events = streamBody
     .split("\n")
     .filter(Boolean)
-    .map((line) => JSON.parse(line) as ProtectedAuthoringTurnEvent);
+    .map((line) => JSON.parse(line) as ProtectedTurnEvent);
   assert.equal(events.at(-1)?.type, "done", streamBody);
-  assert.ok(events.some((event) => event.type === "automation-saved"));
+  const proposed = events.find((event) => event.type === "automation-proposal")?.receipt;
+  assert.ok(proposed?.kind === "update");
+  assert.equal(proposed.expectedVersion, automation.version);
+  assert.deepEqual(proposed.draft.model, scheduledModel);
   assert.deepEqual(usedModels, [setupModel]);
+  const original = await call(`/automations/${automation.id}`);
+  assert.equal((await original.json()).automation.name, draft.name);
+  const patch = async () =>
+    call(`/automations/${automation.id}`, {
+      method: "PATCH",
+      headers: { "if-match": proposed.expectedVersion },
+      body: JSON.stringify(proposed.patch),
+    });
+  const confirmed = await patch();
+  assert.equal(confirmed.status, 200, await confirmed.clone().text());
+  assert.equal((await patch()).status, 412);
   const saved = await call(`/automations/${automation.id}`);
   assert.equal(saved.status, 200, await saved.clone().text());
   const savedRecord: unknown = await saved.json();
@@ -12443,852 +12271,4 @@ void test("automation setup uses an eligible chat model without changing the sav
   assert.equal(savedRecord.automation.name, "Revised project updates");
   assert.equal(savedRecord.automation.enabled, false);
   assert.deepEqual(savedRecord.automation.model, scheduledModel);
-
-  const catalog = async (capabilities: string) => {
-    const response = await call("/automations/catalog", {}, capabilities);
-    assert.equal(response.status, 200, await response.clone().text());
-    const data: unknown = await response.json();
-    assert.ok(Value.Check(ProtectedAutomationCatalogSchema, data));
-    return data.capabilities.automations.chat;
-  };
-  assert.equal((await catalog(negotiated))?.authoringModels, true);
-  assert.equal((await catalog(legacy))?.authoringModels, undefined);
-  assert.equal(
-    (await catalog("automations-chat-v1, automation-authoring-models-v1"))?.authoringModels,
-    undefined,
-  );
-});
-
-void test("automation authoring chats hold a server binding and save only the sent draft", async (t) => {
-  const stateDir = path.resolve(".artifacts", `automation-authoring-${randomUUID()}`);
-  await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
-  await prepareProtectedSharedState(stateDir, () => {});
-  const origin = "https://authoring.example";
-  const expiresAt = Date.now() + 120_000;
-  const away = Promise.withResolvers<void>();
-  const writeReply = Promise.withResolvers<void>();
-  const replyWritten = Promise.withResolvers<void>();
-  const options: Parameters<typeof createProtectedHttp>[0] = {
-    origin,
-    stateDir,
-    accessIssuer: "https://identity.example",
-    directory: { issuer: "https://identity.example", allowedSubjects: ["alice", "bob"] },
-    usersRoot: await root(stateDir),
-    verifyIdentity: async (request: Request) => {
-      const subject = request.headers.get("cookie")?.slice("synthetic=".length);
-      if (subject !== "alice" && subject !== "bob") {
-        throw new ProtectedError(401, "unauthorized", "Sign in.");
-      }
-      return {
-        issuer: "https://identity.example",
-        subject,
-        kind: "human" as const,
-        sessionId: request.headers.get("x-synthetic-session") ?? subject,
-        expiresAt,
-        assertCurrent() {},
-        async revalidate() {},
-      };
-    },
-    agentExtensions: [protectedResearchAgent],
-    maxChatsPerUser: 10,
-    maxFileBytes: 64_000,
-    storageLimits: { globalBytes: 4_000_000, userBytes: 2_000_000, freeFloorBytes: 1 },
-    turns: {
-      models: [
-        {
-          provider: "sparky" as const,
-          id: "synthetic-sparky",
-          label: "Synthetic Sparky",
-          thinking: { levels: ["low" as const], default: "low" as const },
-          contextSizes: { options: [128_000, 256_000], default: 128_000 },
-        },
-      ],
-      async run(turn) {
-        if (turn.input.text === "Seed the Research topic.") {
-          const research = turn.researchTopics;
-          assert.ok(research);
-          await research.withMutationAdmission((assertAdmission, admission) =>
-            research.ledger.run(
-              (scope) =>
-                scope.execute({
-                  type: "request",
-                  input: {
-                    request: {
-                      action: "add",
-                      id: "course-watch",
-                      title: "Course watch",
-                      completionRule: "The provider publishes an open seat.",
-                    },
-                    now: Date.now(),
-                  },
-                }),
-              assertAdmission,
-              true,
-              admission,
-            ),
-          );
-        }
-        const tools = turn.automationDraft;
-        if (tools) {
-          const current = turn.input.text.includes("update") ? await tools.read() : undefined;
-          if (turn.input.text === "update while away") {
-            away.resolve();
-            await writeReply.promise;
-          }
-          // One model message may carry parallel tool calls; the bindings must order them.
-          await Promise.all([
-            current
-              ? tools.update({ draft: { ...current.draft, name: "Revised by chat" } })
-              : undefined,
-            turn.input.text.includes("save")
-              ? tools.save({ draftRevision: turn.input.text.match(/ (\d+)$/u)?.[1] })
-              : undefined,
-          ]);
-        }
-        const text = turn.input.text.includes("update") ? "I revised your draft." : "Done.";
-        await turn.delta(text);
-        await appendTranscriptMessages(
-          { ...turn.target, sessionId: turn.id },
-          {
-            messages: [
-              { message: { role: "user", content: turn.input.text, timestamp: Date.now() } },
-              {
-                message: {
-                  role: "assistant",
-                  content: [{ type: "text", text }],
-                  api: "openai-completions",
-                  provider: "sparky",
-                  model: "synthetic-sparky",
-                  usage: makeZeroUsageSnapshot(),
-                  stopReason: "stop",
-                  timestamp: Date.now(),
-                },
-              },
-            ],
-          },
-        );
-        if (turn.input.text === "update while away") {
-          replyWritten.resolve();
-        }
-      },
-      async steer() {
-        assert.fail("Authoring proof does not steer an agent.");
-      },
-    },
-  };
-  let app = createProtectedHttp(options);
-  t.after(async () => {
-    writeReply.resolve();
-    await app.shutdown();
-  });
-  const negotiated = "automations-chat-v1, automations-authoring-v1";
-  const call = (subject: string, route: string, init?: RequestInit, capabilities = negotiated) =>
-    app.fetch(
-      new Request(`${origin}/api/protected/v1${route}`, {
-        ...init,
-        headers: {
-          origin,
-          cookie: `synthetic=${subject}`,
-          "content-type": "application/json",
-          "x-alcove-capabilities": capabilities,
-          ...init?.headers,
-        },
-      }),
-    );
-  const profiles: Record<string, string> = {};
-  for (const subject of ["alice", "bob"]) {
-    assert.equal(
-      await addProtectedSubject(stateDir, { issuer: "https://identity.example", subject }),
-      "added",
-    );
-    profiles[subject] = (await (await call(subject, "/me")).json()).user.id;
-  }
-  const draft = {
-    name: "Synthetic authoring draft",
-    instructions: "Summarize public project updates.",
-    whenToNotify: "Only when there is a meaningful update.",
-    agentId: "grogu",
-    model: { provider: "sparky" as const, id: "synthetic-sparky" },
-    thinking: "low" as const,
-    schedule: { kind: "every" as const, everyMs: 60_000 },
-  };
-  const turn = async (
-    subject: string,
-    chatId: string,
-    text: string,
-    authoring?: Record<string, unknown>,
-    capabilities = negotiated,
-  ) => {
-    const response = await call(
-      subject,
-      `/chats/${chatId}/turns`,
-      {
-        method: "POST",
-        headers: { "x-grogu-profile": profiles[subject]! },
-        body: JSON.stringify({ provider: "sparky", text, ...(authoring ? { authoring } : {}) }),
-      },
-      capabilities,
-    );
-    const raw = await response.text();
-    if (response.status !== 200) {
-      const events: ProtectedAuthoringTurnEvent[] = [];
-      return { status: response.status, code: JSON.parse(raw).error.code as string, events };
-    }
-    const events = raw
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as ProtectedAuthoringTurnEvent);
-    return { status: 200, code: undefined, events };
-  };
-  const ofType = <T extends ProtectedAuthoringTurnEvent["type"]>(
-    events: ProtectedAuthoringTurnEvent[],
-    type: T,
-  ) =>
-    events.filter(
-      (event): event is Extract<ProtectedAuthoringTurnEvent, { type: T }> => event.type === type,
-    );
-  const listAutomations = async () =>
-    (await (await call("alice", "/automations")).json()).automations as { id: string }[];
-
-  const plainCatalog = await (
-    await call("alice", "/automations/catalog", {}, "automations-chat-v1")
-  ).json();
-  assert.equal(plainCatalog.capabilities.automations.chat.authoring, undefined);
-  const catalog = await (await call("alice", "/automations/catalog")).json();
-  assert.equal(catalog.capabilities.automations.chat.authoring, true);
-  assert.equal(
-    (await call("alice", "/automations/authoring", { method: "POST" }, "automations-chat-v1"))
-      .status,
-    404,
-  );
-
-  // The first message creates an unsaved Grogu chat; nothing is saved or scheduled.
-  const created = await call("alice", "/automations/authoring", { method: "POST" });
-  assert.equal(created.status, 201);
-  const { chat } = await created.json();
-  assert.deepEqual(chat.authoring, { kind: "automation" });
-  assert.equal(chat.selectedAgentId, "grogu");
-  assert.deepEqual(await listAutomations(), []);
-  const agentSwitch = await call("alice", `/chats/${chat.id}/agent`, {
-    method: "PATCH",
-    headers: { "if-match": chat.version },
-    body: JSON.stringify({ selectedAgentId: "grogu" }),
-  });
-  assert.equal(agentSwitch.status, 409);
-  assert.equal((await agentSwitch.json()).error.code, "authoring_chat");
-
-  // The server-held binding, not the body, decides whether a turn may author.
-  assert.equal((await turn("alice", chat.id, "Hello")).code, "authoring_required");
-  assert.equal(
-    (await turn("alice", chat.id, "Hello", { draft, draftRevision: "1" }, "automations-chat-v1"))
-      .code,
-    "authoring_required",
-  );
-  assert.equal((await turn("bob", chat.id, "Hello", { draft, draftRevision: "1" })).status, 404);
-  const { chat: ordinary } = await (
-    await call("alice", "/chats", { method: "POST", body: "{}" })
-  ).json();
-  assert.equal(
-    (await turn("alice", ordinary.id, "Hello", { draft, draftRevision: "1" })).status,
-    400,
-  );
-  assert.equal(
-    (await turn("alice", chat.id, "Hello", { draft, draftRevision: "1", automationVersion: "1" }))
-      .status,
-    400,
-  );
-
-  const updated = await turn("alice", chat.id, "Please update", { draft, draftRevision: "4" });
-  assert.deepEqual(ofType(updated.events, "automation-draft-update"), [
-    {
-      type: "automation-draft-update",
-      baseDraftRevision: "4",
-      draftRevision: "5",
-      draft: { ...draft, name: "Revised by chat" },
-    },
-  ]);
-  assert.deepEqual(await listAutomations(), []);
-  const changedThenSaved = await turn("alice", chat.id, "Please update and save", {
-    draft,
-    draftRevision: "5",
-  });
-  assert.deepEqual(ofType(changedThenSaved.events, "automation-save-refused"), [
-    { type: "automation-save-refused", draftRevision: "5", reason: "draft_changed" },
-  ]);
-  const staleSave = await turn("alice", chat.id, "Please save 4", { draft, draftRevision: "5" });
-  assert.deepEqual(ofType(staleSave.events, "automation-save-refused"), [
-    { type: "automation-save-refused", draftRevision: "5", reason: "draft_changed" },
-  ]);
-  assert.deepEqual(await listAutomations(), []);
-  // A starter draft's [bracketed] placeholders must be replaced before chat can save it.
-  const unfinished = await turn("alice", chat.id, "Please save 5", {
-    draft: { ...draft, instructions: "Check the forecast for [your town or area]." },
-    draftRevision: "5",
-  });
-  assert.deepEqual(ofType(unfinished.events, "automation-save-refused"), [
-    { type: "automation-save-refused", draftRevision: "5", reason: "invalid" },
-  ]);
-  assert.deepEqual(await listAutomations(), []);
-
-  // A first save that stopped before binding left its record under the chat id; a retry reuses it.
-  const orphan = await createProtectedAutomationWithAdmission(
-    captureProtectedStateWorkerContext(stateDir),
-    {
-      profileId: profiles.alice!,
-      definition: { ...draft, name: "Saved before binding" },
-      now: Date.now(),
-      automationId: chat.id,
-    },
-    { profileId: profiles.alice!, assertCurrent() {} },
-  );
-  assert.ok(orphan.status === "created");
-  const interrupted = await turn("alice", chat.id, "Please save 6", { draft, draftRevision: "6" });
-  assert.deepEqual(ofType(interrupted.events, "automation-save-refused"), [
-    {
-      type: "automation-save-refused",
-      draftRevision: "6",
-      reason: "version_mismatch",
-      currentVersion: String(orphan.automation.definitionRevision),
-    },
-  ]);
-  assert.deepEqual(ofType(interrupted.events, "automation-saved"), []);
-  assert.deepEqual(
-    (await listAutomations()).map(({ id }) => id),
-    [chat.id],
-  );
-  const bound = (await (await call("alice", "/chats")).json()).chats.find(
-    ({ id }: { id: string }) => id === chat.id,
-  );
-  assert.deepEqual(bound.authoring, { kind: "automation", automationId: chat.id });
-  // Released clients parse chats against strict V1 schemas without the authoring field.
-  const v1Chats = (await (await call("alice", "/chats", {}, "automations-chat-v1")).json()).chats;
-  assert.ok(v1Chats.some(({ id }: { id: string }) => id === chat.id));
-  assert.ok(v1Chats.every((summary: object) => !("authoring" in summary)));
-  const v1Chat = (
-    await (await call("alice", `/chats/${chat.id}`, {}, "automations-chat-v1")).json()
-  ).chat;
-  assert.equal("authoring" in v1Chat, false);
-  const savedEvent = {
-    automation: { version: String(orphan.automation.definitionRevision) },
-  };
-
-  // A bound chat requires the record version it was opened against.
-  assert.equal(
-    (await turn("alice", chat.id, "Hello", { draft, draftRevision: "7" })).code,
-    "version_required",
-  );
-  assert.equal((await turn("alice", ordinary.id, "Seed the Research topic.")).status, 200);
-  const researchDraft = { ...draft, researchTopicIds: ["course-watch"] };
-  const researchCapabilities = `${negotiated}, automation-research-topics-v1`;
-  const resaved = await turn(
-    "alice",
-    chat.id,
-    "Please save",
-    { draft: researchDraft, draftRevision: "7", automationVersion: savedEvent.automation.version },
-    researchCapabilities,
-  );
-  const [resavedEvent] = ofType(resaved.events, "automation-saved");
-  assert.ok(resavedEvent);
-  assert.equal(resavedEvent.automation.name, draft.name);
-  assert.equal(resavedEvent.automation.enabled, false);
-  assert.deepEqual(resavedEvent.automation.researchTopicIds, ["course-watch"]);
-  assert.notEqual(resavedEvent.automation.version, savedEvent.automation.version);
-  assert.equal(
-    (
-      await turn("alice", chat.id, "Hello", {
-        draft,
-        draftRevision: "8",
-        automationVersion: savedEvent.automation.version,
-      })
-    ).status,
-    412,
-  );
-  const clearFollows = await turn(
-    "alice",
-    chat.id,
-    "Please save",
-    {
-      draft: { ...researchDraft, researchTopicIds: [] },
-      draftRevision: "9",
-      automationVersion: resavedEvent.automation.version,
-    },
-    researchCapabilities,
-  );
-  assert.equal(ofType(clearFollows.events, "automation-saved").length, 1);
-  const { automation: cleared } = await (
-    await call("alice", `/automations/${chat.id}`, {}, researchCapabilities)
-  ).json();
-  assert.equal(cleared.researchTopicIds, undefined);
-
-  // Saved items reopen their one bound chat; other members cannot see or bind them.
-  const reopened = await call("alice", `/automations/${chat.id}/authoring`, { method: "POST" });
-  assert.equal(reopened.status, 200);
-  assert.equal((await reopened.json()).chat.id, chat.id);
-  assert.equal(
-    (await call("bob", `/automations/${chat.id}/authoring`, { method: "POST" })).status,
-    404,
-  );
-  const formSaved = (
-    await (
-      await call("alice", "/automations", { method: "POST", body: JSON.stringify(draft) })
-    ).json()
-  ).automation;
-  const contextCapability = `${negotiated}, automations-context-v1`;
-  const legacyAutomation = await (
-    await call("alice", `/automations/${formSaved.id}`, {}, contextCapability)
-  ).json();
-  assert.equal(legacyAutomation.automation.contextAccess, "member");
-  const finished = await commitProtectedAutomationFinishedResult(
-    stateDir,
-    {
-      automationId: formSaved.id,
-      definitionRevision: Number(formSaved.version),
-      centralOwnerProfileId: profiles.alice!,
-      jobId: "synthetic-job",
-      runAtMs: 1_000,
-      runId: randomUUID(),
-      completedAtMs: 2_000,
-      automationName: draft.name,
-      privateFinalText: "Synthetic result.",
-      transcript: { sessionKey: "synthetic-session", sessionId: randomUUID() },
-    },
-    {
-      profileId: profiles.alice!,
-      revalidate: async () => {},
-      assertCurrent: () => {},
-      enrollPublication: () => ({ finish: () => {} }),
-      reserveStorage: async () => ({ settle: () => {}, release: () => {} }),
-      retainUncertainCommit: () => {
-        assert.fail("Unexpected uncertain result commit.");
-      },
-    },
-  );
-  assert.equal(finished.status, "created");
-  if (finished.status !== "created") {
-    throw new Error("Synthetic result was not saved.");
-  }
-  const runsPath = `/automations/${formSaved.id}/runs`;
-  const runCapabilities = `${negotiated}, automation-results-v1`;
-  assert.equal((await call("alice", runsPath)).status, 404);
-  const runs = await call("alice", runsPath, {}, runCapabilities);
-  assert.equal(runs.status, 200);
-  assert.equal((await runs.json()).runs[0].text, "Synthetic result.");
-  const result = await call("alice", `${runsPath}/${finished.id}`, {}, runCapabilities);
-  assert.equal(result.status, 200);
-  assert.equal((await result.json()).run.id, finished.id);
-  assert.equal((await call("bob", runsPath, {}, runCapabilities)).status, 404);
-  assert.equal((await call("bob", `${runsPath}/${finished.id}`, {}, runCapabilities)).status, 404);
-  const first = await call("alice", `/automations/${formSaved.id}/authoring`, { method: "POST" });
-  assert.equal(first.status, 201);
-  const firstBody = await first.json();
-  assert.deepEqual(firstBody.chat.authoring, { kind: "automation", automationId: formSaved.id });
-  assert.equal(firstBody.automation.version, formSaved.version);
-  const again = await call("alice", `/automations/${formSaved.id}/authoring`, { method: "POST" });
-  assert.equal((await again.json()).chat.id, firstBody.chat.id);
-
-  // A form save from an unsaved authoring chat saves under that chat and binds it.
-  const formChat = (
-    await (await call("alice", "/automations/authoring", { method: "POST" })).json()
-  ).chat;
-  await app.startAutomations(() => {});
-  const recovery = `${negotiated}, automations-draft-recovery-v1, automations-pacing-v1`;
-  const isolatedRecovery = `${recovery}, automations-context-v1`;
-  const formSave = (subject: string, chatId: string, capabilities = negotiated, sent = draft) =>
-    call(
-      subject,
-      "/automations",
-      {
-        method: "POST",
-        headers: { "x-alcove-authoring-chat": chatId },
-        body: JSON.stringify(sent),
-      },
-      capabilities,
-    );
-  assert.equal((await formSave("alice", formChat.id, "automations-chat-v1")).status, 404);
-  assert.equal((await formSave("bob", formChat.id)).status, 404);
-  const seeded = await turn(
-    "alice",
-    formChat.id,
-    "Resume",
-    { draft, draftRevision: "1" },
-    isolatedRecovery,
-  );
-  assert.equal(seeded.events.at(-1)?.type, "done");
-  const formBound = await formSave("alice", formChat.id, isolatedRecovery);
-  assert.equal(formBound.status, 201);
-  const formBoundAutomation = (await formBound.json()).automation;
-  assert.equal(formBoundAutomation.id, formChat.id);
-  assert.equal(formBoundAutomation.enabled, false);
-  assert.equal(formBoundAutomation.contextAccess, "isolated");
-  const formReopened = await call("alice", `/automations/${formChat.id}/authoring`, {
-    method: "POST",
-  });
-  assert.equal(formReopened.status, 200);
-  assert.deepEqual((await formReopened.json()).chat.authoring, {
-    kind: "automation",
-    automationId: formChat.id,
-  });
-  const rebound = await formSave("alice", formChat.id);
-  assert.equal(rebound.status, 409);
-  assert.equal((await rebound.json()).error.code, "authoring_bound");
-
-  const chatSaved = (
-    await (await call("alice", "/automations/authoring", { method: "POST" })).json()
-  ).chat;
-  const savedIsolated = await turn(
-    "alice",
-    chatSaved.id,
-    "Please save 1",
-    { draft, draftRevision: "1" },
-    contextCapability,
-  );
-  assert.equal(
-    ofType(savedIsolated.events, "automation-saved")[0]?.automation.contextAccess,
-    "isolated",
-  );
-
-  const recoveryCatalog = await (await call("alice", "/automations/catalog", {}, recovery)).json();
-  assert.ok(Value.Check(ProtectedDraftRecoveryCatalogSchema, recoveryCatalog));
-  assert.equal(catalog.capabilities.automations.chat.draftRecovery, undefined);
-  assert.equal(
-    (
-      await call(
-        "alice",
-        "/automations/authoring",
-        {
-          method: "POST",
-          headers: { "x-grogu-profile": profiles.bob! },
-          body: JSON.stringify({ draft }),
-        },
-        recovery,
-      )
-    ).status,
-    403,
-  );
-  const createDraft = await call("alice", "/automations/authoring", {
-    method: "POST",
-    headers: { "x-alcove-capabilities": recovery, "x-grogu-profile": profiles.alice! },
-    body: JSON.stringify({ draft }),
-  });
-  assert.equal(createDraft.status, 201, await createDraft.clone().text());
-  const { chat: draftChat } = await createDraft.json();
-  const route = `/chats/${draftChat.id}`;
-  const read = async () =>
-    (
-      await call(
-        "alice",
-        route,
-        { headers: { "x-synthetic-session": "signed-in-again" } },
-        recovery,
-      )
-    ).json();
-  assert.deepEqual((await read()).authoringDraft, { draft, draftRevision: "1" });
-  assert.equal((await read()).authoringBusy, false);
-  // Draft cards are placed by message position, so an authoring chat is always read whole.
-  const paged = await (
-    await call("alice", `${route}?limit=1`, {}, `${recovery}, chat-pages-v1`)
-  ).json();
-  assert.equal("page" in paged, false);
-  assert.deepEqual(paged.authoringDraft, { draft, draftRevision: "1" });
-  const listed = (await (await call("alice", "/chats", {}, recovery)).json()).chats;
-  assert.equal(listed.find((item: { id: string }) => item.id === draftChat.id)?.title, draft.name);
-  const legacy = await (await call("alice", route)).json();
-  assert.equal("authoringDraft" in legacy || "authoringBusy" in legacy, false);
-  assert.equal((await call("bob", route, {}, recovery)).status, 404);
-  const edited = {
-    ...draft,
-    instructions: "Summarize public library updates.",
-    pacing: { minMs: 60_000, maxMs: 300_000 },
-  };
-  const checkpoint = (subject: string, baseDraftRevision: string, profileId = profiles[subject]!) =>
-    call(
-      subject,
-      `${route}/authoring-draft`,
-      {
-        method: "PUT",
-        headers: { "x-grogu-profile": profileId },
-        body: JSON.stringify({ baseDraftRevision, draft: edited }),
-      },
-      recovery,
-    );
-  assert.equal((await checkpoint("bob", "1")).status, 404);
-  assert.equal((await checkpoint("alice", "1", profiles.bob)).status, 403);
-  assert.deepEqual(await (await checkpoint("alice", "1")).json(), {
-    draft: edited,
-    draftRevision: "2",
-  });
-  assert.equal((await checkpoint("alice", "1")).status, 412);
-  const legacyRecovery = `${negotiated}, automations-draft-recovery-v1`;
-  const legacyOverwrite = await call(
-    "alice",
-    `${route}/authoring-draft`,
-    {
-      method: "PUT",
-      headers: { "x-grogu-profile": profiles.alice! },
-      body: JSON.stringify({ baseDraftRevision: "2", draft }),
-    },
-    legacyRecovery,
-  );
-  assert.equal(legacyOverwrite.status, 409);
-  assert.equal((await legacyOverwrite.json()).error.code, "pacing_unavailable");
-  assert.equal(
-    (await turn("alice", draftChat.id, "stale", { draft, draftRevision: "2" }, recovery)).code,
-    "draft_mismatch",
-  );
-  const disconnected = new AbortController();
-  const pending = await call(
-    "alice",
-    `${route}/turns`,
-    {
-      method: "POST",
-      signal: disconnected.signal,
-      headers: { "x-grogu-profile": profiles.alice! },
-      body: JSON.stringify({
-        provider: "sparky",
-        text: "update while away",
-        authoring: { draft: edited, draftRevision: "2" },
-      }),
-    },
-    recovery,
-  );
-  assert.equal(pending.status, 200);
-  await away.promise;
-  disconnected.abort();
-  await pending.body!.cancel();
-  const during = await read();
-  assert.equal(during.authoringBusy, true);
-  assert.equal(during.activeRun, undefined);
-  assert.equal((await checkpoint("alice", "2")).status, 409);
-  writeReply.resolve();
-  await replyWritten.promise;
-  // A reconnected client polls the owner route instead of subscribing to the lost stream.
-  let settled = await read();
-  while (settled.authoringBusy) {
-    settled = await read();
-  }
-  assert.equal(settled.chat.messages.at(-1)?.status, "complete");
-  // Reconstruct the HTTP service over the same isolated SQLite state, not a client cache.
-  await app.shutdown();
-  app = createProtectedHttp(options);
-  await app.startAutomations(() => {});
-  const recovered = await read();
-  assert.ok(Value.Check(ProtectedDraftRecoveryChatSchema, recovered));
-  const snapshot = { draft: { ...edited, name: "Revised by chat" }, draftRevision: "3" };
-  assert.equal(recovered.authoringBusy, false);
-  assert.deepEqual(recovered.authoringDraft, snapshot);
-  assert.equal(recovered.chat.messages.at(-1)?.text, "I revised your draft.");
-  assert.equal(
-    (await listAutomations()).some(({ id }) => id === draftChat.id),
-    false,
-  );
-  assert.equal((await formSave("alice", draftChat.id, recovery)).status, 412);
-  const continued = await turn("alice", draftChat.id, "continue and update", snapshot, recovery);
-  assert.equal(ofType(continued.events, "automation-draft-update")[0]?.draftRevision, "4");
-  assert.equal(continued.events.at(-1)?.type, "done");
-
-  // A first save can commit an older definition before it binds the chat.
-  const earlier = await createProtectedAutomationWithAdmission(
-    captureProtectedStateWorkerContext(stateDir),
-    { profileId: profiles.alice!, definition: draft, now: Date.now(), automationId: draftChat.id },
-    { profileId: profiles.alice!, assertCurrent() {} },
-  );
-  assert.equal(earlier.status, "created");
-  const latest = { ...snapshot, draftRevision: "4" };
-  const saveConflict = await turn("alice", draftChat.id, "Please save 4", latest, recovery);
-  assert.equal(
-    ofType(saveConflict.events, "automation-save-refused")[0]?.reason,
-    "version_mismatch",
-  );
-  assert.equal((await formSave("alice", draftChat.id, recovery, latest.draft)).status, 412);
-  assert.equal(
-    (await call("alice", `/automations/${draftChat.id}/authoring`, { method: "POST" }, recovery))
-      .status,
-    412,
-  );
-  const afterConflict = await read();
-  assert.deepEqual(afterConflict.chat.authoring, { kind: "automation" });
-  assert.deepEqual(afterConflict.authoringDraft, latest);
-
-  const intraday = `${recovery}, automations-intraday-v1, automation-runs-v1`;
-  const legacyIntraday = `${recovery}, automation-runs-v1`;
-  const legacyIntradayCatalog = await (
-    await call("alice", "/automations/catalog", {}, legacyIntraday)
-  ).json();
-  assert.ok(Value.Check(ProtectedDraftRecoveryCatalogSchema, legacyIntradayCatalog));
-  const intradayCatalog = await (await call("alice", "/automations/catalog", {}, intraday)).json();
-  assert.ok(Value.Check(ProtectedIntradayAutomationCatalogSchema, intradayCatalog));
-  assert.deepEqual(intradayCatalog.schedule.intraday, {
-    minuteList: { minimum: 0, maximum: 59 },
-    step: { minimum: 2, maximum: 59 },
-    hourRange: { minimum: 0, maximum: 23 },
-  });
-  const schedule: Extract<ProtectedAutomationDraft["schedule"], { kind: "cron" }> = {
-    kind: "cron",
-    expr: "30,05 * * * *",
-    tz: "America/Los_Angeles",
-  };
-  const intradayDraft = { ...draft, schedule };
-  const submit = (endpoint: string, capabilities: string, candidate = intradayDraft) =>
-    call("alice", endpoint, { method: "POST", body: JSON.stringify(candidate) }, capabilities);
-  const validate = async (capabilities: string, expr: string) =>
-    (
-      await submit("/automations/drafts/validate", capabilities, {
-        ...intradayDraft,
-        schedule: { ...schedule, expr },
-      })
-    ).json();
-  assert.equal((await validate(legacyIntraday, schedule.expr)).valid, false);
-  assert.equal((await validate(intraday, "*/1 * * * *")).errors[0].code, "unsupported_schedule");
-  assert.equal((await validate(intraday, "*/59 0-23 * * *")).valid, true);
-  assert.equal((await submit("/automations", legacyIntraday)).status, 422);
-  const direct = await submit("/automations", intraday);
-  assert.equal(direct.status, 201, await direct.clone().text());
-  const directAutomation = (await direct.json()).automation;
-  assert.deepEqual(directAutomation.schedule, { ...schedule, expr: "5,30 * * * *" });
-  const patch = (
-    subject: string,
-    id: string,
-    version: string | undefined,
-    fields: Record<string, unknown>,
-    capabilities = legacyIntraday,
-  ) =>
-    call(
-      subject,
-      `/automations/${id}`,
-      {
-        method: "PATCH",
-        headers: version === undefined ? {} : { "if-match": version },
-        body: JSON.stringify(fields),
-      },
-      capabilities,
-    );
-  const replacement = { ...schedule, expr: "*/15 8-17 * * *" };
-  assert.equal(
-    (await patch("alice", directAutomation.id, directAutomation.version, { schedule: replacement }))
-      .status,
-    422,
-  );
-  const replaced = await patch(
-    "alice",
-    directAutomation.id,
-    directAutomation.version,
-    { schedule: replacement },
-    intraday,
-  );
-  assert.equal(replaced.status, 200, await replaced.clone().text());
-  assert.deepEqual((await replaced.json()).automation.schedule, replacement);
-
-  // Seed the historic bytes so the pause assertion catches accidental normalization.
-  const historic = await createProtectedAutomationWithAdmission(
-    captureProtectedStateWorkerContext(stateDir),
-    { profileId: profiles.alice!, definition: intradayDraft, now: Date.now() },
-    { profileId: profiles.alice!, assertCurrent() {} },
-  );
-  assert.ok(historic.status === "created");
-  const { id: historicId, definitionRevision } = historic.automation;
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
-  const enabled = await patch(
-    "alice",
-    historicId,
-    String(definitionRevision),
-    { enabled: true },
-    intraday,
-  );
-  assert.equal(enabled.status, 200, await enabled.clone().text());
-  const active = (await enabled.json()).automation;
-  assert.equal(active.state, "active");
-  assert.ok(active.nextCheckAt);
-  const activeLegacy = await (
-    await call("alice", `/automations/${historicId}`, {}, legacyIntraday)
-  ).json();
-  assert.deepEqual(activeLegacy.automation.schedule, schedule);
-  const pause = { enabled: false };
-  assert.equal((await patch("alice", historicId, undefined, pause)).status, 428);
-  assert.equal((await patch("bob", historicId, active.version, pause)).status, 404);
-  const stalePause = await patch("alice", historicId, String(definitionRevision), pause);
-  assert.equal(stalePause.status, 412);
-  assert.equal((await stalePause.json()).error.code, "version_mismatch");
-  assert.equal(
-    (await patch("alice", historicId, active.version, { ...pause, name: "Do not rename" })).status,
-    422,
-  );
-  const paused = await patch("alice", historicId, active.version, pause);
-  assert.equal(paused.status, 200, await paused.clone().text());
-  const pausedRecord = (await paused.json()).automation;
-  assert.equal(pausedRecord.state, "paused");
-  assert.equal(pausedRecord.nextCheckAt, null);
-  assert.deepEqual(pausedRecord.schedule, schedule);
-  assert.equal(
-    (await patch("alice", historicId, pausedRecord.version, { enabled: true })).status,
-    422,
-  );
-  t.mock.timers.reset();
-
-  const intradayAuthoring = { draft: intradayDraft, draftRevision: "1" };
-  const intradayChatCreate = await call(
-    "alice",
-    "/automations/authoring",
-    {
-      method: "POST",
-      headers: { "x-grogu-profile": profiles.alice! },
-      body: JSON.stringify({ draft: intradayDraft }),
-    },
-    intraday,
-  );
-  assert.equal(intradayChatCreate.status, 201, await intradayChatCreate.clone().text());
-  const { chat: intradayChat } = await intradayChatCreate.json();
-  assert.equal(
-    (await turn("alice", intradayChat.id, "Please save 1", intradayAuthoring, legacyIntraday)).code,
-    "intraday_unavailable",
-  );
-  const intradaySave = await turn(
-    "alice",
-    intradayChat.id,
-    "Please save 1",
-    intradayAuthoring,
-    intraday,
-  );
-  const intradaySaved = ofType(intradaySave.events, "automation-saved")[0]?.automation;
-  assert.ok(intradaySaved);
-  assert.equal(intradaySaved.id, intradayChat.id);
-  assert.equal(intradaySaved.enabled, false);
-  assert.deepEqual(intradaySaved.schedule, { ...schedule, expr: "5,30 * * * *" });
-
-  const legacyModelSettings = `${intraday}, automations-models-v1`;
-  const modelSettings = `${legacyModelSettings}, automations-model-settings-v1`;
-  const settingsSave = await turn(
-    "alice",
-    intradayChat.id,
-    "Please save",
-    {
-      draft: { ...intradayDraft, contextSize: 256_000 },
-      draftRevision: "2",
-      automationVersion: intradaySaved.version,
-    },
-    modelSettings,
-  );
-  const settingsSaved = ofType(settingsSave.events, "automation-saved")[0]?.automation;
-  assert.ok(settingsSaved, JSON.stringify(settingsSave));
-  assert.equal(settingsSaved.contextSize, 256_000);
-
-  const legacySave = await turn(
-    "alice",
-    intradayChat.id,
-    "Please save",
-    {
-      draft: { ...intradayDraft, name: "Renamed without model settings" },
-      draftRevision: "3",
-      automationVersion: settingsSaved.version,
-    },
-    legacyModelSettings,
-  );
-  assert.ok(
-    ofType(legacySave.events, "automation-saved")[0]?.automation,
-    JSON.stringify(legacySave),
-  );
-  const refreshed = (
-    await (await call("alice", `/automations/${intradayChat.id}`, {}, modelSettings)).json()
-  ).automation;
-  assert.equal(refreshed.contextSize, 256_000);
 });

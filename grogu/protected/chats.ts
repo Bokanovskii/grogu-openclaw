@@ -27,6 +27,7 @@ import {
   ProtectedAutomationAlertSchema,
   ProtectedAutomationReplyContextSchema,
   ProtectedAutomationCreationReceiptSchema,
+  ProtectedAutomationProposalSchema,
   isProtectedAutomationReplyRequest,
   isProtectedAutomationStartRequest,
   type ProtectedAutomationAlert,
@@ -34,6 +35,7 @@ import {
   type ProtectedAutomationReplyRequest,
   type ProtectedAutomationStartRequest,
   type ProtectedAutomationCreationReceipt,
+  type ProtectedAutomationProposal,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { classifyFailoverReason } from "../../src/agents/failover/classify.js";
 import { FailoverError } from "../../src/agents/failover/error.js";
@@ -44,10 +46,6 @@ import {
 } from "../../src/agents/sessions/transcript-write-budget.js";
 import { retireTransientSubagentRun } from "../../src/agents/subagents/registry/subagent-registry-transient-recovery.js";
 import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
-import {
-  boundConversationTitleSource,
-  normalizeConversationTitle,
-} from "../../src/auto-reply/reply/conversation-title.js";
 import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
 import {
   createSessionEntryWithTranscript,
@@ -337,6 +335,7 @@ function mainAlertText(
 export function mainJournalPost(input: {
   text: string;
   alert?: ProtectedAutomationAlert;
+  automationProposal?: ProtectedAutomationProposal;
   allowRoutineAlert?: true;
   operation?: SdkJournalImportedMessage["operation"];
 }): Omit<SdkJournalImportedMessage, "id" | "role" | "delivery"> & Pick<ProtectedMessage, "text"> {
@@ -350,6 +349,7 @@ export function mainJournalPost(input: {
     text,
     status: "complete",
     ...(input.alert && { automationAlert: input.alert }),
+    ...(input.automationProposal && { automationProposal: input.automationProposal }),
     ...(input.operation && { operation: input.operation }),
     ...(input.operation?.kind === "creationReceipt" && {
       automationCreated: input.operation.receipt,
@@ -396,7 +396,7 @@ function readJournalOperation(
   return undefined;
 }
 
-export function readAuthoringDraft(entry: SessionEntry): ProtectedAuthoringDraft | undefined {
+function readAuthoringDraft(entry: SessionEntry): ProtectedAuthoringDraft | undefined {
   const value = entry.pluginExtensions?.[AUTOMATIONS_CHAT_PLUGIN_ID]?.draft;
   if (value === undefined) {
     return undefined;
@@ -406,8 +406,6 @@ export function readAuthoringDraft(entry: SessionEntry): ProtectedAuthoringDraft
   }
   return value;
 }
-
-export const blankAutomationDraftName = "New automation";
 
 export function chatTitleFromFirstInput(text: string): string {
   const plain = stripMarkdown(text, { stripHtml: true, linkStyle: "label" })
@@ -424,44 +422,8 @@ export function chatTitleFromFirstInput(text: string): string {
   return space > 0 ? prefix.slice(0, space) : prefix;
 }
 
-/** A local name for an unnamed automation draft from the member's first request; no model call. */
-export function automationNameFromRequest(text: string): string | null {
-  const source = boundConversationTitleSource(text);
-  if (!source || source.startsWith("/")) {
-    return null;
-  }
-  const title = normalizeConversationTitle(source)?.replace(/[\s.,;:!?]+$/u, "");
-  return title ? title.charAt(0).toUpperCase() + title.slice(1) : null;
-}
-
-function requestNameOf(entry: SessionEntry): string | undefined {
-  const value = entry.pluginExtensions?.[AUTOMATIONS_CHAT_PLUGIN_ID]?.requestName;
-  return typeof value === "string" ? value : undefined;
-}
-
 function draftBytes(snapshot: ProtectedAuthoringDraft | undefined) {
   return snapshot ? Buffer.byteLength(JSON.stringify(snapshot)) : 0;
-}
-
-function draftExtension(
-  extensions: SessionEntry["pluginExtensions"],
-  draft?: ProtectedAuthoringDraft,
-) {
-  const state = { ...extensions?.[AUTOMATIONS_CHAT_PLUGIN_ID] };
-  if (draft) {
-    state.draft = draft;
-  } else {
-    delete state.draft;
-  }
-  return { ...extensions, [AUTOMATIONS_CHAT_PLUGIN_ID]: state };
-}
-
-export function draftMismatch() {
-  return new ProtectedError(
-    412,
-    "draft_mismatch",
-    "The draft changed. Reopen it before continuing.",
-  );
 }
 
 function sideOf(entry: SessionEntry) {
@@ -1369,6 +1331,21 @@ export function createProtectedChats(options: {
       }
       const content = transcriptText(message.content);
       const provider = typeof message.provider === "string" ? message.provider : undefined;
+      if (
+        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
+        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
+        message.model === "protected-automation-proposal" &&
+        Value.Check(ProtectedAutomationProposalSchema, message.protectedAutomationProposal)
+      ) {
+        messages.push({
+          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
+          role: "assistant",
+          text: content,
+          status: "complete",
+          automationProposal: message.protectedAutomationProposal,
+        });
+        continue;
+      }
       if (
         provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
         message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
@@ -3004,6 +2981,7 @@ export function createProtectedChats(options: {
         alert?: ProtectedAutomationAlert;
         creationIntent?: ProtectedAutomationStartRequest;
         creationReceipt?: ProtectedAutomationCreationReceipt;
+        automationProposal?: ProtectedAutomationProposal;
         binding?: {
           requestId: string;
           request: ProtectedAutomationReplyRequest;
@@ -3023,6 +3001,7 @@ export function createProtectedChats(options: {
         protectedAutomationAlert?: ProtectedAutomationAlert;
         protectedAutomationCreateIntent?: ProtectedAutomationStartRequest;
         protectedAutomationCreated?: ProtectedAutomationCreationReceipt;
+        protectedAutomationProposal?: ProtectedAutomationProposal;
         protectedReplyBinding?: typeof input.binding;
       } = {
         role: "assistant",
@@ -3033,17 +3012,20 @@ export function createProtectedChats(options: {
           ? "protected-automation-create-intent"
           : input.creationReceipt
             ? "protected-automation-created"
-            : input.alert
-              ? "protected-automation-alert"
-              : input.binding
-                ? "protected-reply-binding"
-                : "protected-research-update",
+            : input.automationProposal
+              ? "protected-automation-proposal"
+              : input.alert
+                ? "protected-automation-alert"
+                : input.binding
+                  ? "protected-reply-binding"
+                  : "protected-research-update",
         usage: makeZeroUsageSnapshot(),
         stopReason: "stop",
         timestamp: Date.now(),
         ...(input.alert ? { protectedAutomationAlert: input.alert } : {}),
         ...(input.creationIntent ? { protectedAutomationCreateIntent: input.creationIntent } : {}),
         ...(input.creationReceipt ? { protectedAutomationCreated: input.creationReceipt } : {}),
+        ...(input.automationProposal && { protectedAutomationProposal: input.automationProposal }),
         ...(input.binding ? { protectedReplyBinding: input.binding } : {}),
       };
       const { alert } = input;
@@ -3885,7 +3867,7 @@ export function createProtectedChats(options: {
       authority: ProtectedChatAuthority,
       title: string | undefined = undefined,
       selectedAgentId = options.agentCatalog.defaultAgentId,
-      authoring?: { kind: "automation"; automationId?: string; snapshot?: ProtectedAuthoringDraft },
+      authoring?: { kind: "automation"; automationId?: string },
       automationRun?: { chatId: string; automationId: string },
       conversation?: {
         chatId: string;
@@ -3950,11 +3932,6 @@ export function createProtectedChats(options: {
               ...(authoring
                 ? {
                     protectedAuthoringKind: authoring.kind,
-                    ...(authoring.snapshot
-                      ? {
-                          pluginExtensions: draftExtension(undefined, authoring.snapshot),
-                        }
-                      : {}),
                     ...(authoring.automationId
                       ? { protectedAutomationId: authoring.automationId }
                       : {}),
@@ -4242,129 +4219,6 @@ export function createProtectedChats(options: {
           "This chat changed. Reload before changing its agent.",
         ),
       );
-    },
-    async checkpointDraft(
-      authority: ProtectedChatAuthority,
-      id: string,
-      baseDraftRevision: string | null,
-      draft: ProtectedAuthoringDraft["draft"],
-      charge: (bytes: number) => void,
-    ): Promise<ProtectedAuthoringDraft> {
-      const current = await readEntry(authority, id);
-      if (current.protectedAuthoringKind !== "automation" || current.protectedAutomationId) {
-        return missing();
-      }
-      const previous = readAuthoringDraft(current);
-      if ((previous?.draftRevision ?? null) !== baseDraftRevision) {
-        throw draftMismatch();
-      }
-      const draftRevision = String(BigInt(baseDraftRevision ?? "0") + 1n);
-      if (draftRevision.length > 16) {
-        throw new ProtectedError(409, "revision_limit", "This draft reached its revision limit.");
-      }
-      const snapshot = { draft, draftRevision };
-      charge(Math.max(0, draftBytes(snapshot) - draftBytes(previous)));
-      // A name derived from the first request is a placeholder until the draft names itself.
-      const derived = requestNameOf(current);
-      await updateMetadata(
-        authority,
-        id,
-        String(current.updatedAt),
-        {
-          ...(current.displayName === (previous?.draft.name ?? blankAutomationDraftName) ||
-          (derived !== undefined &&
-            current.displayName === derived &&
-            draft.name !== blankAutomationDraftName)
-            ? { displayName: draft.name }
-            : {}),
-          pluginExtensions: draftExtension(current.pluginExtensions, snapshot),
-        },
-        draftMismatch(),
-      );
-      return snapshot;
-    },
-    /** Names a still-unnamed automation draft from its first request; a member's name is kept. */
-    async nameAutomationDraftFromRequest(
-      authority: ProtectedChatAuthority,
-      id: string,
-      text: string,
-      charge: (bytes: number) => void,
-    ) {
-      const current = await readEntry(authority, id);
-      const name = automationNameFromRequest(text);
-      if (
-        !name ||
-        current.protectedAuthoringKind !== "automation" ||
-        current.protectedAutomationId ||
-        requestNameOf(current) !== undefined ||
-        (readAuthoringDraft(current)?.draft.name ?? blankAutomationDraftName) !==
-          blankAutomationDraftName ||
-        current.displayName !== blankAutomationDraftName
-      ) {
-        return;
-      }
-      charge(Buffer.byteLength(name) * 2);
-      const extensions = current.pluginExtensions;
-      await updateMetadata(
-        authority,
-        id,
-        String(current.updatedAt),
-        {
-          displayName: name,
-          pluginExtensions: {
-            ...extensions,
-            [AUTOMATIONS_CHAT_PLUGIN_ID]: {
-              ...extensions?.[AUTOMATIONS_CHAT_PLUGIN_ID],
-              requestName: name,
-            },
-          },
-        },
-        draftMismatch(),
-      );
-    },
-    /** Binds an unsaved authoring chat to its first saved automation; idempotent, never rebinds. */
-    async bindAutomation(
-      authority: ProtectedChatAuthority,
-      id: string,
-      automationId: string,
-      savedDraftMatches: (draft: ProtectedAuthoringDraft["draft"]) => boolean,
-    ): Promise<ProtectedChatSummary> {
-      // A running turn may advance the entry between the read and the guarded write.
-      for (let attempt = 0; ; attempt++) {
-        const current = await readEntry(authority, id);
-        if (current.protectedAutomationId === automationId) {
-          return summary(current);
-        }
-        const snapshot = readAuthoringDraft(current);
-        if (snapshot && !savedDraftMatches(snapshot.draft)) {
-          // A keyed create can find an earlier save. Do not consume a newer checkpoint.
-          return summary(current);
-        }
-        try {
-          return await updateMetadata(
-            authority,
-            id,
-            String(current.updatedAt),
-            {
-              protectedAutomationId: automationId,
-              ...(snapshot ? { pluginExtensions: draftExtension(current.pluginExtensions) } : {}),
-            },
-            new ProtectedError(
-              409,
-              "version_conflict",
-              "This chat changed. Reload it and try again.",
-            ),
-          );
-        } catch (error) {
-          if (
-            attempt >= 2 ||
-            !(error instanceof ProtectedError) ||
-            error.code !== "version_conflict"
-          ) {
-            throw error;
-          }
-        }
-      }
     },
     async rename(
       authority: ProtectedChatAuthority,

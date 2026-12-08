@@ -14,8 +14,10 @@ import {
 import { protectedMeCapabilities } from "./protected-capabilities.js";
 import {
   ProtectedAutomationAlertSchema,
+  ProtectedAutomationConversationEventSchema,
   ProtectedAutomationReplyContextSchema,
   ProtectedAutomationCreationReceiptSchema,
+  ProtectedAutomationProposalSchema,
 } from "./protected-conversations.js";
 import {
   id,
@@ -203,10 +205,7 @@ const protectedChatModelFallback = node({
 });
 export const ProtectedTurnEventSchema = Type.Union([
   ProtectedFileEventSchema,
-  node({
-    type: Type.Literal("automation-created"),
-    receipt: ProtectedAutomationCreationReceiptSchema,
-  }),
+  ProtectedAutomationConversationEventSchema,
   node({
     type: Type.Literal("start"),
     runId: id,
@@ -267,6 +266,7 @@ export const ProtectedMessageSchema = node({
   sideNote: Type.Optional(node({ chatId: id, title: Type.String() })),
   automationAlert: Type.Optional(ProtectedAutomationAlertSchema),
   automationCreated: Type.Optional(ProtectedAutomationCreationReceiptSchema),
+  automationProposal: Type.Optional(ProtectedAutomationProposalSchema),
 });
 export const ProtectedChatSummarySchema = node({
   id,
@@ -590,6 +590,7 @@ export const ProtectedFirstTurnRequestSchema = node({
   ...ProtectedTurnRequestSchema.properties,
   ...ProtectedCreateChatSchema.properties,
   requestId: ProtectedAutomationIdSchema,
+  setup: Type.Optional(Type.Literal("automation")),
 });
 export type ProtectedFirstTurnRequest = Static<typeof ProtectedFirstTurnRequestSchema>;
 export const isProtectedFirstTurnRequest = (value: unknown): value is ProtectedFirstTurnRequest =>

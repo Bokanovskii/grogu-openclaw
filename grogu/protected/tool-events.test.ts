@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wrapWebContent } from "../../src/security/external-content.js";
-import { protectedAgentTools, protectedRouteToolName } from "./agents.js";
+import { protectedAgentTools } from "./agents.js";
 import { ALCOVE_BROWSER_TOOL_NAMES } from "./alcove-browser/contract.js";
 import { ATTACHMENT_TOOL_NAME } from "./attachment-tools/contract.js";
 import {
   AUTOMATION_COMPLETE_TOOL_NAME,
-  AUTOMATIONS_AUTHORING_TOOL_NAMES,
   AUTOMATIONS_CHAT_TOOL_NAMES,
   NEXT_CHECK_TOOL_NAME,
   NOTIFICATION_DECISION_TOOL_NAME,
@@ -48,7 +47,6 @@ void test("native browser targets are redacted before retention and clipped for 
 void test("allowed member tools have a specific activity label and category", () => {
   const allowed = [
     ...protectedAgentTools,
-    protectedRouteToolName,
     ATTACHMENT_TOOL_NAME,
     "memory_search",
     "memory_get",
@@ -57,7 +55,6 @@ void test("allowed member tools have a specific activity label and category", ()
     ...ALCOVE_BROWSER_TOOL_NAMES,
     ...SCRIPT_TOOL_NAMES,
     ...AUTOMATIONS_CHAT_TOOL_NAMES,
-    ...AUTOMATIONS_AUTHORING_TOOL_NAMES,
     ...MAIN_CONNECTOR_TOOL_NAMES,
     NEXT_CHECK_TOOL_NAME,
     NOTIFICATION_DECISION_TOOL_NAME,

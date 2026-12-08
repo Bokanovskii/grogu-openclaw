@@ -3,6 +3,7 @@ import { Value } from "typebox/value";
 import {
   ProtectedAutomationDraftSchema,
   ProtectedAutomationIdSchema,
+  ProtectedAutomationPatchRequestSchema,
 } from "./protected-automation.js";
 import { id, node, researchTopicShortTitle } from "./protected-fields.js";
 
@@ -206,6 +207,32 @@ export const ProtectedAutomationCreationReceiptSchema = node({
   nextCheckAt: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
   error: Type.Optional(node({ code: Type.String(), message: Type.String() })),
 });
+export const ProtectedAutomationProposalSchema = Type.Union([
+  node({
+    id,
+    kind: Type.Literal("create"),
+    draft: ProtectedAutomationDraftSchema,
+  }),
+  node({
+    id,
+    kind: Type.Literal("update"),
+    automationId: ProtectedAutomationIdSchema,
+    expectedVersion: revision,
+    draft: ProtectedAutomationDraftSchema,
+    patch: ProtectedAutomationPatchRequestSchema,
+  }),
+]);
+export type ProtectedAutomationProposal = Static<typeof ProtectedAutomationProposalSchema>;
+export const ProtectedAutomationConversationEventSchema = Type.Union([
+  node({
+    type: Type.Literal("automation-created"),
+    receipt: ProtectedAutomationCreationReceiptSchema,
+  }),
+  node({
+    type: Type.Literal("automation-proposal"),
+    receipt: ProtectedAutomationProposalSchema,
+  }),
+]);
 export type ProtectedConversationCapabilities = Static<
   typeof ProtectedConversationCapabilitiesSchema
 >;

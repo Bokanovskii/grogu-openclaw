@@ -211,6 +211,7 @@ function sharedHeader(sessions = true) {
     "## Shared tools",
     [
       "- When available, `web_search` finds current public pages and `web_fetch` reads one. Name the source for facts you take from the web.",
+      "- When recommending a place or business, link its name to a verified official website or booking page. Do not guess a URL.",
       "- If research_topics is available, use it to read and track permitted topics. To post a topic result, use sessions_send mode=post with its current deliveryContextId and a stable operationId. A staged response means pending source commit, not confirmed delivery. Topic completion and delivery receipts remain host-owned.",
       "- `show_widget` shows an HTML widget in this chat. A follow-up widget adds a new version; earlier widgets stay unchanged.",
       "- When `script_execute` is available, use it for calculations, transformations, and checks that need executable evidence. Use the temporary file tools for scratch, and report only what actually ran.",

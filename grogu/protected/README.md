@@ -5738,6 +5738,8 @@ packaged skills, example prompts, and presentation hints can differ.
 Shared tools are `web_search`, `web_fetch`, `show_widget`, `sessions_list`,
 `sessions_search`, `sessions_history`, and `sessions_send`. They reach only the
 signed-in member's own chats, the public web, and widgets in the current chat.
+Place and business recommendations link the name to a verified official or
+booking page when available.
 Session tools recheck the profile and exact chat incarnation, so another
 member's chats are unavailable. Use `current` to read or search the current
 chat and `main` for the member's Main chat. Main uses its committed SDK journal

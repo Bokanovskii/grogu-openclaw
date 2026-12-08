@@ -1,5 +1,6 @@
 import { addAbortListener } from "node:events";
 import { readFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
@@ -36,16 +37,11 @@ const nativeBrowserTools = [
 const nativeGithubServer = "github";
 const nativeGithubTool = "web_search";
 const nativeFetchBlocked = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 403\b/u;
-const nativeFetchNotFound = /^(?:Error: )?Failed to fetch https?:\/\/\S+ - status code 404\b/u;
 const nativeFetchJavaScriptOnly =
   /^(?:You need to|Please) enable JavaScript to (?:run this app|view this (?:page|site))\.?$/iu;
 const nativeFetchBlockedGuidance = {
   additionalContext:
     "The site blocked access (HTTP 403). Tell the user plainly, then look for the same information from an independent public source. Do not reopen the blocked URL in Playwright.",
-};
-const nativeFetchNotFoundGuidance = {
-  additionalContext:
-    "This URL returned HTTP 404. Do not cite or recommend that URL. Find a working page for the same item or say that you could not verify a link.",
 };
 const nativeAssistantToolFilter = [
   "builtin:*",
@@ -71,6 +67,7 @@ const pluginCatalog = Object.values(nativePlugins)
   .join("; ");
 
 function nativeBrowserServerConfig(directory) {
+  const sharedWorkspace = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1";
   return {
     type: "stdio",
     deferTools: "never",
@@ -94,7 +91,11 @@ function nativeBrowserServerConfig(directory) {
       "--timeout-navigation",
       String(nativeBrowserTimeouts.navigation),
     ],
-    env: { HOME: directory, TMPDIR: directory, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
+    env: {
+      HOME: sharedWorkspace ? homedir() : directory,
+      TMPDIR: sharedWorkspace ? tmpdir() : directory,
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
+    },
     workingDirectory: directory,
   };
 }
@@ -481,9 +482,10 @@ export async function runCopilotTurn({ directory, model, baseUrl, tools = [], ..
 }
 
 function nativeClient(directory, telemetry) {
+  const baseDirectory = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1" ? homedir() : directory;
   return new CopilotClient({
     mode: "coding-agent",
-    runtime: RuntimeConnection.forInProcess({ baseDirectory: directory }),
+    runtime: RuntimeConnection.forInProcess({ baseDirectory }),
     github: { useLoggedInUser: false },
     ...(telemetry && { observability: { telemetry } }),
   });
@@ -599,6 +601,8 @@ export async function createNativeCopilotSession({
           systemMessage: nativeSystemMessage,
           ...(retainedState && {
             configDirectory: retainedState.directory,
+          }),
+          ...((retainedState || process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1") && {
             enableConfigDiscovery: false,
           }),
           github: {
@@ -672,9 +676,6 @@ export async function createNativeCopilotSession({
               if (nativeFetchBlocked.test(text)) {
                 return nativeFetchBlockedGuidance;
               }
-              if (nativeFetchNotFound.test(text)) {
-                return nativeFetchNotFoundGuidance;
-              }
               const trimmed = text.trim();
               if (!trimmed || nativeFetchJavaScriptOnly.test(trimmed)) {
                 return {
@@ -692,13 +693,8 @@ export async function createNativeCopilotSession({
               }
             },
             onPostToolUseFailure({ toolName, error }) {
-              if (toolName === "web_fetch") {
-                if (nativeFetchBlocked.test(error)) {
-                  return nativeFetchBlockedGuidance;
-                }
-                if (nativeFetchNotFound.test(error)) {
-                  return nativeFetchNotFoundGuidance;
-                }
+              if (toolName === "web_fetch" && nativeFetchBlocked.test(error)) {
+                return nativeFetchBlockedGuidance;
               }
             },
           },
@@ -987,35 +983,18 @@ export async function createNativeCopilotSession({
           if (sparky && model !== `sparky/${sparky.model}`) {
             throw new Error("This session cannot select a GitHub Copilot model.");
           }
-          if (
-            !sparky &&
-            selectedModel?.id === model &&
-            reasoningEffort !== undefined &&
-            reasoningSummary === selectedModel.reasoningSummary &&
-            contextSize === selectedModel.contextSize &&
-            (effectiveTier ?? "default") === (selectedModel.contextTier ?? "default")
-          ) {
-            const applied = await Promise.race([
-              setup.promise,
-              session.rpc.model.setReasoningEffort({ reasoningEffort }),
-            ]);
-            if (applied.reasoningEffort !== reasoningEffort) {
-              throw new Error("The SDK could not apply the requested reasoning effort.");
-            }
-          } else {
-            await Promise.race([
-              setup.promise,
-              session.setModel(model, {
-                reasoningEffort,
-                ...(reasoningSummary && { reasoningSummary }),
-                ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
-                ...(sparky &&
-                  contextSize !== undefined && {
-                    modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
-                  }),
-              }),
-            ]);
-          }
+          await Promise.race([
+            setup.promise,
+            session.setModel(model, {
+              reasoningEffort,
+              ...(reasoningSummary && { reasoningSummary }),
+              ...(effectiveTier !== undefined && { contextTier: effectiveTier }),
+              ...(sparky &&
+                contextSize !== undefined && {
+                  modelCapabilities: { limits: { max_context_window_tokens: contextSize } },
+                }),
+            }),
+          ]);
           selectedModel = {
             id: model,
             reasoningEffort,

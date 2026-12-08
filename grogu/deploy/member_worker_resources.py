@@ -170,7 +170,7 @@ def docker(*args):
 
 
 def container_args(name, group_name, image, seccomp, scratch=None, network_socket=None,
-                   capacity_trial=False, browser=False, *, elastic_memory=False):
+                   capacity_trial=False, browser=False, *, elastic_memory=False, chat_workspace=None):
     """Inputs are supervisor-held facts, never fields from a member request."""
     limits, shm_mib = job_policy(group_name, capacity_trial, browser)
     if capacity_trial and not name.startswith("grogu-proof-"):
@@ -187,7 +187,12 @@ def container_args(name, group_name, image, seccomp, scratch=None, network_socke
         f"--shm-size={shm_mib}m", "--env=HOME=/work/home", "--env=TMPDIR=/work",
         "--workdir=/work", "--pull=never",
     )
-    if scratch is None:
+    if chat_workspace is not None:
+        if (scratch is not None or capacity_trial or chat_workspace.parent.name != "chats"
+                or chat_workspace.parent.parent.parent != MEMBER_FILES_MOUNT / "members"):
+            raise ValueError("Chat workspace is outside the admitted member files share.")
+        args += ["--mount", f"type=bind,source={chat_workspace},target=/work,bind-recursive=disabled"]
+    elif scratch is None:
         args.append("--tmpfs=/work:rw,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001")
     else:
         # This is a fixed guest mount, not a host share or caller-selected Docker option.

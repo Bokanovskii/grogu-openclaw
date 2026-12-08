@@ -159,6 +159,13 @@ def validate_request(value):
     optional = {key for key in ("webSearch", "skillsRead") if value.get(key) is True} if op == "owner.start" else set()
     if op == "native.start" and value.get("traceSdk") is True:
         optional.add("traceSdk")
+    if op == "native.start" and "chatWorkspace" in value:
+        workspace = value["chatWorkspace"]
+        if not isinstance(workspace, dict) or set(workspace) != {"profileId", "chatId"}:
+            raise Refused("invalid-request")
+        handle(workspace["profileId"])
+        handle(workspace["chatId"])
+        optional.add("chatWorkspace")
     if op == "native.start" and "sdkCache" in value:
         if value.get("traceSdk"):
             raise Refused("invalid-request")

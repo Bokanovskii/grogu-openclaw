@@ -329,7 +329,7 @@ def native_ready_timings(ready):
         "launchTiming": ("prepareMs", "containerCreateMs", "containerPidMs", "peerAdmissionMs"),
         "openTiming": ("runtimeStartMs", "runtimeWaitMs", "sessionMs", "guestOpenMs"),
     }
-    require(ready.get("type") == "ready"
+    require(ready.get("type") == "ready" and set(ready) <= {"type", *flags, *sections}
             and all(ready.get(key, True) is True for key in flags)
             and ("streamReasoning" not in ready or "reasoningSummaries" in ready),
             "The disposable native SDK session did not open.")
@@ -345,9 +345,17 @@ def native_ready_timings(ready):
 
 
 def native_fixture(*, scenario="plain", timings=None, member_key=None, before_inference=None):
-    require(scenario in ("plain", "host-tool", "browser"), "Unknown native fixture scenario.")
+    require(scenario in ("plain", "host-tool", "browser", "member-files"),
+            "Unknown native fixture scenario.")
     workspace = {"workspaceId": str(uuid.uuid4())}
     job = {**workspace, "jobId": str(uuid.uuid4())}
+    binding = {}
+    chat_directory = None
+    if scenario == "member-files":
+        profile_id, chat_id = str(uuid.uuid4()), str(uuid.uuid4())
+        binding["chatWorkspace"] = {"profileId": profile_id, "chatId": chat_id}
+        chat_directory = Path("member-files/members") / profile_id / "chats" / chat_id
+        chat_directory.mkdir(mode=0o700, parents=True)
     turn_id = str(uuid.uuid4())
     model = f"sparky/{OWNER_MODEL}"
     expected_text = f"{OWNER_REPLY} {uuid.uuid4()}"
@@ -376,7 +384,7 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
         return reply["frame"]
 
     try:
-        require(exchange("native.start", **job) == {"accepted": True},
+        require(exchange("native.start", **job, **binding) == {"accepted": True},
                 "The disposable native job was not admitted.")
         while not (reply := native())["admitted"]:
             time.sleep(0.05)
@@ -493,6 +501,45 @@ def native_fixture(*, scenario="plain", timings=None, member_key=None, before_in
             require(any(item.get("role") == "tool" and item.get("tool_call_id") == "browser-proof-call"
                         and item.get("content") for item in body["messages"]),
                     "The next SDK request did not carry the browser result.")
+        elif chat_directory is not None:
+            original = "sdk-original"
+            edited = "sdk-edited"
+            path = "sdk-proof.txt"
+            for name, values, content in (
+                ("create", {"path": path, "file_text": original}, None),
+                ("edit", {"path": path, "old_str": original, "new_str": edited}, None),
+                ("view", {"path": path}, edited),
+                ("glob", {"pattern": "*.txt", "paths": "."}, path),
+                ("grep", {"pattern": edited, "paths": ".", "output_mode": "files_with_matches"},
+                 path),
+                ("bash", {"command": "test \"$PWD\" = /work && mv sdk-proof.txt sdk-renamed.txt "
+                                     "&& printf '\\nshell-edit\\n' >> sdk-renamed.txt "
+                                     "&& printf 'printf \"sdk-script-ran\\\\n\"\\n' > sdk-proof.sh "
+                                     "&& bash ./sdk-proof.sh",
+                          "description": "Run a synthetic workspace script", "mode": "sync"},
+                 "sdk-script-ran"),
+            ):
+                schema = next((tool["function"] for tool in body.get("tools", ())
+                               if tool.get("type") == "function" and tool["function"]["name"] == name), None)
+                require(schema is not None, f"The SDK did not expose {name}.")
+                parameters = schema["parameters"]
+                require(set(parameters.get("required", ())) <= values.keys()
+                        and values.keys() <= parameters["properties"].keys(),
+                        f"The SDK {name} tool requires different proof arguments.")
+                call_id = "workspace-proof-" + name
+                answer_tool(request_id, body, name, call_id, values)
+                request_id, body = request_body()
+                require(activities.get(call_id) == [(name, "running"), (name, "done")]
+                        and any(item.get("role") == "tool" and item.get("tool_call_id") == call_id
+                                and (content is None or content in str(item.get("content")))
+                                for item in body["messages"]),
+                        f"The SDK did not confirm the {name} operation.")
+            require({item.name for item in chat_directory.iterdir()}
+                    == {"sdk-renamed.txt", "sdk-proof.sh"}
+                    and (chat_directory / "sdk-renamed.txt").read_text().splitlines()
+                    == [edited, "shell-edit"]
+                    and "sdk-script-ran" in (chat_directory / "sdk-proof.sh").read_text(),
+                    "The host share did not contain only the exact SDK edits and script.")
 
         if before_inference is not None:
             before_inference()
@@ -652,7 +699,8 @@ def probe(phase, child, owner_copilot=False, measurements=None):
     if phase == "next":
         native = exchange("readiness.native")
         require(all(native.pop(key, True) is True
-                    for key in ("sdkCache", "memoryAdmission", "warmAdmission", "residentAdmission"))
+                    for key in ("sdkCache", "memoryAdmission", "warmAdmission", "residentAdmission",
+                                "contextTiers"))
                 and native.get("ready") is True
                 and native == expected,
                 "The replacement boot did not admit native job networking.")
@@ -660,6 +708,8 @@ def probe(phase, child, owner_copilot=False, measurements=None):
             return native_measurement_fixture(measurements)
         if owner_copilot == "native":
             return native_fixture()
+        if owner_copilot == "member-files":
+            return native_fixture(scenario="member-files")
     if owner_copilot:
         owner_ready = {"ready": True} if owner_copilot in (
             "search", "research", "native", "native-baseline", "native-measure",
@@ -740,6 +790,8 @@ def run_boot(stage, launcher, phase, owner_copilot=False, measurements=None, dis
                 args.append("--previous-owner-media")
             if disk_identity is not None:
                 args.extend(["--retained-disk", *map(str, disk_identity)])
+            if owner_copilot == "member-files" and phase == "next":
+                args.append("--member-files")
             child = subprocess.Popen(
                 args,
                 pass_fds=(listener.fileno(),), stdout=subprocess.PIPE,
@@ -837,6 +889,8 @@ def main(stage, inputs, pin, owner_copilot=False):
     run = Path("run")
     disk = run / "disk.img"
     run.mkdir(mode=0o700)
+    if owner_copilot == "member-files":
+        Path("member-files").mkdir(mode=0o700)
     old_count = run_boot(stage, launcher, "old", owner_copilot)
     require((old_count > 0) if owner_copilot in ("search", "research", "native")
             else (old_count == 0), "The previous guest did not prove its expected Copilot route.")
@@ -849,7 +903,9 @@ def main(stage, inputs, pin, owner_copilot=False):
     run.rmdir()
     for phase in ("old", "next"):
         Path(f"{phase}-console.log").unlink()
-    if owner_copilot:
+    if owner_copilot == "member-files":
+        receipt["nativeMemberFiles"] = True
+    elif owner_copilot:
         receipt["ownerCopilot"] = True
     if owner_copilot == "search":
         receipt["oldOwnerEvents"] = old_count
@@ -874,6 +930,7 @@ if __name__ == "__main__":
             "--owner-copilot-search": "search",
             "--owner-copilot-research": "research",
             "--owner-copilot-native": "native",
+            "--native-member-files": "member-files",
         }
         if len(sys.argv) == 10 and sys.argv[4] == "--native-measurement-pair":
             require(all(re.fullmatch(r"[1-9][0-9]{0,19}", part) for part in sys.argv[7:]),
@@ -884,7 +941,8 @@ if __name__ == "__main__":
             require(len(sys.argv) == 4 or (len(sys.argv) == 5 and sys.argv[4] in modes),
                     "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
                     "[--owner-copilot|--owner-copilot-search|--owner-copilot-research"
-                    "|--owner-copilot-native|--native-measurement-pair /reviewed/measured PIN_SHA "
+                    "|--owner-copilot-native|--native-member-files"
+                    "|--native-measurement-pair /reviewed/measured PIN_SHA "
                     "DEVICE INODE SIZE]")
             main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
                  modes[sys.argv[4]] if len(sys.argv) == 5 else False)

@@ -437,6 +437,51 @@ class FramingTest(unittest.TestCase):
                 job._container_args()
             self.assertEqual(memory_max.read_text(), str(512 * mib))
 
+    def test_native_job_mounts_only_the_admitted_chat_directory(self):
+        resources = sys.modules["member_worker_resources"]
+        engine_module = sys.modules["member_worker_relay_engine"]
+        binding = {"profileId": REQUEST_ID, "chatId": TRANSFER_ID}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            chat = root / "members" / REQUEST_ID / "chats" / TRANSFER_ID
+            sibling = chat.with_name(WORKSPACE_ID)
+            sibling.mkdir(parents=True)
+            chat.mkdir()
+            engine = engine_module.Engine.__new__(engine_module.Engine)
+            engine.available = True
+            engine.member_files = True
+            engine.native_network = "fixture"
+            engine.memory_admission = None
+            engine.image = "synthetic"
+            engine.seccomp = Path("/seccomp")
+            workspace = SimpleNamespace(name=f"grogu-relay-{WORKSPACE_ID}", closing=False,
+                                        settled=False, group=root, task_custody=object(),
+                                        mount=resources.GUEST_ROOT / "relay/mounts" / WORKSPACE_ID)
+            launch = request("native.start", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
+                             chatWorkspace=binding)
+
+            def container():
+                job = engine_module.Job(engine, workspace, protocol.validate_request(launch),
+                                        networkless=True)
+                workspace.job = job
+                return job._container_args()
+
+            with (patch.object(engine_module, "MEMBER_FILES_MOUNT", root),
+                  patch.object(resources, "MEMBER_FILES_MOUNT", root),
+                  patch.object(engine_module, "browser_profile_custody", return_value="profile"),
+                  patch.object(engine_module, "set_browser_task_budget")):
+                args = container()
+                self.assertIn("--workdir=/work", args)
+                self.assertEqual([arg for arg in args if ",target=/work" in arg],
+                                 [f"type=bind,source={chat},target=/work,bind-recursive=disabled"])
+                chat.rmdir()
+                chat.symlink_to(sibling, target_is_directory=True)
+                with self.assertRaisesRegex(protocol.Refused, "not-ready"):
+                    container()
+                engine.member_files = False
+                with self.assertRaisesRegex(protocol.Refused, "not-ready"):
+                    container()
+
     def test_warm_job_survives_other_work_and_requires_readiness_and_exact_claim(self):
         engine = SimpleNamespace(available=True, native_network="fixture")
         relay = relay_module.Relay(engine, owner_turn=True,
@@ -483,28 +528,17 @@ class FramingTest(unittest.TestCase):
                 "prompt": "synthetic", "tools": [], "traceWarmSdk": True}
         self.assertEqual(exchange(turn)["error"], "not-ready")
         channel.assert_not_called()
-        channel.return_value = None
+        channel.side_effect = [None, {"type": "ready", "prepareSdk": True}, None]
         opening = {"type": "open", "sessionId": REQUEST_ID, "model": "gpt-6-luna",
                    "github": None, "sparky": None, "prepareSdk": True}
         self.assertIsNone(exchange(opening)["frame"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
-
-        clock = [workspace.last_used]
-
-        def prepared(*_):
-            clock[0] += 2
-            return {"type": "ready", "prepareSdk": True}
-
-        channel.side_effect = prepared
-        with patch.object(time, "monotonic", side_effect=lambda: clock[0]):
-            self.assertEqual(exchange(None)["frame"]["type"], "ready")
-        ready_at = clock[0]
-        channel.side_effect = None
+        self.assertEqual(exchange(None)["frame"]["type"], "ready")
         self.assertFalse(relay.dispatch({**claim, "jobId": TRANSFER_ID})["claimed"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertFalse(workspace.closing)
         foreground.job.settled = True
-        with patch.object(time, "monotonic", return_value=ready_at + protocol.IDLE_SECONDS - 1):
+        with patch.object(time, "monotonic", return_value=workspace.last_used + 16):
             self.assertTrue(relay.dispatch(claim)["claimed"])
         self.assertFalse(relay.dispatch(claim)["claimed"])
         self.assertIsNone(exchange(turn)["frame"])

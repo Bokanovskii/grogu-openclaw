@@ -291,6 +291,13 @@ test("native fetch routes unreadable pages to Playwright without retrying blocke
       /site blocked access \(HTTP 403\).*independent public source.*Do not reopen/u,
     );
     assert.equal(capture("web_fetch", `<article>${blocked}</article>`), undefined);
+    const missing = "Error: Failed to fetch https://example.org/discontinued - status code 404";
+    for (const result of [
+      capture("web_fetch", missing),
+      onPostToolUseFailure({ toolName: "web_fetch", error: missing }),
+    ]) {
+      assert.match(result?.additionalContext ?? "", /HTTP 404.*Do not cite or recommend that URL/u);
+    }
     assert.equal(capture("browser_navigate", fallback), undefined);
   } finally {
     await session.close();
@@ -1925,6 +1932,22 @@ test("native web and Playwright activity crosses the socket without host wrapper
           toolTelemetry: { metrics: { httpStatusCode: 200 } },
         },
       });
+      emit({
+        type: "tool.execution_start",
+        data: {
+          toolCallId: "fetch-missing",
+          toolName: "web_fetch",
+          arguments: { url: "https://example.test/discontinued?tracking=private" },
+        },
+      });
+      emit({
+        type: "tool.execution_complete",
+        data: {
+          toolCallId: "fetch-missing",
+          success: false,
+          toolTelemetry: { metrics: { httpStatusCode: 404 } },
+        },
+      });
       for (const [index, [name, args]] of [
         ["browser_click", { element: "Log in", target: "e12" }],
         ["browser_navigate", { url: "https://u:p@example.test/private?token=secret#private" }],
@@ -1997,6 +2020,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
                 title: `${"a".repeat(255)}😀`,
               },
               { url: "https://example.test/research#duplicate" },
+              { url: "https://example.test/discontinued" },
               { url: "https://user:password@example.test/rejected" },
               { url: "file:///private.test" },
             ],
@@ -2087,6 +2111,13 @@ test("native web and Playwright activity crosses the socket without host wrapper
     target: "https://example.test",
   });
   assert.deepEqual(await receive(), { ...verified, status: "done", httpStatus: 200 });
+  const missing = { ...fetch, callId: "fetch-missing" };
+  assert.deepEqual(await receive(), {
+    ...missing,
+    status: "running",
+    target: "https://example.test",
+  });
+  assert.deepEqual(await receive(), { ...missing, status: "failed", httpStatus: 404 });
   for (const [index, [name, target]] of [
     ["browser_click", "Log in"],
     ["browser_navigate", "example.test"],

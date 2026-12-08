@@ -2571,6 +2571,10 @@ receipt under `activityDurations`, keyed by activity id. Each record holds at mo
 
 ### Step details
 
+Replies link web facts and recommended items where they appear. If a page
+returns HTTP 404, the native fetch tool tells the model not to cite it. The
+same turn excludes that page from its native source cards.
+
 Native replies replace an unfinished status for the latest script job with the
 worker's terminal receipt after workspace close. The receipt keeps the exit
 code and does not invent a result for an earlier job.

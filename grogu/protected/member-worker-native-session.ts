@@ -94,6 +94,7 @@ type TurnResult =
   | { type: "complete"; text: string }
   | { type: "retired"; turnId: string; callId: string; jobId: string; workspaceId: string };
 type Fallback = {
+  interceptSparkyOutage?: boolean;
   prepare(
     failure: RequestFailure,
   ): Promise<{ session: NativeSession; input: TurnInput } | undefined>;
@@ -788,7 +789,7 @@ export async function openMemberWorkerNativeSession(options: {
                       ? "rate_limit"
                       : status === 503
                         ? "overloaded"
-                        : status === 530
+                        : status === 530 || (fallback?.interceptSparkyOutage && status >= 500)
                           ? "server_error"
                           : undefined;
                   if (reason) {

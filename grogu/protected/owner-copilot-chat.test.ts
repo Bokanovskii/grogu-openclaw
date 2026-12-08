@@ -72,13 +72,14 @@ import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 import { createCanonicalProtectedTurns } from "./turns.js";
 import { listProtectedUsage } from "./usage-store.js";
 
-test("an ordinary Sparky turn can admit Luna from only the owner's connected account", async (t) => {
+test("only the owner can persist the platform chat fallback; members can use it after an outage", async (t) => {
   const luna = "gpt-6-luna";
+  const sparkySdkModel = "sparky/synthetic";
   t.mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {
     namedExports: {
       ...copilotApi,
       async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
-        assert.equal(githubToken, "gho_syntheticOwner");
+        assert.equal(githubToken, "github_pat_syntheticDedicated");
         return {
           apiKey: githubToken,
           source: "fixture",
@@ -105,46 +106,185 @@ test("an ordinary Sparky turn can admit Luna from only the owner's connected acc
   const stateDir = path.resolve(".artifacts", `protected-luna-fallback-${randomUUID()}`);
   await mkdir(path.dirname(stateDir), { recursive: true });
   const cleanup = await useTestStorageKey(t, stateDir);
-  const admitted: string[] = [];
   const fixture = await createSharingFixture(
     { after: (callback) => cleanup.defer(callback) },
-    async (turn) => {
-      assert.equal(turn.input.fallback, undefined, "Fallback admission must be lazy");
-      if (turn.nativeOwner) {
-        assert.ok(turn.prepareNativeFallback);
-        const fallback = await turn.prepareNativeFallback(turn.signal);
-        assert.equal(fallback?.provider, "github-copilot");
-        assert.equal(fallback.model, luna);
-        turn.modelSelected?.(fallback.provider, fallback.model);
-        turn.assertCurrent();
-        admitted.push(fallback.model);
-      } else {
-        assert.equal(turn.prepareNativeFallback, undefined);
-      }
-    },
     undefined,
-    { stateDir },
+    undefined,
+    {
+      stateDir,
+      ownerCopilotDelegation: { kind: "delegated-copilot", token: "github_pat_syntheticDedicated" },
+    },
   );
-  await createProtectedModelAccounts(stateDir, () => {}).connect(
-    { profileId: fixture.id("admin"), assertCurrent() {}, async revalidate() {} },
-    { accessToken: "gho_syntheticOwner" },
+  const { call, ok } = fixture;
+  const settings = { enabled: true, replacementModel: { provider: "github-copilot", id: luna } };
+  const update = { method: "PUT", body: settings };
+  assert.deepEqual(await ok(await call("recipient", "/model-fallback")), {
+    enabled: false,
+    replacementModel: null,
+    sparkyHealth: "unknown",
+  });
+  assert.equal((await call("recipient", "/model-fallback", update)).status, 403);
+  assert.equal((await call("recipient", "/model-fallback?catalog=1")).status, 403);
+  assert.deepEqual(await ok(await call("admin", "/model-fallback?catalog=1")), {
+    models: [{ ...settings.replacementModel, label: "Luna" }],
+  });
+  assert.equal(
+    (
+      await call("admin", "/model-fallback", {
+        method: "PUT",
+        body: { ...settings, replacementModel: null },
+      })
+    ).status,
+    400,
   );
-  for (const member of ["admin", "recipient"] as const) {
-    const { chat } = await fixture.ok(
-      await fixture.call(member, "/chats", { method: "POST", body: {} }),
-    );
-    const turn = await fixture.call(member, `/chats/${chat.id}/turns`, {
+  assert.deepEqual(await ok(await call("admin", "/model-fallback", update)), {
+    ...settings,
+    sparkyHealth: "unknown",
+  });
+  await fixture.restart({});
+  assert.deepEqual(await ok(await call("recipient", "/model-fallback")), {
+    ...settings,
+    sparkyHealth: "unknown",
+  });
+  const openedModels: string[] = [];
+  let sparkyFailing = false;
+  const scripts = createProtectedScriptBroker({
+    enabled: true,
+    onCleanupError: (error) => assert.fail(String(error)),
+    control: {
+      async exchange(request, assertCurrent, _signal, onDispatch) {
+        assertCurrent();
+        onDispatch?.();
+        const base = {
+          version: request.version,
+          requestId: request.requestId,
+          op: request.op,
+          ...("workspaceId" in request && { workspaceId: request.workspaceId }),
+          ...("jobId" in request && { jobId: request.jobId }),
+        };
+        switch (request.op) {
+          case "readiness":
+          case "readiness.native":
+            return { ...base, ready: true };
+          case "workspace.open":
+            return { ...base, opened: true };
+          case "workspace.close":
+            return { ...base, closing: true, settled: true };
+          case "native.start":
+            return { ...base, accepted: true };
+          case "workspace.status":
+            return {
+              ...base,
+              state: "exited",
+              settled: true,
+              executionSettled: true,
+              workspaceClosed: false,
+              exitCode: 0,
+              textBytes: 0,
+              textTruncated: false,
+            };
+          case "native.exchange": {
+            const { frame } = request;
+            if (frame?.type === "open") {
+              openedModels.push(frame.model);
+              return { ...base, admitted: true, frame: { type: "ready" } };
+            }
+            if (frame?.type === "turn") {
+              return {
+                ...base,
+                admitted: true,
+                frame:
+                  frame.model === sparkySdkModel && sparkyFailing
+                    ? {
+                        type: "requestFailed",
+                        turnId: frame.turnId,
+                        reason: "server_error",
+                        status: 530,
+                        replaySafe: true,
+                      }
+                    : { type: "complete", turnId: frame.turnId, text: `${frame.model} reply.` },
+              };
+            }
+            assert.ok(frame === null || frame.type === "close", frame?.type);
+            return { ...base, admitted: true, frame: null };
+          }
+          default:
+            assert.fail(`Unexpected fallback worker operation: ${request.op}`);
+        }
+      },
+    },
+  });
+  cleanup.defer(() => scripts.shutdown());
+  fixture.useCanonicalTurns({
+    models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+    async run(turn) {
+      assert.ok(turn.nativeHistory);
+      return runNativeProtectedTurn({
+        turn,
+        scriptBroker: scripts,
+        history: turn.nativeHistory,
+        tools: [],
+        systemPrompt: "Answer from the admitted chat.",
+        sparkyBaseUrl: "https://sparky.example/v1",
+        resolveSparkyKey: async () => "synthetic-only",
+      });
+    },
+  });
+  const { chat } = await ok(await call("recipient", "/chats", { method: "POST", body: {} }));
+  const endpoint = `/chats/${chat.id}`;
+  const marker = {
+    reason: "sparky_unavailable",
+    requestedModel: { provider: "sparky", id: "synthetic" },
+    effectiveModel: settings.replacementModel,
+  };
+  for (const expected of [[sparkySdkModel], [sparkySdkModel, luna], [luna]]) {
+    const start = openedModels.length;
+    const turn = await call("recipient", `${endpoint}/turns`, {
       method: "POST",
       body: {
         provider: "sparky",
         model: "synthetic",
-        text: "Synthetic question.",
+        text: "Synthetic outage question.",
         requestId: randomUUID(),
       },
     });
-    assert.match(await turn.text(), /"type":"done"/u);
+    const events = (await turn.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
+    assert.deepEqual(events.at(-1)?.modelFallback, sparkyFailing ? marker : undefined);
+    assert.deepEqual(openedModels.slice(start), expected);
+    const { chat: reloaded } = await ok(await call("recipient", endpoint));
+    assert.equal(reloaded.messages.at(-1)?.text, `${expected.at(-1)} reply.`);
+    assert.deepEqual(reloaded.messages.at(-1)?.modelFallback, sparkyFailing ? marker : undefined);
+    assert.equal(
+      (await ok(await call("recipient", "/model-fallback"))).sparkyHealth,
+      sparkyFailing ? "down" : "unknown",
+    );
+    sparkyFailing = true;
   }
-  assert.deepEqual(admitted, [luna]);
+  assert.deepEqual((await ok(await call("recipient", "/model-health"))).models, [
+    marker.requestedModel,
+  ]);
+  const openedBeforeDevelopment = openedModels.length;
+  const developmentTurn = await call(
+    "development",
+    "/first-turns",
+    {
+      method: "POST",
+      body: {
+        provider: "sparky",
+        model: "synthetic",
+        text: "Synthetic service-token question.",
+        requestId: randomUUID(),
+      },
+    },
+    "first-turn-v1",
+  );
+  const developmentEvents = await developmentTurn.text();
+  assert.match(developmentEvents, /"code":"provider_credential_required"/u);
+  assert.equal(openedModels.length, openedBeforeDevelopment);
 });
 
 test("native idle cache uses only exact saved chat history and falls back before sending", async (t) => {
@@ -1134,8 +1274,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                   frame: {
                     type: "requestFailed",
                     turnId: frame.turnId,
-                    reason: "rate_limit",
-                    status: 429,
+                    reason: "server_error",
+                    status: 530,
                     replaySafe: true,
                   },
                 };
@@ -2076,12 +2216,18 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     await (await copilotTurn("recipient", member.chat.id)).text(),
     /Synthetic Copilot reply/u,
   );
+  await ok(
+    await call("admin", "/model-fallback", {
+      method: "PUT",
+      body: { enabled: true, replacementModel: { provider: "github-copilot", id: copilotModel } },
+    }),
+  );
   const { chat: fallbackChat } = await ok(
-    await call("admin", "/chats", { method: "POST", body: {} }),
+    await call("recipient", "/chats", { method: "POST", body: {} }),
   );
   const fallbackPath = `/chats/${fallbackChat.id}`;
   const fallbackTurn = await call(
-    "admin",
+    "recipient",
     `${fallbackPath}/turns`,
     {
       method: "POST",
@@ -2110,27 +2256,12 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       attempt.issue?.httpStatus,
     ]),
     [
-      ["sparky", model.id, 429],
+      ["sparky", model.id, 530],
       ["github-copilot", copilotModel, undefined],
     ],
   );
-  const reloaded = await ok(
-    await call("admin", fallbackPath, {}, PROTECTED_CHAT_FALLBACK_MODEL_CAPABILITY),
-  );
-  const fallbackReply = reloaded.chat.messages.at(-1);
-  assert.equal(fallbackReply.text, "Synthetic Copilot reply.");
-  assert.equal(fallbackReply.fallbackReason, "rate_limit");
-  assert.deepEqual(fallbackReply.answeringModel, { provider: "github-copilot", id: copilotModel });
-  assert.deepEqual(fallbackReply.requestedModel, { provider: "sparky", id: model.id });
-  // Every client gets the same details on a saved fallback reply; no capability is needed.
-  for (const caps of [PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY, ""]) {
-    const other = (await ok(await call("admin", fallbackPath, {}, caps))).chat.messages.at(-1);
-    assert.equal(other.fallbackReason, fallbackReply.fallbackReason, caps);
-    assert.deepEqual(other.answeringModel, fallbackReply.answeringModel, caps);
-    assert.deepEqual(other.requestedModel, fallbackReply.requestedModel, caps);
-  }
   const timedOut = await call(
-    "admin",
+    "recipient",
     `${fallbackPath}/turns`,
     {
       method: "POST",
@@ -2149,7 +2280,11 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     .split("\n")
     .map((line) => JSON.parse(line));
   const timeoutError = timeoutEvents.find(({ type }) => type === "error");
-  assert.equal(timeoutError.code, "provider_timeout");
+  assert.equal(timeoutError.code, "model_fallback_unavailable");
+  assert.match(
+    timeoutError.message,
+    /Sparky is unavailable and the replacement model could not answer/u,
+  );
   assert.deepEqual(timeoutError.diagnostics.issue, {
     phase: "sdk_session",
     reason: "timeout",
@@ -2163,13 +2298,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       attempt.issue?.reason,
       attempt.issue?.httpStatus,
     ]),
-    [
-      ["sparky", model.id, "overloaded", 503],
-      ["github-copilot", copilotModel, "timeout", undefined],
-    ],
+    [["github-copilot", copilotModel, "timeout", undefined]],
   );
   assert.deepEqual(
-    (await ok(await call("admin", `${fallbackPath}/turn-diagnostics`))).diagnostics,
+    (await ok(await call("recipient", `${fallbackPath}/turn-diagnostics`))).diagnostics,
     [timeoutError.diagnostics, fallbackDetails],
   );
   const catalog = await ok(
@@ -2433,7 +2565,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     .split("\n")
     .map((line) => JSON.parse(line))
     .find(({ type }) => type === "error");
-  assert.equal(partialError.code, "operation_failed");
+  assert.equal(partialError.code, "model_fallback_unavailable");
   assert.equal(partialError.diagnostics.runId, partialRunId);
   assert.deepEqual(partialError.diagnostics.issue, {
     phase: "stream",

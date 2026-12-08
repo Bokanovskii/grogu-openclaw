@@ -1607,6 +1607,7 @@ export function createProtectedChats(options: {
         ? (message.protectedAnsweringModel ?? message.answeringModel)
         : undefined) ?? { provider, id: message.model };
       const requestedModel = message.protectedRequestedModel;
+      const modelFallback = message.protectedModelFallback;
       const timedChildActivity = applyActivityDurations(
         childActivity,
         message.protectedChildActivityDurations,
@@ -1658,6 +1659,13 @@ export function createProtectedChats(options: {
                 ? { requestedModel }
                 : {}),
             }
+          : {}),
+        ...(message.role === "assistant" &&
+        status === "complete" &&
+        nativeReply &&
+        modelFallback !== undefined &&
+        Value.Check(ProtectedMessageSchema.properties.modelFallback, modelFallback)
+          ? { modelFallback }
           : {}),
         ...(message.role === "user" && isRecord(metadata)
           ? {
@@ -2182,6 +2190,7 @@ export function createProtectedChats(options: {
               | "answeringModel"
               | "requestedModel"
               | "fallbackReason"
+              | "modelFallback"
               | "activity"
               | "activityOrder"
               | "widgets"

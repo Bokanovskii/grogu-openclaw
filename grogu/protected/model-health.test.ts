@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
+import { createSparkyHealth } from "./chat-model-fallback.js";
 import { ProtectedError } from "./errors.js";
 import type { ProtectedTurnTelemetryInput } from "./feedback-store.js";
 import { createProtectedHttp } from "./http.js";
@@ -14,7 +15,34 @@ import { acquireProtectedStateOwner } from "./state-owner.js";
 import { prepareProtectedSharedState } from "./state-worker-context.js";
 import { recordProtectedUsage } from "./usage-store.js";
 
-void test("model health flags a current Sparky refusal or a recent majority of unavailable turns", async (t) => {
+void test("Sparky health ignores unauthenticated probes and requires confirmed recovery", async () => {
+  const health = createSparkyHealth();
+  await health.refresh(async () => 401);
+  await health.refresh(async () => 401);
+  assert.equal(health.status(), "unknown");
+
+  await health.refresh(async () => 530);
+  assert.equal(health.status(), "unknown");
+  await health.refresh(async () => 503);
+  assert.equal(health.status(), "down");
+
+  await health.refresh(async () => 200);
+  await health.refresh(async () => 401);
+  await health.refresh(async () => 200);
+  assert.equal(health.status(), "down");
+  const slow = Promise.withResolvers<number>();
+  const staleProbe = health.refresh(() => slow.promise);
+  health.turn(false);
+  slow.resolve(200);
+  await staleProbe;
+
+  await health.refresh(async () => 200);
+  assert.equal(health.status(), "down");
+  await health.refresh(async () => 200);
+  assert.equal(health.status(), "up");
+});
+
+void test("model health flags offered models with a recent majority of unavailable turns", async (t) => {
   const home = path.resolve(".artifacts", `model-health-${randomUUID()}`);
   const stateDir = path.join(home, "state");
   const key = path.join(home, "key");
@@ -71,7 +99,7 @@ void test("model health flags a current Sparky refusal or a recent majority of u
     },
     turns: {
       models: ["down", "half", "private-only", "refused", "two-only"].map((id) => ({
-        provider: "sparky",
+        provider: "github-copilot",
         id,
         label: id,
         thinking: { levels: ["low"], default: "low" },
@@ -89,7 +117,7 @@ void test("model health flags a current Sparky refusal or a recent majority of u
   lifecycle.shutdown = () => app.shutdown();
   const requestFor = (model: string, outcome: string) => ({
     requestId: randomUUID(),
-    provider: "sparky",
+    provider: "github-copilot",
     model,
     outcome,
     usageSource: null,
@@ -116,7 +144,7 @@ void test("model health flags a current Sparky refusal or a recent majority of u
     return recordProtectedUsage(stateDir, {
       runId: id,
       profileId: member,
-      model: `sparky/${model}`,
+      model: `github-copilot/${model}`,
       messages: 1,
       tokens: null,
       failed: errorCode !== null,
@@ -189,10 +217,7 @@ void test("model health flags a current Sparky refusal or a recent majority of u
   assert.equal(first.status, 200, await first.clone().text());
   assert.equal(first.headers.get("cache-control"), "no-store");
   const down = {
-    models: [
-      { provider: "sparky", id: "down" },
-      { provider: "sparky", id: "refused" },
-    ],
+    models: [{ provider: "github-copilot", id: "down" }],
   };
   assert.deepEqual(await first.json(), down);
   t.mock.timers.tick(1);

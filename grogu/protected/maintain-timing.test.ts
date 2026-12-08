@@ -24,6 +24,7 @@ import {
 import { readProtectedTurnToolEvidence } from "./feedback-store.js";
 import { sparkyRef } from "./settings.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
+import { journalPublishFailure } from "./turn-diagnostics.js";
 
 void test("Copilot maintenance accepts no selection and prints only a closed status", async (t) => {
   const cleanupState: { closeControl?: () => Promise<void> } = {};
@@ -281,7 +282,12 @@ void test("maintenance returns only recent timing fields and allowlisted script 
             outcome: "failed",
             failurePhase: "sdk_session",
             failureReason: "sdk_error",
-            sdkFailure,
+            sdkFailure: {
+              ...sdkFailure,
+              journal: journalPublishFailure(
+                new Error("The SDK journal did not preserve chat history and the completed turn."),
+              ),
+            },
             turnOrdinal: 7,
             finishedAtSec: 1_800_000_000,
             activeTurns: 2,
@@ -311,6 +317,15 @@ void test("maintenance returns only recent timing fields and allowlisted script 
               nativeHotMissPending: 41,
               nativeWorkspaceOpenExchangeStarted: 41,
               nativeWorkspaceOpenDispatched: 42,
+            },
+          }
+        : {}),
+      ...(accessChecks === 22
+        ? {
+            outcome: "failed",
+            sdkFailure: {
+              ...sdkFailure,
+              journal: { phase: "journal_publish", reason: "do-not-export" },
             },
           }
         : {}),
@@ -395,6 +410,7 @@ void test("maintenance returns only recent timing fields and allowlisted script 
   ];
   assert.deepEqual(Object.keys(record(0)), [...timingKeys, "outcome"]);
   // Invalid optional values are dropped without discarding the record.
+  assert.deepEqual(Object.keys(record(17)), [...timingKeys, "outcome"]);
   assert.deepEqual(Object.keys(record(18)), [...timingKeys, "outcome"]);
   assert.deepEqual(record(19), {
     admissionMs: 1,
@@ -407,7 +423,10 @@ void test("maintenance returns only recent timing fields and allowlisted script 
     outcome: "failed",
     failurePhase: "sdk_session",
     failureReason: "sdk_error",
-    sdkFailure,
+    sdkFailure: {
+      ...sdkFailure,
+      journal: { phase: "journal_publish", reason: "projection_mismatch" },
+    },
     requestId,
     turnOrdinal: 7,
     admissionSteps: { storedAccount: { wallMs: 42, loopStallMs: 9 } },

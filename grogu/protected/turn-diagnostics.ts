@@ -38,6 +38,27 @@ export const sdkFailureClasses = [
   "Error",
   "non-Error",
 ] as const;
+const journalPublishReasons = {
+  "The SDK journal publication lease is no longer current.": "lease_changed",
+  "The SDK journal snapshot does not match the admitted session.": "snapshot_mismatch",
+  "The SDK journal changed during snapshot transfer.": "snapshot_changed",
+  "The SDK journal snapshot checksum did not match.": "checksum_mismatch",
+  "The SDK journal did not preserve chat history and the completed turn.": "projection_mismatch",
+  "The SDK journal generation was not acknowledged.": "commit_not_acknowledged",
+} as const;
+const journalPublishFailureSchema = Type.Object(
+  {
+    phase: Type.Literal("journal_publish"),
+    reason: Type.Enum([...Object.values(journalPublishReasons), "unknown"] as const),
+  },
+  { additionalProperties: false },
+);
+export function journalPublishFailure(error: unknown): Static<typeof journalPublishFailureSchema> {
+  const message =
+    error instanceof Error ? Object.getOwnPropertyDescriptor(error, "message")?.value : undefined;
+  const known = Object.entries(journalPublishReasons).find(([text]) => text === message);
+  return { phase: "journal_publish", reason: known?.[1] ?? "unknown" };
+}
 export const retainedSdkFailureSchema = Type.Object(
   {
     provider: Type.String({ pattern: "^[a-z][a-z0-9-]{0,63}$" }),
@@ -53,6 +74,7 @@ export const retainedSdkFailureSchema = Type.Object(
       { maxItems: 4 },
     ),
     message: Type.Enum(sdkFailureMessages),
+    journal: Type.Optional(journalPublishFailureSchema),
   },
   { additionalProperties: false },
 );

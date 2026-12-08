@@ -291,6 +291,8 @@ void test("idle measurement removes the scan from a later turn but never bypasse
   let background = Promise.resolve();
   let bytes = 1024;
   let reads = 0;
+  const stored = { profileId: "first", id: "retired", bytes: 9 * 1024 * 1024 };
+  let remainingStoredBytes = stored.bytes;
   const admit = createStorageAdmission({
     stateDir,
     usersRoot: await root(stateDir),
@@ -302,6 +304,9 @@ void test("idle measurement removes the scan from a later turn but never bypasse
         reads++;
         return bytes;
       },
+    },
+    async storedDataUsage() {
+      return [{ ...stored, bytes: remainingStoredBytes }];
     },
     idleMeasurement: {
       assertCurrent: () => {},
@@ -316,6 +321,9 @@ void test("idle measurement removes the scan from a later turn but never bypasse
   first.release();
   await background;
   assert.equal(reads, 2 * entries.length);
+  remainingStoredBytes = 1024;
+  const retirement = { removed: stored, retained: { ...stored, bytes: remainingStoredBytes } };
+  admit.retiredStoredData([retirement, retirement]);
   const next = await turn();
   assert.equal(next.scanMs, 0);
   assert.equal(reads, 2 * entries.length);

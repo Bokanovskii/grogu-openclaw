@@ -1183,16 +1183,21 @@ export function createStorageAdmission(
       if (!changes.length) {
         return;
       }
+      // A committed retirement cannot grow storage. Reconcile the same receipt with
+      // the prepared ledger, and do not republish it if reconciliation fails.
+      const prepared = idle;
+      const account = ledger ?? prepared?.account;
       idle = undefined;
       for (const change of changes) {
         storedDataRetirementKey(change);
         for (const scan of scans) {
           scan.storedDataChanges.push({ kind: "retire", change: structuredClone(change) });
         }
-        if (ledger) {
-          retireStoredData(ledger, change);
+        if (account) {
+          retireStoredData(account, change);
         }
       }
+      idle = prepared;
     },
     transferredStoredData(changes: readonly StoredDataTransfer[]) {
       idle = undefined;

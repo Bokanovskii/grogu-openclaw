@@ -3719,8 +3719,9 @@ follow-up can use the previous measurement plus settled charges while the refres
 runs. This requires a current measurement and enough quota for the full turn
 reservation. A turn still checks live free space and measures storage directly
 if it cannot reuse the previous measurement, such as after a file removal that
-does not settle its exact charge. An idle scan that overlaps an admission cannot
-publish its old totals.
+does not settle its exact charge. A committed stored-data retirement updates the
+prepared totals without forcing a new scan. An idle scan that overlaps an
+admission cannot publish its old totals.
 Native turns mark when host tools and the prompt are ready, when the scratch
 workspace and worker socket are ready, and when the SDK session acknowledges
 open. `nativeStartAccepted` marks the worker's acknowledgement of the start

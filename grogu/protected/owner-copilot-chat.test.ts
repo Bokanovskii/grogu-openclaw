@@ -505,6 +505,13 @@ test("native idle cache uses only exact saved chat history and falls back before
   >();
   const fixtureSources = [{ url: "https://studio.example/classes", title: "studio.example" }];
   const memoryPrompt = "Search the synthetic member memory.";
+  const researchListPrompt = "Read the large synthetic Research list.";
+  const researchRows = Array.from({ length: 50 }, (_, index) => ({
+    id: `topic-${index}`,
+    title: `Synthetic topic ${index}`,
+    notes: "🌲".repeat(180),
+  }));
+  let firstResearchPageSize = 0;
   const inlineSource = { url: "https://studio.example/booking", title: "Book a class" };
   const filename = "studio.png";
   let parkedMemberKey: string | undefined;
@@ -625,6 +632,18 @@ test("native idle cache uses only exact saved chat history and falls back before
               Buffer.byteLength(JSON.stringify(request)) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES,
             );
             prompts.push(frame.prompt);
+            if (frame.prompt.includes(researchListPrompt)) {
+              return {
+                admitted: true,
+                frame: {
+                  type: "tool",
+                  turnId: frame.turnId,
+                  callId: "research-list-first",
+                  name: "research_topics",
+                  arguments: { action: "list", limit: 50 },
+                },
+              };
+            }
             if (frame.prompt.includes(memoryPrompt)) {
               return {
                 admitted: true,
@@ -759,6 +778,35 @@ test("native idle cache uses only exact saved chat history and falls back before
               },
             };
           case "toolResult":
+            if (frame.callId === "research-list-first" || frame.callId === "research-list-next") {
+              const { topics, nextCursor } = JSON.parse(frame.text);
+              if (frame.callId === "research-list-first") {
+                firstResearchPageSize = topics.length;
+                assert.ok(firstResearchPageSize > 0 && firstResearchPageSize < researchRows.length);
+                assert.deepEqual(topics, researchRows.slice(0, firstResearchPageSize));
+                assert.equal(nextCursor, topics.at(-1).id);
+                return {
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "research-list-next",
+                    name: "research_topics",
+                    arguments: { action: "list", limit: 50, after: nextCursor },
+                  },
+                };
+              }
+              assert.deepEqual(topics, researchRows.slice(firstResearchPageSize));
+              assert.equal(nextCursor, null);
+              return {
+                admitted: true,
+                frame: {
+                  type: "complete",
+                  turnId: frame.turnId,
+                  text: "Read all synthetic Research topics.",
+                },
+              };
+            }
             if (frame.callId === "memory-search") {
               return {
                 admitted: true,
@@ -932,6 +980,35 @@ test("native idle cache uses only exact saved chat history and falls back before
                 },
               ]
             : [
+                ...(turn.input.text === researchListPrompt
+                  ? [
+                      {
+                        name: "research_topics",
+                        label: "Research topics",
+                        description: "Read synthetic topics.",
+                        parameters: Type.Object({
+                          action: Type.Literal("list"),
+                          limit: Type.Integer(),
+                          after: Type.Optional(Type.String()),
+                        }),
+                        async execute(_callId: string, input: unknown) {
+                          const after =
+                            input && typeof input === "object" && "after" in input
+                              ? input.after
+                              : undefined;
+                          const start =
+                            after === undefined
+                              ? 0
+                              : researchRows.findIndex(({ id }) => id === after) + 1;
+                          const details = { topics: researchRows.slice(start), nextCursor: null };
+                          return {
+                            content: [{ type: "text" as const, text: JSON.stringify(details) }],
+                            details,
+                          };
+                        },
+                      },
+                    ]
+                  : []),
                 {
                   ...alcoveFileDefinition,
                   label: "File",
@@ -1461,6 +1538,7 @@ test("native idle cache uses only exact saved chat history and falls back before
     browserIssue,
   );
   assert.match(await send(memoryPrompt), /Synthetic memory found\./u);
+  assert.match(await send(researchListPrompt), /Read all synthetic Research topics\./u);
 });
 
 test("native turns preserve chat history and read owner connectors as ordinary tools", async (t) => {

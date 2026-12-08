@@ -2082,7 +2082,7 @@ async function createScriptHttpFixture(registerCleanup: (cleanup: () => Promise<
                     content: script
                       ? "Synthetic answer."
                       : completable
-                        ? "Private run note.\n[[GROGU_NOTIFICATION]]\n🌤️ A spot opened for the Seattle class.\n[[/GROGU_NOTIFICATION]]"
+                        ? "Private run note.\n[[GROGU_NOTIFICATION]]\n🌤️ A spot opened for the Seattle class.\n\n[Seattle class availability](https://example.test/classes/seattle)\n[[/GROGU_NOTIFICATION]]"
                         : "Temporary file staged.",
                   },
               finish_reason: null,
@@ -2752,6 +2752,14 @@ void test("a done-when watch pauses itself once and still delivers its result", 
   );
   assert.match(JSON.stringify(runRequests[0]?.messages), /Call automation_complete only when/u);
   assert.match(JSON.stringify(runRequests[0]?.messages), /\[\[GROGU_NOTIFICATION\]\]/u);
+  assert.match(
+    JSON.stringify(runRequests[0]?.messages),
+    /headline stating the top story, finding, or needed action/u,
+  );
+  assert.match(
+    JSON.stringify(runRequests[0]?.messages),
+    /Cite the exact pages you read with \[source title\]\(https:\/\/full-page-url\)/u,
+  );
   const receipts = new Map(
     (runRequests.at(-1)?.messages ?? []).flatMap((message) => {
       const tool = message as { role: string; tool_call_id?: string; content?: unknown };
@@ -2787,9 +2795,12 @@ void test("a done-when watch pauses itself once and still delivers its result", 
   );
   assert.equal(
     mainPost?.text,
-    "**From Synthetic watch**\n\n🌤️ A spot opened for the Seattle class.",
+    "**From Synthetic watch**\n\n🌤️ A spot opened for the Seattle class.\n\n[Seattle class availability](https://example.test/classes/seattle)",
   );
-  assert.equal(result?.text, "Private run note.\n\n🌤️ A spot opened for the Seattle class.");
+  assert.equal(
+    result?.text,
+    "Private run note.\n\n🌤️ A spot opened for the Seattle class.\n\n[Seattle class availability](https://example.test/classes/seattle)",
+  );
   assert.ok(
     (await (await call("/automations/inbox")).json()).entries.some(
       (row: { runId: string }) => row.runId === run.id,

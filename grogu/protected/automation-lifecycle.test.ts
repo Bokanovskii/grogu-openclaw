@@ -3830,8 +3830,8 @@ void test("quiet decisions retain results without owner or follower notification
       issuer,
       ownerSubject: r.f.ownerSubject,
       main: { chatId: "synthetic-main", messageId: "synthetic-message" },
-      automationName: "Rain watch",
-      text: "**From Rain watch**\n\n🌧️ **Rain threshold** met now\n- Expect **12 mm** by noon",
+      automationName: "News",
+      text: "**From News**\n\n📰 **Ferry service resumes** downtown\n\n[Port service update](https://example.test/port/service)",
       automation: {
         profileId: r.f.ownerId,
         automationId: r.f.automationId,
@@ -3906,8 +3906,8 @@ void test("quiet decisions retain results without owner or follower notification
   assert.match(receiptToken, /^[A-Za-z0-9_-]{32}$/u);
   assert.deepEqual(sent.subscription, subscription);
   assert.deepEqual(notification, {
-    title: "Grogu · Rain watch",
-    body: "🌧️ Rain threshold met now",
+    title: "Grogu · News",
+    body: "📰 Ferry service resumes downtown",
     tag: "automation-alert:synthetic-message",
     url: "/#main/synthetic-main/synthetic-message",
   });

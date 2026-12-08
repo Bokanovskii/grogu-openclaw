@@ -1580,6 +1580,66 @@ void test("automation retirement reconciles with an in-progress storage measurem
   }
 });
 
+void test("committed deletion updates the idle quota without rescanning", async (t) => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-idle-retirement-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const profileId = "member";
+  const definition = { id: "automation", profileId, definitionBytes: 4096 };
+  const chat = {
+    id: "chat",
+    profileId,
+    sessionKey: "chat-key",
+    updatedAt: 0,
+    transient: false,
+  };
+  let automations = [definition];
+  let chats = [chat];
+  let background = Promise.resolve();
+  const limit = 16 * 1024 * 1024;
+  const admission = createStorageAdmission({
+    stateDir,
+    usersRoot: await root(stateDir),
+    maxFileBytes: 1024,
+    limits: { globalBytes: limit, userBytes: limit, freeFloorBytes: 1 },
+    chats: {
+      capacityEntries: async () => chats,
+      transcriptBytes: async () => 4096,
+    },
+    async automationUsage() {
+      const definitionBytes = automations.reduce(
+        (bytes, entry) => bytes + entry.definitionBytes,
+        0,
+      );
+      const records = automations.length;
+      return {
+        totalDefinitionBytes: definitionBytes,
+        totalRecords: records,
+        profileDefinitionBytes: definitionBytes,
+        profileRecords: records,
+        profiles: [{ profileId, definitionBytes, records }],
+        entries: automations,
+      };
+    },
+    idleMeasurement: { assertCurrent() {}, track: (work) => (background = work) },
+  });
+  admission.prepareIdleMeasurement(profileId);
+  await background;
+
+  automations = [];
+  admission.deletedAutomations([definition]);
+  const afterAutomation = await admission(profileId, () => {}, "turn", limit / 2 + 40_000);
+  assert.equal(afterAutomation.scanMs, 0);
+  afterAutomation.release();
+  await background;
+
+  chats = [];
+  admission.deletedChat(profileId, chat.id);
+  const afterChat = await admission(profileId, () => {}, "turn", limit / 2);
+  assert.equal(afterChat.scanMs, 0);
+  afterChat.release();
+  await background;
+});
+
 void test("transient children are charged and recovered across registration crash windows", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-capacity-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));

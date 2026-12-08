@@ -8317,12 +8317,17 @@ export function createProtectedHttp(options: {
       const conversationChoices =
         method === "GET" && pathname === "/personal-connections/messages-conversation/choices";
       const gmailRoute = method === "POST" && pathname === "/personal-connections/gmail-search";
+      const automationMatch = /^\/automations\/([^/]+)$/u.exec(pathname);
+      const automationDeleteOptions =
+        automationMatch && method === "DELETE"
+          ? new URL(request.url).searchParams.getAll("deleteRunChats")
+          : undefined;
       if (
         admitStorage &&
         assertStorageHostCurrent &&
         !["GET", "HEAD", "OPTIONS"].includes(method)
       ) {
-        // These routes either read data or hold a storage reservation through their writes.
+        // These routes do not grow storage without a reservation.
         const meteredOrReadOnly =
           (connection !== null && (method === "POST" || method === "DELETE")) ||
           Boolean(calendarRoute || gmailRoute || messagesRoute || conversationRoute) ||
@@ -8336,7 +8341,8 @@ export function createProtectedHttp(options: {
               /^\/(?:chats\/[^/]+\/(?:turns|runs\/[^/]+\/private-connection-read(?:\/approval)?)|automations\/[^/]+\/run)$/u.test(
                 pathname,
               ))) ||
-          (method === "PATCH" && /^\/automations\/[^/]+$/u.test(pathname));
+          (method === "PATCH" && automationMatch !== null) ||
+          (automationDeleteOptions !== undefined && !automationDeleteOptions.includes("true"));
         if (!meteredOrReadOnly) {
           finishMutation = admitStorage.beginUntrackedMutation();
           mutationProfile = profile.id;
@@ -12901,12 +12907,11 @@ export function createProtectedHttp(options: {
         };
         return json(preview);
       }
-      const automationMatch = /^\/automations\/([^/]+)$/u.exec(pathname);
-      if (automationMatch && method === "DELETE") {
+      if (automationMatch && automationDeleteOptions) {
         if (!automationCatalog?.capabilities.automations.create || !admitStorage) {
           return notFound();
         }
-        const deleteOptions = new URL(request.url).searchParams.getAll("deleteRunChats");
+        const deleteOptions = automationDeleteOptions;
         if (
           deleteOptions.length > 1 ||
           (deleteOptions.length === 1 &&

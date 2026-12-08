@@ -169,8 +169,10 @@ journal and prepares that session. Only Send can claim it and publish a reply.
 Send uses the restored lease only for the same journal generation and worker.
 If the journal changed, Send opens the current generation instead.
 An acknowledged hint is not proof that the spare is ready. Send claims only
-a ready spare. Send gives a dispatched SDK open up to 100 ms to finish.
-It does not wait for speculative workspace admission or a retry. On a pending
+a ready spare. Send gives ordinary preparation up to 100 ms to finish once
+its workspace is ready. For Main, this wait begins only once SDK open has been
+dispatched, after journal restoration. Send does not wait for speculative
+workspace admission or a retry. On a pending
 miss, Send starts the normal cold path and the spare retires after its dispatched
 exchange settles. Ordinary claims request a background replacement, including
 after a confirmed guest refusal once the refused workspace settles. Main waits for a new

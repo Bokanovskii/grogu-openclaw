@@ -170,7 +170,7 @@ type HotLease = {
   refill(): void;
   retire(): void;
   disarm(): void;
-  preparingSdk?: true;
+  completingPreparation?: true;
   session?: NativeSession;
 };
 
@@ -1596,8 +1596,11 @@ export function createProtectedScriptBroker(options: {
           },
           sparky,
           (step) => {
-            if (step === "nativeSdkOpenDispatched") {
-              lease.preparingSdk = true;
+            if (
+              step === "nativeSdkOpenDispatched" ||
+              (!journal && step === "nativeWorkspaceReady")
+            ) {
+              lease.completingPreparation = true;
             }
           },
           randomUUID(),
@@ -1615,7 +1618,7 @@ export function createProtectedScriptBroker(options: {
           ) {
             throw error;
           }
-          lease.preparingSdk = undefined;
+          lease.completingPreparation = undefined;
           await sleepWithAbort(HOT_RETRY_MS, undefined, { ref: false });
           if (closed || foregroundNativeOpens || testAdmission || hotLeases.get(target) !== lease) {
             throw error;
@@ -1695,8 +1698,8 @@ export function createProtectedScriptBroker(options: {
         return { outcome: "binding-mismatch" };
       }
       const preparation = warming.get(target);
-      if (!lease.session && lease.preparingSdk && preparation) {
-        // Give the existing SDK open a head start, not a cold workspace or a retry.
+      if (!lease.session && lease.completingPreparation && preparation) {
+        // Reuse work already underway, not workspace admission, journal restore, or a retry.
         const deadline = AbortSignal.timeout(HOT_CLAIM_WAIT_MS);
         const signal = AbortSignal.any([invocation.signal, deadline]);
         try {

@@ -662,11 +662,14 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   const finishWarmOpen = Promise.withResolvers<void>();
   const warmPreparing = Promise.withResolvers<void>();
   const finishWarmPreparation = Promise.withResolvers<void>();
+  const warmStarting = Promise.withResolvers<void>();
+  const finishWarmStart = Promise.withResolvers<void>();
   const foregroundReadiness = Promise.withResolvers<void>();
   const releaseForegroundReadiness = Promise.withResolvers<void>();
   let holdForegroundReadiness = false;
   let holdWarmOpen = true;
   let holdWarmPreparation = false;
+  let holdWarmStart = false;
   let openFailure: "capacity" | "not-ready" | undefined;
   let failStart = false;
   let claimResult: "claimed" | "unready" | "disconnected" = "claimed";
@@ -695,6 +698,10 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
       case "native.start":
         if (failStart) {
           throw new MemberWorkerFailure("execution-failed", request.op);
+        }
+        if (holdWarmStart) {
+          warmStarting.resolve();
+          await finishWarmStart.promise;
         }
         return { accepted: true };
       case "native.claim":
@@ -735,6 +742,7 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   t.after(async () => {
     finishWarmOpen.resolve();
     finishWarmPreparation.resolve();
+    finishWarmStart.resolve();
     releaseForegroundReadiness.resolve();
     await broker.shutdown();
   });
@@ -858,6 +866,17 @@ test("interactive spare claims reuse dispatched preparation and refill after cus
   });
   assert.equal(errors.length, 1);
   failStart = false;
+
+  holdWarmStart = true;
+  broker.requestHot(scope, "binding", opening.model, github);
+  await warmStarting.promise;
+  const startingClaim = broker.takeReadyHot(scope, "binding", opening.model, github);
+  holdWarmStart = false;
+  finishWarmStart.resolve();
+  const startedClaim = await startingClaim;
+  assert.equal(startedClaim.outcome, "ready", "Reuse the allocated workspace during native start.");
+  await startedClaim.session.close();
+  await setImmediate();
 
   holdWarmPreparation = true;
   const beforePending = calls.length;

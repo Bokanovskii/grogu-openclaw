@@ -7421,7 +7421,24 @@ export function createProtectedHttp(options: {
           if (!binding) {
             throw new ProtectedError(404, "not_found", "Automation not found.");
           }
-          const chatId = binding.runChatId ?? randomUUID();
+          // A run chat bound before SDK journals cannot take another turn; the run moves to a
+          // fresh journal-backed chat and the legacy chat stays retained with this automation.
+          const legacyChatId =
+            binding.runChatId && requiresMainJournal()
+              ? await chats.readEntry(runAuthority.authority, binding.runChatId).then(
+                  (entry) =>
+                    !entry.protectedSdkJournal && !entry.protectedSdkJournalPending
+                      ? binding.runChatId!
+                      : undefined,
+                  (error: unknown) => {
+                    if (error instanceof ProtectedError && error.status === 404) {
+                      return undefined;
+                    }
+                    throw error;
+                  },
+                )
+              : undefined;
+          const chatId = legacyChatId ? randomUUID() : (binding.runChatId ?? randomUUID());
           runChatId = chatId;
           const startedAtMs = Date.now();
           const start = await writeProtectedAutomationLifecycle(
@@ -7432,6 +7449,7 @@ export function createProtectedHttp(options: {
               automationId: automation.id,
               runId,
               chatId,
+              ...(legacyChatId ? { replacesChatId: legacyChatId } : {}),
               now: startedAtMs,
             },
             lifecycle,

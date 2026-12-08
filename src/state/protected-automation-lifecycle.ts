@@ -450,7 +450,15 @@ export function prepareProtectedAutomationLifecycle(
       if (automation.definitionRevision !== row.definition_revision) {
         return { status: "definition-changed" };
       }
-      if (!chat || (chat.chat_id !== null && chat.chat_id !== command.chatId)) {
+      if (command.replacesChatId !== undefined) {
+        boundedId(command.replacesChatId);
+      }
+      if (
+        !chat ||
+        (chat.chat_id !== null &&
+          chat.chat_id !== command.chatId &&
+          chat.chat_id !== command.replacesChatId)
+      ) {
         return { status: "conflict" };
       }
       if (row.trigger === "scheduled") {

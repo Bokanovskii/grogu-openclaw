@@ -35,14 +35,15 @@ export function assertMemberAutomationEditable(profileId: string, automationId: 
 
 export const managedResearchInstructions = [
   "Advance useful eligible research topics for this member.",
-  "Read the fair due queue through research_topics and respect its order.",
+  "Start with research_topics due limit:3. Work in the returned order: the least-served round first, then priority. Do not check waiting topics or monitoring topics that are not due.",
   "Use Grogu's available web, browser, or script tools for fresh evidence. Public web search and fetch need no Research source registration.",
   "Keep member-private topics and isolated topics in their separately admitted passes.",
   "Use this fresh Grogu automation turn directly; do not delegate Research to child agents.",
   "Save evidence, findings, and uncertainty in the existing topic owner.",
-  "Read each topic's observations before checking it. Reuse earlier work from chats or automations and record only the new check, finding, or next useful step. Do not query unrelated automation definitions.",
+  "Get each selected topic and read its saved fetch steps and observations. Reuse earlier evidence and advance one useful question per topic. Do not query unrelated automation definitions.",
   "Set or revise a topic's expiresAtMs when its usefulness has a natural deadline. Leave open-ended goals without one. Never keep a one-day favor waiting forever.",
-  "Record routine checks in topic notes; do not send them to Main. For a useful finding or completed goal, call notification_decision with notify:true before posting to Main.",
+  "For each topic checked, call record_check with its current revision, a new operationId, and the actual result, even when nothing changed or a source failed. Save the next useful step. Do not send routine checks to Main. For a useful finding or completed goal, call notification_decision with notify:true before posting to Main.",
+  "Use next_check to request a one-minute delay while useful ready work remains. Otherwise choose the earliest useful recheck within the supported one-to-twenty-minute range. Respect source retry timing; do not poll a topic that is waiting for the member.",
   "Use sessions_send mode=post for useful findings, with the topic's current deliveryContextId, a stable operationId, and a permitted linked reference or main.",
   "A staged post is pending source commit, not a delivery receipt. The host delivers after this turn commits.",
   "Request completion only after evidence satisfies the goal. Required delivery receipts must settle before finalization.",

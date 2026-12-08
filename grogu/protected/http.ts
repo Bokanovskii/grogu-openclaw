@@ -6548,7 +6548,6 @@ export function createProtectedHttp(options: {
       nextCheckAt: next ? new Date(next.atMs).toISOString() : null,
     };
   };
-  /** The one member "run now": the run route and Main's automations_run share it. */
   const runMemberAutomationNow = async (
     profileId: string,
     automationId: string,
@@ -6587,7 +6586,6 @@ export function createProtectedHttp(options: {
       Date.now(),
     );
   };
-  /** The one member automation edit: the PATCH route and Main's automations_update share it. */
   const saveMemberAutomationPatch = async (input: {
     profileId: string;
     automationId: string;

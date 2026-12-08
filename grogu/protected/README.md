@@ -3026,20 +3026,9 @@ tool list stay the same as in ordinary chats. Ordinary chats can request the
 same skill with `load_plugin`. The host worker service, guest relay, and SDK
 worker must recognize the turn flag before the host sends it.
 
-Ordinary negotiated turns on any chat model expose `automations_start` for
-explicit member requests. Isolated automation
-runs do not receive this tool. Outside setup chats and automation runs they also
-expose `automations_update`, which applies a member-requested edit, pause
-(`enabled:false`) or resume through the same owner as `PATCH /automations/:id`:
-`If-Match` version, validation, storage admission, scheduling and the managed
-Research allowlist. Only `status:"updated"` with `writeApplied:true` changed the
-automation; quiet hours stay editor-only. With `automation-runs-v1` they also expose
-`automations_run`, which queues one manual run through the same owner as
-`POST /automations/:id/run`. `status:"queued"` means the run started, not that
-it finished; paused, busy, pending-delivery and unavailable-scheduler refusals
-return `status:"unavailable"` with the server's code. The stream's `automation-created` event and Main's persisted
-`automationCreated` message carry the server receipt, so a later provider failure
-does not turn a completed save into another creation request.
+Chat turns, including setup, can list and read automations and propose
+changes for the member to review. They cannot save, pause, resume, or run an
+automation. Scheduled runs use their separate run-only tools.
 
 Ordinary and side-chat turns that negotiate `automation-conversations-v1` expose
 the member-private `research_topics` tool. Isolated automation
@@ -3168,8 +3157,9 @@ source budgets, or retire topics themselves.
 The host binds automation origin without inventing an originating conversation.
 Both the tool schema and runtime enforce the same action ceiling.
 
-To change topic links from a chat, read the automation, then send its version
-and the full `researchTopicIds` list with `automations_update`. An empty list
+To propose changing topic links from a chat, read the automation, then pass its
+version and the full `researchTopicIds` list to `automations_propose_patch`.
+The member saves the change from the proposal card. An empty list
 removes all links. When creating a member-context automation, look for an
 existing topic before adding one, and put relevant topic IDs in the draft.
 Member automation runs receive a bounded snapshot of their linked goals

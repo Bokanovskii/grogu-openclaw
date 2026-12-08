@@ -598,7 +598,7 @@ export async function runNativeProtectedTurn(options: {
       currentScriptRows.clear();
     }
     const research = event.name === "research_topics";
-    const automation = /^(?:automations_|automation_draft_)/u.test(event.name);
+    const automation = event.name.startsWith("automations_");
     const trace: ToolTrace | undefined =
       (automation || (research && turn.automationContextAccess === "member")) &&
       toolTrace.size < 128

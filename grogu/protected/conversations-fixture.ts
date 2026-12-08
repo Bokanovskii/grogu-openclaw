@@ -390,6 +390,7 @@ export async function startConversationsFixture(options: {
       const stream = await response.text();
       assert.equal(stream.includes('"type":"error"'), false, stream);
       assert.deepEqual(canonical.errors, []);
+      return stream;
     };
     await restart();
     const members = Object.fromEntries(
@@ -510,43 +511,52 @@ export async function startConversationsFixture(options: {
           arguments: { action: "add", id: "fixture-active-topic", title: "Fixture active topic" },
         },
       ]);
-      await send("owner", intake.id, "Update the fixture topic and save a draft.", [
-        {
-          name: "research_topics",
-          arguments: {
-            action: "update",
-            id: "fixture-active-topic",
-            expectedRevision: 1,
-            changes: { brief: "Synthetic ordinary chat update." },
-          },
-        },
-        {
-          name: "automations_start",
-          arguments: {
-            requestId: "fixture-chat-draft",
-            start: false,
-            draft: {
-              name: "Fixture chat draft",
-              instructions: "A synthetic member-scoped travel watch.",
-              whenToNotify: "Only on synthetic changes.",
-              agentId: catalog.defaultAgentId,
-              model: { provider: "sparky", id: "synthetic" },
-              thinking: "medium",
-              contextAccess: "member",
-              schedule: { kind: "every", everyMs: fixtureCadenceMs },
+      const proposalStream = await send(
+        "owner",
+        intake.id,
+        "Update the fixture topic and propose an automation.",
+        [
+          {
+            name: "research_topics",
+            arguments: {
+              action: "update",
+              id: "fixture-active-topic",
+              expectedRevision: 1,
+              changes: { brief: "Synthetic ordinary chat update." },
             },
           },
-        },
-        { name: "automations_read", arguments: { automationId: producer.automationId } },
-      ]);
+          {
+            name: "automations_propose_create",
+            arguments: {
+              draft: {
+                name: "Fixture chat draft",
+                instructions: "A synthetic member-scoped travel watch.",
+                whenToNotify: "Only on synthetic changes.",
+                agentId: catalog.defaultAgentId,
+                model: { provider: "sparky", id: "synthetic" },
+                thinking: "medium",
+                contextAccess: "member",
+                schedule: { kind: "every", everyMs: fixtureCadenceMs },
+              },
+            },
+          },
+          { name: "automations_read", arguments: { automationId: producer.automationId } },
+        ],
+      );
       const chatTopics = await fixture.ok(await invoke("owner", "/research/topics"));
       assert.equal(
         chatTopics.topics.find((topic: { id: string }) => topic.id === "fixture-active-topic")
           ?.revision,
         "2",
       );
-      const chatDraft = await fixture.ok(
-        await invoke("owner", "/automations/start/fixture-chat-draft"),
+      const proposal = proposalStream
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .find(({ type }) => type === "automation-proposal")?.receipt;
+      assert.equal(proposal?.kind, "create");
+      const { automation: chatDraft } = await fixture.ok(
+        await invoke("owner", "/automations", { method: "POST", body: proposal.draft }),
       );
       assert.equal(chatDraft.enabled, false);
       for (let first = 0; first < 51; first += 8) {

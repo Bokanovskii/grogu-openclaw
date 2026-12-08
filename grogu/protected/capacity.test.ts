@@ -407,7 +407,7 @@ void test("opening Alcove refreshes an expiring idle measurement before the next
   await background;
 });
 
-void test("a follow-up can reserve storage while an idle refresh is blocked", async (t) => {
+void test("a metered storage write and follow-up can run while an idle refresh is blocked", async (t) => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "protected-idle-followup-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const refreshStarted = Promise.withResolvers<void>();
@@ -415,6 +415,7 @@ void test("a follow-up can reserve storage while an idle refresh is blocked", as
   let background = Promise.resolve();
   let scans = 0;
   let storedBytes = 0;
+  let receiptBytes = 0;
   const MiB = 1024 * 1024;
   const admit = createStorageAdmission({
     stateDir,
@@ -423,12 +424,15 @@ void test("a follow-up can reserve storage while an idle refresh is blocked", as
     limits: { userBytes: 16 * MiB, globalBytes: 32 * MiB, freeFloorBytes: 1 },
     chats: { capacityEntries: async () => [], transcriptBytes: async () => 0 },
     async storedDataUsage() {
-      const bytes = storedBytes;
+      const entries = [
+        { profileId: "member", id: "stored", bytes: storedBytes },
+        ...(receiptBytes ? [{ profileId: "member", id: "receipt", bytes: receiptBytes }] : []),
+      ];
       if (++scans === 2) {
         refreshStarted.resolve();
         await refreshCanFinish.promise;
       }
-      return [{ profileId: "member", id: "stored", bytes }];
+      return entries;
     },
     idleMeasurement: { assertCurrent: () => {}, track: (work) => (background = work) },
   });
@@ -437,8 +441,21 @@ void test("a follow-up can reserve storage while an idle refresh is blocked", as
   storedBytes += 7 * MiB;
   first.release();
   await refreshStarted.promise;
-  const next = admit("member", () => {}, "turn");
+  let next: ReturnType<typeof admit> | undefined;
   try {
+    const metered = await admit("member", () => {}, "stored-data");
+    try {
+      assert.equal(metered.scanMs, 0);
+      const reservation = metered.reserveStoredData(MiB / 4);
+      receiptBytes = MiB / 4;
+      reservation.settle({
+        created: true,
+        entries: [{ profileId: "member", id: "receipt", bytes: receiptBytes }],
+      });
+    } finally {
+      metered.release();
+    }
+    next = admit("member", () => {}, "turn");
     const result = await Promise.race([
       next,
       new Promise<"blocked">((resolve) => {
@@ -463,7 +480,7 @@ void test("a follow-up can reserve storage while an idle refresh is blocked", as
     }
   } finally {
     refreshCanFinish.resolve();
-    (await next).release();
+    (await next)?.release();
     await background;
   }
 });

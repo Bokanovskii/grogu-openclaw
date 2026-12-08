@@ -1616,8 +1616,8 @@ deleted when the person is removed. A limit below current use deletes nothing;
 it stops further growth with `413 quota_exceeded`.
 
 After outstanding writes finish, the listener measures committed storage in
-the background. Within five minutes, one chat creation, turn, or automation
-save can use that measurement. An authenticated read, such as opening a chat,
+the background. Within five minutes, a chat creation, turn, automation save,
+or bounded storage write can use that measurement. An authenticated read, such as opening a chat,
 refreshes a missing measurement or one in its last minute in the background, so a
 member's next turn rarely waits for a full scan.
 Active requests continue to charge the same shared ledger.
@@ -3723,10 +3723,11 @@ time the turn waited behind other storage admissions, which share one queue, and
 `storageScanMs` is the time it spent measuring stored data (zero when it reused
 another admission's measurement); both fall between the `aliasesPrepared` and
 `storageAdmitted` steps. They are present only when storage limits are configured.
-An idle storage refresh does not occupy the admission queue. A new chat turn or
-follow-up can use the previous measurement plus settled charges while the refresh
-runs. This requires a current measurement and enough quota for the full turn
-reservation. A turn still checks live free space and measures storage directly
+An idle storage refresh does not occupy the admission queue. A new chat turn,
+follow-up, or bounded storage write can use the previous measurement plus
+settled charges while the refresh runs. This requires a current measurement and
+enough quota for the full reservation. A turn still checks live free space and
+measures storage directly
 if it cannot reuse the previous measurement, such as after a file removal that
 does not settle its exact charge. A committed stored-data retirement updates the
 prepared totals without forcing a new scan. An idle scan that overlaps an

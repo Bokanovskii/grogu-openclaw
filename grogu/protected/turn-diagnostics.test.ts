@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FailoverError } from "../../src/agents/failover/error.js";
 import { publicError } from "./errors.js";
-import { turnDiagnostics, turnErrorIssue } from "./turn-diagnostics.js";
+import { toolTurnIssue, turnDiagnostics, turnErrorIssue } from "./turn-diagnostics.js";
 
 void test("a Sparky rate limit stays specific without a model request receipt", () => {
   const failure = new Error("Turn failed.", {
@@ -12,6 +12,7 @@ void test("a Sparky rate limit stays specific without a model request receipt", 
       status: 429,
     }),
   });
+
   const response = publicError(failure);
   const diagnostics = turnDiagnostics(
     "fixture-run",
@@ -29,5 +30,23 @@ void test("a Sparky rate limit stays specific without a model request receipt", 
     reason: "rate_limit",
     summary: response.message,
     httpStatus: 429,
+  });
+
+  void test("a flight tool warning describes the known refusal without exposing inputs", () => {
+    assert.deepEqual(toolTurnIssue("get_flights", 429), {
+      phase: "tool",
+      reason: "tool_error",
+      toolName: "get_flights",
+      httpStatus: 429,
+      summary: "get_flights was rate limited (HTTP 429).",
+    });
+    assert.equal(
+      toolTurnIssue("get_flights", undefined, undefined, "invalid_arguments").summary,
+      "get_flights rejected the request details.",
+    );
+    assert.equal(
+      toolTurnIssue("get_flights").summary,
+      "get_flights could not finish; no reason was reported.",
+    );
   });
 });

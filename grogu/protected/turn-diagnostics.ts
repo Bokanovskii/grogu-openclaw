@@ -2,6 +2,7 @@ import { Type, type Static } from "typebox";
 import type {
   ProtectedTurnDiagnostics,
   ProtectedTurnIssue,
+  ProtectedToolFailureEvidence,
 } from "../../packages/gateway-protocol/src/protected-turn-diagnostics.js";
 import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
 import { ProtectedError } from "./errors.js";
@@ -286,26 +287,44 @@ export function turnDiagnostics(
   );
 }
 
+const toolHttpExplanations = new Map([
+  [401, "was refused access"],
+  [403, "was refused access"],
+  [408, "timed out"],
+  [429, "was rate limited"],
+  [504, "timed out"],
+]);
+const toolFailureExplanations: Partial<Record<ProtectedToolFailureEvidence["reason"], string>> = {
+  invalid_arguments: "rejected the request details",
+  unavailable: "was not available",
+  permission_denied: "was refused permission",
+  timeout: "timed out",
+  interrupted: "was interrupted",
+  result_too_large: "returned more data than could be shown",
+};
+
 export function toolTurnIssue(
   tool: string,
   status?: number,
   browserFailure?: Issue["browserFailure"],
+  failureReason?: ProtectedToolFailureEvidence["reason"],
 ): Issue {
   const toolName = /^[A-Za-z0-9_.:-]{1,128}$/u.test(tool) ? tool : undefined;
   const httpStatus =
     status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599
       ? status
       : undefined;
+  const label = toolName ?? "The tool";
+  const explanation =
+    (httpStatus ? (toolHttpExplanations.get(httpStatus) ?? "received an error") : undefined) ??
+    (failureReason && toolFailureExplanations[failureReason]) ??
+    "could not finish; no reason was reported";
   return {
     phase: "tool",
     reason: "tool_error",
-    summary: toolName
-      ? httpStatus
-        ? `${toolName} returned HTTP ${httpStatus}.`
-        : browserFailure
-          ? `${toolName} failed: ${nativeBrowserFailureReason(browserFailure.cause)}${browserFailure.rpcPhase ? ` during MCP ${browserFailure.rpcPhase}` : ""}.`
-          : `${toolName} failed.`
-      : "A tool failed.",
+    summary: browserFailure
+      ? `${label} failed: ${nativeBrowserFailureReason(browserFailure.cause)}${browserFailure.rpcPhase ? ` during MCP ${browserFailure.rpcPhase}` : ""}.`
+      : `${label} ${explanation}${httpStatus ? ` (HTTP ${httpStatus})` : ""}.`,
     ...(toolName && { toolName }),
     ...(httpStatus !== undefined && { httpStatus }),
     ...(browserFailure && { browserFailure }),

@@ -2804,6 +2804,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
             result: {
               content: `TypeError: Invalid tool arguments for field '${field}': synthetic private value`,
             },
+            toolTelemetry: { metrics: { httpStatusCode: 422 } },
           },
         });
       }
@@ -3047,6 +3048,7 @@ test("native web and Playwright activity crosses the socket without host wrapper
     assert.deepEqual((await receiveActivity("failed")).event, {
       ...rejected,
       status: "failed",
+      httpStatus: 422,
       toolFailure: {
         errorClass: "TypeError",
         reason: "invalid_arguments",

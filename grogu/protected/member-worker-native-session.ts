@@ -5,12 +5,14 @@ import { sleepWithAbort } from "../../packages/retry/src/index.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
 import { ProtectedError } from "./errors.js";
 import {
+  decodeMemberWorkerChunk,
   MEMBER_WORKER_CHUNK_BYTES,
   MEMBER_WORKER_TOOL_RESULT_BYTES,
   MEMBER_WORKER_VERSION,
   MemberWorkerConnectionLost,
   MemberWorkerFailure,
   MemberWorkerRetirementError,
+  NATIVE_WORKSPACE_PUBLICATION_TOOL,
   parseMemberWorkerResponse,
   parseNativeSessionExchange,
   statusFields,
@@ -69,6 +71,7 @@ type RequestFailure = Pick<
   "reason" | "status" | "diagnostic" | "timeoutMs"
 >;
 type NativeImages = readonly { mimeType: string; bytes: Uint8Array }[];
+type WorkspaceFileRead = (offset: number) => Promise<{ bytes: Buffer; totalBytes: number }>;
 type SealedSdkJournal = {
   manifest: SdkJournalSnapshotManifest;
   source: ReturnType<typeof bindSdkJournalWorkerTransfer>;
@@ -88,6 +91,7 @@ type TurnInput = {
     event: Tool,
     signal: AbortSignal,
     custody: Readonly<{ jobId: string; workspaceId: string }>,
+    readWorkspaceFile?: WorkspaceFileRead,
   ): Promise<{ type: "reply"; text: string } | { type: "retire" }>;
 };
 type TurnResult =
@@ -208,6 +212,7 @@ export async function openMemberWorkerNativeSession(options: {
   let reasoningSummaries = false;
   let streamReasoningAvailable = false;
   let contextTiersAvailable = false;
+  let workspacePublicationAvailable = false;
   let canPark: boolean;
   const close = () => {
     lifetime.abort();
@@ -235,7 +240,7 @@ export async function openMemberWorkerNativeSession(options: {
     signal: AbortSignal,
     turnId: string | null,
     onDispatch?: () => void,
-  ) {
+  ): Promise<{ admitted: boolean; frame: NativeSessionEvent | null }> {
     signal.throwIfAborted();
     const admitted = exchangeAuthority;
     if (!admitted) {
@@ -499,6 +504,7 @@ export async function openMemberWorkerNativeSession(options: {
     reasoningSummaries = event.reasoningSummaries === true;
     streamReasoningAvailable = event.streamReasoning === true;
     contextTiersAvailable = options.relayContextTiers === true && event.contextTiers === true;
+    workspacePublicationAvailable = event.workspacePublication === true;
     if (event.launchTiming) {
       options.noteSetup?.("nativeWorkerPrepareMs", event.launchTiming.prepareMs);
       options.noteSetup?.("nativeWorkerContainerCreateMs", event.launchTiming.containerCreateMs);
@@ -724,8 +730,58 @@ export async function openMemberWorkerNativeSession(options: {
       replyComplete = false;
       completedTurnId = undefined;
       const turnId = randomUUID();
-      const tools = new Set(input.turn.tools.map(({ name }) => name));
+      const definitions = input.turn.tools.filter(
+        ({ name }) => workspacePublicationAvailable || name !== NATIVE_WORKSPACE_PUBLICATION_TOOL,
+      );
+      const tools = new Set(definitions.map(({ name }) => name));
       const handled = new Set<string>();
+      const deferred: NativeSessionEvent[] = [];
+      const readWorkspaceFile =
+        (callId: string): WorkspaceFileRead =>
+        async (offset) => {
+          let request: NativeSessionFrame | null = {
+            type: "workspaceFileRead",
+            turnId,
+            callId,
+            offset,
+          };
+          for (;;) {
+            const { admitted: accepted, frame } = await exchange(request, current, signal, turnId);
+            if (!accepted) {
+              throw unexpected();
+            }
+            request = null;
+            if (frame?.type === "workspaceFileChunk") {
+              if (frame.callId !== callId || frame.offset !== offset) {
+                throw unexpected();
+              }
+              if ("refusal" in frame) {
+                throw new ProtectedError(
+                  422,
+                  "workspace_file_unreadable",
+                  "Use an unchanged regular file of at most 8 MiB at a relative path within this workspace. Links are not accepted.",
+                );
+              }
+              const { totalBytes } = frame;
+              const bytes = decodeMemberWorkerChunk(frame.data, MEMBER_WORKER_CHUNK_BYTES);
+              if (bytes.length !== Math.min(MEMBER_WORKER_CHUNK_BYTES, totalBytes - offset)) {
+                throw unexpected();
+              }
+              return { bytes, totalBytes };
+            }
+            if (!frame) {
+              await pause(25, undefined, { signal });
+            } else if (
+              frame.type === "complete" ||
+              frame.type === "requestFailed" ||
+              deferred.length >= 64
+            ) {
+              throw unexpected();
+            } else {
+              deferred.push(frame);
+            }
+          }
+        };
       const sparkyRequests = new Set<string>();
       const seatsRequests = new Set<string>();
       let sparkyInput: { id: string; chunks: Uint8Array[]; bytes: number } | undefined;
@@ -745,6 +801,7 @@ export async function openMemberWorkerNativeSession(options: {
       const streamReasoning = streamReasoningAvailable && requestedReasoning;
       let outbound: NativeSessionFrame | null = {
         ...turn,
+        tools: definitions,
         ...(summary && { reasoningSummary: summary }),
         ...(streamReasoning && { streamReasoning }),
         ...(warm && traceSdk && { traceWarmSdk: true }),
@@ -813,16 +870,18 @@ export async function openMemberWorkerNativeSession(options: {
               }
             }
           }
-          const { admitted: accepted, frame: event } = await exchange(
-            outbound,
-            current,
-            signal,
-            turnId,
-          );
-          if (!accepted) {
-            throw unexpected();
+          let event: NativeSessionEvent | null = deferred[0] ?? null;
+          if (outbound || !event) {
+            const received = await exchange(outbound, current, signal, turnId);
+            if (!received.admitted) {
+              throw unexpected();
+            }
+            if (received.frame) {
+              deferred.push(received.frame);
+            }
+            outbound = null;
           }
-          outbound = null;
+          event = deferred.shift() ?? null;
           if (event) {
             // Report the last decoded frame, including one this turn rejects below.
             const name =
@@ -1001,7 +1060,14 @@ export async function openMemberWorkerNativeSession(options: {
               signal.throwIfAborted();
               admitted.assertCurrent();
               current.assertCurrent();
-              const result = await onTool(event, signal, Object.freeze({ jobId, workspaceId }));
+              const result = await onTool(
+                event,
+                signal,
+                Object.freeze({ jobId, workspaceId }),
+                event.name === NATIVE_WORKSPACE_PUBLICATION_TOOL
+                  ? readWorkspaceFile(event.callId)
+                  : undefined,
+              );
               if (result.type === "retire") {
                 // The callback remains pending in the SDK until the workspace owner settles it.
                 await close();
@@ -1033,6 +1099,7 @@ export async function openMemberWorkerNativeSession(options: {
             case "journalOpenFailed":
             case "githubToolsUnavailable":
             case "prepareFailed":
+            case "workspaceFileChunk":
               throw unexpected();
           }
         }

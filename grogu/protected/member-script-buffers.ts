@@ -1,10 +1,10 @@
 import { ProtectedError } from "./errors.js";
+import { MEMBER_WORKER_PUBLICATION_BYTES } from "./member-worker-contract.js";
 
 const MiB = 1024 * 1024;
 const inputBudget = 64 * MiB;
 const inputHeadroom = 4 * MiB;
 const publicationBudget = 256 * MiB;
-const maxPublicationBytes = 8 * MiB;
 
 export type ScriptBufferReservation = { release: () => void };
 type PublicationAdmission = {
@@ -105,13 +105,14 @@ export function createScriptBufferBudget() {
       admission: PublicationAdmission,
     ): Promise<ScriptBufferReservation> {
       invalidBytes(rawBytes);
-      if (rawBytes > maxPublicationBytes) {
+      if (rawBytes > MEMBER_WORKER_PUBLICATION_BYTES) {
         throw new ProtectedError(
           422,
           "script_output_too_large",
           "The requested file exceeds the 8MiB script publication transport limit. Reduce the generated file.",
         );
       }
+
       admission.signal.throwIfAborted();
       admission.assertCurrent();
       admission.signal.throwIfAborted();
@@ -156,3 +157,5 @@ export function createScriptBufferBudget() {
     },
   };
 }
+
+export const nativePublicationBuffers = createScriptBufferBudget();

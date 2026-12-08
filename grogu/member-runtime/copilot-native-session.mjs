@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { openNativeSeatsEndpoint } from "./copilot-native-seats.mjs";
 import { openNativeSparkyEndpoint } from "./copilot-native-sparky.mjs";
@@ -11,6 +13,7 @@ const maxPendingToolCalls = 32;
 const maxActivity = 128;
 const maxImageBytes = 2 * 1024 * 1024;
 const maxImageChunkBytes = 48 * 1024;
+const maxWorkspaceFileBytes = 8 * 1024 * 1024;
 const maxImages = 10;
 const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const idPattern = /^[a-zA-Z0-9_-]{1,128}$/u;
@@ -124,6 +127,64 @@ function providerDiagnostic(error, credentials) {
   };
 }
 
+async function openWorkspacePublication(directory, path) {
+  const parts = typeof path === "string" && path.length <= 1024 ? path.split("/") : [];
+  if (
+    process.platform !== "linux" ||
+    !parts.length ||
+    parts.some((part) => !part || part === "." || part === ".." || part.includes("\0"))
+  ) {
+    throw new Error("Invalid workspace file path.");
+  }
+  // The worker mounts cwd separately. Pin each directory rather than resolving a path
+  // that a concurrent shell command could replace with a symlink before open.
+  const directoryFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY;
+  let parent = await open(directory, directoryFlags);
+  try {
+    for (const part of parts.slice(0, -1)) {
+      const next = await open(`/proc/self/fd/${parent.fd}/${part}`, directoryFlags);
+      await parent.close();
+      parent = next;
+    }
+    const file = await open(
+      `/proc/self/fd/${parent.fd}/${parts.at(-1)}`,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const initial = await file.stat({ bigint: true });
+      if (!initial.isFile() || initial.nlink !== 1n || initial.size > maxWorkspaceFileBytes) {
+        throw new Error(
+          "Workspace publication requires a regular, single-link file of at most 8 MiB.",
+        );
+      }
+      const totalBytes = Number(initial.size);
+      return {
+        close: () => file.close(),
+        async read(offset) {
+          const bytes = Buffer.alloc(Math.min(maxImageChunkBytes, totalBytes - offset));
+          const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
+          const current = await file.stat({ bigint: true });
+          if (
+            bytesRead !== bytes.length ||
+            current.size !== initial.size ||
+            current.mtimeNs !== initial.mtimeNs ||
+            current.ctimeNs !== initial.ctimeNs ||
+            current.nlink !== 1n
+          ) {
+            throw new Error("The workspace file changed during publication.");
+          }
+          return { totalBytes, data: bytes.toString("base64") };
+        },
+      };
+    } catch (error) {
+      await file.close();
+      throw error;
+    }
+  } finally {
+    await parent.close();
+  }
+}
+
 function bindTools(definitions, turn, socket) {
   if (!Array.isArray(definitions) || definitions.length > maxToolDefinitions) {
     throw new Error("Invalid native session tool catalog.");
@@ -159,7 +220,7 @@ function bindTools(definitions, turn, socket) {
         return new Promise((resolve, reject) => {
           abort = () => reject(invocation.signal.reason);
           invocation.signal.addEventListener("abort", abort, { once: true });
-          turn.calls.set(callId, resolve);
+          turn.calls.set(callId, { resolve, name, args, signal: invocation.signal });
           try {
             writeFrame(socket, {
               type: "tool",
@@ -495,6 +556,12 @@ export async function runNativeCopilotSocket(
   let sparky;
   let seatsEndpoint;
   let turn;
+  let publication;
+  const closePublication = async () => {
+    const activePublication = publication;
+    publication = undefined;
+    await activePublication?.file.close();
+  };
   let active;
   let pendingImages;
   let githubToken;
@@ -680,6 +747,7 @@ export async function runNativeCopilotSocket(
           reasoningSummaries: true,
           streamReasoning: true,
           contextTiers: true,
+          ...(process.platform === "linux" && { workspacePublication: true }),
           ...(openTiming && {
             openTiming: {
               runtimeStartMs: Math.round(openTiming.runtimeStartMs),
@@ -804,13 +872,54 @@ export async function runNativeCopilotSocket(
         writeFrame(socket, { type: "historyTruncated", turnId: frame.turnId, eventsRemoved });
         continue;
       }
+      if (frame.type === "workspaceFileRead" && turn?.id === frame.turnId) {
+        const call = turn.calls.get(frame.callId);
+        if (
+          call?.name !== "publish_workspace_file" ||
+          !turn.acceptingTools ||
+          !Number.isSafeInteger(frame.offset) ||
+          frame.offset !== (publication?.offset ?? 0) ||
+          (publication && frame.callId !== publication.callId)
+        ) {
+          throw new Error("Unbound native workspace publication.");
+        }
+        const receipt = {
+          type: "workspaceFileChunk",
+          turnId: frame.turnId,
+          callId: frame.callId,
+          offset: frame.offset,
+        };
+        let payload;
+        try {
+          call.signal.throwIfAborted();
+          publication ??= {
+            callId: frame.callId,
+            offset: 0,
+            file: await openWorkspacePublication(directory, call.args?.path),
+          };
+          payload = await publication.file.read(frame.offset);
+          call.signal.throwIfAborted();
+          publication.offset += Math.min(maxImageChunkBytes, payload.totalBytes - frame.offset);
+          if (publication.offset === payload.totalBytes) {
+            await closePublication();
+          }
+        } catch {
+          await closePublication();
+          payload = { refusal: true };
+        }
+        writeFrame(socket, { ...receipt, ...payload });
+        continue;
+      }
       if (frame.type === "toolResult" && turn?.id === frame.turnId) {
-        const resolve = turn.calls.get(frame.callId);
-        if (!resolve || typeof frame.text !== "string") {
+        const call = turn.calls.get(frame.callId);
+        if (!call || typeof frame.text !== "string") {
           throw new Error("Unbound native session tool result.");
         }
+        if (publication?.callId === frame.callId) {
+          await closePublication();
+        }
         turn.calls.delete(frame.callId);
-        resolve({ resultType: "success", textResultForLlm: frame.text });
+        call.resolve({ resultType: "success", textResultForLlm: frame.text });
         continue;
       }
       if (frame.type === "seatsResponse" && seatsEndpoint) {
@@ -1068,6 +1177,7 @@ export async function runNativeCopilotSocket(
   } finally {
     lifetime.abort();
     try {
+      await closePublication();
       if (session) {
         await session.close();
       } else {

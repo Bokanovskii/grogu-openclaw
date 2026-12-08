@@ -275,6 +275,7 @@ def validate_request(value):
                 "sparkyResponse": {"turnId", "requestId", "phase"},
                 "seatsResponse": {"turnId", "requestId", "status"},
                 "toolResult": {"turnId", "callId", "text"},
+                "workspaceFileRead": {"turnId", "callId", "offset"},
                 "historyImport": {"turnId", "text", "message"},
                 "historyTruncate": {"turnId", "eventId"},
                 "park": {"turnId"},
@@ -322,8 +323,12 @@ def validate_request(value):
             if fields is None or not required <= set(frame) <= required | optional:
                 raise Refused("invalid-request")
             if frame["type"] in ("turn", "toolResult", "imageChunk", "sparkyResponse", "seatsResponse", "park",
-                                 "historyImport", "historyTruncate"):
+                                 "historyImport", "historyTruncate", "workspaceFileRead"):
                 handle(frame["turnId"])
+            if frame["type"] == "workspaceFileRead":
+                if not isinstance(frame["callId"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", frame["callId"]):
+                    raise Refused("invalid-request")
+                integer(frame["offset"], 0, 8 * 1024 * 1024 - 1)
             if frame["type"] == "historyTruncate":
                 handle(frame["eventId"])
             if frame["type"] == "historyImport":

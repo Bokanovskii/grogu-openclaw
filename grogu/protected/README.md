@@ -194,6 +194,9 @@ native idle lifecycle; automations and Research do not create or claim them.
 If a foreground open is in progress, the broker keeps the latest warm hint
 per member briefly and tries it once foreground opens settle. This does not
 block Send or skip the usual authority and resource checks.
+If the worker refuses warm preparation because capacity is unavailable,
+the broker keeps its refill request. A confirmed workspace release, including
+resident expiry, wakes the request. Send can still open a foreground workspace.
 An uncertain claim stops the turn rather than
 trying a second session.
 After a workspace-open refusal for capacity or readiness, the broker retries

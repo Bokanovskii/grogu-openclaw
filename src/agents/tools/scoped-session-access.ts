@@ -32,13 +32,11 @@ export type HostSessionAccess = {
   /** Excludes memory side effects for this turn and its children, not transcript compaction. */
   readonly memoryDisabled?: true;
   readonly transcriptSearchMatch?: "prefix";
-  /** Optional authoritative transcript for a host-owned session using a different store. */
-  readonly transcript?: {
-    sessionKey: string;
-    read: (
-      expectedSessionId: string,
-    ) => Promise<readonly HostSessionTranscriptMessage[] | undefined>;
-  };
+  /** Optional authoritative transcript for an admitted session using a different store. */
+  readonly readTranscript?: (
+    sessionKey: string,
+    expectedSessionId: string,
+  ) => Promise<readonly HostSessionTranscriptMessage[] | undefined>;
   postResult?: (request: {
     reference: string;
     message: string;

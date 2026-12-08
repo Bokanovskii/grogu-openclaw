@@ -119,7 +119,7 @@ export async function publishSdkJournalSnapshot(options: {
       options.retainForRecovery(next, error);
     } else if (stagingStarted) {
       try {
-        await files.remove(directory);
+        await retireSdkJournalGeneration(files, lease.chatId, next);
       } catch (cleanupError) {
         throw new AggregateError([error, cleanupError], "SDK journal staging cleanup failed.", {
           cause: cleanupError,

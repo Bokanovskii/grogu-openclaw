@@ -59,7 +59,6 @@ export function createProtectedAutomationConversations(input: {
     storage: StorageAdmission,
   ): Promise<{ messageId: string; completedAtMs: number; text: string }>;
   requiresMainJournal?(): boolean;
-  ensureMainJournal?(authority: ConversationAdmission, chatId: string): Promise<void>;
   assertIdle(profileId: string, chatId: string, turnRunId?: string): void;
   creation?: {
     assertRequest?(
@@ -176,24 +175,14 @@ export function createProtectedAutomationConversations(input: {
       input.assertIdle(authority.profileId, chatId, authority.turnRunId);
     };
     assertCurrent();
-    const mainEntry =
-      chatId === mainId(authority)
-        ? await input.chats.readEntry({ ...authority, assertCurrent }, chatId)
-        : undefined;
-    const journal =
-      mainEntry &&
-      isExactProtectedMainChat(mainEntry, authority.profileId) &&
-      mainEntry.protectedSdkJournal;
-    if (
-      mainEntry &&
-      isExactProtectedMainChat(mainEntry, authority.profileId) &&
-      input.requiresMainJournal?.() &&
-      !journal
-    ) {
+    const entry = await input.chats.readEntry({ ...authority, assertCurrent }, chatId);
+    const native = input.requiresMainJournal?.();
+    const journal = entry.protectedSdkJournal || (native && entry.protectedSdkJournalPending);
+    if (native && !journal) {
       throw new ProtectedError(
         409,
         "delivery_pending",
-        "Open Main to upgrade its history before delivery.",
+        "The chat history is not ready for delivery.",
       );
     }
     return input.withStorage(
@@ -265,12 +254,6 @@ export function createProtectedAutomationConversations(input: {
       );
     },
     async start(caller: ConversationAdmission, request: ProtectedAutomationStartRequest) {
-      if (input.requiresMainJournal?.() && input.ensureMainJournal) {
-        await serial(caller, async (authority) => {
-          const { chatId } = await main(authority);
-          await input.ensureMainJournal?.(authority, chatId);
-        });
-      }
       return serialFromMain(caller, async (authority) => {
         if (!input.creation) {
           throw new ProtectedError(503, "unavailable", "Automation creation is unavailable.");
@@ -453,7 +436,6 @@ export function createProtectedAutomationConversations(input: {
           result.alert.resultId,
         );
         const { chatId } = await main(authority);
-        await input.ensureMainJournal?.(authority, chatId);
         const receipt = await append(authority, chatId, {
           operationId: `protected-automation-alert:${result.alert.runId}`,
           text: admitted.text,
@@ -481,9 +463,6 @@ export function createProtectedAutomationConversations(input: {
           );
         }
         const chatId = publication.sessionId;
-        if (publication.kind === "main") {
-          await input.ensureMainJournal?.(authority, chatId);
-        }
         const { resultId } = publication;
         const receipt = await append(authority, chatId, async (admission) => {
           const source = await assertResearchPublication(admission, publication);

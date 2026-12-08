@@ -57,6 +57,8 @@ test("the protected host sends its real automation tool catalog through the disp
       assert.ok(bytes.length > 0 && bytes.length <= frameLimit);
       if (request.op === "native.exchange" && request.frame?.type === "turn") {
         assert.equal(++sentTurns, 1);
+        assert.equal(request.frame.clientTurnId, turnRequestId);
+        assert.equal(request.frame.prompt, userText);
         toolCount = request.frame.tools.length;
         assert.ok(toolCount > 1, "The proof must carry the normal host tool catalog.");
         assert.ok(request.frame.tools.some((tool) => tool.name === "automations_propose"));
@@ -107,14 +109,6 @@ test("the protected host sends its real automation tool catalog through the disp
   );
   cleanup.defer(() => scripts.shutdown());
   await scripts.start();
-  let provider: URL | undefined;
-  const fetch = globalThis.fetch;
-  t.mock.method(globalThis, "fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    assert.equal(url.origin, provider?.origin, "The proof must not reach a non-fixture provider.");
-    url.protocol = "http:";
-    return fetch(url, init);
-  });
   const canonical = await canonicalProtectedTurns(
     fixtureCleanup,
     stateDir,
@@ -127,8 +121,17 @@ test("the protected host sends its real automation tool catalog through the disp
     "owner-proof",
   );
   assert.ok(canonical.modelBaseUrl);
-  provider = new URL(canonical.modelBaseUrl);
+  const provider = new URL(canonical.modelBaseUrl);
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    assert.equal(url.origin, provider.origin, "The proof must not reach a non-fixture provider.");
+    url.protocol = "http:";
+    return fetch(url, init);
+  });
   fixture.useCanonicalTurns(canonical.turns);
+  const turnRequestId = randomUUID();
+  const userText = "Reply with the fixture text. Do not create or save an automation.";
   const response = await fixture.call(
     "admin",
     "/first-turns",
@@ -138,8 +141,8 @@ test("the protected host sends its real automation tool catalog through the disp
         setup: "automation",
         provider: "sparky",
         model: "owner-proof",
-        text: "Reply with the fixture text. Do not create or save an automation.",
-        requestId: randomUUID(),
+        text: userText,
+        requestId: turnRequestId,
       },
     },
     "first-turn-v1,automations-chat-v1",
@@ -160,6 +163,16 @@ test("the protected host sends its real automation tool catalog through the disp
   );
   assert.equal(canonical.completedRequests, 1);
   assert.equal(sentTurns, 1);
+  const receipt = await fixture.ok(
+    await fixture.call("admin", `/first-turns/${turnRequestId}`, {}, "first-turn-v1"),
+  );
+  assert.deepEqual(
+    receipt.chat.messages.map(({ role, text }: { role: string; text: string }) => ({ role, text })),
+    [
+      { role: "user", text: userText },
+      { role: "assistant", text: expectedReply },
+    ],
+  );
   await scripts.shutdown();
   assert.deepEqual(cleanupErrors, []);
   console.log(JSON.stringify({ realHostSend: true, toolCount }));

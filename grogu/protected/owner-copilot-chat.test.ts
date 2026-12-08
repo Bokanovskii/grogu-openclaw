@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, watch, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -27,7 +27,6 @@ import * as codingTools from "../../src/agents/agent-tools.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { ToolInputError } from "../../src/agents/tool-input-error.js";
 import { getHostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
-import { loadTranscriptEvents } from "../../src/config/sessions/session-accessor.js";
 import { INLINE_PNG_BASE64 } from "../../src/gateway/server-methods/chat-message.test-fixtures.js";
 import {
   authorizedUserFilesDirectory,
@@ -47,6 +46,7 @@ import {
 } from "./automation-notification-text.js";
 import { createProtectedAutomationStorageRecoveryOwner } from "./automation-storage-recovery.js";
 import { createStorageAdmission } from "./capacity.js";
+import { createCanonicalProtectedTurns } from "./embedded-turns.test-support.js";
 import { ProtectedError } from "./errors.js";
 import { alcoveFileDefinition } from "./files/contract.js";
 import { maintainLunaTestGrant } from "./maintain-luna-test-grant.js";
@@ -58,10 +58,12 @@ import {
   MemberWorkerFailure,
   OWNER_WORKER_INFERENCE_REQUEST_BYTES,
   type MemberWorkerRequest,
+  type NativeSessionFrame,
 } from "./member-worker-contract.js";
 import { createProtectedModelAccounts } from "./model-accounts.js";
 import { runNativeProtectedTurn } from "./native-protected-turn.js";
 import { declareProtectedNativeTools } from "./native-tool-declarations.js";
+import { createNativeProtectedTurns } from "./native-turn-runner.js";
 import type {
   SyntheticForegroundCalendarList,
   SyntheticForegroundRecentMessages,
@@ -69,18 +71,22 @@ import type {
 import {
   captureProtectedReportChatReference,
   projectProtectedReportChat,
-  readReportReaderToolEvents,
+  projectReportReaderActivity,
 } from "./report-chat.js";
 import { createProtectedReportReader, issueProtectedReportReader } from "./report-reader.js";
 import { createProtectedResearchStorage } from "./research-storage.js";
 import { isScriptBindings, SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
-import { parseRuntimeSettings, protectedOpenClawConfig, sparkyRef } from "./settings.js";
+import {
+  parseRuntimeSettings,
+  protectedMaxFileBytes,
+  protectedOpenClawConfig,
+  sparkyRef,
+} from "./settings.js";
 import { createSharingFixture, subjects } from "./sharing-fixture.test-support.js";
 import { acquireProtectedStateOwner } from "./state-owner.js";
 import { useTestStorageKey } from "./storage-key.test-support.js";
 import { protectedStorageMeasurement } from "./storage-measurement.js";
 import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
-import { createCanonicalProtectedTurns } from "./turns.js";
 import { listProtectedUsage } from "./usage-store.js";
 
 test("only the owner can persist the platform chat fallback; members can use it after an outage", async (t) => {
@@ -311,7 +317,8 @@ test("only the owner can persist the platform chat fallback; members can use it 
       return runNativeProtectedTurn({
         turn: {
           ...turn,
-          seatsAeroEligible: !refusal && turn.input.text === "Synthetic outage question.",
+          seatsAeroEligible:
+            !refusal && turn.input.text === "Synthetic outage question." ? true : undefined,
         },
         scriptBroker: scripts,
         history: turn.nativeHistory,
@@ -481,6 +488,22 @@ test("only the owner can persist the platform chat fallback; members can use it 
 });
 
 test("native idle cache uses only exact saved chat history and falls back before sending", async (t) => {
+  t.mock.module(new URL("../../extensions/github-copilot/api.ts", import.meta.url).href, {
+    namedExports: {
+      ...copilotApi,
+      async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
+        assert.equal(githubToken, "gho_syntheticoauth");
+        return {
+          apiKey: githubToken,
+          source: "fixture",
+          baseUrl: "https://api.individual.githubcopilot.com",
+        };
+      },
+      async fetchCopilotModelCatalog() {
+        return [];
+      },
+    },
+  });
   const stateDir = path.resolve(".artifacts", `protected-native-idle-${randomUUID()}`);
   await mkdir(path.dirname(stateDir), { recursive: true });
   const cleanup = await useTestStorageKey(t, stateDir);
@@ -784,7 +807,7 @@ test("native idle cache uses only exact saved chat history and falls back before
                 firstResearchPageSize = topics.length;
                 assert.ok(firstResearchPageSize > 0 && firstResearchPageSize < researchRows.length);
                 assert.deepEqual(topics, researchRows.slice(0, firstResearchPageSize));
-                assert.equal(nextCursor, topics.at(-1).id);
+                assert.equal(nextCursor, topics.at(-1)?.id);
                 return {
                   admitted: true,
                   frame: {
@@ -1601,6 +1624,7 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     {
       stateDir,
       maxChatsPerUser: 10,
+      maxFileBytes: protectedMaxFileBytes,
       ownerCopilotDelegation: { kind: "delegated-copilot", token: delegationPat },
     },
   );
@@ -1760,6 +1784,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     },
   });
   const pending = new Map<string, { turnId: string; step: number; reasoning?: true }>();
+  const promptContexts: (string | undefined)[] = [];
+  const restoredHistories: string[] = [];
   const githubToolJobs = new Set<string>();
   const delegatedGithubToolJobs = new Set<string>();
   const copilotPending = new Map<
@@ -1815,6 +1841,19 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const fallbackPrompt = "Synthetic native fallback question.";
   const sdkTimeoutPrompt = "Synthetic worker SDK idle timeout.";
   const partialFailurePrompt = "Synthetic fallback stops after output.";
+  const fetchOriginal = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (String(input) === `${provider.baseUrl}/chat/completions`) {
+      assert.equal(init?.method, "POST");
+      assert.equal(typeof init?.body, "string");
+      const text = String(init?.body);
+      assert.ok(text.includes(fallbackPrompt) || text.includes(partialFailurePrompt));
+      return Promise.resolve(
+        new Response(null, { status: text.includes(fallbackPrompt) ? 530 : 503 }),
+      );
+    }
+    return fetchOriginal(input, init);
+  });
   const connectionTools = new Set([
     "calendar_list_events",
     "gmail_search_threads",
@@ -1828,6 +1867,21 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     assert.match(outcome.result, /"handle":"synthetic@example\.invalid"/u);
     assert.match(outcome.result, /"text":"Synthetic message body\."/u);
   };
+  const bootGeneration = randomUUID();
+  type WorkerTurn = Extract<NativeSessionFrame, { type: "turn" }>;
+  type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
+  const journalJobs = new Map<
+    string,
+    {
+      journal: NonNullable<JournalStart["journal"]>;
+      files: Record<"events.jsonl" | "workspace.yaml", Buffer>;
+      closed: boolean;
+      forkSessionId?: string;
+      input?: { frame: WorkerTurn; messageId: string };
+    }
+  >();
+  const journalEvent = (type: string, data: object) =>
+    Buffer.from(`${JSON.stringify({ type, id: randomUUID(), data })}\n`);
   const scripts = createProtectedScriptBroker({
     enabled: true,
     onCleanupError: (error) => assert.fail(String(error)),
@@ -1844,17 +1898,72 @@ test("native turns preserve chat history and read owner connectors as ordinary t
         switch (request.op) {
           case "readiness":
           case "readiness.networkless":
-          case "readiness.native":
             return { ...base, ready: true };
-          case "native.start":
+          case "readiness.native":
+            return { ...base, ready: true, bootGeneration };
+          case "readiness.nativeJournal":
+            assert.equal(request.journalRouting, true);
+            return { ...base, ready: true, bootGeneration, journalRouting: true };
+          case "native.start": {
+            assert.equal(request.expectedBootGeneration, bootGeneration);
+            assert.ok(request.journal);
+            journalJobs.set(request.jobId, {
+              journal: request.journal,
+              files: {
+                "events.jsonl": Buffer.alloc(0),
+                "workspace.yaml": request.journal.restore
+                  ? Buffer.alloc(0)
+                  : Buffer.from("fixture: true\n"),
+              },
+              closed: false,
+            });
             return { ...base, accepted: true };
+          }
+          case "native.journal.restore": {
+            const job = journalJobs.get(request.jobId);
+            assert.ok(job?.journal.restore);
+            assert.equal(request.leaseId, job.journal.leaseId);
+            const prior = job.files[request.name];
+            assert.equal(request.offset, prior.length);
+            const bytes = Buffer.concat([prior, Buffer.from(request.chunk.data, "base64")]);
+            job.files[request.name] = bytes;
+            return { ...base, nextOffset: bytes.length, complete: request.chunk.eof };
+          }
+          case "native.journal.manifest":
+          case "native.journal.read": {
+            const job = journalJobs.get(request.jobId);
+            assert.ok(job?.input || job?.closed);
+            assert.equal(request.leaseId, job.journal.leaseId);
+            if (request.op === "native.journal.manifest") {
+              return {
+                ...base,
+                leaseId: job.journal.leaseId,
+                sdkSessionId: job.forkSessionId ?? job.journal.sessionId,
+                files: Object.entries(job.files).map(([name, content]) => ({
+                  name,
+                  bytes: content.length,
+                  sha256: createHash("sha256").update(content).digest("hex"),
+                })),
+              };
+            }
+            const file = job.files[request.name];
+            const data = file.subarray(request.offset, request.offset + request.limit);
+            return {
+              ...base,
+              data: data.toString("base64"),
+              totalBytes: file.length,
+              eof: request.offset + data.length === file.length,
+            };
+          }
           case "workspace.open":
             return { ...base, opened: true };
           case "workspace.write":
             return { ...base, nextOffset: request.totalBytes, complete: true };
           case "workspace.execute":
             return { ...base, accepted: true };
-          case "workspace.status":
+          case "workspace.status": {
+            const journal = journalJobs.get(request.jobId);
+            assert.ok(!journal || journal.closed);
             return {
               ...base,
               state: "exited",
@@ -1862,9 +1971,10 @@ test("native turns preserve chat history and read owner connectors as ordinary t
               executionSettled: true,
               workspaceClosed: false,
               exitCode: 0,
-              textBytes: Buffer.byteLength(scriptOutput),
+              textBytes: journal ? 0 : Buffer.byteLength(scriptOutput),
               textTruncated: false,
             };
+          }
           case "workspace.output":
             return {
               ...base,
@@ -1885,460 +1995,504 @@ test("native turns preserve chat history and read owner connectors as ordinary t
             }
             return { ...base, closing: true, settled: true };
           case "native.exchange": {
-            const frame = request.frame;
-            if (frame?.type === "open") {
-              if (
-                frame.github?.kind === "delegated-copilot" &&
-                frame.github.token === "github_pat_syntheticOwner"
-              ) {
-                githubToolJobs.add(request.jobId);
-              }
-              if (frame.github?.token === delegationPat) {
-                delegatedGithubToolJobs.add(request.jobId);
-              }
-              if (frame.model === copilotModel) {
-                copilotOpens++;
-              }
+            const job = journalJobs.get(request.jobId);
+            assert.ok(job);
+            const received = request.frame;
+            if (received?.type === "close") {
+              job.closed = true;
+              return { ...base, admitted: true, frame: null };
+            }
+            if (received?.type === "historyImport") {
+              assert.equal(received.message.role, "assistant");
+              job.files["events.jsonl"] = Buffer.concat([
+                job.files["events.jsonl"],
+                journalEvent("assistant.message", {
+                  messageId: received.message.messageId,
+                  content: received.text,
+                }),
+              ]);
               return {
                 ...base,
                 admitted: true,
-                frame: { type: "ready", reasoningSummaries: true, streamReasoning: true },
+                frame: { type: "historyImported", turnId: received.turnId },
               };
             }
-            if (frame?.type === "turn" && frame.model === copilotModel) {
-              if (onCopilotTurn) {
-                assert.ok(delegatedGithubToolJobs.has(request.jobId));
-                assert.equal(githubToolJobs.has(request.jobId), false);
+            if (received?.type === "historyFork") {
+              assert.ok(job.journal.restore);
+              if (received.eventId) {
+                const rows = job.files["events.jsonl"].toString("utf8").trimEnd().split("\n");
+                const cut = rows.findIndex((row) => JSON.parse(row).id === received.eventId);
+                assert.ok(cut > 0);
+                job.files["events.jsonl"] = Buffer.from(`${rows.slice(0, cut).join("\n")}\n`);
               }
-              copilotTurns++;
-              if (frame.prompt.includes(sdkTimeoutPrompt)) {
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "requestFailed",
-                    turnId: frame.turnId,
-                    reason: "timeout",
-                    status: null,
-                    timeoutMs: 60_000,
-                    replaySafe: false,
-                  },
-                };
-              }
-              await onCopilotTurn?.();
-              onCopilotTurn = undefined;
-              copilotPending.set(request.jobId, {
-                id: frame.turnId,
-                reasoning: frame.reasoningSummary === "concise",
-                ...(frame.prompt.includes(partialFailurePrompt) && { partial: "send" }),
-              });
+              job.forkSessionId = randomUUID();
               return {
                 ...base,
                 admitted: true,
                 frame: {
-                  type: "usage",
-                  turnId: frame.turnId,
-                  inputTokens: 100,
-                  cacheReadTokens: 30,
-                  outputTokens: 10,
+                  type: "historyForked",
+                  turnId: received.turnId,
+                  sdkSessionId: job.forkSessionId,
                 },
               };
             }
-            const copilotTurn = copilotPending.get(request.jobId);
-            if (copilotTurn && frame === null) {
-              if (copilotTurn.partial === "send") {
-                copilotTurn.partial = "fail";
+            let admittedFrame = received;
+            if (received?.type === "turn") {
+              assert.ok(received.clientTurnId);
+              assert.ok(!job.input);
+              if (job.journal.restore) {
+                restoredHistories.push(job.files["events.jsonl"].toString("utf8"));
+              }
+              const messageId = randomUUID();
+              const content = received.displayPrompt ?? received.prompt;
+              job.input = { frame: received, messageId };
+              if (!received.resumeFirstMessage) {
+                job.files["events.jsonl"] = Buffer.concat([
+                  job.files["events.jsonl"],
+                  journalEvent("user.message", {
+                    messageId,
+                    content,
+                    clientTurnId: received.clientTurnId,
+                  }),
+                ]);
+              }
+              if (received.commitFirstMessage) {
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: { type: "firstMessageSaved", turnId: received.turnId, messageId },
+                };
+              }
+            } else if (received?.type === "firstMessageCommitted") {
+              assert.ok(job.input);
+              assert.equal(received.turnId, job.input.frame.turnId);
+              assert.equal(received.messageId, job.input.messageId);
+              admittedFrame = job.input.frame;
+            }
+            if (admittedFrame?.type === "turn") {
+              job.files["events.jsonl"] = Buffer.concat([
+                job.files["events.jsonl"],
+                journalEvent("assistant.turn_start", { turnId: admittedFrame.turnId }),
+              ]);
+            }
+            const infer = async (frame: NativeSessionFrame | null) => {
+              if (frame?.type === "open") {
+                if (
+                  frame.github?.kind === "delegated-copilot" &&
+                  frame.github.token === "github_pat_syntheticOwner"
+                ) {
+                  githubToolJobs.add(request.jobId);
+                }
+                if (frame.github?.token === delegationPat) {
+                  delegatedGithubToolJobs.add(request.jobId);
+                }
+                if (frame.model === copilotModel) {
+                  copilotOpens++;
+                }
                 return {
                   ...base,
                   admitted: true,
                   frame: {
-                    type: "delta",
-                    turnId: copilotTurn.id,
-                    text: "Synthetic partial response.",
+                    type: "ready",
+                    reasoningSummaries: true,
+                    streamReasoning: true,
+                    retainedState: true,
                   },
                 };
               }
-              if (copilotTurn.partial === "fail") {
+              if (frame?.type === "turn" && frame.model === copilotModel) {
+                if (onCopilotTurn) {
+                  assert.ok(delegatedGithubToolJobs.has(request.jobId));
+                  assert.equal(githubToolJobs.has(request.jobId), false);
+                }
+                copilotTurns++;
+                if (frame.prompt.includes(sdkTimeoutPrompt)) {
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "requestFailed",
+                      turnId: frame.turnId,
+                      reason: "timeout",
+                      status: null,
+                      timeoutMs: 60_000,
+                      replaySafe: false,
+                    },
+                  };
+                }
+                await onCopilotTurn?.();
+                onCopilotTurn = undefined;
+                copilotPending.set(request.jobId, {
+                  id: frame.turnId,
+                  reasoning: frame.reasoningSummary === "concise",
+                  ...(frame.prompt.includes(partialFailurePrompt) && { partial: "send" }),
+                });
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "usage",
+                    turnId: frame.turnId,
+                    inputTokens: 100,
+                    cacheReadTokens: 30,
+                    outputTokens: 10,
+                  },
+                };
+              }
+              const copilotTurn = copilotPending.get(request.jobId);
+              if (copilotTurn && frame === null) {
+                if (copilotTurn.partial === "send") {
+                  copilotTurn.partial = "fail";
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "delta",
+                      turnId: copilotTurn.id,
+                      text: "Synthetic partial response.",
+                    },
+                  };
+                }
+                if (copilotTurn.partial === "fail") {
+                  copilotPending.delete(request.jobId);
+                  throw new Error("Synthetic private transport detail.");
+                }
+                if (copilotTurn.reasoning) {
+                  copilotTurn.reasoning = false;
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "reasoning",
+                      turnId: copilotTurn.id,
+                      text: "Checking the answer.",
+                    },
+                  };
+                }
                 copilotPending.delete(request.jobId);
-                throw new Error("Synthetic private transport detail.");
-              }
-              if (copilotTurn.reasoning) {
-                copilotTurn.reasoning = false;
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "reasoning",
-                    turnId: copilotTurn.id,
-                    text: "Checking the answer.",
-                  },
-                };
-              }
-              copilotPending.delete(request.jobId);
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "complete",
-                  turnId: copilotTurn.id,
-                  text: "Synthetic Copilot reply.",
-                },
-              };
-            }
-            if (frame?.type === "turn") {
-              const depth = (value: unknown): number =>
-                typeof value === "object" && value !== null
-                  ? 1 +
-                    Object.values(value).reduce<number>(
-                      (max, child) => Math.max(max, depth(child)),
-                      0,
-                    )
-                  : 0;
-              for (const tool of frame.tools) {
-                const requestDepth = depth({ ...request, frame: { ...frame, tools: [tool] } });
-                assert.ok(
-                  requestDepth <= 16,
-                  `${tool.name} reaches JSON depth ${requestDepth}; the native worker allows 16`,
-                );
-              }
-              if (expectPreparedProposalModels) {
-                const proposal = frame.tools.find(({ name }) => name === "automations_propose");
-                assert.partialDeepStrictEqual(proposal?.parameters, {
-                  properties: {
-                    draft: { properties: { model: { enum: [copilotModel, model.id] } } },
-                  },
-                });
-              }
-              const setup = [
-                editSavedSetup,
-                reviseSetup,
-                "Compare ordinary tools.",
-                "Compare authoring tools.",
-              ].find((text) => frame.prompt.includes(text));
-              if (setup) {
-                assert.equal(frame.seatsAero, true);
-                assert.equal(
-                  frame.preloadSkill,
-                  setup === "Compare authoring tools." ? "automations" : undefined,
-                );
-                setupFrames.set(setup, {
-                  prefix:
-                    frame.promptContext ??
-                    frame.prompt.split(
-                      "\n\nContinue this conversation using the available history",
-                    )[0],
-                  tools: frame.tools.map(({ name }) => name).toSorted(),
-                });
-                if (setup === "Compare authoring tools.") {
-                  setupProposalJob = request.jobId;
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: {
-                      type: "tool",
-                      turnId: frame.turnId,
-                      callId: "setup-proposal-invalid",
-                      name: "automations_propose",
-                      arguments: {
-                        edit: { patch: { name: setupDraft.name } },
-                      },
-                    },
-                  };
-                }
-                if (setup === reviseSetup) {
-                  assert.ok(setupProposalJob);
-                  assert.notEqual(request.jobId, setupProposalJob);
-                  const proposal = JSON.parse(frame.prompt.split("\n").at(-1)!);
-                  assert.equal(proposal.kind, "create");
-                  assert.equal(proposal.draft.instructions, setupDraft.instructions);
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: {
-                      type: "tool",
-                      turnId: frame.turnId,
-                      callId: "setup-proposal",
-                      name: "automations_propose",
-                      arguments: {
-                        draft: {
-                          ...proposal.draft,
-                          model: proposal.draft.model.id,
-                          schedule: { ...proposal.draft.schedule, expr: "0 9 * * *" },
-                        },
-                      },
-                    },
-                  };
-                }
-                if (setup === editSavedSetup) {
-                  assert.ok(savedSetup);
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: {
-                      type: "tool",
-                      turnId: frame.turnId,
-                      callId: "setup-proposal",
-                      name: "automations_propose",
-                      arguments: {
-                        edit: {
-                          automationId: savedSetup.id,
-                          expectedVersion: savedSetup.version,
-                          patch: { name: "Morning release check" },
-                        },
-                      },
-                    },
-                  };
-                }
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: { type: "complete", turnId: frame.turnId, text: "Compared tools." },
-                };
-              }
-              if (
-                frame.prompt.includes(sdkTimeoutPrompt) ||
-                frame.prompt.includes(partialFailurePrompt)
-              ) {
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "requestFailed",
-                    turnId: frame.turnId,
-                    reason: "overloaded",
-                    status: 503,
-                    replaySafe: true,
-                  },
-                };
-              }
-              if (frame.prompt.includes(fallbackPrompt)) {
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "requestFailed",
-                    turnId: frame.turnId,
-                    reason: "server_error",
-                    status: 530,
-                    replaySafe: true,
-                  },
-                };
-              }
-              if (frame.prompt.includes("Synthetic script question.")) {
-                const step = scriptSteps[0]!;
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "tool",
-                    turnId: frame.turnId,
-                    callId: "native-script-0",
-                    ...step,
-                  },
-                };
-              }
-              const memberTurn = frame.prompt.includes("Synthetic member question.");
-              const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
-              const lane = isolatedTurn ? "isolated" : memberTurn ? "guest" : "owner";
-              if (!parityLanes.has(lane)) {
-                assert.equal(
-                  frame.seatsAero,
-                  true,
-                  `Shared Travel connection is missing for ${lane}`,
-                );
-                assert.ok(preparedDefinitions, `The ${lane} declaration must be complete`);
-                assert.deepEqual(
-                  preparedDefinitions.map(({ name }) => name),
-                  frame.tools.map(({ name }) => name),
-                  `${lane} tool names and order`,
-                );
-                for (const [index, definition] of preparedDefinitions.entries()) {
-                  if (definition.name === "automations_propose") {
-                    assert.partialDeepStrictEqual(frame.tools[index]?.parameters, {
-                      properties: { draft: { properties: { model: { enum: [model.id] } } } },
-                    });
-                    continue;
-                  }
-                  assert.equal(
-                    JSON.stringify(definition),
-                    JSON.stringify(frame.tools[index]),
-                    `${lane} ${definition.name} wire definition`,
-                  );
-                }
-                parityLanes.add(lane);
-              }
-              if (isolatedTurn) {
-                assert.ok(githubToolJobs.has(request.jobId), "Isolated runs retain GitHub tools.");
-              }
-              if (memberTurn) {
-                assert.equal(delegatedGithubToolJobs.has(request.jobId), expectDelegatedGithub);
-                assert.equal(githubToolJobs.has(request.jobId), false);
-              }
-              for (const name of ["file", "script_execute", "temporary_file_write"]) {
-                assert.ok(
-                  frame.tools.some((tool) => tool.name === name),
-                  `${name} is missing`,
-                );
-              }
-              assert.doesNotMatch(frame.prompt, /Travel dashboard: Plan a trip/u);
-              assert.ok(!frame.tools.some(({ name }) => name === "skills_read"));
-              if (frame.prompt.includes("Add a research topic in this side chat.")) {
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "tool",
-                    turnId: frame.turnId,
-                    callId: "native-research-topic",
-                    name: "research_topics",
-                    arguments: {
-                      action: "add",
-                      id: "native-research",
-                      title: "Synthetic native research",
-                    },
-                  },
-                };
-              }
-              if (activeResearchPass) {
-                assert.ok(frame.tools.some(({ name }) => name === "research_topics"));
-                sawManagedResearchTurn = true;
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "tool",
-                    turnId: frame.turnId,
-                    callId: "managed-research-due",
-                    name: "research_topics",
-                    arguments: { action: "due", limit: 3 },
-                  },
-                };
-              }
-              assert.deepEqual(
-                frame.tools
-                  .map(({ name }) => name)
-                  .filter((name) => connectionTools.has(name))
-                  .toSorted(),
-                memberTurn || isolatedTurn
-                  ? []
-                  : [
-                      "calendar_list_events",
-                      "count_messages",
-                      "recent_messages",
-                      "search_messages",
-                    ],
-              );
-              if (memberTurn || isolatedTurn) {
-                sawIsolatedTurn ||= isolatedTurn;
                 return {
                   ...base,
                   admitted: true,
                   frame: {
                     type: "complete",
-                    turnId: frame.turnId,
-                    text: memberTurn ? "Synthetic member reply." : "Synthetic isolated reply.",
+                    turnId: copilotTurn.id,
+                    text: "Synthetic Copilot reply.",
                   },
                 };
               }
-              if (scheduleMessagesRead) {
-                const researchTool = frame.tools.find(({ name }) => name === "research_topics");
-                assert.ok(researchTool);
-                const { parameters } = researchTool;
-                assert.ok("properties" in parameters);
-                const { properties } = parameters;
-                assert.ok(properties && typeof properties === "object");
-                assert.match(JSON.stringify(properties), /"record_check"/u);
-                for (const field of ["id", "expectedRevision", "operationId"]) {
-                  assert.ok(Object.hasOwn(properties, field), field);
+              if (frame?.type === "turn") {
+                const deepContainer = (value: unknown, keys: string[]): string | undefined => {
+                  if (typeof value !== "object" || value === null) {
+                    return undefined;
+                  }
+                  if (keys.length === 16) {
+                    return keys.join(".");
+                  }
+                  for (const [key, child] of Object.entries(value)) {
+                    const tooDeep = deepContainer(child, [...keys, key]);
+                    if (tooDeep) {
+                      return tooDeep;
+                    }
+                  }
+                  return undefined;
+                };
+                for (const tool of frame.tools) {
+                  const wire: string = JSON.stringify({
+                    ...request,
+                    frame: { ...frame, tools: [tool] },
+                  });
+                  assert.equal(deepContainer(JSON.parse(wire), []), undefined, tool.name);
                 }
-                scheduledWorkspace = request.workspaceId;
+                if (expectPreparedProposalModels) {
+                  const proposal = frame.tools.find(({ name }) => name === "automations_propose");
+                  assert.partialDeepStrictEqual(proposal?.parameters, {
+                    properties: {
+                      draft: { properties: { model: { enum: [copilotModel, model.id] } } },
+                    },
+                  });
+                }
+                const setup = [
+                  editSavedSetup,
+                  reviseSetup,
+                  "Compare ordinary tools.",
+                  "Compare authoring tools.",
+                ].find((text) => frame.prompt.includes(text));
+                if (setup) {
+                  assert.equal(frame.seatsAero, true);
+                  assert.equal(
+                    frame.preloadSkill,
+                    setup === "Compare authoring tools." ? "automations" : undefined,
+                  );
+                  setupFrames.set(setup, {
+                    prefix: frame.promptContext ?? "",
+                    tools: frame.tools.map(({ name }) => name).toSorted(),
+                  });
+                  if (setup === "Compare authoring tools.") {
+                    setupProposalJob = request.jobId;
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "tool",
+                        turnId: frame.turnId,
+                        callId: "setup-proposal-invalid",
+                        name: "automations_propose",
+                        arguments: {
+                          edit: { patch: { name: setupDraft.name } },
+                        },
+                      },
+                    };
+                  }
+                  if (setup === reviseSetup) {
+                    assert.ok(setupProposalJob);
+                    assert.notEqual(request.jobId, setupProposalJob);
+                    assert.ok(frame.promptContext);
+                    const proposal = JSON.parse(frame.promptContext.split("\n").at(-1)!);
+                    assert.equal(proposal.kind, "create");
+                    assert.equal(proposal.draft.instructions, setupDraft.instructions);
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "tool",
+                        turnId: frame.turnId,
+                        callId: "setup-proposal",
+                        name: "automations_propose",
+                        arguments: {
+                          draft: {
+                            ...proposal.draft,
+                            model: proposal.draft.model.id,
+                            schedule: { ...proposal.draft.schedule, expr: "0 9 * * *" },
+                          },
+                        },
+                      },
+                    };
+                  }
+                  if (setup === editSavedSetup) {
+                    assert.ok(savedSetup);
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "tool",
+                        turnId: frame.turnId,
+                        callId: "setup-proposal",
+                        name: "automations_propose",
+                        arguments: {
+                          edit: {
+                            automationId: savedSetup.id,
+                            expectedVersion: savedSetup.version,
+                            patch: { name: "Morning release check" },
+                          },
+                        },
+                      },
+                    };
+                  }
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: { type: "complete", turnId: frame.turnId, text: "Compared tools." },
+                  };
+                }
+                if (frame.prompt === partialFailurePrompt || frame.prompt === fallbackPrompt) {
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "sparkyRequest",
+                      turnId: frame.turnId,
+                      requestId: randomUUID(),
+                      data: Buffer.from(
+                        JSON.stringify({
+                          model: model.id,
+                          messages: [{ role: "user", content: frame.prompt }],
+                        }),
+                      ).toString("base64"),
+                      last: true,
+                    },
+                  };
+                }
+                if (frame.prompt.includes("Synthetic script question.")) {
+                  const step = scriptSteps[0]!;
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "native-script-0",
+                      ...step,
+                    },
+                  };
+                }
+                const memberTurn = frame.prompt.includes("Synthetic member question.");
+                const isolatedTurn = frame.prompt.includes("Isolated native catalog proof");
+                const lane = isolatedTurn ? "isolated" : memberTurn ? "guest" : "owner";
+                if (!parityLanes.has(lane)) {
+                  assert.equal(
+                    frame.seatsAero,
+                    true,
+                    `Shared Travel connection is missing for ${lane}`,
+                  );
+                  assert.ok(preparedDefinitions, `The ${lane} declaration must be complete`);
+                  assert.deepEqual(
+                    preparedDefinitions.map(({ name }) => name),
+                    frame.tools.map(({ name }) => name),
+                    `${lane} tool names and order`,
+                  );
+                  for (const [index, definition] of preparedDefinitions.entries()) {
+                    if (definition.name === "automations_propose") {
+                      assert.partialDeepStrictEqual(frame.tools[index]?.parameters, {
+                        properties: { draft: { properties: { model: { enum: [model.id] } } } },
+                      });
+                      continue;
+                    }
+                    assert.equal(
+                      JSON.stringify(definition),
+                      JSON.stringify(frame.tools[index]),
+                      `${lane} ${definition.name} wire definition`,
+                    );
+                  }
+                  parityLanes.add(lane);
+                }
+                if (isolatedTurn) {
+                  assert.ok(
+                    githubToolJobs.has(request.jobId),
+                    "Isolated runs retain GitHub tools.",
+                  );
+                }
+                if (memberTurn) {
+                  assert.equal(delegatedGithubToolJobs.has(request.jobId), expectDelegatedGithub);
+                  assert.equal(githubToolJobs.has(request.jobId), false);
+                }
+                for (const name of ["file", "script_execute", "temporary_file_write"]) {
+                  assert.ok(
+                    frame.tools.some((tool) => tool.name === name),
+                    `${name} is missing`,
+                  );
+                }
+                assert.doesNotMatch(frame.prompt, /Travel dashboard: Plan a trip/u);
+                assert.ok(!frame.tools.some(({ name }) => name === "skills_read"));
+                if (frame.prompt.includes("Add a research topic in this side chat.")) {
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "native-research-topic",
+                      name: "research_topics",
+                      arguments: {
+                        action: "add",
+                        id: "native-research",
+                        title: "Synthetic native research",
+                      },
+                    },
+                  };
+                }
+                if (activeResearchPass) {
+                  assert.ok(frame.tools.some(({ name }) => name === "research_topics"));
+                  sawManagedResearchTurn = true;
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "managed-research-due",
+                      name: "research_topics",
+                      arguments: { action: "due", limit: 3 },
+                    },
+                  };
+                }
+                assert.deepEqual(
+                  frame.tools
+                    .map(({ name }) => name)
+                    .filter((name) => connectionTools.has(name))
+                    .toSorted(),
+                  memberTurn || isolatedTurn
+                    ? []
+                    : [
+                        "calendar_list_events",
+                        "count_messages",
+                        "recent_messages",
+                        "search_messages",
+                      ],
+                );
+                if (memberTurn || isolatedTurn) {
+                  sawIsolatedTurn ||= isolatedTurn;
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "complete",
+                      turnId: frame.turnId,
+                      text: memberTurn ? "Synthetic member reply." : "Synthetic isolated reply.",
+                    },
+                  };
+                }
+                if (scheduleMessagesRead) {
+                  const researchTool = frame.tools.find(({ name }) => name === "research_topics");
+                  assert.ok(researchTool);
+                  const { parameters } = researchTool;
+                  assert.ok("properties" in parameters);
+                  const { properties } = parameters;
+                  assert.ok(properties && typeof properties === "object");
+                  assert.match(JSON.stringify(properties), /"record_check"/u);
+                  for (const field of ["id", "expectedRevision", "operationId"]) {
+                    assert.ok(Object.hasOwn(properties, field), field);
+                  }
+                  scheduledWorkspace = request.workspaceId;
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "scheduled-private-request",
+                      name: "recent_messages",
+                      arguments: { day: "today" },
+                    },
+                  };
+                }
+                prompts.push(frame.prompt);
+                promptContexts.push(frame.promptContext);
+                assert.ok(
+                  !frame.tools.some(({ name }) => name === "web_search" || name === "exec"),
+                );
+                pending.set(request.jobId, {
+                  turnId: frame.turnId,
+                  step: 0,
+                  reasoning: frame.streamReasoning,
+                });
+                if (prompts.length === 1) {
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "tool",
+                      turnId: frame.turnId,
+                      callId: "interactive-private-request",
+                      name: "recent_messages",
+                      arguments: { day: "today" },
+                    },
+                  };
+                }
                 return {
                   ...base,
                   admitted: true,
                   frame: {
-                    type: "tool",
+                    type: "activity",
                     turnId: frame.turnId,
-                    callId: "scheduled-private-request",
-                    name: "recent_messages",
-                    arguments: { day: "today" },
+                    callId: "synthetic-search",
+                    name: "web_search",
+                    status: "running",
                   },
                 };
               }
-              prompts.push(frame.prompt);
-              assert.ok(!frame.tools.some(({ name }) => name === "web_search" || name === "exec"));
-              pending.set(request.jobId, {
-                turnId: frame.turnId,
-                step: 0,
-                reasoning: frame.streamReasoning,
-              });
-              if (prompts.length === 1) {
-                return {
-                  ...base,
-                  admitted: true,
-                  frame: {
-                    type: "tool",
-                    turnId: frame.turnId,
-                    callId: "interactive-private-request",
-                    name: "recent_messages",
-                    arguments: { day: "today" },
-                  },
-                };
-              }
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "activity",
-                  turnId: frame.turnId,
-                  callId: "synthetic-search",
-                  name: "web_search",
-                  status: "running",
-                },
-              };
-            }
-            if (frame?.type === "toolResult" && frame.callId === "setup-proposal-invalid") {
-              assert.match(frame.text, /"code":"invalid_arguments"/u);
-              setupRetryTurnId = frame.turnId;
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "activity",
-                  turnId: frame.turnId,
-                  callId: frame.callId,
-                  name: "automations_propose",
-                  status: "done",
-                },
-              };
-            }
-            if (frame === null && setupProposalJob === request.jobId && setupRetryTurnId) {
-              const turnId = setupRetryTurnId;
-              setupRetryTurnId = undefined;
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "tool",
-                  turnId,
-                  callId: "setup-proposal",
-                  name: "automations_propose",
-                  arguments: { draft: setupDraft },
-                },
-              };
-            }
-            if (frame?.type === "toolResult" && frame.callId === "setup-proposal") {
-              assert.match(frame.text, /"status":"proposed","writeApplied":false/u);
-              return {
-                ...base,
-                admitted: true,
-                frame: { type: "complete", turnId: frame.turnId, text: "Ready for review." },
-              };
-            }
-            if (frame?.type === "toolResult" && frame.callId.startsWith("native-script-")) {
-              const index = Number(frame.callId.slice("native-script-".length));
-              if (index === 0) {
-                assert.equal(frame.text, oversizedScriptMessage);
-                scriptWriteRefused.set(request.jobId, frame.turnId);
+              if (frame?.type === "toolResult" && frame.callId === "setup-proposal-invalid") {
+                assert.match(frame.text, /"code":"invalid_arguments"/u);
+                setupRetryTurnId = frame.turnId;
                 return {
                   ...base,
                   admitted: true,
@@ -2346,264 +2500,329 @@ test("native turns preserve chat history and read owner connectors as ordinary t
                     type: "activity",
                     turnId: frame.turnId,
                     callId: frame.callId,
-                    name: "temporary_file_write",
+                    name: "automations_propose",
                     status: "done",
                   },
                 };
               }
-              const next = scriptSteps[index + 1];
-              if (!next) {
-                scriptCompletions.set(request.jobId, frame.turnId);
+              if (frame === null && setupProposalJob === request.jobId && setupRetryTurnId) {
+                const turnId = setupRetryTurnId;
+                setupRetryTurnId = undefined;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId,
+                    callId: "setup-proposal",
+                    name: "automations_propose",
+                    arguments: { draft: setupDraft },
+                  },
+                };
               }
-              return {
-                ...base,
-                admitted: true,
-                frame: next
-                  ? {
-                      type: "tool",
-                      turnId: frame.turnId,
-                      callId: `native-script-${index + 1}`,
-                      ...next,
-                    }
-                  : {
+              if (frame?.type === "toolResult" && frame.callId === "setup-proposal") {
+                assert.match(frame.text, /"status":"proposed","writeApplied":false/u);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: { type: "complete", turnId: frame.turnId, text: "Ready for review." },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId.startsWith("native-script-")) {
+                const index = Number(frame.callId.slice("native-script-".length));
+                if (index === 0) {
+                  assert.equal(frame.text, oversizedScriptMessage);
+                  scriptWriteRefused.set(request.jobId, frame.turnId);
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
                       type: "activity",
                       turnId: frame.turnId,
                       callId: frame.callId,
-                      name: "script_output",
-                      status: "done",
-                    },
-              };
-            }
-            if (frame?.type === "toolResult" && frame.callId === "native-research-topic") {
-              assert.match(frame.text, /"id":"native-research"/u);
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "complete",
-                  turnId: frame.turnId,
-                  text: "Added the research topic.",
-                },
-              };
-            }
-            if (frame?.type === "toolResult" && frame.callId === "managed-research-due") {
-              const { topics } = JSON.parse(frame.text);
-              assert.ok(Array.isArray(topics));
-              managedResearchDueCount = topics.length;
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "complete",
-                  turnId: frame.turnId,
-                  text: "Synthetic research reply.",
-                },
-              };
-            }
-            if (frame?.type === "toolResult" && frame.callId === "scheduled-private-request") {
-              assertMessagesResult(frame.text);
-              scheduledMessagesRead = true;
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "tool",
-                  turnId: frame.turnId,
-                  callId: "scheduled-research-invalid-check",
-                  name: "research_topics",
-                  arguments: { action: "record_check", id: "synthetic-topic" },
-                },
-              };
-            }
-            if (
-              frame?.type === "toolResult" &&
-              frame.callId === "scheduled-research-invalid-check"
-            ) {
-              assert.match(frame.text, /Missing: expectedRevision, operationId/u);
-              scheduledResearchTurn = frame.turnId;
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "activity",
-                  turnId: frame.turnId,
-                  callId: frame.callId,
-                  name: "research_topics",
-                  status: "done",
-                },
-              };
-            }
-            if (frame === null && scheduledResearchTurn && scheduleMessagesRead) {
-              const turnId = scheduledResearchTurn;
-              scheduledResearchTurn = undefined;
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "complete",
-                  turnId,
-                  text: "Synthetic scheduled reply.",
-                },
-              };
-            }
-            if (frame?.type === "toolResult" && frame.callId === "interactive-private-request") {
-              assertMessagesResult(frame.text);
-              interactiveMessagesRead = true;
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "tool",
-                  turnId: frame.turnId,
-                  callId: "interactive-calendar-request",
-                  name: "calendar_list_events",
-                  arguments: {},
-                },
-              };
-            }
-            if (frame?.type === "toolResult" && frame.callId === "interactive-calendar-request") {
-              const outcome = JSON.parse(frame.text);
-              assert.equal(outcome.status, "ok");
-              assert.match(outcome.result, /Synthetic dentist visit/u);
-              assert.match(outcome.result, /Synthetic family/u);
-              assert.doesNotMatch(outcome.result, /synthetic-native-calendar/u);
-              interactiveCalendarRead = true;
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "activity",
-                  turnId: frame.turnId,
-                  callId: "synthetic-search",
-                  name: "web_search",
-                  status: "running",
-                },
-              };
-            }
-            assert.ok(!frame || frame.type !== "toolResult", "Unexpected tool result.");
-            const refusedTurn = scriptWriteRefused.get(request.jobId);
-            if (refusedTurn && frame === null) {
-              scriptWriteRefused.delete(request.jobId);
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "tool",
-                  turnId: refusedTurn,
-                  callId: "native-script-1",
-                  ...scriptSteps[1]!,
-                },
-              };
-            }
-            const scriptTurnId = scriptCompletions.get(request.jobId);
-            if (scriptTurnId && frame === null) {
-              scriptCompletions.delete(request.jobId);
-              return {
-                ...base,
-                admitted: true,
-                frame: { type: "complete", turnId: scriptTurnId, text: "The script printed 42." },
-              };
-            }
-            const turn = pending.get(request.jobId);
-            if (turn && frame === null) {
-              if (turn.step === 1 && !turn.reasoning) {
-                turn.step++;
-              }
-              const step = turn.step++;
-              switch (step) {
-                case 0:
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: {
-                      type: "activity",
-                      turnId: turn.turnId,
-                      callId: "synthetic-search",
-                      name: "web_search",
+                      name: "temporary_file_write",
                       status: "done",
                     },
                   };
-                case 1:
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: { type: "reasoning", turnId: turn.turnId, text: " A \u{1F9EA} " },
-                  };
-                case 2:
-                case 3:
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: {
-                      type: "activity",
-                      turnId: turn.turnId,
-                      callId: "synthetic-browser",
-                      name: "browser_click",
-                      ...(step === 2
-                        ? { status: "running", target: "  Log in\nbutton  " }
-                        : {
-                            status: "failed",
-                            browserFailure: {
-                              stage: "click",
-                              error: "navigation-timeout",
-                              pageState: "navigated",
-                              timeoutMs: 5000,
-                              origin: "https://example.com",
-                            },
-                          }),
-                    },
-                  };
-                case 4:
-                case 5:
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: {
-                      type: "activity",
-                      turnId: turn.turnId,
-                      callId: "synthetic-fetch",
-                      name: "web_fetch",
-                      ...(step === 4
-                        ? { status: "running", target: "https://example.test" }
-                        : { status: "failed", httpStatus: 403 }),
-                    },
-                  };
-                case 6:
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: {
-                      type: "delta",
-                      turnId: turn.turnId,
-                      text: `Synthetic native reply.${prompts.length === 2 ? "x".repeat(84 * 1024) : ""}`,
-                      sdkFirstTextMs: 140,
-                    },
-                  };
-                case 7:
-                  return {
-                    ...base,
-                    admitted: true,
-                    frame: {
-                      type: "usage",
-                      turnId: turn.turnId,
-                      transport: "http",
-                      websocketFallbackStartedThisCall: true,
-                      websocketFallbackAfterMs: 2810,
-                    },
-                  };
+                }
+                const next = scriptSteps[index + 1];
+                if (!next) {
+                  scriptCompletions.set(request.jobId, frame.turnId);
+                }
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: next
+                    ? {
+                        type: "tool",
+                        turnId: frame.turnId,
+                        callId: `native-script-${index + 1}`,
+                        ...next,
+                      }
+                    : {
+                        type: "activity",
+                        turnId: frame.turnId,
+                        callId: frame.callId,
+                        name: "script_output",
+                        status: "done",
+                      },
+                };
               }
-              pending.delete(request.jobId);
-              return {
-                ...base,
-                admitted: true,
-                frame: {
-                  type: "complete",
-                  turnId: turn.turnId,
-                  text: `Synthetic native reply.${prompts.length === 2 ? "x".repeat(84 * 1024) : ""}`,
-                },
-              };
+              if (frame?.type === "toolResult" && frame.callId === "native-research-topic") {
+                assert.match(frame.text, /"id":"native-research"/u);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "complete",
+                    turnId: frame.turnId,
+                    text: "Added the research topic.",
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "managed-research-due") {
+                const { topics } = JSON.parse(frame.text);
+                assert.ok(Array.isArray(topics));
+                managedResearchDueCount = topics.length;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "complete",
+                    turnId: frame.turnId,
+                    text: "Synthetic research reply.",
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "scheduled-private-request") {
+                assertMessagesResult(frame.text);
+                scheduledMessagesRead = true;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "scheduled-research-invalid-check",
+                    name: "research_topics",
+                    arguments: { action: "record_check", id: "synthetic-topic" },
+                  },
+                };
+              }
+              if (
+                frame?.type === "toolResult" &&
+                frame.callId === "scheduled-research-invalid-check"
+              ) {
+                assert.match(frame.text, /Missing: expectedRevision, operationId/u);
+                scheduledResearchTurn = frame.turnId;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "activity",
+                    turnId: frame.turnId,
+                    callId: frame.callId,
+                    name: "research_topics",
+                    status: "done",
+                  },
+                };
+              }
+              if (frame === null && scheduledResearchTurn && scheduleMessagesRead) {
+                const turnId = scheduledResearchTurn;
+                scheduledResearchTurn = undefined;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "complete",
+                    turnId,
+                    text: "Synthetic scheduled reply.",
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "interactive-private-request") {
+                assertMessagesResult(frame.text);
+                interactiveMessagesRead = true;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: frame.turnId,
+                    callId: "interactive-calendar-request",
+                    name: "calendar_list_events",
+                    arguments: {},
+                  },
+                };
+              }
+              if (frame?.type === "toolResult" && frame.callId === "interactive-calendar-request") {
+                const outcome = JSON.parse(frame.text);
+                assert.equal(outcome.status, "ok");
+                assert.match(outcome.result, /Synthetic dentist visit/u);
+                assert.match(outcome.result, /Synthetic family/u);
+                assert.doesNotMatch(outcome.result, /synthetic-native-calendar/u);
+                interactiveCalendarRead = true;
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "activity",
+                    turnId: frame.turnId,
+                    callId: "synthetic-search",
+                    name: "web_search",
+                    status: "running",
+                  },
+                };
+              }
+              assert.ok(!frame || frame.type !== "toolResult", "Unexpected tool result.");
+              const refusedTurn = scriptWriteRefused.get(request.jobId);
+              if (refusedTurn && frame === null) {
+                scriptWriteRefused.delete(request.jobId);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "tool",
+                    turnId: refusedTurn,
+                    callId: "native-script-1",
+                    ...scriptSteps[1]!,
+                  },
+                };
+              }
+              const scriptTurnId = scriptCompletions.get(request.jobId);
+              if (scriptTurnId && frame === null) {
+                scriptCompletions.delete(request.jobId);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: { type: "complete", turnId: scriptTurnId, text: "The script printed 42." },
+                };
+              }
+              const turn = pending.get(request.jobId);
+              if (turn && frame === null) {
+                if (turn.step === 1 && !turn.reasoning) {
+                  turn.step++;
+                }
+                const step = turn.step++;
+                switch (step) {
+                  case 0:
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "activity",
+                        turnId: turn.turnId,
+                        callId: "synthetic-search",
+                        name: "web_search",
+                        status: "done",
+                      },
+                    };
+                  case 1:
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: { type: "reasoning", turnId: turn.turnId, text: " A \u{1F9EA} " },
+                    };
+                  case 2:
+                  case 3:
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "activity",
+                        turnId: turn.turnId,
+                        callId: "synthetic-browser",
+                        name: "browser_click",
+                        ...(step === 2
+                          ? { status: "running", target: "  Log in\nbutton  " }
+                          : {
+                              status: "failed",
+                              browserFailure: {
+                                stage: "click",
+                                error: "navigation-timeout",
+                                pageState: "navigated",
+                                timeoutMs: 5000,
+                                origin: "https://example.com",
+                              },
+                            }),
+                      },
+                    };
+                  case 4:
+                  case 5:
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "activity",
+                        turnId: turn.turnId,
+                        callId: "synthetic-fetch",
+                        name: "web_fetch",
+                        ...(step === 4
+                          ? { status: "running", target: "https://example.test" }
+                          : { status: "failed", httpStatus: 403 }),
+                      },
+                    };
+                  case 6:
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "delta",
+                        turnId: turn.turnId,
+                        text: `Synthetic native reply.${prompts.length === 2 ? "x".repeat(84 * 1024) : ""}`,
+                        sdkFirstTextMs: 140,
+                      },
+                    };
+                  case 7:
+                    return {
+                      ...base,
+                      admitted: true,
+                      frame: {
+                        type: "usage",
+                        turnId: turn.turnId,
+                        transport: "http",
+                        websocketFallbackStartedThisCall: true,
+                        websocketFallbackAfterMs: 2810,
+                      },
+                    };
+                }
+                pending.delete(request.jobId);
+                return {
+                  ...base,
+                  admitted: true,
+                  frame: {
+                    type: "complete",
+                    turnId: turn.turnId,
+                    text: `Synthetic native reply.${prompts.length === 2 ? "x".repeat(84 * 1024) : ""}`,
+                  },
+                };
+              }
+              return { ...base, admitted: true, frame: null };
+            };
+            const result = await infer(admittedFrame);
+            const event = result.frame;
+            if (event?.type === "complete" || event?.type === "reasoning") {
+              assert.ok(job.input);
+              job.files["events.jsonl"] = Buffer.concat([
+                job.files["events.jsonl"],
+                event.type === "reasoning"
+                  ? journalEvent("assistant.reasoning", {
+                      turnId: event.turnId,
+                      content: event.text,
+                    })
+                  : Buffer.concat([
+                      journalEvent("assistant.message", {
+                        turnId: event.turnId,
+                        content: event.text,
+                        ...(job.input.frame.commitFirstMessage || job.input.frame.resumeFirstMessage
+                          ? {}
+                          : { originatingMessageId: job.input.messageId }),
+                      }),
+                      journalEvent("assistant.turn_end", { turnId: event.turnId }),
+                    ]),
+              ]);
             }
-            return { ...base, admitted: true, frame: null };
+            return result;
           }
           default:
             assert.fail(`Unexpected synthetic worker request: ${request.op}`);
@@ -2675,11 +2894,8 @@ test("native turns preserve chat history and read owner connectors as ordinary t
         return lease;
       },
     },
-  } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
-  const turns = createCanonicalProtectedTurns({
-    ...turnOptions,
-    nativeDispatcher: "public",
-  });
+  } satisfies Parameters<typeof createNativeProtectedTurns>[0];
+  const turns = createNativeProtectedTurns(turnOptions);
   const warm = turns.requestNativeChatWarm;
   assert.ok(warm);
   const warmedTargets: string[] = [];
@@ -2760,12 +2976,12 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       .map((line) => JSON.parse(line));
     expectPreparedProposalModels = false;
     assert.equal(catalogLookups, lookupsBeforeSend, "Send must not discover scheduled models.");
+    assert.ifError(failure);
+    assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
     if (first) {
       timedChatId = events.find(({ type }) => type === "start")?.chatId;
       assert.ok(timedChatId);
     }
-    assert.ifError(failure);
-    assert.equal(events.at(-1)?.type, "done", JSON.stringify(events));
     assert.ok(
       events.some(
         (event) => event.type === "delta" && event.text.startsWith("Synthetic native reply."),
@@ -2831,15 +3047,15 @@ test("native turns preserve chat history and read owner connectors as ordinary t
   const oldClient = await ok(await call("admin", `/chats/${chat.id}`, {}, "activity-details-v1"));
   assert.ok(oldClient.chat.messages.every((message: ProtectedMessage) => !message.activityOrder));
   assert.equal(prompts.length, 2);
-  assert.match(prompts[0] ?? "", /local time zone for this turn is Pacific\/Auckland/u);
-  const secondPrompt = prompts[1];
-  assert.ok(secondPrompt);
-  assert.doesNotMatch(secondPrompt, /Pacific\/Auckland/u);
-  assert.match(secondPrompt, /saved home area is "Porto, Portugal"/u);
-  assert.doesNotMatch(secondPrompt, /Private note/u);
-  assert.match(secondPrompt, /First synthetic question\./u);
-  assert.match(secondPrompt, /Synthetic native reply\./u);
-  assert.doesNotMatch(secondPrompt, /Log in button/u);
+  assert.equal(prompts[0], "First synthetic question.");
+  assert.equal(prompts[1], "What was the first question?");
+  assert.match(promptContexts[0] ?? "", /local time zone for this turn is Pacific\/Auckland/u);
+  const secondContext = promptContexts[1];
+  assert.ok(secondContext);
+  assert.doesNotMatch(secondContext, /Pacific\/Auckland|Private note/u);
+  assert.match(secondContext, /saved home area is "Porto, Portugal"/u);
+  assert.match(restoredHistories[0] ?? "", /First synthetic question\./u);
+  assert.match(restoredHistories[0] ?? "", /Synthetic native reply\./u);
   const continued = await call("admin", `/chats/${chat.id}/turns`, {
     method: "POST",
     body: {
@@ -2887,22 +3103,29 @@ test("native turns preserve chat history and read owner connectors as ordinary t
       "Navigation timed out · 5s limit · Last nav: https://example.com",
     );
   }
-  const reportEvents = await loadTranscriptEvents({
-    ...fixture.chats.scope({ profileId: fixture.id("admin"), assertCurrent() {} }, chat.id),
-    sessionId: chat.id,
-  });
+  const reportSource = await fixture.chats.readReportChatSource(
+    { profileId: fixture.id("admin"), assertCurrent() {} },
+    chat.id,
+    { submitting: true },
+  );
   const evidence = projectProtectedReportChat({
-    events: reportEvents,
-    chat: result.chat,
-    reference: captureProtectedReportChatReference(reportEvents, [], Date.now(), "Synthetic chat"),
+    ...reportSource,
+    reference: captureProtectedReportChatReference(
+      reportSource.events,
+      [],
+      Date.now(),
+      "Synthetic chat",
+      reportSource.source,
+    ),
     responseId: replies[0].id,
     reportedFileIds: [],
   });
   assert.equal(evidence.state, "available");
-  assert.match(JSON.stringify(evidence), /browser_click/u);
+  const reportedActivity = projectReportReaderActivity(reportSource.chat, new Set([replies[0].id]));
+  assert.match(JSON.stringify(reportedActivity), /browser_click/u);
   assert.doesNotMatch(
-    JSON.stringify(evidence),
-    /example\.com|navigation-timeout|protectedBrowserFailure/u,
+    JSON.stringify({ evidence, reportedActivity }),
+    /example\.com|protectedBrowserFailure/u,
   );
   const previousNormal = await ok(
     await call("admin", `/chats/${chat.id}`, {}, PROTECTED_SERVER_MODEL_ACCOUNTS_CAPABILITY),
@@ -3479,23 +3702,6 @@ test("native turns preserve chat history and read owner connectors as ordinary t
     .flatMap((message: { activity?: { id: string; status: string }[] }) => message.activity ?? [])
     .find(({ id }: { id: string }) => id === "scheduled-research-invalid-check");
   assert.equal(researchActivity?.status, "failed");
-  const runChatId = researchRuns[0].runChatId;
-  const trace = readReportReaderToolEvents(
-    await loadTranscriptEvents({
-      ...fixture.chats.scope({ profileId: fixture.id("admin"), assertCurrent() {} }, runChatId),
-      sessionId: runChatId,
-    }),
-  );
-  assert.ok(
-    trace.some(({ calls }) =>
-      calls?.some((toolCall) => JSON.stringify(toolCall).includes('"action":"record_check"')),
-    ),
-  );
-  const refusal = trace.find(
-    (entry) => entry.result?.toolCallId === "scheduled-research-invalid-check",
-  );
-  assert.equal(refusal?.result?.isError, true);
-  assert.match(JSON.stringify(refusal?.result?.content), /Missing: expectedRevision, operationId/u);
 
   scheduleMessagesRead = false;
   await ok(

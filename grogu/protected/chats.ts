@@ -550,6 +550,21 @@ function readRunUsageReceipt(message: Record<string, unknown>) {
   return undefined;
 }
 
+function sameSdkJournalImages(
+  saved: ProtectedMessage["attachments"],
+  expected: ProtectedMessage["attachments"],
+): boolean {
+  const savedImages = saved?.filter(({ kind }) => kind === "image") ?? [];
+  const expectedImages = expected?.filter(({ kind }) => kind === "image") ?? [];
+  return (
+    savedImages.length === expectedImages.length &&
+    expectedImages.every(
+      ({ mimeType, size }, index) =>
+        savedImages[index]?.mimeType === mimeType && savedImages[index]?.size === size,
+    )
+  );
+}
+
 function sdkJournalSourceRuns(identity: SdkJournalImportedMessage) {
   return identity.sourceRunIds ?? (identity.native && identity.runId ? [identity.runId] : []);
 }
@@ -712,6 +727,7 @@ export function createProtectedChats(options: {
       "leaseId" | "bootGeneration" | "workspaceId" | "jobId"
     >,
     acknowledge: () => void,
+    firstEntry?: SessionEntry,
   ) => {
     const assertCurrent = () => {
       authority.assertCurrent();
@@ -724,6 +740,38 @@ export function createProtectedChats(options: {
     assertCurrent();
     if (authority.profileId !== lease.profileId || !validId(lease.chatId)) {
       return missing();
+    }
+    if (firstEntry) {
+      const entry = check(authority, lease.chatId, firstEntry);
+      if (
+        lease.expected ||
+        entry.protectedSdkJournal ||
+        lease.lifecycleRevision !== entry.lifecycleRevision
+      ) {
+        throw new Error("The first SDK journal changed before publication.");
+      }
+      const result = await createSessionEntryWithTranscript(
+        scope(authority, lease.chatId),
+        ({ existingEntry }) =>
+          existingEntry
+            ? { ok: false, error: "This first message was already admitted." }
+            : {
+                ok: true,
+                entry: {
+                  ...entry,
+                  protectedSdkJournal: { ...next, lifecycleRevision: lease.lifecycleRevision },
+                },
+              },
+        {
+          requireWriteSuccess: true,
+          commitGuard: assertCurrent,
+          onLifecycleCommitted: acknowledge,
+        },
+      );
+      if (!result.ok) {
+        throw new ProtectedError(409, "turn_already_admitted", result.error);
+      }
+      return;
     }
     let committed = false;
     await patchSessionEntryCore(
@@ -741,6 +789,7 @@ export function createProtectedChats(options: {
           committed: previous ?? null,
         });
         return {
+          protectedSdkJournalPending: undefined,
           protectedSdkJournal: {
             ...(previous?.importedIdentities && {
               importedIdentities: previous.importedIdentities,
@@ -778,12 +827,15 @@ export function createProtectedChats(options: {
       onCommitted?(generation: string): void;
       requireUnimported?: true;
       verifyOnly?: true;
+      firstEntry?: SessionEntry;
       truncateTail?: { generation: string; userMessageId: string; replyMessageId: string };
     },
     restoredLease?: SdkJournalLease,
   ) => {
     const { authority, chatId, worker, files } = input;
-    const entry = await readEntry(authority, chatId);
+    const entry = input.firstEntry
+      ? check(authority, chatId, input.firstEntry)
+      : await readEntry(authority, chatId);
     const previous = entry.protectedSdkJournal;
     if (input.requireUnimported && previous) {
       throw new ProtectedError(409, "chat_conflict", "Chat history is already in the SDK journal.");
@@ -901,6 +953,7 @@ export function createProtectedChats(options: {
                     acknowledge();
                     input.onCommitted?.(next.generation);
                   },
+                  input.firstEntry,
                 );
               },
           retainForRecovery: input.retainForRecovery,
@@ -1148,6 +1201,32 @@ export function createProtectedChats(options: {
     });
     authority.assertCurrent();
     return { entry, events };
+  };
+  const assertEmptyJournalSource = async (
+    authority: ProtectedChatAuthority,
+    entry: SessionEntry,
+  ) => {
+    const id = entry.sessionId;
+    const { eventCount } = await readTranscriptStatsAsync({
+      ...scope(authority, id),
+      sessionId: id,
+    });
+    if (eventCount === 0) {
+      return;
+    }
+    if (eventCount === 1) {
+      const { events } = await readTranscriptSource(authority, id, entry);
+      const [header] = events;
+      if (
+        events.length === 1 &&
+        isRecord(header) &&
+        header.type === "session" &&
+        header.id === id
+      ) {
+        return;
+      }
+    }
+    throw new ProtectedError(409, "chat_history_not_migrated", "This chat has not been imported.");
   };
   const readConversationOperations = async (
     authority: ProtectedChatAuthority,
@@ -1852,11 +1931,17 @@ export function createProtectedChats(options: {
         if (!projection) {
           throw new Error("The committed SDK journal could not be projected.");
         }
+        const messages = visibleChatMessages(entry, projection.messages);
         return {
-          chat: { ...summary(entry), messages: visibleChatMessages(entry, projection.messages) },
+          chat: { ...summary(entry), messages },
           journalMessages: projection.messages,
           journalMessageTimes: projection.messageTimes,
-          usage: sdkJournalReplyUsage(entry.protectedSdkJournal),
+          usage: sdkJournalReplyUsage(
+            entry.protectedSdkJournal,
+            entry.protectedSideForkedAt
+              ? new Set(messages.map((message) => message.id))
+              : undefined,
+          ),
           entry,
         };
       } finally {
@@ -1874,107 +1959,118 @@ export function createProtectedChats(options: {
       type: "message",
       message: { role, content: text, status },
     }));
-  const forkMainJournal = async (authority: ProtectedChatAuthority, parent: SessionEntry) => {
-    const generation = parent.protectedSdkJournal?.generation;
-    if (!generation) {
-      throw new Error("Main has no SDK journal generation to fork.");
+  const forkSdkJournal = async (input: {
+    authority: ProtectedChatAuthority & { revalidate(): Promise<void>; signal: AbortSignal };
+    parent: SessionEntry;
+    entry: SessionEntry;
+    files: AuthorizedUserFiles;
+    scripts: Pick<ProtectedScriptBroker, "openNativeCopilot">;
+  }) => {
+    const { authority, parent, entry, files, scripts } = input;
+    const source = parent.protectedSdkJournal;
+    const projection = await projectSdkJournalEntry(authority, parent.sessionId, files, parent);
+    const parentMessages = projection?.messages;
+    const boundary =
+      parentMessages?.findLastIndex(
+        ({ role, status }) => role === "assistant" && status === "complete",
+      ) ?? -1;
+    const anchor = parentMessages?.[boundary];
+    if (!source || !projection || !parentMessages || !anchor) {
+      throw new ProtectedError(
+        422,
+        "side_unavailable",
+        "Send a message in this chat before starting a side chat.",
+      );
     }
-    const { chat } = await readWithUsage(authority, parent.sessionId, parent);
-    const boundary = chat.messages.findLastIndex(
-      ({ role, status }) => role === "assistant" && status === "complete",
-    );
-    if (boundary < 0) {
-      return null;
+    const omitted = parentMessages[boundary + 1];
+    const cut = omitted && projection.userEventByMessageId.get(omitted.id);
+    if (omitted && !cut) {
+      throw new Error("The SDK journal has no event at the side-chat boundary.");
     }
-    const files = await createAuthorizedUserFiles({
-      usersRoot: options.usersRoot,
-      encryption: options.encryption,
-      profileId: authority.profileId,
-      assertCurrent: authority.assertCurrent,
-      maxBytes: options.maxFileBytes,
-    });
-    try {
-      let parentId: string | null = null;
-      const timestamp = new Date().toISOString();
-      const events: Awaited<ReturnType<typeof loadTranscriptEvents>> = [
-        createSessionTranscriptHeader({ sessionId: parent.sessionId, timestamp }),
-      ];
-      for (const item of chat.messages.slice(0, boundary + 1)) {
-        if (item.role === "assistant" && item.status !== "complete") {
-          continue;
-        }
-        let message: ReturnType<typeof protectedUserMessage> | SessionTranscriptAssistantMessage;
-        if (item.role === "user") {
-          const attachments: PreparedAttachment[] = [];
-          for (const metadata of item.attachments ?? []) {
-            if (!metadata.id.startsWith(`${parent.sessionId}~`)) {
-              throw new ProtectedError(
-                409,
-                "attachment_changed",
-                "A Main attachment cannot be forked.",
-              );
-            }
-            if (metadata.kind === "image") {
-              const image = await readSavedAttachmentImage(files, metadata, async () =>
-                authority.assertCurrent(),
-              );
-              if (!image) {
-                throw new ProtectedError(
-                  409,
-                  "attachment_changed",
-                  "A Main image cannot be forked.",
-                );
-              }
-              attachments.push({ metadata, bytes: Buffer.from(image.data, "base64") });
-            } else {
-              const stat = await files.stat(attachmentPath(metadata));
-              if (!stat.isFile || stat.size !== metadata.size) {
-                throw new ProtectedError(
-                  409,
-                  "attachment_changed",
-                  "A Main document cannot be forked.",
-                );
-              }
-              attachments.push({ metadata, bytes: Buffer.alloc(0) });
-            }
-          }
-          message = protectedUserMessage({
-            runId: item.id,
-            requestId: item.requestId,
-            text: item.text,
-            attachments,
-          });
-        } else {
-          message = {
-            role: "assistant",
-            content: [{ type: "text", text: item.text }],
-            api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-            provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-            model: item.automationAlert ? "protected-automation-alert" : "protected-main-fork",
-            stopReason: "stop",
-            timestamp: Date.parse(timestamp),
-            usage: makeZeroUsageSnapshot(),
-            ...(item.automationAlert && { protectedAutomationAlert: item.automationAlert }),
-          };
-        }
-        events.push({ type: "message", id: item.id, parentId, timestamp, message });
-        parentId = item.id;
-      }
-      authority.assertCurrent();
+    entry.protectedSideForkedAt = {
+      messageId: anchor.id,
+      messageCount: boundary + 1,
+      eventCount: 0,
+    };
+    const assertParentCurrent = async () => {
       const current = await readEntry(authority, parent.sessionId);
-      if (
-        current.protectedSdkJournal?.generation !== generation ||
-        current.lifecycleRevision !== parent.lifecycleRevision
-      ) {
+      await authority.revalidate();
+      if (current.protectedSdkJournal?.generation !== source.generation) {
         throw new ProtectedError(
           409,
-          "main_history_changed",
-          "Main changed while the side history was read.",
+          "chat_history_changed",
+          "The parent chat changed. Retry the fork.",
         );
       }
-      return resolveParentForkSourceTranscript(events, "last-completed");
+    };
+    const restore = openCommittedSdkJournal({ chatId: parent.sessionId, journal: source, files });
+    let target: Awaited<ReturnType<typeof prepareSdkJournal>> | undefined;
+    const session = await scripts.openNativeCopilot(
+      { ...authority, memberId: authority.profileId, sessionId: entry.sessionId },
+      {
+        type: "open",
+        historyOnly: true,
+        model: "grogu-journal",
+        sessionId: source.sdkSessionId,
+        github: null,
+        sparky: null,
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async (worker, readWorkerFence) => {
+        await assertParentCurrent();
+        target = await prepareSdkJournal({
+          authority,
+          chatId: entry.sessionId,
+          firstEntry: entry,
+          worker,
+          readWorkerFence,
+          files,
+          retainForRecovery() {
+            process.stderr.write("Side journal publication requires reconciliation.\n");
+          },
+        });
+        return {
+          leaseId: target.admission.leaseId,
+          sdkSessionId: source.sdkSessionId,
+          restore: { files: source.files, read: restore },
+        };
+      },
+    );
+    try {
+      if (!target || !session.forkHistory || !session.sealJournal) {
+        throw new Error("The admitted SDK worker cannot fork chat history.");
+      }
+      await session.forkHistory(cut);
+      const sealed = await session.sealJournal();
+      await target.publish(sealed.manifest, sealed.source.read, async (records) => {
+        const identities = new Map(source.importedIdentities);
+        const retained: typeof identities = new Map();
+        async function* bind() {
+          for await (const record of records) {
+            const { event } = record;
+            if (isRecord(event) && typeof event.id === "string") {
+              const identity = identities.get(event.id);
+              if (identity) {
+                retained.set(event.id, identity);
+              }
+            }
+            yield record;
+          }
+        }
+        // Project with the parent ID so SDK-generated image IDs compare in the source namespace.
+        const fork = await projectSdkJournal(parent.sessionId, bind(), identities);
+        if (!isDeepStrictEqual(fork.messages, parentMessages.slice(0, boundary + 1))) {
+          throw new Error("The SDK fork did not preserve the admitted history prefix.");
+        }
+        await assertParentCurrent();
+        return [...retained];
+      });
     } finally {
-      files.dispose();
+      target?.settle();
+      await session.close();
     }
   };
   const readReportTranscript = async (authority: ProtectedChatAuthority, id: string) => {
@@ -2089,13 +2185,6 @@ export function createProtectedChats(options: {
     ) {
       const entry = await readEntry(authority, id);
       const main = isExactProtectedMainChat(entry, authority.profileId);
-      if (entry.protectedSdkJournal) {
-        const { chat, journalMessages } = await readWithUsage(authority, id, entry);
-        if (!journalMessages) {
-          throw new Error("The committed SDK journal did not return model history.");
-        }
-        return { messages: chat.messages, modelHistory: journalMessages };
-      }
       const { events } = await readTranscriptSource(authority, id, entry);
       const { chat, modelHistory } = projectTranscriptSource(
         entry,
@@ -2194,24 +2283,25 @@ export function createProtectedChats(options: {
       return { messages: chat.messages, modelHistory: effectiveHistory };
     },
     readWithUsage: (authority: ProtectedChatAuthority, id: string) => readWithUsage(authority, id),
-    async readCommittedMainToolTranscript(
+    async readCommittedToolTranscript(
       authority: ProtectedChatAuthority,
-      id: string,
+      sessionKey: string,
       expectedSessionId: string,
     ) {
-      const main = await readEntry(authority, id);
-      if (
-        main.sessionId !== expectedSessionId ||
-        !isExactProtectedMainChat(main, authority.profileId)
-      ) {
-        throw new Error("Main changed after session access was granted.");
+      if (scope(authority, expectedSessionId).sessionKey !== sessionKey) {
+        throw new Error("The chat changed after session access was granted.");
       }
-      if (!main.protectedSdkJournal) {
+      const entry = await readEntry(authority, expectedSessionId);
+      if (!entry.protectedSdkJournal) {
         return undefined;
       }
-      const { chat, journalMessageTimes } = await readWithUsage(authority, id, main);
+      const { chat, journalMessageTimes } = await readWithUsage(
+        authority,
+        expectedSessionId,
+        entry,
+      );
       if (!journalMessageTimes) {
-        throw new Error("Main journal changed during session access.");
+        throw new Error("The chat journal changed during session access.");
       }
       return chat.messages.map(({ id: messageId, role, text }) => ({
         id: messageId,
@@ -2220,15 +2310,12 @@ export function createProtectedChats(options: {
         timestamp: journalMessageTimes.get(messageId),
       }));
     },
-    async readMainJournalReceipt(
+    async readSdkJournalReceipt(
       authority: ProtectedChatAuthority,
       id: string,
       operationId: string,
     ) {
       const { chat, entry } = await readWithUsage(authority, id);
-      if (!isExactProtectedMainChat(entry, authority.profileId)) {
-        return missing();
-      }
       const identity = entry.protectedSdkJournal?.importedIdentities?.find(
         ([, item]) => item.delivery?.operationId === operationId,
       )?.[1];
@@ -2237,7 +2324,7 @@ export function createProtectedChats(options: {
       }
       const message = chat.messages.find((candidate) => candidate.id === identity.id);
       if (!message && !isHiddenSdkJournalOperation(identity)) {
-        throw new Error("The stored Main delivery receipt does not resolve to a message.");
+        throw new Error("The stored journal delivery receipt does not resolve to a message.");
       }
       return {
         messageId: identity.id,
@@ -2292,34 +2379,64 @@ export function createProtectedChats(options: {
     async prepareSdkJournalTurn(input: {
       authority: ProtectedChatAuthority & { revalidate(): Promise<void> };
       chatId: string;
-      expectedGeneration: string;
+      expectedGeneration: string | null;
+      resumeFirstRequestId?: string;
+      firstEntry?: SessionEntry;
       worker: SdkJournalWorkerFence;
       readWorkerFence(): SdkJournalWorkerFence;
       restoredLease?: SdkJournalLease;
       files: AuthorizedUserFiles;
       retainForRecovery(generation: SdkJournalGeneration, error: unknown): void;
     }) {
-      const { authority, chatId, files } = input;
-      const entry = await readEntry(authority, chatId);
+      const { authority, chatId, files, firstEntry, ...fence } = input;
+      const entry = firstEntry
+        ? check(authority, chatId, firstEntry)
+        : await readEntry(authority, chatId);
       if (entry.archivedAt !== undefined) {
         return missing();
       }
-      const previous = entry.protectedSdkJournal;
-      if (previous?.generation !== input.expectedGeneration) {
+      let previous: StoredSdkJournal | undefined = entry.protectedSdkJournal;
+      const checkpointsFirstMessage = previous === undefined;
+      if (
+        (previous?.generation ?? null) !== input.expectedGeneration ||
+        (!previous && !firstEntry && !entry.protectedSdkJournalPending) ||
+        (firstEntry && (previous || input.restoredLease))
+      ) {
         throw new ProtectedError(
           409,
           "main_history_changed",
           "Chat history changed. Retry this turn.",
         );
       }
-      const before = await projectSdkJournalEntry(authority, chatId, files, entry);
-      const custody = await prepareSdkJournal(input, input.restoredLease);
+      if (!previous && !firstEntry) {
+        await assertEmptyJournalSource(authority, entry);
+        await authority.revalidate();
+      }
+      let before = await projectSdkJournalEntry(authority, chatId, files, entry);
+      if (input.resumeFirstRequestId !== undefined) {
+        const [user] = before?.messages ?? [];
+        const eventId = user && before?.userEventByMessageId.get(user.id);
+        const receipt = previous?.importedIdentities?.find(([id]) => id === eventId)?.[1];
+        if (
+          before?.messages.length !== 1 ||
+          user?.role !== "user" ||
+          user.requestId !== input.resumeFirstRequestId ||
+          receipt?.nativeFirstMessage !== true
+        ) {
+          throw new ProtectedError(
+            409,
+            "main_history_changed",
+            "Chat history changed. Retry this turn.",
+          );
+        }
+      }
+      const hasAdmittedFirstMessage =
+        checkpointsFirstMessage || input.resumeFirstRequestId !== undefined;
+      let custody = await prepareSdkJournal(input, input.restoredLease);
       if (
-        !before ||
-        !custody.snapshot ||
-        !custody.read ||
-        !custody.admission.sdkSessionId ||
-        custody.admission.expectedGeneration !== previous.generation
+        custody.admission.expectedGeneration !== input.expectedGeneration ||
+        (previous &&
+          (!before || !custody.snapshot || !custody.read || !custody.admission.sdkSessionId))
       ) {
         custody.settle();
         throw new ProtectedError(
@@ -2331,9 +2448,84 @@ export function createProtectedChats(options: {
       return {
         opening: {
           leaseId: custody.admission.leaseId,
-          sdkSessionId: custody.admission.sdkSessionId,
-          restore: { files: custody.snapshot, read: custody.read },
+          ...(custody.snapshot &&
+            custody.read && {
+              sdkSessionId: custody.admission.sdkSessionId,
+              restore: { files: custody.snapshot, read: custody.read },
+            }),
         },
+        ...(checkpointsFirstMessage && {
+          async publishFirstMessage(
+            manifest: unknown,
+            readFile: Parameters<typeof custody.publish>[1],
+            expected: {
+              messageId: string;
+              requestId: string;
+              userText: string;
+              attachments?: ProtectedMessage["attachments"];
+              ownerTestSessionHash?: string;
+            },
+          ) {
+            if (previous || !entry.lifecycleRevision) {
+              throw new Error("The first SDK message was already admitted.");
+            }
+            try {
+              previous = await custody.publish(manifest, readFile, async (records) => {
+                const projected = await projectSdkJournal(chatId, records);
+                const [user] = projected.messages;
+                const event = user && projected.userEventByMessageId.get(user.id);
+                if (
+                  projected.messages.length !== 1 ||
+                  user?.role !== "user" ||
+                  user.id !== expected.messageId ||
+                  user.requestId !== expected.requestId ||
+                  user.text !== expected.userText ||
+                  !event ||
+                  !sameSdkJournalImages(user.attachments, expected.attachments)
+                ) {
+                  throw new Error("The SDK journal did not publish the admitted first message.");
+                }
+                await authority.revalidate();
+                return [
+                  [
+                    event,
+                    {
+                      id: user.id,
+                      role: "user",
+                      native: true,
+                      nativeFirstMessage: true,
+                      ...(expected.attachments && { attachments: expected.attachments }),
+                      ...(expected.ownerTestSessionHash && {
+                        ownerTestSessionHash: expected.ownerTestSessionHash,
+                      }),
+                    },
+                  ],
+                ];
+              });
+            } finally {
+              custody.settle();
+            }
+            const committed = await readEntry(authority, chatId);
+            before = await projectSdkJournalEntry(authority, chatId, files, committed);
+            if (!before || committed.protectedSdkJournal?.generation !== previous.generation) {
+              throw new Error("The committed first SDK message could not be recovered.");
+            }
+            previous = committed.protectedSdkJournal;
+            const leaseId = custody.admission.leaseId;
+            custody = await prepareSdkJournal(
+              { authority, chatId, files, ...fence },
+              {
+                ...fence.worker,
+                leaseId,
+                profileId: authority.profileId,
+                chatId,
+                lifecycleRevision: entry.lifecycleRevision,
+                expected: previous,
+              },
+            );
+            return previous.generation;
+          },
+        }),
         async publish(
           manifest: unknown,
           readFile: Parameters<typeof custody.publish>[1],
@@ -2364,16 +2556,16 @@ export function createProtectedChats(options: {
               const projected = await projectSdkJournal(
                 chatId,
                 records,
-                previous.importedIdentities && new Map(previous.importedIdentities),
+                previous?.importedIdentities && new Map(previous.importedIdentities),
               );
               const [user, assistant] = projected.messages.slice(-2);
               const nativeUser = user && projected.userEventByMessageId.get(user.id);
               const nativeReply = assistant && projected.replyEventByMessageId.get(assistant.id);
-              const expectedImages =
-                expected.attachments?.filter(({ kind }) => kind === "image") ?? [];
-              const savedImages = user?.attachments?.filter(({ kind }) => kind === "image") ?? [];
               if (
-                !isDeepStrictEqual(projected.messages.slice(0, -2), before.messages) ||
+                !isDeepStrictEqual(
+                  projected.messages.slice(0, hasAdmittedFirstMessage ? -1 : -2),
+                  before?.messages ?? [],
+                ) ||
                 user?.role !== "user" ||
                 user.text !== expected.userText ||
                 user.requestId !== expected.requestId ||
@@ -2383,11 +2575,7 @@ export function createProtectedChats(options: {
                 !nativeUser ||
                 !nativeReply ||
                 !sdkJournalTailBoundary(projected, user.id, assistant.id) ||
-                savedImages.length !== expectedImages.length ||
-                expectedImages.some(
-                  ({ mimeType, size }, index) =>
-                    savedImages[index]?.mimeType !== mimeType || savedImages[index]?.size !== size,
-                )
+                !sameSdkJournalImages(user.attachments, expected.attachments)
               ) {
                 throw new Error(
                   "The SDK journal did not preserve chat history and the completed turn.",
@@ -2395,19 +2583,23 @@ export function createProtectedChats(options: {
               }
               await authority.revalidate();
               return [
-                ...(previous.importedIdentities ?? []),
-                [
-                  nativeUser,
-                  {
-                    id: user.id,
-                    role: "user",
-                    native: true,
-                    attachments: expected.attachments,
-                    ...(expected.ownerTestSessionHash && {
-                      ownerTestSessionHash: expected.ownerTestSessionHash,
-                    }),
-                  },
-                ],
+                ...(previous?.importedIdentities ?? []),
+                ...(!hasAdmittedFirstMessage
+                  ? [
+                      [
+                        nativeUser,
+                        {
+                          id: user.id,
+                          role: "user",
+                          native: true,
+                          attachments: expected.attachments,
+                          ...(expected.ownerTestSessionHash && {
+                            ownerTestSessionHash: expected.ownerTestSessionHash,
+                          }),
+                        },
+                      ] as const,
+                    ]
+                  : []),
                 [
                   nativeReply,
                   {
@@ -2565,9 +2757,19 @@ export function createProtectedChats(options: {
             }
             const legacyProjection =
               legacy && projectTranscriptSource(entry, legacy.events, true, true);
+            const empty =
+              edit.type === "append" &&
+              !entry.protectedSdkJournal &&
+              entry.protectedSdkJournalPending;
+            if (empty) {
+              await assertEmptyJournalSource(caller, entry);
+              await caller.revalidate();
+            }
             const source = legacyProjection
               ? (legacyProjection.modelHistory ?? legacyProjection.chat.messages)
-              : (await projectSdkJournalEntry(caller, chatId, files, entry))?.messages;
+              : empty
+                ? []
+                : (await projectSdkJournalEntry(caller, chatId, files, entry))?.messages;
             if (edit.type === "import" && source) {
               edit.report?.({ legacyCount: source.length, importedCount: 0 });
             }
@@ -3370,14 +3572,11 @@ export function createProtectedChats(options: {
         authority,
         entry,
         async () => {
-          if (
-            isExactProtectedMainChat(entry, authority.profileId) &&
-            (await readEntry(authority, id)).protectedSdkJournal
-          ) {
+          if ((await readEntry(authority, id)).protectedSdkJournal) {
             throw new ProtectedError(
               409,
               "delivery_pending",
-              "Main updates must use the SDK journal.",
+              "Chat updates must use the SDK journal.",
             );
           }
           return await appendExactAssistantMessageToSessionTranscript(appendOptions);
@@ -3950,11 +4149,11 @@ export function createProtectedChats(options: {
       },
     ) {
       const entry = await readEntry(authority, id);
-      if (isExactProtectedMainChat(entry, authority.profileId) && entry.protectedSdkJournal) {
+      if (entry.protectedSdkJournal) {
         throw new ProtectedError(
           409,
           "main_history_changed",
-          "Main turns must use the SDK journal.",
+          "Chat turns must use the SDK journal.",
         );
       }
       const chargeWrite = hasTranscriptWriteBudget();
@@ -4082,6 +4281,7 @@ export function createProtectedChats(options: {
                     ok: true,
                     entry: {
                       ...entry,
+                      protectedSdkJournalPending: true,
                       protectedAutomationRunId: occurrence.automationId,
                       pluginExtensions: { [occurrenceKey]: occurrence },
                     },
@@ -4211,6 +4411,7 @@ export function createProtectedChats(options: {
             ...(header && { transcriptEvents: [header] }),
             entry: {
               ...entry,
+              protectedSdkJournalPending: true,
               ...(conversation
                 ? {
                     pluginExtensions: {
@@ -4243,15 +4444,12 @@ export function createProtectedChats(options: {
       }
       return { ...summary(result.entry), messages: [] };
     },
-    /**
-     * Forks the owner's chat transcript up to its last completed reply into a new chat. The model
-     * sees that prefix, byte for byte, followed by the side chat's own messages.
-     */
     async createSide(
       authority: ProtectedChatAuthority,
       parentId: string,
       input: { requestId: string; title?: string; selectedAgentId?: string },
       reserveTranscript?: (bytes: number) => void,
+      journal?: Pick<Parameters<typeof forkSdkJournal>[0], "authority" | "files" | "scripts">,
     ): Promise<{ chat: ProtectedChatSummary; created: boolean }> {
       authority.assertCurrent();
       const requested = await readEntry(authority, parentId);
@@ -4286,15 +4484,6 @@ export function createProtectedChats(options: {
           throw new ProtectedError(422, "agent_unavailable", "This agent is not available.");
         }
         const liveParent = await readEntry(authority, parent.sessionId);
-        const source = liveParent.protectedSdkJournal
-          ? await forkMainJournal(authority, liveParent)
-          : resolveParentForkSourceTranscript(
-              await loadTranscriptEvents({
-                ...scope(authority, parent.sessionId),
-                sessionId: parent.sessionId,
-              }),
-              "last-completed",
-            );
         authority.assertCurrent();
         const id = randomUUID();
         const now = Date.now();
@@ -4310,6 +4499,20 @@ export function createProtectedChats(options: {
           createdVia: "plugin",
           createdActor: { type: "human", source: "profile", id: authority.profileId },
         };
+        if (liveParent.protectedSdkJournal || journal) {
+          if (!journal) {
+            throw new ProtectedError(503, "unavailable", "Journal fork storage is unavailable.");
+          }
+          await forkSdkJournal({ ...journal, entry, parent: liveParent });
+          return { chat: summary(entry), created: true };
+        }
+        const source = resolveParentForkSourceTranscript(
+          await loadTranscriptEvents({
+            ...scope(authority, parent.sessionId),
+            sessionId: parent.sessionId,
+          }),
+          "last-completed",
+        );
         const forkEvents = source
           ? buildForkedChildTranscriptEvents({
               parentSessionFile: formatSqliteSessionFileMarker({
@@ -4383,15 +4586,11 @@ export function createProtectedChats(options: {
       const parentEntry = await readEntry(authority, parentId);
       return await withTrackedChatWrite(authority, parentEntry, async (admittedTurn) => {
         const parent = await readEntry(authority, parentId);
-        if (
-          appendJournal &&
-          isExactProtectedMainChat(parent, authority.profileId) &&
-          !parent.protectedSdkJournal
-        ) {
+        if (appendJournal && !parent.protectedSdkJournal && !parent.protectedSdkJournalPending) {
           throw new ProtectedError(
             409,
-            "main_history_migration",
-            "Open Main to upgrade its history before returning a reply.",
+            "chat_history_not_migrated",
+            "The parent chat is not ready for a returned reply.",
           );
         }
         const source = parent.protectedSdkJournal
@@ -4456,7 +4655,7 @@ export function createProtectedChats(options: {
           input.note,
           widgets.map((widget) => widget.title),
         );
-        if (parent.protectedSdkJournal) {
+        if (parent.protectedSdkJournal || (appendJournal && parent.protectedSdkJournalPending)) {
           if (!appendJournal) {
             throw new ProtectedError(503, "unavailable", "Main journal storage is unavailable.");
           }

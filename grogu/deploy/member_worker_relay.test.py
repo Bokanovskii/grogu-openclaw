@@ -119,6 +119,25 @@ class FramingTest(unittest.TestCase):
             self.assertTrue(job.journal_ready.is_set())
             job.journal.begin()
             self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
+            child = "a47a763f-4b16-4e44-92d1-c93f1d2ea86c"
+            job.state = "running"
+            job.native_channel = SimpleNamespace(
+                admitted=True, exchange=MagicMock(side_effect=[
+                    {"type": "historyForked", "turnId": TRANSFER_ID, "sdkSessionId": child},
+                    None,
+                ]))
+            def send(frame):
+                return relay.dispatch(request("native.exchange", **scope, frame=frame))
+            forked = send({"type": "historyFork", "turnId": TRANSFER_ID})
+            self.assertEqual(forked["frame"]["sdkSessionId"], child)
+            self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
+            self.assertEqual(send({"type": "historyFork", "turnId": TRANSFER_ID})["error"], "not-ready")
+            directory = job.journal.root / "session-state" / child
+            directory.mkdir()
+            inputs["events.jsonl"] = inputs["events.jsonl"][:-3] + b"new"
+            for name, data in inputs.items():
+                (directory / name).write_bytes(data)
+            self.assertIsNone(send({"type": "close"})["frame"])
             job.journal.seal()
             self.assertEqual(relay.dispatch(read)["error"], "not-ready")
             job.settled, job.state, job.exit_code = True, "exited", 0
@@ -128,12 +147,55 @@ class FramingTest(unittest.TestCase):
             ])
             self.assertEqual(relay.dispatch({**read, "jobId": TRANSFER_ID})["error"], "not-found")
             final = relay.dispatch({**read, "offset": protocol.CHUNK_BYTES})
-            self.assertEqual(base64.b64decode(final["data"]), b"end")
+            self.assertEqual(base64.b64decode(final["data"]), b"new")
             self.assertTrue(final["eof"])
             state = job.journal.root / "session-state"
             state.rename(job.journal.root / "unbound")
             state.symlink_to(job.journal.root / "unbound", target_is_directory=True)
             self.assertNotIn("data", relay.dispatch(read))
+
+    def test_first_message_checkpoint_is_readable_only_before_its_bound_ack(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(files_module, "UID", os.getuid()), \
+                patch.object(files_module, "GID", os.getgid()), \
+                patch.object(threading.Thread, "start"):
+            mount = Path(temp)
+            (mount / "stage").mkdir()
+            relay = relay_module.Relay(SimpleNamespace(available=True, native_network=True))
+            readiness = request("readiness.nativeJournal")
+            self.assertNotIn("journalRouting", relay.dispatch(readiness))
+            self.assertTrue(relay.dispatch({**readiness, "journalRouting": True})["journalRouting"])
+            workspace = SimpleNamespace(identity=WORKSPACE_ID, mount=mount, job=None, closing=False,
+                                        settled=False, used_jobs=set(), file_busy=False)
+            relay.workspaces[WORKSPACE_ID] = workspace
+            scope = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID}
+            self.assertTrue(relay.dispatch(request("native.start", **scope, journal={
+                "sessionId": WORKSPACE_ID, "leaseId": TRANSFER_ID, "restore": False,
+            }))["accepted"])
+            job = workspace.job
+            job.state = "running"
+            job.journal.begin()
+            directory = job.journal.root / "session-state" / WORKSPACE_ID
+            (directory / "events.jsonl").write_bytes(b"synthetic first message\n")
+            (directory / "workspace.yaml").write_bytes(b"fixture: true\n")
+            checkpoint = {"type": "firstMessageSaved", "turnId": TRANSFER_ID,
+                          "messageId": WORKSPACE_ID}
+            job.native_channel = SimpleNamespace(
+                admitted=True, exchange=MagicMock(side_effect=[checkpoint, None]))
+            def send(frame):
+                return relay.dispatch(request("native.exchange", **scope, frame=frame))
+            manifest = request("native.journal.manifest", **scope, leaseId=TRANSFER_ID)
+            self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
+            turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "sparky/fixture",
+                    "prompt": "fixture", "tools": [], "clientTurnId": TRANSFER_ID}
+            self.assertEqual(send({**turn, "resumeFirstMessage": True})["error"], "not-ready")
+            self.assertEqual(send({**turn, "commitFirstMessage": True})["frame"], checkpoint)
+            self.assertEqual(relay.dispatch(manifest)["files"][0]["bytes"], 24)
+            ack = {**checkpoint, "type": "firstMessageCommitted"}
+            self.assertEqual(send({**ack, "messageId": REQUEST_ID})["error"], "not-ready")
+            self.assertIsNone(send(ack)["frame"])
+            self.assertEqual(relay.dispatch(manifest)["error"], "not-ready")
+            self.assertEqual(send(ack)["error"], "not-ready")
 
     def test_journal_requests_bind_exact_names_and_aligned_ranges(self):
         context = {"workspaceId": WORKSPACE_ID, "jobId": REQUEST_ID, "leaseId": TRANSFER_ID}

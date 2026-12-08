@@ -326,6 +326,12 @@ struct ControlRequest {
     } else {
       expectedBootGeneration = nil
     }
+    if let routing = object["journalRouting"] {
+      try require(
+        op == "readiness.nativeJournal" && boolean(routing),
+        "Invalid native journal routing probe.")
+      keys.insert("journalRouting")
+    }
     switch op {
     case "readiness", "readiness.networkless", "readiness.orchestration", "readiness.owner",
       "readiness.ownerScripts", "readiness.ownerSkills", "readiness.ownerScheduled",
@@ -442,12 +448,17 @@ struct ControlRequest {
             "historyImport": ["turnId", "text", "message"],
             "historyImportChunk": ["turnId", "data", "last"],
             "historyCompact": ["turnId"],
+            "historyFork": ["turnId"],
             "historyTruncate": ["turnId", "eventId"],
+            "firstMessageCommitted": ["turnId", "messageId"],
             "park": ["turnId"],
             "close": [],
           ][type]
         else { throw WorkerError.refused("Invalid native session frame.") }
         var keys = Set(fields + ["type"])
+        if type == "historyFork", frame["eventId"] != nil {
+          keys.insert("eventId")
+        }
         if type == "open", let prepare = frame["prepareSdk"] {
           keys.insert("prepareSdk")
           try require(try boolean(prepare), "Invalid native SDK preparation flag.")
@@ -489,6 +500,17 @@ struct ControlRequest {
           }
           if let client = frame["clientTurnId"] {
             try require(canonicalUUID(client), "Invalid logical SDK turn ID.")
+          }
+          if let commitFirstMessage = frame["commitFirstMessage"] {
+            keys.insert("commitFirstMessage")
+            try require(try canonicalUUID(frame["clientTurnId"]) && boolean(commitFirstMessage),
+              "Invalid first-message publication flag.")
+          }
+          if let resumeFirstMessage = frame["resumeFirstMessage"] {
+            keys.insert("resumeFirstMessage")
+            try require(try canonicalUUID(frame["clientTurnId"]) && boolean(resumeFirstMessage)
+              && frame["commitFirstMessage"] == nil && frame["imageCount"] == nil,
+              "Invalid committed first-message continuation.")
           }
           if let tier = frame["contextTier"] {
             keys.insert("contextTier")
@@ -570,8 +592,17 @@ struct ControlRequest {
           try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["eventId"]),
             "Invalid native journal truncate binding.")
         }
+        if type == "historyFork" {
+          try require(canonicalUUID(frame["turnId"])
+            && (frame["eventId"] == nil || canonicalUUID(frame["eventId"])),
+            "Invalid native journal fork binding.")
+        }
         if type == "historyCompact" {
           try require(canonicalUUID(frame["turnId"]), "Invalid native journal compaction binding.")
+        }
+        if type == "firstMessageCommitted" {
+          try require(canonicalUUID(frame["turnId"]) && canonicalUUID(frame["messageId"]),
+            "Invalid native first-message publication binding.")
         }
         if type == "historyImportChunk" {
           try require(canonicalUUID(frame["turnId"]), "Invalid native journal import chunk binding.")
@@ -826,6 +857,10 @@ struct ControlRequest {
             try require(try boolean(result[capability]), "Invalid native admission capability.")
           }
         }
+        if op == "readiness.nativeJournal", object["journalRouting"] != nil {
+          keys.insert("journalRouting")
+          try require(try boolean(result["journalRouting"]), "Native journal routing is unavailable.")
+        }
       case "native.claim":
         keys.insert("claimed")
         _ = try boolean(result["claimed"])
@@ -901,7 +936,8 @@ struct ControlRequest {
             ["ready", "delta", "reasoning", "sources", "usage", "activity", "tool", "complete",
               "requestFailed", "sparkyRequest", "seatsRequest", "pluginLoad", "sdkTiming", "parked", "parkSkipped",
               "resumeMiss", "githubToolsUnavailable", "prepareFailed", "historyImported",
-              "historyTruncated", "historyCompacted", "journalOpenFailed", "workspaceFileChunk"].contains(type)
+              "historyTruncated", "historyCompacted", "historyForked", "firstMessageSaved", "journalOpenFailed",
+              "workspaceFileChunk"].contains(type)
           else { throw WorkerError.refused("Invalid native session reply.") }
           if type == "workspaceFileChunk" {
             let binding: Set<String> = ["type", "turnId", "callId", "offset"]
@@ -922,11 +958,22 @@ struct ControlRequest {
             try require(Set(frame.keys) == ["type", "turnId"] && canonicalUUID(frame["turnId"]),
               "Invalid native idle retention receipt.")
           }
-          if type == "historyImported" || type == "historyTruncated" || type == "historyCompacted" {
+          if type == "firstMessageSaved" {
+            try require(
+              Set(frame.keys) == ["type", "turnId", "messageId"]
+                && canonicalUUID(frame["turnId"]) && canonicalUUID(frame["messageId"]),
+              "Invalid native first-message save receipt.")
+          }
+          if type == "historyImported" || type == "historyTruncated" || type == "historyCompacted"
+              || type == "historyForked" {
             var fields: Set<String> = ["type", "turnId"]
             if type == "historyTruncated" {
               fields.insert("eventsRemoved")
               _ = try boundedInteger(frame["eventsRemoved"], maximum: Int.max, minimum: 1)
+            }
+            if type == "historyForked" {
+              fields.insert("sdkSessionId")
+              try require(canonicalUUID(frame["sdkSessionId"]), "Invalid native journal fork ID.")
             }
             try require(Set(frame.keys) == fields && canonicalUUID(frame["turnId"]),
               "Invalid native journal mutation receipt.")

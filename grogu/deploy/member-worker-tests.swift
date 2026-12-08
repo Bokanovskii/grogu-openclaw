@@ -379,6 +379,20 @@ for capability in ["warmAdmission", "residentAdmission"] {
   }
 }
 
+let journalProbeObject: [String: Any] = [
+  "version": workerVersion, "op": "readiness.nativeJournal", "requestId": requestID,
+]
+let legacyJournalProbe = try ControlRequest(json(journalProbeObject))
+let routingProbe = try ControlRequest(json(journalProbeObject.merging([
+  "includeBootGeneration": true, "journalRouting": true,
+]) { _, new in new }))
+let legacyJournalReply = journalProbeObject.merging(["ready": true]) { _, new in new }
+try legacyJournalProbe.validateResponse(json(legacyJournalReply))
+expectRefusal { try routingProbe.validateResponse(json(legacyJournalReply)) }
+try routingProbe.validateResponse(json(legacyJournalReply.merging([
+  "journalRouting": true,
+]) { _, new in new }))
+
 let nativeTurn: [String: Any] = [
   "type": "turn", "turnId": requestID, "model": "sparky/fixture", "prompt": "Hello",
   "tools": [],
@@ -395,6 +409,19 @@ let startupRefusal: [String: Any] = [
   "admissionTermination": ["stage": "early-exit", "exitCode": 1, "stderr": "runtime-failed"],
 ]
 let nativeAdmissionPoll = try nativeExchange(NSNull())
+let checkpointReply: [String: Any] = [
+  "version": workerVersion, "op": "native.exchange", "requestId": requestID,
+  "workspaceId": workspaceID, "jobId": jobID, "admitted": true,
+]
+let checkpointFrame = ["type": "firstMessageSaved", "turnId": jobID, "messageId": requestID]
+try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging([
+  "frame": checkpointFrame,
+]) { _, new in new }))
+expectRefusal {
+  try nativeAdmissionPoll.validateResponse(json(checkpointReply.merging([
+    "frame": checkpointFrame.filter { $0.key != "messageId" },
+  ]) { _, new in new }))
+}
 let admissionAccepted = try nativeAdmissionPoll.validateResponse(json(startupRefusal))
 precondition(!admissionAccepted)
 expectRefusal {

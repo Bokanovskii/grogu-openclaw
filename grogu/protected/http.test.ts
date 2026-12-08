@@ -104,6 +104,7 @@ import { AUTOMATIONS_CHAT_TOOL_NAMES } from "./automations-chat/contract.js";
 import type { ProtectedBrowserBroker } from "./browser/broker.js";
 import { createProtectedChats } from "./chats.js";
 import { sweepCopilotTokenExpiry } from "./copilot-token.js";
+import { createCanonicalProtectedTurns } from "./embedded-turns.test-support.js";
 import { ProtectedError, publicError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import type { ProtectedIdentityVerifier } from "./identity.js";
@@ -125,7 +126,6 @@ import {
 } from "./state-worker-context.js";
 import { createProtectedStaticClient } from "./static-client.js";
 import { installFixtureFetch } from "./test-fetch-guard.js";
-import { createCanonicalProtectedTurns } from "./turns.js";
 
 const protectedCleanupAgent: ProtectedAgentExtension = {
   id: "cleanup",
@@ -2357,6 +2357,7 @@ async function proveOrdinaryScriptOutput() {
   const scriptRequest = requests[scriptRequestStart];
   const toolNames = scriptRequest?.tools?.map((tool) => tool.function.name);
   assert.ok(toolNames?.includes("script_execute"));
+  assert.ok(toolNames);
   assert.ok(toolNames.includes("browser_open"));
   assert.ok(toolNames.includes("web_fetch"));
   assert.ok(!toolNames.includes("web_search"));

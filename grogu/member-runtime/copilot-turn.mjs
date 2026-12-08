@@ -349,13 +349,37 @@ async function sendTurn(
     onUsage,
     onEvent,
     onSdkSend,
+    commitFirstMessage,
+    resumeFirstMessage,
     native,
   },
 ) {
   signal.throwIfAborted();
+  if (commitFirstMessage) {
+    if (!clientTurnId) {
+      throw new Error("Native first-message admission requires a client turn ID.");
+    }
+    onSdkSend?.();
+    const { messageIds } = await session.rpc.sendMessages({
+      messages: [{ prompt, displayPrompt, attachments }],
+      clientTurnId,
+      maxToolTurns: 0,
+      wait: true,
+    });
+    if (messageIds.length !== 1 || typeof messageIds[0] !== "string" || !messageIds[0]) {
+      throw new Error("The SDK did not admit exactly one first message.");
+    }
+    signal.throwIfAborted();
+    await commitFirstMessage(messageIds[0], signal);
+    signal.throwIfAborted();
+  }
   let deliveryError;
   let abort;
+  const continueFirstMessage = Boolean(commitFirstMessage || resumeFirstMessage);
+  // The first-message continuation starts only after the host acknowledges its saved input.
   let replaySafe = true;
+  let continuationMessage;
+  let continuationError;
   let firstModelTurnId;
   let sawText = false;
   let idleTimer;
@@ -420,6 +444,17 @@ async function sendTurn(
       onEvent?.(event);
       if (event.agentId) {
         return;
+      }
+      if (continueFirstMessage && !event.checkpoint) {
+        if (event.type === "assistant.message" && !event.data.toolRequests?.length) {
+          continuationMessage = event;
+        } else if (event.type === "session.error") {
+          continuationError = Object.assign(new Error(event.data.message), {
+            data: event.data,
+          });
+        } else if (event.type === "session.idle" && event.data.aborted) {
+          continuationError = new Error("The requested run was aborted before completion.");
+        }
       }
       if (event.type === "assistant.message_delta") {
         const text = event.data.deltaContent;
@@ -489,21 +524,29 @@ async function sendTurn(
   const cancellation = addAbortListener(signal, stop);
   refreshIdle();
   // The pinned SDK chunks long waits. Infinity leaves turn expiry to the idle watchdog.
-  onSdkSend?.();
-  const completion = session
-    .sendAndWait(
-      {
-        prompt,
-        ...(displayPrompt !== undefined && { displayPrompt }),
-        ...(clientTurnId !== undefined && { clientTurnId }),
-        ...(attachments && { attachments }),
-      },
-      stalled ? Infinity : timeoutMs,
-    )
-    .then(
-      (message) => ({ ok: true, message }),
-      (error) => ({ ok: false, error }),
-    );
+  if (!commitFirstMessage) {
+    onSdkSend?.();
+  }
+  const sending = continueFirstMessage
+    ? session.rpc.sendMessages({ messages: [], clientTurnId, wait: true }).then(() => {
+        if (continuationError) {
+          throw continuationError;
+        }
+        return continuationMessage;
+      })
+    : session.sendAndWait(
+        {
+          prompt,
+          ...(displayPrompt !== undefined && { displayPrompt }),
+          ...(clientTurnId !== undefined && { clientTurnId }),
+          ...(attachments && { attachments }),
+        },
+        stalled ? Infinity : timeoutMs,
+      );
+  const completion = sending.then(
+    (message) => ({ ok: true, message }),
+    (error) => ({ ok: false, error }),
+  );
   const outcome = await (stalled ? Promise.race([completion, stalled.promise]) : completion);
   clearTimeout(idleTimer);
   cancellation[Symbol.dispose]();
@@ -537,10 +580,11 @@ export async function runCopilotTurn({ directory, model, baseUrl, tools = [], ..
   );
 }
 
-function nativeClient(directory, telemetry, mode = "coding-agent") {
-  const baseDirectory = process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1" ? homedir() : directory;
+function nativeClient(directory, telemetry, mode, journalDirectory) {
+  const baseDirectory =
+    journalDirectory ?? (process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1" ? homedir() : directory);
   return new CopilotClient({
-    mode,
+    mode: mode ?? "coding-agent",
     runtime: RuntimeConnection.forInProcess({ baseDirectory }),
     github: { useLoggedInUser: false },
     ...(telemetry && { observability: { telemetry } }),
@@ -622,7 +666,12 @@ export async function createNativeCopilotSession({
     : nativeAssistantToolFilter;
   const client =
     runtime?.client ??
-    nativeClient(directory, undefined, historyCompaction ? "empty" : "coding-agent");
+    nativeClient(
+      directory,
+      undefined,
+      historyOnly ? "empty" : "coding-agent",
+      historyOnly ? retainedState.directory : undefined,
+    );
   let stopping;
   const stop = () => (stopping ??= runtime ? runtime.stop() : client.stop());
   let session;
@@ -1006,6 +1055,15 @@ export async function createNativeCopilotSession({
         sessionSignal.throwIfAborted();
         return await session.rpc.history.truncate({ eventId });
       },
+      async forkHistory(eventId) {
+        sessionSignal.throwIfAborted();
+        const fork = await client.rpc.sessions.fork({ sessionId, toEventId: eventId });
+        if (fork.sessionId === sessionId) {
+          throw new Error("The SDK did not create a new session.");
+        }
+        await client.rpc.sessions.save({ sessionId: fork.sessionId });
+        return fork.sessionId;
+      },
     }),
     ...(historyCompaction && {
       async compactHistory() {
@@ -1038,11 +1096,15 @@ export async function createNativeCopilotSession({
       onPluginLoad,
       preloadSkill,
       onGeneratedImages,
+      onFirstMessage,
       tools = [],
       ...turn
     }) {
       if (historyOnly) {
         throw new Error("The SDK journal editor does not send prompts.");
+      }
+      if (onFirstMessage && !retainedState?.journal) {
+        throw new Error("Native first-message admission requires a journal.");
       }
       const currentTurn = new AbortController();
       const signal = AbortSignal.any([lifetime.signal, turn.signal, currentTurn.signal]);
@@ -1332,6 +1394,13 @@ export async function createNativeCopilotSession({
         const reply = await sendTurn(session, {
           ...turn,
           prompt,
+          ...(onFirstMessage && {
+            async commitFirstMessage(messageId, checkpointSignal) {
+              await client.rpc.sessions.save({ sessionId });
+              checkpointSignal.throwIfAborted();
+              await onFirstMessage(messageId, checkpointSignal);
+            },
+          }),
           onEvent(event) {
             if (
               !event.checkpoint &&

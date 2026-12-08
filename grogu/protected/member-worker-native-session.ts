@@ -101,6 +101,7 @@ type TurnInput = {
   ): void;
   onSparkyRequestTools?(names: string[] | null): void;
   onEvent(event: Output): void | Promise<void>;
+  commitFirstMessage?(sealed: SealedSdkJournal, messageId: string): Promise<void>;
   commitJournal?(sealed: SealedSdkJournal, text: string): Promise<void>;
   onTool(
     event: Tool,
@@ -134,6 +135,7 @@ export type NativeSession = {
   park?(): Promise<string | undefined>;
   holdResident?(): Promise<boolean>;
   sealJournal?(): Promise<SealedSdkJournal>;
+  forkHistory?(eventId?: string): Promise<void>;
   importHistoryMessage?(
     input:
       | { role: "user"; text: string; images?: NativeImages }
@@ -392,7 +394,10 @@ export async function openMemberWorkerNativeSession(options: {
     }
   }
   async function mutateHistory(
-    frame: Extract<NativeSessionFrame, { type: "historyImport" | "historyTruncate" }>,
+    frame: Extract<
+      NativeSessionFrame,
+      { type: "historyImport" | "historyTruncate" | "historyFork" }
+    >,
     images: NativeImages = [],
   ) {
     const current = openingAuthority;
@@ -435,8 +440,16 @@ export async function openMemberWorkerNativeSession(options: {
         await pause(25, undefined, { signal });
         result = (await exchange(null, current, signal, frame.turnId)).frame;
       }
-      if (
-        result.type !== (frame.type === "historyImport" ? "historyImported" : "historyTruncated")
+      if (frame.type === "historyFork" && result.type === "historyForked") {
+        if (result.sdkSessionId === opening.sessionId) {
+          throw unexpected();
+        }
+        forkSessionId = result.sdkSessionId;
+      } else if (
+        !(
+          (frame.type === "historyImport" && result.type === "historyImported") ||
+          (frame.type === "historyTruncate" && result.type === "historyTruncated")
+        )
       ) {
         throw unexpected();
       }
@@ -722,6 +735,21 @@ export async function openMemberWorkerNativeSession(options: {
       await pause(25, undefined, { signal });
     }
   }
+  let forkSessionId: string | undefined;
+  async function readSealedJournal(current: Authority) {
+    if (!journal) {
+      throw unexpected();
+    }
+    const source = bindSdkJournalWorkerTransfer({
+      workspaceId,
+      jobId,
+      leaseId: journal.leaseId,
+      signal: AbortSignal.any([current.signal, lifetime.signal]),
+      assertCurrent: current.assertCurrent,
+      exchange: control.exchange,
+    });
+    return { manifest: await source.manifest(forkSessionId ?? opening.sessionId), source };
+  }
   const sealJournal = !journal
     ? undefined
     : async () => {
@@ -738,15 +766,7 @@ export async function openMemberWorkerNativeSession(options: {
         if (status.workspaceClosed || status.sdkCacheReceipt) {
           throw unexpected();
         }
-        const source = bindSdkJournalWorkerTransfer({
-          workspaceId,
-          jobId,
-          leaseId: journal.leaseId,
-          signal: lifetimeSignal,
-          assertCurrent: current.assertCurrent,
-          exchange: control.exchange,
-        });
-        return { manifest: await source.manifest(opening.sessionId), source };
+        return await readSealedJournal(current);
       };
   return {
     sessionId: opening.sessionId,
@@ -774,6 +794,12 @@ export async function openMemberWorkerNativeSession(options: {
         },
         async truncateHistory(eventId: string) {
           await mutateHistory({ type: "historyTruncate", turnId: randomUUID(), eventId });
+        },
+        async forkHistory(eventId?: string) {
+          if (!journal.restore || forkSessionId) {
+            throw unexpected();
+          }
+          await mutateHistory({ type: "historyFork", turnId: randomUUID(), eventId });
         },
       }),
     ...(!traceSdk &&
@@ -848,7 +874,13 @@ export async function openMemberWorkerNativeSession(options: {
       return completedClose;
     },
     async send(input, fallback) {
-      if (opening.historyOnly || Boolean(input.commitJournal) !== Boolean(journal)) {
+      if (
+        opening.historyOnly ||
+        Boolean(input.commitJournal) !== Boolean(journal) ||
+        (input.commitFirstMessage && (!journal || journal.restore || !input.turn.clientTurnId)) ||
+        (input.turn.resumeFirstMessage &&
+          (!journal?.restore || !input.turn.clientTurnId || input.images?.length))
+      ) {
         throw unexpected();
       }
       if (input.turn.contextTier !== undefined && !contextTiersAvailable) {
@@ -940,6 +972,7 @@ export async function openMemberWorkerNativeSession(options: {
       let sparkyStreaming = false;
       let replaySafe = true;
       let timingReceived = false;
+      let firstMessagePending = input.commitFirstMessage !== undefined;
       const { reasoningSummary, streamReasoning: requestedReasoning, ...turn } = input.turn;
       // Workers that only advertise summaries accept this setting for Luna alone.
       const summary =
@@ -954,6 +987,7 @@ export async function openMemberWorkerNativeSession(options: {
         ...(streamReasoning && { streamReasoning }),
         ...(warm && traceSdk && { traceWarmSdk: true }),
         ...(images.length > 0 && { imageCount: images.length }),
+        ...(firstMessagePending && { commitFirstMessage: true }),
         type: "turn",
         turnId,
       };
@@ -1004,7 +1038,7 @@ export async function openMemberWorkerNativeSession(options: {
                     signal.throwIfAborted();
                     throw new NativeWorkerRequestFailure(
                       { reason, status },
-                      replaySafe && sparkyRequests.size === 1,
+                      !firstMessagePending && replaySafe && sparkyRequests.size === 1,
                     );
                   }
                 }
@@ -1100,8 +1134,28 @@ export async function openMemberWorkerNativeSession(options: {
                 await pause(25, undefined, { signal });
               }
               break;
+            case "firstMessageSaved":
+              if (!firstMessagePending || !input.commitFirstMessage || outbound) {
+                throw unexpected();
+              }
+              await input.commitFirstMessage(await readSealedJournal(current), event.messageId);
+              await current.revalidate();
+              signal.throwIfAborted();
+              outbound = {
+                type: "firstMessageCommitted",
+                turnId,
+                messageId: event.messageId,
+              };
+              firstMessagePending = false;
+              break;
             case "complete":
-              if (sparkyInput || sparkyOutput || seatsOutput || seatsPending.length) {
+              if (
+                firstMessagePending ||
+                sparkyInput ||
+                sparkyOutput ||
+                seatsOutput ||
+                seatsPending.length
+              ) {
                 throw unexpected();
               }
               if (input.commitJournal && sealJournal) {
@@ -1120,10 +1174,15 @@ export async function openMemberWorkerNativeSession(options: {
                   ...(event.timeoutMs !== undefined && { timeoutMs: event.timeoutMs }),
                   ...(event.diagnostic && { diagnostic: event.diagnostic }),
                 },
-                replaySafe &&
+                !firstMessagePending &&
+                  !input.turn.resumeFirstMessage &&
+                  replaySafe &&
                   event.replaySafe &&
-                  event.reason !== "model_unavailable" &&
-                  event.reason !== "unclassified",
+                  (input.commitFirstMessage
+                    ? event.reason === "rate_limit" ||
+                      event.reason === "overloaded" ||
+                      event.reason === "server_error"
+                    : event.reason !== "model_unavailable" && event.reason !== "unclassified"),
               );
             case "reasoning":
             case "delta":
@@ -1158,6 +1217,9 @@ export async function openMemberWorkerNativeSession(options: {
               break;
             }
             case "sparkyRequest": {
+              if (firstMessagePending) {
+                throw unexpected();
+              }
               if (
                 !sparky ||
                 !opening.sparky ||

@@ -94,6 +94,33 @@ beforeEach(() => {
 });
 
 describe("memory audience resolution", () => {
+  it("binds a first-send audience to the committed session and rejects another incarnation", async () => {
+    const root = rootEntry();
+    const mint = () =>
+      mintMemberMemoryAudience({
+        agentId: AGENT_ID,
+        sessionKey: ROOT_KEY,
+        sessionId: root.sessionId,
+        lifecycleRevision: root.lifecycleRevision,
+        storePath: STORE_PATH,
+        workspaceKey: "member-workspace-generation",
+        awaitingFirstCommit: true,
+        assertOwnerCurrent() {},
+      });
+    const grant = await mint();
+    try {
+      assertMemoryAudienceCurrent(grant.audience);
+      await expect(grant.bindCommittedSession()).rejects.toThrow("no longer matches");
+      fakeSessionOwner.rows.set(ROOT_KEY, root);
+      await grant.bindCommittedSession();
+      assertMemoryAudienceCurrent(grant.audience);
+      fakeSessionOwner.rows.set(ROOT_KEY, { ...root, lifecycleRevision: "replaced" });
+      expect(() => assertMemoryAudienceCurrent(grant.audience)).toThrow("no longer current");
+    } finally {
+      grant.release();
+    }
+  });
+
   it("keeps a delegated member audience under the host owner's authority", async () => {
     let active = true;
     const root = rootEntry();

@@ -1834,7 +1834,7 @@ export function createProtectedHttp(options: {
     }
     return source;
   };
-  const appendMainJournal = async (
+  const appendSdkJournal = async (
     authority: ConversationAdmission,
     chatId: string,
     edit: Extract<Parameters<typeof chats.editSdkJournal>[0]["edit"], { type: "append" }>,
@@ -1843,7 +1843,7 @@ export function createProtectedHttp(options: {
   ) => {
     const scripts = options.turns.mainJournalWorker;
     if (!scripts) {
-      throw new ProtectedError(503, "unavailable", "This Main journal update is unavailable.");
+      throw new ProtectedError(503, "unavailable", "This journal update is unavailable.");
     }
     return await withProtectedFiles(
       authority.profileId,
@@ -1855,13 +1855,13 @@ export function createProtectedHttp(options: {
           scripts,
           admittedTurn: authority.chatWrite,
           retainForRecovery() {
-            process.stderr.write("Main journal delivery settlement requires reconciliation.\n");
+            process.stderr.write("Journal delivery settlement requires reconciliation.\n");
           },
           edit,
         });
-        const receipt = await chats.readMainJournalReceipt(authority, chatId, edit.operationId);
+        const receipt = await chats.readSdkJournalReceipt(authority, chatId, edit.operationId);
         if (!receipt) {
-          throw new ProtectedError(409, "delivery_pending", "The Main update was not confirmed.");
+          throw new ProtectedError(409, "delivery_pending", "The chat update was not confirmed.");
         }
         return receipt;
       },
@@ -1871,126 +1871,6 @@ export function createProtectedHttp(options: {
   };
   const requiresMainJournal = () =>
     options.turns.requiresMainJournal === true || options.turns.mainJournalWorker !== undefined;
-  const ensureMainJournal = async (
-    authority: ConversationAdmission,
-    chatId: string,
-    limit: () => Promise<number | null>,
-    signal = shutdown.signal,
-    trigger: "open" | "send" | "publication" = "publication",
-  ) => {
-    const entry = await chats.readEntry(authority, chatId);
-    if (!isExactProtectedMainChat(entry, authority.profileId) || entry.protectedSdkJournal) {
-      return;
-    }
-    const started = performance.now();
-    const facts: {
-      legacyCount: number | null;
-      importedCount: number | null;
-      prefixCheck: "not_run" | "passed" | "failed";
-      importMs?: number;
-      prefixCheckMs?: number;
-    } = { legacyCount: null, importedCount: null, prefixCheck: "not_run" };
-    let versionAfter: string | null = null;
-    let requiresReconciliation = false;
-    let errorCode: string | undefined;
-    let releaseDrain: (() => void) | undefined;
-    let storage: StorageAdmission | undefined;
-    try {
-      const scripts = options.turns.mainJournalWorker;
-      if (!scripts || !admitStorage) {
-        throw new ProtectedError(
-          503,
-          "main_history_migration",
-          "Main history storage is unavailable.",
-        );
-      }
-      if (runs.has(chatId) || mutations.has(chatId)) {
-        throw new ProtectedError(409, "chat_busy", "Main is busy. No history was changed.");
-      }
-      if (releaseMaintenance.active) {
-        throw new ProtectedError(503, "service_maintenance", "The service is updating.");
-      }
-      releaseDrain = releaseMaintenance.trackUser();
-      mutations.add(chatId);
-      const targets = new Set<string>();
-      let cursor: string | undefined;
-      do {
-        signal.throwIfAborted();
-        const page = await listProtectedTopicOutcomes(
-          options.stateDir,
-          { filter: "evidence-completed", limit: 50, cursor },
-          authority,
-        );
-        for (const outcome of page.outcomes) {
-          if (outcome.main?.chatId === chatId) {
-            targets.add(outcome.main.messageId);
-          }
-        }
-        if (page.nextCursor && page.nextCursor === cursor) {
-          throw new Error("Research outcome pagination did not advance.");
-        }
-        cursor = page.nextCursor;
-      } while (cursor);
-      const admitted = await admitStorage(
-        authority.profileId,
-        authority.assertCurrent,
-        "artifact",
-        await limit(),
-      );
-      storage = admitted;
-      const next = await withProtectedFiles(
-        authority.profileId,
-        (owned) =>
-          chats.editSdkJournal({
-            authority: { ...authority, signal },
-            chatId,
-            files: admitted.files(owned),
-            scripts,
-            retainForRecovery() {
-              requiresReconciliation = true;
-            },
-            edit: {
-              type: "import",
-              version: String(entry.updatedAt),
-              notificationTargets: [],
-              linkedMessageTargets: [...targets],
-              report({ journalVersionAfter, ...progress }) {
-                versionAfter = journalVersionAfter ?? versionAfter;
-                Object.assign(facts, progress);
-              },
-            },
-          }),
-        authority.assertCurrent,
-        signal,
-      );
-      versionAfter = next.generation;
-      await authority.revalidate();
-    } catch (error) {
-      errorCode = publicError(error).code;
-      throw error;
-    } finally {
-      storage?.release();
-      if (releaseDrain) {
-        mutations.delete(chatId);
-        releaseDrain();
-      }
-      process.stderr.write(
-        `${JSON.stringify({
-          event: "protected_main_journal_migration",
-          outcome: versionAfter ? "committed" : requiresReconciliation ? "uncertain" : "failed",
-          requiresReconciliation: requiresReconciliation ? true : undefined,
-          trigger,
-          chatId,
-          legacyChatVersion: String(entry.updatedAt),
-          journalVersionBefore: null,
-          journalVersionAfter: versionAfter,
-          ...facts,
-          durationMs: Math.round(performance.now() - started),
-          ...(errorCode && { code: errorCode }),
-        })}\n`,
-      );
-    }
-  };
   const creationCatalog = async (
     authority: ConversationAdmission,
     draft: Pick<ProtectedAutomationDraft, "model" | "fallbackModel">,
@@ -2056,20 +1936,8 @@ export function createProtectedHttp(options: {
     chats,
     chatDisclosures,
     requiresMainJournal,
-    async ensureMainJournal(authority, chatId) {
-      if (!requiresMainJournal()) {
-        return;
-      }
-      await ensureMainJournal(authority, chatId, async () => {
-        const member = await findAutomationMember(authority.profileId);
-        if (!member) {
-          throw new ProtectedError(403, "member_inactive", "This member no longer has access.");
-        }
-        return automationAuthority(member).storageLimit(authority.assertCurrent);
-      });
-    },
     appendJournal(authority, chatId, message, storage) {
-      return appendMainJournal(
+      return appendSdkJournal(
         authority,
         chatId,
         {
@@ -2082,7 +1950,9 @@ export function createProtectedHttp(options: {
               ? { kind: "creationIntent", request: message.creationIntent }
               : message.creationReceipt
                 ? { kind: "creationReceipt", receipt: message.creationReceipt }
-                : undefined,
+                : message.binding
+                  ? { kind: "binding", ...message.binding }
+                  : undefined,
           }),
         },
         storage,
@@ -3147,6 +3017,7 @@ export function createProtectedHttp(options: {
     response: Response;
     completion: Promise<ProtectedTurnCompletion>;
     settled: Promise<ProtectedTurnCompletion>;
+    firstAdmission?: Promise<void>;
   }> => {
     const {
       request,
@@ -3501,6 +3372,8 @@ export function createProtectedHttp(options: {
     // Reserve the chat while its persisted selection and turn storage are admitted.
     mutations.add(id);
     const { replySource } = context;
+    const firstJournalAdmission =
+      context.first && requiresMainJournal() ? Promise.withResolvers<void>() : undefined;
     let chatWrite: ProtectedChatWriteAdmission | undefined;
     const recordWriteFailure = (error: unknown) => {
       chatWrite?.recordFailure(error);
@@ -3551,6 +3424,18 @@ export function createProtectedHttp(options: {
           context.first?.entry ??
           (await timing.admissionStep("sessionEntry", () => chats.readEntry(authority, id)));
         assertRunChatWritable(currentEntry, context.automationId);
+        if (
+          requiresMainJournal() &&
+          !context.first &&
+          !currentEntry.protectedSdkJournal &&
+          !currentEntry.protectedSdkJournalPending
+        ) {
+          throw new ProtectedError(
+            409,
+            "chat_history_not_migrated",
+            "This chat has not been imported.",
+          );
+        }
         if (
           !context.first &&
           data.requestId &&
@@ -3604,6 +3489,7 @@ export function createProtectedHttp(options: {
           chatWrite = chatDisclosures.admitTranscriptWrite(target);
         }
         let firstRecorder: ProtectedTurn["userTurnTranscriptRecorder"];
+        let settleNativeFirstFiles: ((saved: boolean) => Promise<unknown>) | undefined;
         if (context.first) {
           const assertAdmission = () => {
             context.assertCurrent();
@@ -3614,7 +3500,10 @@ export function createProtectedHttp(options: {
           // The storage owner must finish a started write even after the HTTP session expires.
           const assertSettlement = () => {
             assertStorageHostCurrent?.();
-            if (!mutations.has(id) || !creating.has(profile.id)) {
+            if (
+              (!mutations.has(id) && runs.get(id)?.profileId !== profile.id) ||
+              !creating.has(profile.id)
+            ) {
               throw new Error("First-turn storage no longer owns admission.");
             }
           };
@@ -3637,32 +3526,36 @@ export function createProtectedHttp(options: {
             }
             await revalidate();
             assertAdmission();
-            const save = () =>
-              chats.admitFirstMessage(
-                { profileId: profile.id, assertCurrent: assertAdmission },
-                currentEntry,
-                {
-                  runId,
-                  requestId: input.requestId,
-                  text: input.text,
-                  attachments: input.attachments,
-                },
+            if (firstJournalAdmission) {
+              settleNativeFirstFiles = attachments ? settleFiles : undefined;
+            } else {
+              const save = () =>
+                chats.admitFirstMessage(
+                  { profileId: profile.id, assertCurrent: assertAdmission },
+                  currentEntry,
+                  {
+                    runId,
+                    requestId: input.requestId,
+                    text: input.text,
+                    attachments: input.attachments,
+                  },
+                );
+              firstAbsent = false;
+              const firstTurnStorage = storage;
+              const saved = await timing.admissionStep("firstMessageCommit", () =>
+                firstTurnStorage
+                  ? withTranscriptWriteBudget(
+                      (bytes) => firstTurnStorage.chargeChatTranscript(id, bytes),
+                      save,
+                    )
+                  : save(),
               );
-            firstAbsent = false;
-            const firstTurnStorage = storage;
-            const saved = await timing.admissionStep("firstMessageCommit", () =>
-              firstTurnStorage
-                ? withTranscriptWriteBudget(
-                    (bytes) => firstTurnStorage.chargeChatTranscript(id, bytes),
-                    save,
-                  )
-                : save(),
-            );
-            firstRecorder = saved.recorder;
-            currentEntry = saved.entry;
-            storage?.recordCreatedChat(id, chats.scope(authority, id).sessionKey);
-            if (attachments) {
-              await settleFiles(true);
+              firstRecorder = saved.recorder;
+              currentEntry = saved.entry;
+              storage?.recordCreatedChat(id, chats.scope(authority, id).sessionKey);
+              if (attachments) {
+                await settleFiles(true);
+              }
             }
             assertGrant();
             profileAuthority.assertCurrent();
@@ -3705,6 +3598,7 @@ export function createProtectedHttp(options: {
         return {
           run,
           firstRecorder,
+          settleNativeFirstFiles,
           browserEligible,
           selectedAgent,
           storage,
@@ -3768,6 +3662,7 @@ export function createProtectedHttp(options: {
     const {
       run,
       firstRecorder,
+      settleNativeFirstFiles,
       browserEligible,
       selectedAgent,
       storage,
@@ -3958,7 +3853,7 @@ export function createProtectedHttp(options: {
       mainAutomationPosts: Parameters<typeof chats.saveUserMessage>[2]["mainAutomationPosts"],
     ) => {
       await checkRun();
-      if (firstRecorder) {
+      if (context.first) {
         return;
       }
       const save = () =>
@@ -3997,11 +3892,8 @@ export function createProtectedHttp(options: {
       revalidate: checkRun,
       signal,
       transcriptSearchMatch: "prefix",
-      transcript: {
-        sessionKey: chats.scope(runAuthority, mainChatId).sessionKey,
-        read: (expectedSessionId) =>
-          chats.readCommittedMainToolTranscript(runAuthority, mainChatId, expectedSessionId),
-      },
+      readTranscript: (sessionKey, expectedSessionId) =>
+        chats.readCommittedToolTranscript(runAuthority, sessionKey, expectedSessionId),
       ...(researchOwner
         ? {
             postResult: async (
@@ -4445,7 +4337,27 @@ export function createProtectedHttp(options: {
           const delegatedUsage: ProtectedDelegatedModelUsage[] = [];
           const timedActivity: { id: string; durationMs: number }[] = [];
           const createdAttachments: NonNullable<TurnInput["attachments"]> = [];
+          let firstAdmissionSettled = false;
+          let firstChatRecorded = false;
+          const recordNativeFirstChat = () => {
+            if (!firstChatRecorded) {
+              storage?.recordCreatedChat(id, chats.scope(runAuthority, id).sessionKey);
+              firstChatRecorded = true;
+            }
+          };
+          const sendStart = () =>
+            send({
+              type: "start",
+              runId: run.id,
+              ...(context.first ? { chatId: id } : {}),
+              ...((attachmentClient || context.first) && run.requestId
+                ? { requestId: run.requestId }
+                : {}),
+            });
           const saveLatestOutcome = async () => {
+            if (firstJournalAdmission && !firstChatRecorded) {
+              return;
+            }
             const assertCurrent = () => {
               assertGrant();
               profileAuthority.assertCurrent();
@@ -4487,30 +4399,57 @@ export function createProtectedHttp(options: {
                 run.privatePersonalRead = read;
               }
             }
-            send({
-              type: "start",
-              runId: run.id,
-              ...(firstRecorder ? { chatId: id } : {}),
-              ...((attachmentClient || firstRecorder) && run.requestId
-                ? { requestId: run.requestId }
-                : {}),
-            });
-            const before = firstRecorder
-              ? { messages: [], modelHistory: [], automationPosts: undefined }
-              : await chats.readForTurn(
+            if (!firstJournalAdmission) {
+              sendStart();
+            }
+            const journalGeneration = firstJournalAdmission
+              ? null
+              : (sessionEntry.protectedSdkJournal?.generation ??
+                (requiresMainJournal() && sessionEntry.protectedSdkJournalPending
+                  ? null
+                  : undefined));
+            const usesJournal = journalGeneration !== undefined;
+            let journalContextTokens = 0;
+            const before = await (async () => {
+              if (context.first || journalGeneration === null) {
+                return { messages: [], modelHistory: [], automationPosts: undefined };
+              }
+              if (usesJournal) {
+                const { chat, journalMessages, usage } = await chats.readWithUsage(
                   runAuthority,
                   id,
-                  context.automationId || context.automationContextAccess
-                    ? undefined
-                    : replyContextText
-                      ? "reply"
-                      : "send",
                 );
-            const mainJournalGeneration = isProtectedMainChat(sessionEntry)
-              ? sessionEntry.protectedSdkJournal?.generation
-              : undefined;
+                if (!journalMessages) {
+                  throw new Error("The committed SDK journal did not return its messages.");
+                }
+                if (serverAccount?.grant || fallbackServerAccount?.grant) {
+                  journalContextTokens = usage
+                    ? usage.contextTokens + (usage.outputTokens ?? 0)
+                    : Math.ceil(
+                        journalMessages.reduce((size, message) => size + message.text.length, 0) /
+                          4,
+                      );
+                }
+                return {
+                  messages: chat.messages,
+                  modelHistory: journalMessages,
+                  automationPosts: undefined,
+                };
+              }
+              return chats.readForTurn(
+                runAuthority,
+                id,
+                context.automationId || context.automationContextAccess
+                  ? undefined
+                  : replyContextText
+                    ? "reply"
+                    : "send",
+              );
+            })();
             const availableAttachments = [
-              ...before.messages.flatMap((message) => message.attachments ?? []),
+              ...(usesJournal ? before.modelHistory : before.messages).flatMap(
+                (message) => message.attachments ?? [],
+              ),
               ...(input.attachments ?? []).map(({ metadata }) => metadata),
             ];
             timing.at("historyRead");
@@ -4543,7 +4482,7 @@ export function createProtectedHttp(options: {
                 const storageFiles = storage?.files(owned);
                 let journalStorage: StorageAdmission | undefined;
                 const requestedFiles = new Map<string, ProtectedProducedFile>();
-                if (!firstRecorder) {
+                if (!context.first) {
                   try {
                     await storeTurnAttachments(
                       storageFiles ?? owned,
@@ -4602,7 +4541,14 @@ export function createProtectedHttp(options: {
                           },
                         }
                       : {}),
-                    nativeHistory: context.automationRunId ? [] : before.modelHistory,
+                    nativeHistory:
+                      usesJournal || context.automationRunId ? [] : before.modelHistory,
+                    ...(usesJournal &&
+                      automationChat && {
+                        priorAutomationProposal: before.messages.findLast(
+                          (message) => message.automationProposal,
+                        )?.automationProposal,
+                      }),
                     mainAutomationPosts: before.automationPosts,
                     ownerTestSessionHash: context.ownerTestSessionHash,
                     ...(context.ownerTestSessionHash &&
@@ -4633,15 +4579,24 @@ export function createProtectedHttp(options: {
                           );
                         },
                       }),
-                    ...(mainJournalGeneration && {
+                    ...(journalGeneration !== undefined && {
                       prepareMainJournal: {
-                        generation: mainJournalGeneration,
-                        async prepare(fence) {
+                        generation: journalGeneration,
+                        ...(firstJournalAdmission && {
+                          async onFirstMessage() {
+                            recordNativeFirstChat();
+                            await settleNativeFirstFiles?.(true);
+                            firstAdmissionSettled = true;
+                            firstJournalAdmission.resolve();
+                            sendStart();
+                          },
+                        }),
+                        async prepare(fence, resumedFirstGeneration) {
                           if (!admitStorage) {
                             throw new ProtectedError(
                               503,
                               "unavailable",
-                              "Main journal storage is unavailable.",
+                              "Chat journal storage is unavailable.",
                             );
                           }
                           journalStorage ??= await admitStorage(
@@ -4654,11 +4609,14 @@ export function createProtectedHttp(options: {
                             ...fence,
                             authority: { ...runAuthority, revalidate: checkRun },
                             chatId: id,
-                            expectedGeneration: mainJournalGeneration,
+                            expectedGeneration: resumedFirstGeneration ?? journalGeneration,
+                            ...(resumedFirstGeneration
+                              ? { resumeFirstRequestId: input.requestId ?? run.id }
+                              : firstJournalAdmission && { firstEntry: sessionEntry }),
                             files: journalStorage.files(owned),
                             retainForRecovery() {
                               process.stderr.write(
-                                "Main journal turn settlement requires reconciliation.\n",
+                                "Chat journal turn settlement requires reconciliation.\n",
                               );
                             },
                           });
@@ -4725,7 +4683,7 @@ export function createProtectedHttp(options: {
                               delegatedLimits.assertAvailable(
                                 { ...account.grant, profileId: profile.id },
                                 account.limits,
-                                estimatedInput,
+                                estimatedInput + journalContextTokens,
                               );
                             }
                           },
@@ -5000,7 +4958,7 @@ export function createProtectedHttp(options: {
             let { chat, usage } = await chats.readWithUsage(runAuthority, id);
             timing.at("resultRead");
             await checkRun();
-            if (!firstRecorder && !context.automationId && sessionEntry.protectedTitlePending) {
+            if (!context.first && !context.automationId && sessionEntry.protectedTitlePending) {
               const firstUserMessage = chat.messages.find((message) => message.role === "user");
               if (firstUserMessage) {
                 await chats.nameFromFirstInput(runAuthority, sessionEntry, firstUserMessage.text);
@@ -5029,7 +4987,7 @@ export function createProtectedHttp(options: {
                 "The reply could not be confirmed as saved.",
               );
             }
-            if (responseId !== null && !mainJournalGeneration) {
+            if (responseId !== null && !usesJournal) {
               const completedResponseId = responseId;
               const saveUsage = () =>
                 chats.saveRunUsage(runAuthority, id, {
@@ -5064,7 +5022,7 @@ export function createProtectedHttp(options: {
             }
             const usageModel = answeringModel?.id ?? input.model;
             if (
-              !mainJournalGeneration &&
+              !usesJournal &&
               contextBudget !== undefined &&
               responseId !== null &&
               usage?.provider === usageProvider &&
@@ -5283,6 +5241,42 @@ export function createProtectedHttp(options: {
             send(terminalEvent);
           } finally {
             closePrivatePersonalRead();
+            if (firstJournalAdmission && !firstAdmissionSettled) {
+              try {
+                const settlementAuthority = {
+                  profileId: profile.id,
+                  assertCurrent: () => {
+                    assertStorageHostCurrent?.();
+                    profileAuthority.assertCurrent();
+                  },
+                };
+                const saved = await chats.readEntry(settlementAuthority, id).then(
+                  () => true,
+                  (error: unknown) => {
+                    if (error instanceof ProtectedError && error.status === 404) {
+                      return false;
+                    }
+                    throw error;
+                  },
+                );
+                if (saved) {
+                  recordNativeFirstChat();
+                }
+                await settleNativeFirstFiles?.(saved);
+                if (!saved) {
+                  storage?.rollbackFirstTurn();
+                }
+              } catch (error) {
+                recordWriteFailure(error);
+                process.stderr.write(
+                  `Protected first-message settlement failed (${publicError(error).code}).\n`,
+                );
+              } finally {
+                firstJournalAdmission.resolve();
+              }
+            } else {
+              firstJournalAdmission?.resolve();
+            }
             if (
               sparkyObservation === false ||
               (sparkyObservation && sparkyHealth.status() !== "up")
@@ -5601,6 +5595,7 @@ export function createProtectedHttp(options: {
       }),
       completion,
       settled,
+      ...(firstJournalAdmission && { firstAdmission: firstJournalAdmission.promise }),
     };
   };
   const startProtectedTurn = async (
@@ -13227,9 +13222,8 @@ export function createProtectedHttp(options: {
           "chatId" in input
             ? input.chatId
             : firstTurnChatId(authorizedUserFilesDirectory(profile.id), input.draftRequestId);
-        const main = entry && isExactProtectedMainChat(entry, profile.id);
-        const journalGeneration = main ? entry.protectedSdkJournal?.generation : undefined;
-        if (main && (!journalGeneration || traceNativeSdk)) {
+        const journalGeneration = entry?.protectedSdkJournal?.generation;
+        if (journalGeneration && traceNativeSdk) {
           await (proposalModelKey ? warmAutomationModels() : warmOwnCopilotCatalog());
           return noContent();
         }
@@ -13371,6 +13365,7 @@ export function createProtectedHttp(options: {
               sessionId: id,
               assertCurrent: assertWarmCurrent,
               revalidate: revalidateWarm,
+              shutdownSignal: shutdown.signal,
             },
             chatWarmBinding(
               session.sessionHash,
@@ -13487,6 +13482,7 @@ export function createProtectedHttp(options: {
           files,
           timing,
         });
+        await turn.firstAdmission;
         return turn.response;
       };
       const firstTurn =
@@ -14088,38 +14084,6 @@ export function createProtectedHttp(options: {
       }
       await revalidate();
       timing.at("routeGrantChecked");
-      let mainHistoryIssue: { code: "main_history_migration"; message: string } | undefined;
-      const mainOpen = !rest && method === "GET";
-      const mainSend = rest === "turns" && method === "POST";
-      if (
-        (mainOpen || mainSend) &&
-        requiresMainJournal() &&
-        isExactProtectedMainChat(chatEntry, profile.id) &&
-        !chatEntry.protectedSdkJournal
-      ) {
-        try {
-          await ensureMainJournal(
-            { ...authority, revalidate },
-            id,
-            () => storageLimit(assertCurrent),
-            AbortSignal.any([request.signal, shutdown.signal]),
-            mainSend ? "send" : "open",
-          );
-          chatEntry = await chats.readEntry(authority, id);
-        } catch {
-          await revalidate();
-          request.signal.throwIfAborted();
-          chatEntry = await chats.readEntry(authority, id);
-          if (!chatEntry.protectedSdkJournal) {
-            const message =
-              "Main history could not be upgraded. Your saved messages are unchanged. Reopen Main before sending.";
-            if (mainSend) {
-              throw new ProtectedError(409, "main_history_migration", message);
-            }
-            mainHistoryIssue = { code: "main_history_migration", message };
-          }
-        }
-      }
       if (
         (rest === "turns" && method === "POST") ||
         (/^runs\/[^/]+\/(?:steer|stop)$/u.test(rest ?? "") && method === "POST") ||
@@ -14156,8 +14120,6 @@ export function createProtectedHttp(options: {
         }
         return profileJson({
           chat,
-          ...(mainHistoryIssue &&
-            hasClientCapability(request.headers, "main-history-issue-v1") && { mainHistoryIssue }),
           ...(hasClientCapability(request.headers, "latest-turn-issue-v1")
             ? {
                 latestTurnIssue:
@@ -14996,7 +14958,7 @@ export function createProtectedHttp(options: {
         }
         const finishCreation = beginChatCreation(profile.id);
         mutations.add(parentId);
-        let storage;
+        let storage: StorageAdmission | undefined;
         try {
           await revalidate();
           storage = await admitStorage?.(
@@ -15005,18 +14967,44 @@ export function createProtectedHttp(options: {
             "create-fork",
             await storageLimit(assertCurrent),
           );
-          const { chat, created } = await chats.createSide(
-            authority,
-            id,
-            {
-              requestId: data.requestId,
-              ...(data.title === undefined ? {} : { title: text(data.title, 160) }),
-              ...(data.selectedAgentId === undefined
-                ? {}
-                : { selectedAgentId: data.selectedAgentId }),
-            },
-            storage?.chargeForkTranscript,
-          );
+          const createSide = (journal?: Parameters<typeof chats.createSide>[4]) =>
+            chats.createSide(
+              authority,
+              id,
+              {
+                requestId: data.requestId,
+                ...(data.title === undefined ? {} : { title: text(data.title, 160) }),
+                ...(data.selectedAgentId === undefined
+                  ? {}
+                  : { selectedAgentId: data.selectedAgentId }),
+              },
+              storage?.chargeForkTranscript,
+              journal,
+            );
+          const scripts = options.turns.mainJournalWorker;
+          const forkStorage = storage;
+          const signal = AbortSignal.any([request.signal, shutdown.signal]);
+          const { chat, created } = requiresMainJournal()
+            ? await withProtectedFiles(
+                profile.id,
+                (owned) => {
+                  if (!scripts || !forkStorage) {
+                    throw new ProtectedError(
+                      503,
+                      "unavailable",
+                      "Journal fork storage is unavailable.",
+                    );
+                  }
+                  return createSide({
+                    authority: { ...authority, revalidate, signal },
+                    files: forkStorage.files(owned),
+                    scripts,
+                  });
+                },
+                assertCurrent,
+                signal,
+              )
+            : await createSide();
           if (created) {
             storage?.recordCreatedChat(chat.id, chats.scope(authority, chat.id).sessionKey);
           }
@@ -15094,7 +15082,7 @@ export function createProtectedHttp(options: {
                     await storageLimit(assertCurrent),
                   );
                   try {
-                    return await appendMainJournal(
+                    return await appendSdkJournal(
                       { ...authority, revalidate, chatWrite },
                       chatId,
                       { ...edit, type: "append" },
@@ -15716,6 +15704,7 @@ export function createProtectedHttp(options: {
                     sessionId: protectedConversationId(member.profileId, "main"),
                     assertCurrent: account.assertCurrent,
                     revalidate: account.revalidateOwnSelection,
+                    shutdownSignal: shutdown.signal,
                   },
                   ownCopilotSpareBinding(account.authProfileId),
                   model.id,

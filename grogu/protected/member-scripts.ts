@@ -1580,7 +1580,7 @@ export function createProtectedScriptBroker(options: {
       );
     },
     requestHot(
-      invocation: Omit<NativeInvocation, "signal">,
+      invocation: Omit<NativeInvocation, "signal"> & { shutdownSignal?: AbortSignal },
       binding: string,
       model: string,
       github: NativeOpening["github"],
@@ -1606,7 +1606,13 @@ export function createProtectedScriptBroker(options: {
         }
       };
       hotMisses.delete(missKey);
-      if (closed || failure || testAdmission || !options.control) {
+      if (
+        closed ||
+        failure ||
+        testAdmission ||
+        !options.control ||
+        invocation.shutdownSignal?.aborted
+      ) {
         noteMiss("unavailable");
         return;
       }
@@ -1697,6 +1703,9 @@ export function createProtectedScriptBroker(options: {
         prime,
         ...(journal && { journalGeneration: journal.generation }),
         accountCurrent() {
+          if (invocation.shutdownSignal?.aborted) {
+            return false;
+          }
           try {
             invocation.assertCurrent();
             return true;
@@ -1757,6 +1766,11 @@ export function createProtectedScriptBroker(options: {
           }
         })
         .catch((error) => {
+          const shutdownSignal = invocation.shutdownSignal;
+          if (shutdownSignal?.aborted && error === shutdownSignal.reason) {
+            lease.retire();
+            return;
+          }
           if (hotLeases.get(target) === lease) {
             if (
               error instanceof MemberWorkerFailure &&
@@ -1942,8 +1956,13 @@ export function createProtectedScriptBroker(options: {
               requestId: randomUUID(),
               op: "readiness.nativeJournal",
               includeBootGeneration: true,
+              journalRouting: true,
             },
-            { ready: Type.Literal(true), bootGeneration: Type.Literal(native.bootGeneration) },
+            {
+              ready: Type.Literal(true),
+              bootGeneration: Type.Literal(native.bootGeneration),
+              journalRouting: Type.Literal(true),
+            },
             assertCurrent,
             AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
             undefined,

@@ -139,17 +139,19 @@ function fixture(
   return { broker, calls, statuses, errors };
 }
 
-test("native journal custody refuses an unsupported or replaced worker before opening a workspace", async () => {
+test("native journal routing refuses unsupported, older or replaced media before opening a workspace", async () => {
+  const bootGeneration = randomUUID();
   for (const journalReadiness of [
     { error: "not-ready" },
-    { ready: true, bootGeneration: randomUUID() },
+    { ready: true, bootGeneration },
+    { ready: true, bootGeneration: randomUUID(), journalRouting: true },
   ]) {
-    const bootGeneration = randomUUID();
     const { broker, calls } = fixture(async (request) => {
       if (request.op === "readiness.native") {
         return { ready: true, bootGeneration };
       }
       if (request.op === "readiness.nativeJournal") {
+        assert.equal(request.journalRouting, true);
         return journalReadiness;
       }
       return undefined;
@@ -192,8 +194,11 @@ test("journal compaction preflight measures the bounded request and retires with
   );
   const requestBody = JSON.stringify(payload, null, 2);
   const { broker, calls } = fixture(async (request) => {
-    if (request.op === "readiness.native" || request.op === "readiness.nativeJournal") {
+    if (request.op === "readiness.native") {
       return { ready: true, bootGeneration };
+    }
+    if (request.op === "readiness.nativeJournal") {
+      return { ready: true, bootGeneration, journalRouting: true };
     }
     if (request.op === "native.start") {
       return { accepted: true };
@@ -290,7 +295,7 @@ test("native Main Send claims the restored journal and completes only after publ
         return { ready: true, bootGeneration, warmAdmission: true };
       case "readiness.nativeJournal":
         assert.equal(warmLease?.background, true);
-        return { ready: true, bootGeneration };
+        return { ready: true, bootGeneration, journalRouting: true };
       case "native.start":
         assert.equal(request.expectedBootGeneration, bootGeneration);
         assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: true });
@@ -356,8 +361,9 @@ test("native Main Send claims the restored journal and completes only after publ
       const { broker: editor } = fixture(async (request) => {
         switch (request.op) {
           case "readiness.native":
-          case "readiness.nativeJournal":
             return { ready: true, bootGeneration: editorBoot };
+          case "readiness.nativeJournal":
+            return { ready: true, bootGeneration: editorBoot, journalRouting: true };
           case "native.start":
             assert.deepEqual(request.journal, {
               sessionId: editorSession,
@@ -502,8 +508,9 @@ test("Main journal resume refusal names the SDK reopen failure and retires the w
   const { broker, calls } = fixture(async (request) => {
     switch (request.op) {
       case "readiness.native":
-      case "readiness.nativeJournal":
         return { ready: true, bootGeneration };
+      case "readiness.nativeJournal":
+        return { ready: true, bootGeneration, journalRouting: true };
       case "native.start":
         return { accepted: true };
       case "native.journal.restore":
@@ -2540,12 +2547,28 @@ test("native backpressure retries on an independently prepared fallback only bef
     "streamed",
     "unclassified",
     "revoked",
+    "copilot-after-checkpoint",
     "sparky-rate-limit",
+    "sparky-after-checkpoint",
+    "sparky-after-output",
+    "sparky-unsettled-checkpoint",
     "sparky-down",
   ] as const) {
     const streamed = mode === "streamed";
     const unclassified = mode === "unclassified";
-    const sparkyStatus = mode === "sparky-rate-limit" ? 429 : mode === "sparky-down" ? 530 : null;
+    const unsettled = mode === "sparky-unsettled-checkpoint";
+    const copilotCheckpoint = mode === "copilot-after-checkpoint";
+    const sparkyCheckpoint =
+      mode === "sparky-after-checkpoint" || mode === "sparky-after-output" || unsettled;
+    const checkpointed = copilotCheckpoint || sparkyCheckpoint;
+    const lateRefusal = mode === "sparky-after-output";
+    const sparkyStatus = sparkyCheckpoint
+      ? 503
+      : mode === "sparky-rate-limit"
+        ? 429
+        : mode === "sparky-down"
+          ? 530
+          : null;
     const primaryModel = sparkyStatus ? "sparky/fixture" : "primary";
     await t.test(
       {
@@ -2553,7 +2576,12 @@ test("native backpressure retries on an independently prepared fallback only bef
         streamed: "does not replay a streamed turn",
         unclassified: "retains an unclassified refusal without replaying it",
         revoked: "holds original turn authority during separate fallback admission",
+        "copilot-after-checkpoint": "permits a Copilot refusal after acknowledging the first input",
         "sparky-rate-limit": "switches after the first Sparky 429 without asking the SDK to retry",
+        "sparky-after-checkpoint":
+          "permits a refusal before inference even when the first input is saved",
+        "sparky-after-output": "blocks fallback after output even when the first input is saved",
+        "sparky-unsettled-checkpoint": "blocks fallback when the checkpoint worker fails to retire",
         "sparky-down": "switches after the first Sparky outage without asking the SDK to retry",
       }[mode],
       async (subtest) => {
@@ -2569,13 +2597,45 @@ test("native backpressure retries on an independently prepared fallback only bef
           : undefined;
         let primaryTurnId: string | undefined;
         let primarySettled = false;
+        const bootGeneration = randomUUID();
+        const sdkSessionId = randomUUID();
+        const leaseId = randomUUID();
+        const requestId = randomUUID();
+        const messageId = randomUUID();
+        let firstMessageCommitted = false;
+        let retirementUnavailable = unsettled;
+        const sparkyRequest = (turnId: string) => ({
+          admitted: true,
+          frame: {
+            type: "sparkyRequest",
+            turnId,
+            requestId: randomUUID(),
+            data: Buffer.from('{"model":"fixture","messages":[]}').toString("base64"),
+            last: true,
+          },
+        });
         const { broker, calls } = fixture(async (request) => {
           switch (request.op) {
             case "readiness.native":
-              return { ready: true };
+              return { ready: true, bootGeneration };
+            case "readiness.nativeJournal":
+              return { ready: true, bootGeneration, journalRouting: true };
             case "native.start":
               return { accepted: true };
+            case "native.journal.manifest":
+              return {
+                leaseId,
+                sdkSessionId,
+                files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
+                  name,
+                  bytes: 1,
+                  sha256: createHash("sha256").update("x").digest("hex"),
+                })),
+              };
             case "workspace.close":
+              if (retirementUnavailable) {
+                throw new MemberWorkerFailure("not-ready", "workspace.close");
+              }
               primarySettled = true;
               primaryTurnId = undefined;
               return { closing: true, settled: true };
@@ -2585,7 +2645,13 @@ test("native backpressure retries on an independently prepared fallback only bef
                 return { admitted: true, frame: null };
               }
               if (frame?.type === "open") {
-                return { admitted: true, frame: { type: "ready" } };
+                return {
+                  admitted: true,
+                  frame: {
+                    type: "ready",
+                    ...(frame.sessionId === sdkSessionId && { retainedState: true }),
+                  },
+                };
               }
               if (frame?.type === "turn" && frame.model === "fallback") {
                 assert.equal(primarySettled, true);
@@ -2599,17 +2665,16 @@ test("native backpressure retries on an independently prepared fallback only bef
               }
               if (frame?.type === "turn") {
                 primaryTurnId = frame.turnId;
-                if (sparkyStatus) {
+                if (checkpointed) {
+                  assert.equal(frame.commitFirstMessage, true);
+                  assert.equal(frame.clientTurnId, requestId);
                   return {
                     admitted: true,
-                    frame: {
-                      type: "sparkyRequest",
-                      turnId: frame.turnId,
-                      requestId: randomUUID(),
-                      data: Buffer.from('{"model":"fixture","messages":[]}').toString("base64"),
-                      last: true,
-                    },
+                    frame: { type: "firstMessageSaved", turnId: frame.turnId, messageId },
                   };
+                }
+                if (sparkyStatus) {
+                  return sparkyRequest(frame.turnId);
                 }
                 if (streamed) {
                   return {
@@ -2617,9 +2682,24 @@ test("native backpressure retries on an independently prepared fallback only bef
                     frame: { type: "delta", turnId: primaryTurnId, text: "Partial" },
                   };
                 }
-                if (sparkyStatus) {
-                  assert.fail("The SDK should not receive a retryable refusal.");
+              }
+              if (frame?.type === "firstMessageCommitted") {
+                assert.ok(firstMessageCommitted);
+                assert.equal(frame.messageId, messageId);
+                if (!copilotCheckpoint) {
+                  return lateRefusal
+                    ? {
+                        admitted: true,
+                        frame: { type: "delta", turnId: frame.turnId, text: "Partial" },
+                      }
+                    : sparkyRequest(frame.turnId);
                 }
+              }
+              if (lateRefusal && !frame && primaryTurnId) {
+                return sparkyRequest(primaryTurnId);
+              }
+              if (sparkyStatus) {
+                assert.fail("The SDK should not receive a retryable refusal.");
               }
               const turnId = primaryTurnId;
               primaryTurnId = undefined;
@@ -2645,11 +2725,14 @@ test("native backpressure retries on an independently prepared fallback only bef
               return undefined;
           }
         });
-        subtest.after(() => broker.shutdown());
+        subtest.after(() => {
+          retirementUnavailable = false;
+          return broker.shutdown();
+        });
         const open = (model: string, authority: ScriptInvocation = scope) =>
           broker.openNativeCopilot(authority, {
             type: "open",
-            sessionId: randomUUID(),
+            sessionId: checkpointed ? sdkSessionId : randomUUID(),
             model,
             github: { kind: "member-oauth", token: "gho_synthetic" },
             sparky: null,
@@ -2669,8 +2752,28 @@ test("native backpressure retries on an independently prepared fallback only bef
                 model: "fixture",
                 resolveCredential: async () => "synthetic-host-credential",
               },
+              undefined,
+              undefined,
+              undefined,
+              checkpointed ? async () => ({ sdkSessionId, leaseId }) : undefined,
             )
-          : await open(primaryModel);
+          : copilotCheckpoint
+            ? await broker.openNativeCopilot(
+                scope,
+                {
+                  type: "open",
+                  sessionId: sdkSessionId,
+                  model: primaryModel,
+                  github: { kind: "member-oauth", token: "gho_synthetic" },
+                  sparky: null,
+                },
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                async () => ({ sdkSessionId, leaseId }),
+              )
+            : await open(primaryModel);
         const observed: unknown[] = [];
         const callbacks = {
           authority: scope,
@@ -2678,7 +2781,22 @@ test("native backpressure retries on an independently prepared fallback only bef
           onTool: async () => assert.fail("Unexpected tool call."),
         };
         const result = primary.send(
-          { ...callbacks, turn: { model: primaryModel, prompt: "Primary prompt.", tools: [] } },
+          {
+            ...callbacks,
+            turn: {
+              model: primaryModel,
+              prompt: "Primary prompt.",
+              tools: [],
+              ...(checkpointed && { clientTurnId: requestId }),
+            },
+            ...(checkpointed && {
+              async commitFirstMessage(_sealed, id) {
+                assert.equal(id, messageId);
+                firstMessageCommitted = true;
+              },
+              commitJournal: () => assert.fail("The rejected primary must not publish a reply."),
+            }),
+          },
           {
             async prepare() {
               return {
@@ -2717,7 +2835,10 @@ test("native backpressure retries on an independently prepared fallback only bef
             },
           });
           assert.deepEqual(observed, []);
-        } else if (streamed) {
+        } else if (unsettled) {
+          await assert.rejects(result, /Native session retirement was not confirmed/u);
+          assert.deepEqual(observed, []);
+        } else if (streamed || lateRefusal) {
           await assert.rejects(result, { replaySafe: false });
           assert.deepEqual(observed, []);
         } else if (mode === "revoked") {
@@ -2736,7 +2857,11 @@ test("native backpressure retries on an independently prepared fallback only bef
           assert.deepEqual(observed, [
             {
               reason:
-                sparkyStatus === 429 ? "rate_limit" : sparkyStatus ? "server_error" : "overloaded",
+                sparkyStatus === 429
+                  ? "rate_limit"
+                  : sparkyStatus === 530
+                    ? "server_error"
+                    : "overloaded",
               status: sparkyStatus ?? 503,
               primaryModel,
               fallbackModel: "fallback",
@@ -2748,7 +2873,7 @@ test("native backpressure retries on an independently prepared fallback only bef
         }
         assert.equal(
           calls.filter(({ op }) => op === "native.start").length,
-          streamed || unclassified ? 1 : 2,
+          streamed || lateRefusal || unsettled || unclassified ? 1 : 2,
         );
       },
     );

@@ -197,30 +197,8 @@ after(async () => {
   }
 });
 
-void test("Main open imports once and keeps history readable if migration cannot start", async (t) => {
-  const migrationEvents: Array<Record<string, unknown>> = [];
-  const write = process.stderr.write.bind(process.stderr);
-  t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
-    if (
-      typeof chunk === "string" &&
-      chunk.startsWith('{"event":"protected_main_journal_migration"')
-    ) {
-      migrationEvents.push(JSON.parse(chunk));
-      return true;
-    }
-    return write(chunk);
-  });
-  const { app, call, ok, chats, id, useCanonicalTurns } = await createSharingFixture(t);
-  useCanonicalTurns({
-    models: [],
-    requiresMainJournal: true,
-    async run() {
-      assert.fail("Import does not run a model.");
-    },
-    async steer() {
-      assert.fail("This fixture has no steering.");
-    },
-  });
+void test("Main open reads legacy history without starting an import", async (t) => {
+  const { call, ok, chats, id, useCanonicalTurns } = await createSharingFixture(t);
   const caps = "profile-v1, automation-conversations-v1, main-history-issue-v1";
   const { chatId } = await ok(await call("admin", "/conversations/main", {}, caps));
   const authority = { profileId: id("admin"), assertCurrent() {} };
@@ -230,7 +208,7 @@ void test("Main open imports once and keeps history readable if migration cannot
   });
   const version = String((await chats.readEntry(authority, chatId)).updatedAt);
   const response = await ok(await call("admin", `/chats/${chatId}`, {}, caps));
-  assert.equal(response.mainHistoryIssue?.code, "main_history_migration");
+  assert.equal("mainHistoryIssue" in response, false);
   assert.equal(response.chat.version, version);
   const oldClient = await ok(await call("admin", `/chats/${chatId}`, {}, "profile-v1"));
   assert.equal("mainHistoryIssue" in oldClient, false);
@@ -239,17 +217,6 @@ void test("Main open imports once and keeps history readable if migration cannot
     response.chat.messages.map(({ id: messageId }: { id: string }) => messageId),
     [earlier.messageId],
   );
-  const send = await call(
-    "admin",
-    `/chats/${chatId}/turns`,
-    {
-      method: "POST",
-      body: { provider: "sparky", model: "synthetic", text: "Do not write this." },
-    },
-    caps,
-  );
-  assert.equal(send.status, 409);
-  assert.equal((await send.json()).error.code, "main_history_migration");
   const manual = await call(
     "admin",
     `/chats/${chatId}/journal/import`,
@@ -273,107 +240,282 @@ void test("Main open imports once and keeps history readable if migration cannot
       assert.fail("This fixture has no steering.");
     },
     mainJournalWorker: {
-      async openNativeCopilot(_invocation, opening, _sparky, _mark, _warm, _notes, prepare) {
+      async openNativeCopilot() {
         opens++;
-        assert.ok(prepare);
-        assert.equal(opening.historyOnly, true);
-        const worker = {
-          bootGeneration: randomUUID(),
-          workspaceId: randomUUID(),
-          jobId: randomUUID(),
-        };
-        const { leaseId, restore } = await prepare(worker, () => worker);
-        assert.equal(restore, undefined);
-        const files = {
-          "events.jsonl": Buffer.alloc(0),
-          "workspace.yaml": Buffer.from("fixture: true\n"),
-        };
-        const source = {
-          assertCurrent: authority.assertCurrent,
-          async restore() {
-            assert.fail("One-time import does not restore.");
-          },
-          async read(name: keyof typeof files, offset: number, limit: number) {
-            const data = files[name].subarray(offset, offset + limit);
-            return {
-              data,
-              totalBytes: files[name].length,
-              eof: offset + data.length === files[name].length,
-            };
-          },
-          async manifest() {
-            return {
-              leaseId,
-              sdkSessionId: opening.sessionId,
-              files: (["events.jsonl", "workspace.yaml"] as const).map((name) => ({
-                name,
-                bytes: files[name].length,
-                sha256: createHash("sha256").update(files[name]).digest("hex"),
-              })),
-            };
-          },
-        };
-        return {
-          sessionId: opening.sessionId,
-          async importHistoryMessage(message) {
-            assert.equal(message.role, "assistant");
-            files["events.jsonl"] = Buffer.from(
-              `${JSON.stringify({
-                type: "assistant.message",
-                id: randomUUID(),
-                data: { content: message.text },
-              })}\n`,
-            );
-          },
-          async sealJournal() {
-            return { manifest: await source.manifest(), source };
-          },
-          async close() {
-            throw new Error("Synthetic worker cleanup failure after commit.");
-          },
-          async claim() {
-            assert.fail("History import must not claim a warm worker.");
-          },
-          async send() {
-            assert.fail("Import does not run a model.");
-          },
-        };
+        assert.fail("A read must not open a journal worker.");
       },
     },
   });
-  const migrated = await ok(await call("admin", `/chats/${chatId}`, {}, caps));
-  assert.equal(migrated.mainHistoryIssue, undefined);
-  assert.notEqual(migrated.chat.version, version);
-  assert.deepEqual(migrated.chat.messages, response.chat.messages);
-  assert.ok((await chats.readEntry(authority, chatId)).protectedSdkJournal);
-  await ok(await call("admin", `/chats/${chatId}`, {}, caps));
-  assert.equal(opens, 1);
-  const other = await ok(await call("recipient", "/conversations/main", {}, caps));
-  await app.drainUserRequests();
-  const duringMaintenance = await ok(await call("recipient", `/chats/${other.chatId}`, {}, caps));
-  assert.equal(duringMaintenance.mainHistoryIssue?.code, "main_history_migration");
-  assert.equal(opens, 1);
-  const commits = migrationEvents.filter(({ outcome }) => outcome === "committed");
-  assert.equal(commits.length, 1);
-  const [committed] = commits;
-  assert.equal(committed?.chatId, chatId);
-  assert.equal(committed?.legacyCount, 1);
-  assert.equal(committed?.importedCount, 1);
-  assert.equal(committed?.prefixCheck, "passed");
-  assert.equal(committed?.code, "operation_failed");
-  assert.equal(committed?.journalVersionBefore, null);
-  assert.equal(
-    committed?.journalVersionAfter,
-    (await chats.readEntry(authority, chatId)).protectedSdkJournal?.generation,
+  const opened = await ok(await call("admin", `/chats/${chatId}`, {}, caps));
+  assert.equal(opened.chat.version, version);
+  assert.deepEqual(opened.chat.messages, response.chat.messages);
+  assert.equal((await chats.readEntry(authority, chatId)).protectedSdkJournal, undefined);
+  assert.equal(opens, 0);
+});
+
+void test("native first-turn HTTP preserves the input only after journal admission", async (t) => {
+  const { app, call, chats, id, ok, useCanonicalTurns } = await createSharingFixture(t);
+  const automationCaps =
+    "sharing-v1,automations-public-v1,automation-runs-v1,automation-results-v1,automations-context-v1,automation-conversations-v1";
+  const { automation } = await ok(
+    await call(
+      "admin",
+      "/automations",
+      {
+        method: "POST",
+        body: {
+          name: "Synthetic scheduled journal proof",
+          instructions: "Report synthetic data.",
+          whenToNotify: "Never",
+          agentId: "grogu",
+          model: { provider: "sparky", id: "synthetic" },
+          contextAccess: "isolated",
+          schedule: { kind: "every", everyMs: 3_600_000 },
+        },
+      },
+      automationCaps,
+    ),
+    201,
   );
-  assert.equal(typeof committed?.durationMs, "number");
-  assert.ok(
-    migrationEvents.some(
-      ({ outcome, code, prefixCheck }) =>
-        outcome === "failed" && code === "service_maintenance" && prefixCheck === "not_run",
+  const schedule = GatewayScheduler.prototype.schedule;
+  let scheduled: Parameters<GatewayScheduler["schedule"]>[0] | undefined;
+  t.mock.method(
+    GatewayScheduler.prototype,
+    "schedule",
+    function (this: GatewayScheduler, job: Parameters<GatewayScheduler["schedule"]>[0]) {
+      if (job.id !== `protected-automation:${automation.id}`) {
+        return schedule.call(this, job);
+      }
+      scheduled = job;
+      return { cancel() {}, async stop() {} };
+    },
+  );
+  await app.startAutomations(() => {});
+  await ok(
+    await call(
+      "admin",
+      `/automations/${automation.id}`,
+      { method: "PATCH", headers: { "if-match": automation.version }, body: { enabled: true } },
+      automationCaps,
     ),
   );
-  assert.ok(!JSON.stringify(migrationEvents).includes("Earlier synthetic Main history."));
+  const answer = "Synthetic completed journal reply.";
+  let dispatches = 0;
+  let reopenedInput: Pick<ProtectedTurn, "nativeHistory" | "availableAttachments"> | undefined;
+  let scheduledChatId: string | undefined;
+  useCanonicalTurns({
+    models: [{ provider: "sparky", id: "synthetic", label: "Synthetic" }],
+    requiresMainJournal: true,
+    async run(turn) {
+      dispatches++;
+      if (turn.input.text === "Fail before admission") {
+        throw new Error("Synthetic worker startup failure.");
+      }
+      if (turn.input.text === "Read the saved attachment") {
+        reopenedInput = {
+          nativeHistory: turn.nativeHistory,
+          availableAttachments: turn.availableAttachments,
+        };
+        throw new Error("Synthetic worker startup failure on reopen.");
+      }
+      const journal = turn.prepareMainJournal;
+      const requestId = turn.input.requestId;
+      assert.ok(journal && requestId);
+      if (turn.automationContextAccess) {
+        assert.equal(turn.automationContextAccess, "isolated");
+        assert.equal(requestId, turn.runId);
+        scheduledChatId = turn.id;
+        turn.decideNotification?.(false);
+      } else {
+        assert.ok(journal.onFirstMessage);
+      }
+      const worker = {
+        bootGeneration: randomUUID(),
+        workspaceId: randomUUID(),
+        jobId: randomUUID(),
+      };
+      const checkpoint = await journal.prepare({ worker, readWorkerFence: () => worker });
+      assert.ok(checkpoint.publishFirstMessage);
+      const messageId = randomUUID();
+      const event = {
+        type: "user.message",
+        id: randomUUID(),
+        data: { messageId, clientTurnId: requestId, content: turn.input.text },
+      };
+      const sdkSessionId = randomUUID();
+      const snapshot = (leaseId: string, ...events: object[]) => {
+        const files = {
+          "events.jsonl": Buffer.from(events.map((row) => `${JSON.stringify(row)}\n`).join("")),
+          "workspace.yaml": Buffer.from("fixture: true\n"),
+        };
+        const manifest = {
+          leaseId,
+          sdkSessionId,
+          files: Object.entries(files).map(([name, content]) => ({
+            name,
+            bytes: content.length,
+            sha256: createHash("sha256").update(content).digest("hex"),
+          })),
+        };
+        return {
+          manifest,
+          async read(name: keyof typeof files, offset: number, limit: number) {
+            const bytes = files[name];
+            const data = bytes.subarray(offset, offset + limit);
+            return { data, totalBytes: bytes.length, eof: offset + data.length === bytes.length };
+          },
+        };
+      };
+      const first = snapshot(checkpoint.opening.leaseId, event);
+      const admitted = {
+        requestId,
+        userText: turn.input.text,
+        attachments: turn.input.attachments?.map(({ metadata }) => metadata),
+      };
+      const generation = await checkpoint.publishFirstMessage(first.manifest, first.read, {
+        ...admitted,
+        messageId,
+      });
+      await journal.onFirstMessage?.();
+      if (turn.input.text === "Fail after admission") {
+        throw new Error("Synthetic provider failure after admission.");
+      }
+      const retryWorker = { ...worker, workspaceId: randomUUID(), jobId: randomUUID() };
+      const retryFence = { worker: retryWorker, readWorkerFence: () => retryWorker };
+      await assert.rejects(journal.prepare(retryFence, randomUUID()), {
+        code: "main_history_changed",
+      });
+      const retry = await journal.prepare(retryFence, generation);
+      assert.equal(retry.opening.sdkSessionId, sdkSessionId);
+      assert.ok(retry.opening.restore);
+      assert.equal(retry.publishFirstMessage, undefined);
+      const turnId = randomUUID();
+      const completed = snapshot(
+        retry.opening.leaseId,
+        event,
+        { type: "assistant.turn_start", id: randomUUID(), data: { turnId } },
+        { type: "assistant.message", id: randomUUID(), data: { turnId, content: answer } },
+        { type: "assistant.turn_end", id: randomUUID(), data: { turnId } },
+      );
+      await turn.delta(answer);
+      await retry.publish(completed.manifest, completed.read, {
+        ...admitted,
+        runId: turn.runId,
+        answer,
+      });
+    },
+    async steer() {
+      assert.fail("This fixture does not steer turns.");
+    },
+  });
+  const caps = "first-turn-v1,chat-attachments-v1";
+  const send = (text: string, requestId: string) =>
+    call(
+      "admin",
+      "/first-turns",
+      {
+        method: "POST",
+        body: {
+          provider: "sparky",
+          text,
+          requestId,
+          attachments: [
+            {
+              name: "note.txt",
+              mimeType: "text/plain",
+              data: Buffer.from("Synthetic note").toString("base64"),
+            },
+          ],
+        },
+      },
+      caps,
+    );
+  const rejected = randomUUID();
+  const failed = await send("Fail before admission", rejected);
+  assert.equal(failed.status, 200);
+  assert.match(await failed.text(), /"type":"error"/u);
+  assert.equal((await call("admin", `/first-turns/${rejected}`, {}, caps)).status, 404);
+  const requestId = randomUUID();
+  const input = "Fail after admission";
+  const response = await send(input, requestId);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /"type":"error"/u);
+  const { chat } = await ok(await call("admin", `/first-turns/${requestId}`, {}, caps));
+  assert.equal(chat.messages.length, 1);
+  assert.equal(chat.messages[0].text, input);
+  assert.equal(chat.messages[0].requestId, requestId);
+  assert.equal(chat.messages[0].attachments?.[0]?.name, "note.txt");
+  assert.equal((await send(input, requestId)).status, 409);
+  assert.equal(dispatches, 2);
+  const reopened = await call(
+    "admin",
+    `/chats/${chat.id}/turns`,
+    {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", text: "Read the saved attachment" },
+    },
+    caps,
+  );
+  assert.equal(reopened.status, 200);
+  assert.match(await reopened.text(), /"type":"error"/u);
+  assert.deepEqual(reopenedInput, {
+    nativeHistory: [],
+    availableAttachments: chat.messages[0].attachments,
+  });
+  const successfulRequest = randomUUID();
+  const successfulInput = "Complete this journal turn.";
+  const success = await send(successfulInput, successfulRequest);
+  assert.equal(success.status, 200);
+  const frames = (await success.text()).trim().split("\n").map(JSON.parse);
+  assert.equal(frames.find(({ type }) => type === "delta")?.text, answer);
+  assert.equal(frames.at(-1)?.type, "done");
+  const { chat: saved } = await ok(
+    await call("admin", `/first-turns/${successfulRequest}`, {}, caps),
+  );
+  assert.deepEqual(
+    saved.messages.map(({ text }) => text),
+    [successfulInput, answer],
+  );
+  assert.equal(saved.messages[0].requestId, successfulRequest);
+  assert.equal(saved.messages[0].attachments?.[0]?.name, "note.txt");
+  const authority = { profileId: id("admin"), assertCurrent() {} };
+  const entry = await chats.readEntry(authority, saved.id);
+  const runId: unknown = frames.find(({ type }) => type === "start")?.runId;
+  assert.equal(typeof runId, "string");
+  const source = {
+    sessionKey: chats.scope(authority, saved.id).sessionKey,
+    sessionId: saved.id,
+    lifecycleRevision: entry.lifecycleRevision ?? null,
+    runId,
+  };
+  assert.deepEqual(await chats.readRunSource(authority, source), {
+    responseId: saved.messages[1].id,
+  });
+  assert.equal(await chats.readRunSource(authority, { ...source, runId: randomUUID() }), undefined);
+
+  assert.ok(scheduled);
+  await scheduled.run();
+  const history: unknown = await ok(
+    await call("admin", `/automations/${automation.id}/run-history`, {}, automationCaps),
+  );
+  assert.ok(Value.Check(ProtectedAutomationLifecycleListResponseSchema, history));
+  const [occurrence] = history.runs;
+  assert.equal(occurrence?.trigger, "scheduled");
+  assert.equal(occurrence?.status, "succeeded");
+  assert.ok(occurrence.resultId && scheduledChatId);
+  const scheduledEntry = await chats.readEntry(authority, scheduledChatId);
+  const scheduledMessages = (await chats.read(authority, scheduledChatId)).messages;
+  assert.equal(scheduledMessages.length, 2);
+  assert.equal(scheduledMessages[1]?.text, answer);
+  assert.deepEqual(
+    await chats.readRunSource(authority, {
+      sessionKey: chats.scope(authority, scheduledChatId).sessionKey,
+      sessionId: scheduledChatId,
+      lifecycleRevision: scheduledEntry.lifecycleRevision ?? null,
+      runId: occurrence.id,
+    }),
+    { responseId: scheduledMessages[1]?.id },
+  );
 });
 
 void test("the service owner can start chats above the member count limit", async (t) => {

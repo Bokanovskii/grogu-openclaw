@@ -164,6 +164,7 @@ export async function createSharingFixture(
     maxChatsPerUser: options.maxChatsPerUser ?? 5,
     agentCatalog: createProtectedAgentCatalog(options.agentExtensions),
     usersRoot,
+    encryption,
     maxFileBytes,
   });
   const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });

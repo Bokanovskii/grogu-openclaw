@@ -165,6 +165,8 @@ export type NativeSessionFrame =
       contextTier?: "default" | "long_context";
       imageCount?: number;
       clientTurnId?: string;
+      commitFirstMessage?: true;
+      resumeFirstMessage?: true;
       promptContext?: string;
       preloadSkill?: "automations";
       seatsAero?: true;
@@ -201,7 +203,9 @@ export type NativeSessionFrame =
     }
   | { type: "historyImportChunk"; turnId: string; data: string; last: boolean }
   | { type: "historyCompact"; turnId: string }
+  | { type: "historyFork"; turnId: string; eventId?: string }
   | { type: "historyTruncate"; turnId: string; eventId: string }
+  | { type: "firstMessageCommitted"; turnId: string; messageId: string }
   | { type: "park"; turnId: string; resident?: true }
   | { type: "close" };
 
@@ -440,6 +444,14 @@ const nativeEvent = Type.Union([
   ),
   Type.Object(
     { type: Type.Literal("historyCompacted"), turnId: nativeId },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal("historyForked"), turnId: nativeId, sdkSessionId: nativeId },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { type: Type.Literal("firstMessageSaved"), turnId: nativeId, messageId: nativeId },
     { additionalProperties: false },
   ),
   Type.Object(
@@ -756,8 +768,15 @@ export type MemberWorkerRequest =
   | {
       version: typeof MEMBER_WORKER_VERSION;
       requestId: string;
-      op: "readiness.native" | "readiness.nativeJournal";
+      op: "readiness.native";
       includeBootGeneration?: true;
+    }
+  | {
+      version: typeof MEMBER_WORKER_VERSION;
+      requestId: string;
+      op: "readiness.nativeJournal";
+      includeBootGeneration?: true;
+      journalRouting?: true;
     }
   | (WorkspaceRequest & {
       version: typeof MEMBER_WORKER_VERSION;

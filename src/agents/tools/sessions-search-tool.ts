@@ -540,21 +540,25 @@ export function createSessionsSearchTool(opts?: {
           offset += SESSIONS_SEARCH_MAX_SESSION_KEYS
         ) {
           const chunk = candidates.slice(offset, offset + SESSIONS_SEARCH_MAX_SESSION_KEYS);
-          const hosted = hostScope?.transcript;
-          const hostedCandidate = hosted && chunk.find(({ key }) => key === hosted.sessionKey);
-          const hostedSessionId = hostedCandidate?.expectedSessionId;
-          const transcript =
-            hosted && hostedCandidate && hostedSessionId
-              ? await runWithScopedSessionAccess({
-                  cfg,
-                  agentId,
-                  expectedSessionId: hostedSessionId,
-                  targetSessionKey: hostedCandidate.key,
-                  run: () => hosted.read(hostedSessionId),
-                })
-              : undefined;
           const hits: GatewaySearchHit[] = [];
-          if (transcript && hostedCandidate && hostedSessionId) {
+          const storedCandidates: SearchSessionCandidate[] = [];
+          const readHosted = hostScope?.readTranscript;
+          for (const candidate of chunk) {
+            const { key, expectedSessionId } = candidate;
+            const transcript =
+              readHosted && expectedSessionId
+                ? await runWithScopedSessionAccess({
+                    cfg,
+                    agentId,
+                    expectedSessionId,
+                    targetSessionKey: key,
+                    run: () => readHosted(key, expectedSessionId),
+                  })
+                : undefined;
+            if (!transcript || !expectedSessionId) {
+              storedCandidates.push(candidate);
+              continue;
+            }
             const { prepareTranscriptSearchSnippet } =
               await import("../../config/sessions/session-transcript-search.js");
             const findSnippet = prepareTranscriptSearchSnippet(
@@ -571,8 +575,8 @@ export function createSessionsSearchTool(opts?: {
                 break;
               }
               hits.push({
-                sessionKey: hostedCandidate.key,
-                sessionId: hostedSessionId,
+                sessionKey: key,
+                sessionId: expectedSessionId,
                 messageId: id,
                 role,
                 timestamp: timestamp ?? 0,
@@ -581,9 +585,6 @@ export function createSessionsSearchTool(opts?: {
               });
             }
           }
-          const storedCandidates = transcript
-            ? chunk.filter((candidate) => candidate !== hostedCandidate)
-            : chunk;
           const runSearch = () =>
             gatewayCall<{
               results?: GatewaySearchHit[];

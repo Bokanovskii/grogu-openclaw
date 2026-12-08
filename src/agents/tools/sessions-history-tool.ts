@@ -494,8 +494,8 @@ export function createSessionsHistoryTool(opts?: {
       }
       const expectedSessionId = access.expectedSessionId;
       const hostTranscript =
-        host?.transcript?.sessionKey === resolvedKey && expectedSessionId
-          ? { owner: host.transcript, sessionId: expectedSessionId }
+        host?.readTranscript && expectedSessionId
+          ? { read: host.readTranscript, sessionId: expectedSessionId }
           : undefined;
 
       if (textCursor && messageId) {
@@ -527,7 +527,7 @@ export function createSessionsHistoryTool(opts?: {
             targetSessionKey: resolvedKey,
             run: async () => {
               if (hostTranscript) {
-                const messages = await hostTranscript.owner.read(hostTranscript.sessionId);
+                const messages = await hostTranscript.read(resolvedKey, hostTranscript.sessionId);
                 if (messages) {
                   const index = messages.findIndex(({ id }) => id === messageId);
                   const message = messages[index];
@@ -582,7 +582,7 @@ export function createSessionsHistoryTool(opts?: {
         targetSessionKey: resolvedKey,
         run: async () => {
           if (hostTranscript) {
-            const messages = await hostTranscript.owner.read(hostTranscript.sessionId);
+            const messages = await hostTranscript.read(resolvedKey, hostTranscript.sessionId);
             if (messages) {
               return pageHostHistory(messages, {
                 sessionId: hostTranscript.sessionId,

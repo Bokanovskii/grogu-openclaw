@@ -5,10 +5,11 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { refreshPreparedModelRuntimeSnapshots } from "../../src/agents/prepared-model-runtime.js";
 import { onAgentEvent } from "../../src/infra/agent-events.js";
+import { createCanonicalProtectedTurns } from "./embedded-turns.test-support.js";
 import { createProtectedMemberMemory } from "./member-memory.js";
+import { createNativeProtectedTurns } from "./native-turn-runner.js";
 import { protectedOpenClawConfig } from "./settings.js";
 import type { FixtureCleanup } from "./sharing-fixture.test-support.js";
-import { createCanonicalProtectedTurns } from "./turns.js";
 
 export const priorResearchMarker = "SYNTHETIC_PRIOR_RESEARCH_REPORT";
 
@@ -26,10 +27,13 @@ export async function canonicalProtectedTurns(
   notify = false,
   memoryFlushTranscriptBytes?: number,
   includeMainConnectors = false,
-  toolHosts?: Pick<
-    Parameters<typeof createCanonicalProtectedTurns>[0],
-    "browser" | "nativeDispatcher" | "scripts"
-  >,
+  toolHosts?:
+    | (Pick<Parameters<typeof createCanonicalProtectedTurns>[0], "browser" | "scripts"> & {
+        nativeDispatcher?: never;
+      })
+    | (Pick<Parameters<typeof createNativeProtectedTurns>[0], "scripts"> & {
+        nativeDispatcher: "public";
+      }),
   modelId = "synthetic",
 ) {
   const previousStateDir = process.env.OPENCLAW_STATE_DIR;
@@ -447,7 +451,7 @@ export async function canonicalProtectedTurns(
   if (memberMemory) {
     t.after(() => memberMemory.close());
   }
-  const turns = createCanonicalProtectedTurns({
+  const turnOptions = {
     config,
     workspaceDir,
     agentDir,
@@ -461,8 +465,10 @@ export async function canonicalProtectedTurns(
     ],
     resolveSparkyKey: async () => "synthetic-proof-key",
     memberMemory,
-    ...toolHosts,
-  });
+  } satisfies Parameters<typeof createCanonicalProtectedTurns>[0];
+  const turns = toolHosts?.nativeDispatcher
+    ? createNativeProtectedTurns({ ...turnOptions, scripts: toolHosts.scripts })
+    : createCanonicalProtectedTurns({ ...turnOptions, ...toolHosts });
   return {
     requests,
     modelBaseUrl: config.models.providers?.sparky?.baseUrl,

@@ -2489,6 +2489,19 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         next = seats;
         args = search;
       }
+    } else if (userText.includes("Continue award lookup")) {
+      if (!result) {
+        assert.ok(
+          lookup,
+          "Loaded Seats tools must be searchable without calling load_plugin again.",
+        );
+        next = lookup;
+        args = { query: `seats-aero-${searchTool}`, limit: 1 };
+      } else if (!toolResult?.includes(availability)) {
+        assert.ok(seats, "Tool search must restore the original Seats tool name.");
+        next = seats;
+        args = search;
+      }
     } else if (userText.includes("Build a trip dashboard for Lisbon")) {
       assert.equal(seats, undefined);
       if (!result) {
@@ -2631,7 +2644,10 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       searchTool = nextTool;
       assert.match(
         await session.send({
-          prompt: "Any business award seats from JFK to London?",
+          prompt:
+            nextTool === "find_fixture_awards"
+              ? "Any business award seats from JFK to London?"
+              : "Continue award lookup",
           signal,
           openSeats,
           onPluginLoad,
@@ -2653,7 +2669,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         { method: "tools/call", name: "updated_fixture_awards", args: search },
       ],
     );
-    assert.equal(timings.length, 6);
+    assert.equal(timings.length, 4);
     assert.ok(
       timings.every(
         ({ plugin, skill, phase }, index) =>
@@ -2693,7 +2709,6 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     await session.send({
       prompt: "Build a trip dashboard for Lisbon.",
       signal,
-      openSeats,
       onPluginLoad,
     });
     assert.deepEqual(
@@ -2709,13 +2724,12 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       await session.send({
         prompt: `Fixture invalid skill ${kind}.`,
         signal,
-        openSeats,
         onPluginLoad,
       });
     }
     assert.equal(timings.length, loaded);
     assert.equal(calls.length, requestCount, "Dashboard loading must not contact Seats.aero.");
-    await session.send({ prompt: "Say goodbye.", signal, openSeats });
+    await session.send({ prompt: "Say goodbye.", signal });
     assert.ok(!catalogs.at(-1).some(({ name }) => name.startsWith("seats-aero-")));
     const priorLoads = timings.length;
     const proposals = [];
@@ -2738,7 +2752,6 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       await session.send({
         prompt: "Help me design an automation.",
         signal,
-        openSeats,
         onPluginLoad,
         tools,
       }),
@@ -2761,6 +2774,35 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     assert.ok(!catalogs.at(-1).some(({ name }) => name === "automations_propose"));
   } finally {
     await session.close();
+  }
+  const resumed = await createNativeCopilotSession({
+    ...sessionOptions,
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    retainedState: { directory: root, journal: true, resume: true },
+  });
+  try {
+    const loadCount = timings.length;
+    assert.match(
+      await resumed.send({
+        prompt: "Continue award lookup",
+        signal,
+        openSeats: async () => endpoint.config,
+        restoreAwardFlights: true,
+        onPluginLoad: (event) => timings.push(event),
+      }),
+      /2 fixture award seats/u,
+    );
+    assert.equal(timings.length, loadCount);
+    assert.deepEqual(
+      calls.findLast(({ method }) => method === "tools/call"),
+      {
+        method: "tools/call",
+        name: "updated_fixture_awards",
+        args: search,
+      },
+    );
+  } finally {
+    await resumed.close();
   }
 });
 

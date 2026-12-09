@@ -1139,12 +1139,14 @@ class FramingTest(unittest.TestCase):
         def exchange(frame):
             return request("native.exchange", workspaceId=WORKSPACE_ID, jobId=REQUEST_ID,
                            frame=frame)
-        for frame in (turn, reply, {**reply, "status": 502},
+        for frame in (turn, {**turn, "restoreAwardFlights": True}, reply, {**reply, "status": 502},
                       {**binding, "phase": "status", "status": 200},
                       {**binding, "phase": "data", "data": "e30="},
                       {**binding, "phase": "end"}, {**binding, "phase": "error"}):
             protocol.validate_request(exchange(frame))
-        for frame in ({**turn, "seatsAero": 1}, {**reply, "requestId": "bad-id"},
+        for frame in ({**turn, "seatsAero": 1}, {**turn, "restoreAwardFlights": 1},
+                      {**turn, "seatsAero": False, "restoreAwardFlights": True},
+                      {**reply, "requestId": "bad-id"},
                       {**reply, "data": ""}, {**reply, "authorization": "unexpected"},
                       {**reply, "phase": "status"}, {**binding, "phase": "data", "data": ""},
                       {**binding, "phase": "status", "status": 200, "sessionId": "\ud800"},

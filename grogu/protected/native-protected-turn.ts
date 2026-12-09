@@ -556,6 +556,7 @@ export async function runNativeProtectedTurn(options: {
 }) {
   const { turn, scriptBroker } = options;
   const seatsAero = turn.seatsAeroEligible === true;
+  let awardFlightsLoaded = false;
   let travelLoaderOffered: boolean | null = null;
   const { systemPrompt } = options;
   const journalRequestId = turn.prepareMainJournal && (turn.input.requestId ?? turn.runId);
@@ -1427,6 +1428,7 @@ export async function runNativeProtectedTurn(options: {
       ...(streamReasoning && { streamReasoning: true }),
       ...(contextTier && { contextTier }),
       ...(seatsAero && { seatsAero: true }),
+      ...(seatsAero && turn.restoreAwardFlights && { restoreAwardFlights: true as const }),
       ...(turn.preloadSkill && { preloadSkill: turn.preloadSkill }),
       ...(sparky && { contextSize: selected.contextSize }),
       ...(journalRequestId
@@ -1511,6 +1513,15 @@ export async function runNativeProtectedTurn(options: {
           images: turnImages,
           authority: attemptAuthority,
           async onPluginLoad({ type: _type, turnId: _turnId, ...event }) {
+            if (
+              event.plugin === "travel" &&
+              event.skill === "award-flights" &&
+              event.phase === "settled" &&
+              event.status === "loaded" &&
+              event.toolCount > 0
+            ) {
+              awardFlightsLoaded = true;
+            }
             if (
               event.plugin === "automations" &&
               event.phase === "settled" &&
@@ -1890,6 +1901,7 @@ export async function runNativeProtectedTurn(options: {
         const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
           requestId: journalRequestId,
           runId: turn.runId,
+          ...(awardFlightsLoaded && { awardFlightsLoaded: true as const }),
           replyUsage:
             contextTokens !== undefined
               ? {

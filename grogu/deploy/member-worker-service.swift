@@ -546,6 +546,13 @@ struct ControlRequest {
             keys.insert("seatsAero")
             try require(try boolean(seats), "Invalid native Seats.aero turn flag.")
           }
+          if let restore = frame["restoreAwardFlights"] {
+            keys.insert("restoreAwardFlights")
+            guard let seats = frame["seatsAero"] else {
+              throw WorkerError.refused("Restoring award flights requires Seats.aero admission.")
+            }
+            try require(try boolean(seats) && boolean(restore), "Invalid native award flights restore flag.")
+          }
           if let summary = frame["reasoningSummary"] {
             keys.insert("reasoningSummary")
             try require(summary as? String == "concise", "Invalid native reasoning summary.")

@@ -297,7 +297,8 @@ def validate_request(value):
             }.get(frame["type"])
             optional = ({"reasoningEffort", "reasoningSummary", "streamReasoning", "contextSize", "contextTier",
                          "imageCount", "traceWarmSdk", "clientTurnId", "promptContext", "preloadSkill",
-                         "seatsAero", "commitFirstMessage", "resumeFirstMessage", "displayPrompt"}
+                         "seatsAero", "restoreAwardFlights", "commitFirstMessage",
+                         "resumeFirstMessage", "displayPrompt"}
                         if frame["type"] == "turn" else set())
             if frame["type"] == "historyFork":
                 optional.add("eventId")
@@ -446,6 +447,9 @@ def validate_request(value):
             if "traceWarmSdk" in frame and frame["traceWarmSdk"] is not True:
                 raise Refused("invalid-request")
             if "seatsAero" in frame and frame["seatsAero"] is not True:
+                raise Refused("invalid-request")
+            if "restoreAwardFlights" in frame and (
+                    frame["restoreAwardFlights"] is not True or frame.get("seatsAero") is not True):
                 raise Refused("invalid-request")
             if frame["type"] == "imageChunk" and (
                     frame["mimeType"] not in ("image/png", "image/jpeg", "image/webp", "image/gif")

@@ -1028,6 +1028,7 @@ export async function createNativeCopilotSession({
   });
   let seatsAttached = false;
   let seatsConfigured = false;
+  let awardFlightsLoaded = false;
   const installedPlugins = new Map();
   const seatsConnector = { name: "seats-aero", config: travelConnectors.mcpServers["seats-aero"] };
   async function clearSeatsTools() {
@@ -1174,6 +1175,7 @@ export async function createNativeCopilotSession({
       onToolExposure,
       onBeforeFailureClose,
       openSeats,
+      restoreAwardFlights,
       onPluginLoad,
       preloadSkill,
       onGeneratedImages,
@@ -1429,6 +1431,9 @@ export async function createNativeCopilotSession({
                     } else if (connector && openSeats) {
                       try {
                         await connector.attach(openSeats, toolSignal, timing);
+                        if (selected.connector === "seats-aero") {
+                          awardFlightsLoaded = true;
+                        }
                         connection = `${connector.label} is connected. Use tool search to find the matching tool.`;
                       } catch {
                         timing.status = "connector_failed";
@@ -1483,6 +1488,29 @@ export async function createNativeCopilotSession({
           });
         }
         await Promise.race([setup.promise, session.setTools(boundTools)]);
+        if (openSeats && (awardFlightsLoaded || restoreAwardFlights)) {
+          const timing = { connectMs: null, listMs: null, toolCount: 0 };
+          await Promise.race([
+            setup.promise,
+            attachSeats(openSeats, signal, timing).then(
+              () => {
+                awardFlightsLoaded = true;
+              },
+              async () => {
+                signal.throwIfAborted();
+                await clearSeatsTools();
+                onPluginLoad?.({
+                  plugin: "travel",
+                  skill: "award-flights",
+                  phase: "settled",
+                  status: "connector_failed",
+                  ...timing,
+                  loadMs: (timing.connectMs ?? 0) + (timing.listMs ?? 0),
+                });
+              },
+            ),
+          ]);
+        }
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();
         let observedDispatch = false;

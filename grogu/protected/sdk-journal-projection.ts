@@ -109,6 +109,7 @@ function publicImportedMessage(
     modelOnly: _modelOnly,
     native: _native,
     nativeFirstMessage: _nativeFirstMessage,
+    awardFlightsLoaded: _awardFlightsLoaded,
     firstMessageCheckpointErrorId: _firstMessageCheckpointErrorId,
     ...message
   }: SdkJournalImportedMessage,

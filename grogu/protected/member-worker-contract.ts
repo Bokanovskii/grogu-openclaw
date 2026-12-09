@@ -168,6 +168,7 @@ export type NativeSessionFrame =
       resumeFirstMessage?: true;
       promptContext?: string;
       preloadSkill?: "automations";
+      restoreAwardFlights?: true;
       seatsAero?: true;
       displayPrompt?: string;
       tools: readonly { name: string; description: string; parameters: object }[];

@@ -1350,6 +1350,8 @@ export async function runNativeCopilotSocket(
         frame.traceWarmSdk !== (bufferedWarm ? true : undefined) ||
         (frame.seatsAero !== undefined && frame.seatsAero !== true) ||
         (frame.preloadSkill !== undefined && frame.preloadSkill !== "automations") ||
+        (frame.restoreAwardFlights !== undefined &&
+          (frame.restoreAwardFlights !== true || frame.seatsAero !== true)) ||
         !isId(frame.turnId) ||
         (frame.clientTurnId !== undefined &&
           (!retainedState?.journal || !isId(frame.clientTurnId))) ||
@@ -1497,6 +1499,7 @@ export async function runNativeCopilotSocket(
             resumeFirstMessage: frame.resumeFirstMessage,
             promptContext: frame.promptContext,
             preloadSkill: frame.preloadSkill,
+            restoreAwardFlights: frame.restoreAwardFlights,
             attachments,
             signal: lifetime.signal,
             ...(frame.commitFirstMessage && {

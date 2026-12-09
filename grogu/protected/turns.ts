@@ -70,6 +70,7 @@ export type ProtectedTurn = {
   profileId: string;
   /** Set by authenticated owner-chat admission, never by model arguments. */
   seatsAeroEligible?: true;
+  restoreAwardFlights?: true;
   captureSeatsAeroFlightProof?(
     callId: string,
     result: import("./seats-aero-mcp.js").SeatsAeroFlightProof,

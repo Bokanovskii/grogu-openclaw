@@ -4592,6 +4592,9 @@ export function createProtectedHttp(options: {
                         )?.automationProposal,
                       }),
                     mainAutomationPosts: before.automationPosts,
+                    ...(sessionEntry.protectedSdkJournal?.importedIdentities?.some(
+                      ([, message]) => message.awardFlightsLoaded,
+                    ) && { restoreAwardFlights: true as const }),
                     ownerTestSessionHash: context.ownerTestSessionHash,
                     ...(context.ownerTestSessionHash &&
                       !context.first &&

@@ -652,7 +652,9 @@ class FramingTest(unittest.TestCase):
         job = workspace.job
         self.assertTrue(job.warm_sdk_timing)
         job.state = "running"
-        job.native_channel = SimpleNamespace(admitted=True, exchange=MagicMock())
+        job.native_launch = tuple(job.started + elapsed for elapsed in (0.1, 0.3, 0.6))
+        job.native_channel = SimpleNamespace(admitted=True, exchange=MagicMock(),
+                                             connected_at=job.started + 1)
         channel = job.native_channel.exchange
         turn = {"type": "turn", "turnId": TRANSFER_ID, "model": "gpt-6-luna",
                 "prompt": "synthetic", "tools": [], "traceWarmSdk": True}
@@ -672,7 +674,11 @@ class FramingTest(unittest.TestCase):
 
         channel.side_effect = prepared
         with patch.object(time, "monotonic", side_effect=lambda: clock[0]):
-            self.assertEqual(exchange(None)["frame"]["type"], "ready")
+            self.assertEqual(exchange(None)["frame"], {
+                "type": "ready", "prepareSdk": True,
+                "launchTiming": {"prepareMs": 100, "containerCreateMs": 200,
+                                 "containerPidMs": 300, "peerAdmissionMs": 400},
+            })
         ready_at = clock[0]
         channel.side_effect = None
         self.assertFalse(relay.dispatch({**claim, "jobId": TRANSFER_ID})["claimed"])

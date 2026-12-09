@@ -618,6 +618,16 @@ export async function openMemberWorkerNativeSession(options: {
       options.noteSetup?.("nativeSdkRuntimeWaitMs", event.openTiming.runtimeWaitMs);
       options.noteSetup?.("nativeSdkSessionOpenMs", event.openTiming.sessionMs);
       options.noteSetup?.("nativeSdkGuestOpenMs", event.openTiming.guestOpenMs);
+      const { modelCatalogMs, githubMcpMs, githubToolsMs } = event.openTiming;
+      if (modelCatalogMs !== undefined) {
+        options.noteSetup?.("nativeSdkWarmModelCatalogMs", modelCatalogMs);
+      }
+      if (githubMcpMs !== undefined) {
+        options.noteSetup?.("nativeSdkWarmGithubMcpMs", githubMcpMs);
+      }
+      if (githubToolsMs !== undefined) {
+        options.noteSetup?.("nativeSdkWarmGithubToolsMs", githubToolsMs);
+      }
     }
     options.markSetup?.("nativeSdkReady");
   } catch (error) {

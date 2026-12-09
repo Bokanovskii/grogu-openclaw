@@ -1403,6 +1403,7 @@ export async function runNativeProtectedTurn(options: {
           undefined,
           generation ?? undefined,
           turn.nativeHotStartupBinding,
+          turn.noteTiming,
         )
       : undefined;
     let claimed: NativeSession | undefined;

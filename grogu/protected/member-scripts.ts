@@ -162,6 +162,7 @@ type WarmNativeJournal =
       ): Promise<NativeSession>;
     };
 type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "start-failed";
+type WarmSetupNote = Parameters<ProtectedTurnTimer["note"]>;
 const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
 const HOT_LEASE_MS = 600_000;
@@ -177,6 +178,7 @@ type HotLease = {
   retire(): void;
   disarm(): void;
   session?: NativeSession;
+  setupNotes?: WarmSetupNote[];
 };
 
 function hotLeaseKey(
@@ -1768,6 +1770,8 @@ export function createProtectedScriptBroker(options: {
         },
       };
       hotLeases.set(target, lease);
+      const started = performance.now();
+      const setupNotes: WarmSetupNote[] = [];
       const openSpare = (prepareJournal?: PrepareNativeJournal) =>
         broker.openNativeCopilot(
           { ...invocation, signal: lifetime.signal },
@@ -1783,7 +1787,7 @@ export function createProtectedScriptBroker(options: {
           sparky,
           undefined,
           randomUUID(),
-          undefined,
+          (...note) => setupNotes.push(note),
           prepareJournal,
         );
       const prepareSpare = () =>
@@ -1797,6 +1801,8 @@ export function createProtectedScriptBroker(options: {
       const preparation = prepareSpare()
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
+            setupNotes.push(["nativeWarmPreparationMs", performance.now() - started]);
+            lease.setupNotes = setupNotes;
             lease.session = session;
             timer = setTimeout(() => lease.retire(), HOT_LEASE_MS);
             timer.unref();
@@ -1850,6 +1856,7 @@ export function createProtectedScriptBroker(options: {
       traceSdk?: true,
       journalGeneration?: string,
       startupBinding?: string,
+      noteSetup?: ProtectedTurnTimer["note"],
     ): Promise<
       | { outcome: "no-lease"; reason?: HotMissReason; workerFailure?: ProtectedWorkerStartFailure }
       | { outcome: "binding-mismatch" }
@@ -1920,6 +1927,11 @@ export function createProtectedScriptBroker(options: {
       hotLeases.delete(target);
       lease.disarm();
       const session = lease.session;
+      if (noteSetup) {
+        for (const entry of lease.setupNotes ?? []) {
+          noteSetup(...entry);
+        }
+      }
       const refillEmptyIfIdle = () => {
         if (!hotLeases.has(target) && !deferredHot.get(target)) {
           lease.refillEmpty();

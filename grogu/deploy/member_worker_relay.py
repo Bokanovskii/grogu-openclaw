@@ -453,7 +453,7 @@ class Relay:
                       or frame["phase"] not in ("session", "model-catalog", "github-catalog",
                                                 "github-auth", "github-tools")):
                     raise Refused("invalid-request")
-            elif (isinstance(frame, dict) and frame.get("type") == "ready"
+            if (isinstance(frame, dict) and frame.get("type") == "ready"
                     and job.native_launch is not None and channel.connected_at is not None):
                 create, launch, pid = job.native_launch
                 frame = {**frame, "launchTiming": {

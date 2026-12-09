@@ -3837,6 +3837,12 @@ private inputs. A failure while saving the SDK journal includes
 For `projection_mismatch`, its `mismatch` field identifies the failed comparison
 without storing any of the compared messages or attachments.
 The timing log remains usable after chat deletion.
+When a turn takes a warm spare, `nativeWarmPreparationMs` measures its full
+background preparation; the worker launch and SDK open notes describe that
+earlier work. `nativeSdkWarmModelCatalogMs`, `nativeSdkWarmGithubMcpMs`, and
+`nativeSdkWarmGithubToolsMs` break down SDK preparation on guests that report it.
+These are not additive to Send latency: use `nativeHotLookupStarted` to
+`nativeHotLeaseReady` for the portion the turn actually waited for.
 The authenticated owner test can send `X-Alcove-Stream-Probe: 1` on a chat
 turn with a UUID `requestId`. Look up that ID in `[protected-stream-probe]`
 records in `state/logs/runtime.stdout.log` and `state/logs/entry.stdout.log`.

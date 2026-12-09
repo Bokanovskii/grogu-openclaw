@@ -5099,9 +5099,14 @@ export function createProtectedHttp(options: {
             run.terminal = true;
             // The reply is committed. Close Stop before saving the outcome that done exposes.
             await saveLatestOutcome();
+            const userCreatedAt = newMessages.findLast(
+              (message) => message.role === "user",
+            )?.createdAt;
             send({
               type: "done",
               chatVersion: chat.version,
+              ...(userCreatedAt !== undefined && { userCreatedAt }),
+              ...(latestMessage?.createdAt !== undefined && { createdAt: latestMessage.createdAt }),
               ...(diagnostics && { diagnostics }),
               ...(modelFallback && { modelFallback }),
               ...((hasClientCapability(request.headers, PROTECTED_AUTOMATION_MODELS_CAPABILITY) ||
@@ -10612,7 +10617,7 @@ export function createProtectedHttp(options: {
       ) => {
         const artifactReadScope = (owned: Awaited<ReturnType<typeof createAuthorizedUserFiles>>) =>
           artifactScope(owned, id, owner, sharedCheck);
-        const { chat, usage, entry, journalMessageTimes } = await chats.readWithUsage(owner, id);
+        const { chat, usage, entry } = await chats.readWithUsage(owner, id);
         if (chat.main && owner.profileId === authority.profileId) {
           const posts = await listProtectedMainPostHistory(
             options.stateDir,
@@ -10623,14 +10628,11 @@ export function createProtectedHttp(options: {
             id,
           );
           chat.messages = [
-            ...chat.messages.map((message) => ({
-              message,
-              at: journalMessageTimes?.get(message.id) ?? 0,
-            })),
-            ...posts.map(({ message, postedAt }) => ({ message, at: postedAt })),
-          ]
-            .toSorted((left, right) => left.at - right.at)
-            .map(({ message }) => message);
+            ...chat.messages,
+            ...posts.map(({ message, postedAt }) =>
+              Object.assign(message, { createdAt: postedAt }),
+            ),
+          ].toSorted((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
         }
         if (
           owner.profileId !== authority.profileId ||

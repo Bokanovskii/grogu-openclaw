@@ -229,6 +229,9 @@ export const ProtectedTurnEventSchema = Type.Union([
   node({
     type: Type.Literal("done"),
     chatVersion: Type.String(),
+    // Saved times of this turn's user message and reply, matching createdAt on a later chat read.
+    userCreatedAt: Type.Optional(Type.Integer({ minimum: 0 })),
+    createdAt: Type.Optional(Type.Integer({ minimum: 0 })),
     answeringModel: Type.Optional(ProtectedAnsweringModelSchema),
     fallbackReason: Type.Optional(ProtectedModelFallbackReasonSchema),
     modelFallback: Type.Optional(protectedChatModelFallback),
@@ -244,6 +247,8 @@ export const ProtectedMessageSchema = node({
   id,
   role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
   text: Type.String(),
+  // Epoch ms when the message was written; older stored messages have none.
+  createdAt: Type.Optional(Type.Integer({ minimum: 0 })),
   requestId: Type.Optional(id),
   attachments: Type.Optional(Type.Array(ProtectedAttachmentSchema)),
   agentId: Type.Optional(protectedAgentId),

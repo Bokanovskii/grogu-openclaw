@@ -1127,7 +1127,6 @@ export function createProtectedChats(options: {
         return {
           chat: { ...summary(entry), messages },
           journalMessages: projection.messages,
-          journalMessageTimes: projection.messageTimes,
           usage: sdkJournalReplyUsage(
             entry.protectedSdkJournal,
             entry.protectedSideForkedAt
@@ -1155,7 +1154,6 @@ export function createProtectedChats(options: {
     return {
       chat: { ...summary(entry), messages: [] satisfies ProtectedMessage[] },
       journalMessages: [] satisfies ProtectedMessage[],
-      journalMessageTimes: undefined,
       usage: undefined,
       entry,
     };
@@ -1368,22 +1366,15 @@ export function createProtectedChats(options: {
         throw new Error("The chat changed after session access was granted.");
       }
       const entry = await readEntry(authority, expectedSessionId);
-      const { chat, journalMessageTimes } = await readWithUsage(
-        authority,
-        expectedSessionId,
-        entry,
-      );
+      const { chat } = await readWithUsage(authority, expectedSessionId, entry);
       if (!entry.protectedSdkJournal) {
         return [];
       }
-      if (!journalMessageTimes) {
-        throw new Error("The chat journal changed during session access.");
-      }
-      return chat.messages.map(({ id: messageId, role, text }) => ({
+      return chat.messages.map(({ id: messageId, role, text, createdAt }) => ({
         id: messageId,
         role,
         text,
-        timestamp: journalMessageTimes.get(messageId),
+        timestamp: createdAt,
       }));
     },
     async readSdkJournalReceipt(

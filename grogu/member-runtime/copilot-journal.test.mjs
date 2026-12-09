@@ -380,6 +380,15 @@ test(
             ({ type, data }) => type === "user.message" && data.content === followup,
           ),
         );
+        // Side chats show message times from the fork, so the fork must keep each event's time.
+        const parentTimes = new Map(events.map(({ id, timestamp }) => [id, timestamp]));
+        const forkedMessages = forkEvents.filter(({ type }) =>
+          ["user.message", "assistant.message"].includes(type),
+        );
+        assert.ok(forkedMessages.length > 0);
+        for (const { id, timestamp } of forkedMessages) {
+          assert.equal(timestamp, parentTimes.get(id));
+        }
         await send(side, sidePrompt);
         const beforeIdleAbort = (await side.getEvents()).length;
         await side.abort();

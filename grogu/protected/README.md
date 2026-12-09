@@ -3017,6 +3017,9 @@ files after the SDK closes. An unconfirmed close does not publish a reply.
 
 The native SDK manages compaction during live journal turns. Requests do not
 migrate or rebuild legacy history, and chat reads do not open SDK sessions.
+Retained report excerpts and pinned shares are verified against the SDK
+journal only. Older references to the retired SQLite transcript no longer
+display a history excerpt.
 
 If a Main reply asks to create an automation, the tool returns a queued
 result. The service saves the request with the reply before it creates or

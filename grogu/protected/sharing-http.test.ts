@@ -243,10 +243,10 @@ void test("Main opens empty without reading legacy history", async (t) => {
   const opened = await ok(await call("admin", `/chats/${chatId}`, {}, caps));
   assert.deepEqual(opened.chat.messages, []);
   assert.equal((await chats.readEntry(authority, chatId)).protectedSdkJournal, undefined);
-  await chats.appendConversationMessage(authority, chatId, {
-    operationId: randomUUID(),
-    text: "Earlier synthetic Main history.",
-  });
+  await appendTranscriptMessages(
+    { ...chats.scope(authority, chatId), sessionId: chatId },
+    { messages: [{ message: { role: "user", content: "Earlier synthetic Main history." } }] },
+  );
   const legacy = await call("admin", `/chats/${chatId}`, {}, caps);
   assert.equal(legacy.status, 409);
   assert.doesNotMatch(await legacy.text(), /Earlier synthetic Main history/u);
@@ -7753,38 +7753,10 @@ void test("the reports grant returns only the member chat prefix they attached",
   const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
   const chatId: string = chat.id;
   const profileId = id("owner");
-  const scope = { ...chats.scope({ profileId, assertCurrent() {} }, chatId), sessionId: chatId };
-  await appendTranscriptMessages(scope, {
-    messages: [
-      { message: { role: "user", content: "Synthetic member question" } },
-      {
-        message: {
-          role: "assistant",
-          content: [
-            {
-              type: "toolCall",
-              id: "synthetic-member-search",
-              name: "web_search",
-              arguments: { query: "Synthetic member search argument" },
-            },
-          ],
-          stopReason: "toolUse",
-        },
-      },
-      {
-        message: {
-          role: "toolResult",
-          toolCallId: "synthetic-member-search",
-          toolName: "web_search",
-          content: [{ type: "text", text: "Synthetic member search result" }],
-        },
-      },
-      { message: { role: "assistant", content: "Synthetic member answer", stopReason: "stop" } },
-    ],
-  });
-  const events = await loadTranscriptEvents(scope);
-  const reply = events.at(-1);
-  assert.ok(isRecord(reply) && reply.type === "message" && typeof reply.id === "string");
+  await sendSyntheticChatTurn(call, "owner", chatId, "Synthetic member question");
+  const source = await chats.readReportChatSource({ profileId, assertCurrent() {} }, chatId);
+  const reply = source.chat.messages.at(-1);
+  assert.ok(reply?.role === "assistant");
   const responseId = reply.id;
   const runId = randomUUID();
   const healthRequestId = randomUUID();
@@ -7860,28 +7832,37 @@ void test("the reports grant returns only the member chat prefix they attached",
     description: "Synthetic member report",
     now,
     storageOverheadBytes: 1024,
-    chatReference: captureProtectedReportChatReference(events, [], now, chat.title),
+    chatReference: captureProtectedReportChatReference(
+      source.events,
+      [],
+      now,
+      chat.title,
+      source.source,
+    ),
   });
   assert.ok(submitted.kind === "created");
-  await appendTranscriptMessages(scope, {
-    messages: [{ message: { role: "user", content: "Synthetic later private message" } }],
-  });
+  await sendSyntheticChatTurn(call, "owner", chatId, "Synthetic later private message");
   const detail = await ok(
     await call("development", `/report-reader/reports/${submitted.report.id}`, {
       headers: { Authorization: `Bearer ${token}` },
     }),
   );
   assert.match(JSON.stringify(detail.transcript), /Synthetic member question/u);
-  assert.match(JSON.stringify(detail.transcript), /Synthetic member answer/u);
+  assert.match(JSON.stringify(detail.transcript), /Synthetic reply/u);
   assert.doesNotMatch(JSON.stringify(detail), /Synthetic later private message/u);
   const telemetry = await ok(
     await call("development", `/report-reader/telemetry?chatId=${chatId}`, {
       headers: { Authorization: `Bearer ${token}` },
     }),
   );
-  assert.equal(telemetry.runs[0].admissionMs, 4);
-  assert.equal(telemetry.runs[0].toolCalls, undefined);
-  assert.deepEqual(telemetry.activity, []);
+  const matching = telemetry.runs.find((item: { id: string }) => item.id === runId);
+  assert.equal(matching?.admissionMs, 4);
+  assert.equal(matching.toolCalls, undefined);
+  assert.ok(
+    telemetry.activity[0]?.responses.some(
+      (item: { responseId: string }) => item.responseId === responseId,
+    ),
+  );
   assert.doesNotMatch(JSON.stringify(telemetry), /Synthetic member (?:question|answer|search)/u);
   const exact = await ok(
     await call("development", `/report-reader/telemetry?runId=${runId}`, {

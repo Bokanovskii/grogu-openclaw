@@ -1,18 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import {
-  ProtectedActivitySchema,
-  ProtectedAnsweringModelSchema,
-  ProtectedModelFallbackReasonSchema,
-  ProtectedFileReferenceSchema,
-  ProtectedMessageSchema,
-  type ProtectedChat,
-  type ProtectedChatSummary,
-  type ProtectedActivity,
-  type ProtectedMessage,
-  type ProtectedChatResponse,
-  type ProtectedFileReference,
+import type {
+  ProtectedChat,
+  ProtectedChatSummary,
+  ProtectedMessage,
 } from "@openclaw/gateway-protocol/protected";
 import {
   isProtectedAuthoringDraft,
@@ -21,12 +13,8 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
-import { isSyntheticMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
-  ProtectedAutomationAlertSchema,
   ProtectedAutomationReplyContextSchema,
-  ProtectedAutomationCreationReceiptSchema,
-  ProtectedAutomationProposalSchema,
   type ProtectedAutomationAlert,
   type ProtectedAutomationReplyContext,
   type ProtectedAutomationReplyRequest,
@@ -34,20 +22,12 @@ import {
   type ProtectedAutomationCreationReceipt,
   type ProtectedAutomationProposal,
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
-import { classifyFailoverReason } from "../../src/agents/failover/classify.js";
-import { FailoverError } from "../../src/agents/failover/error.js";
-import {
-  chargeTranscriptWrite,
-  hasTranscriptWriteBudget,
-} from "../../src/agents/sessions/transcript-write-budget.js";
 import { retireTransientSubagentRun } from "../../src/agents/subagents/registry/subagent-registry-transient-recovery.js";
-import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usage.js";
 import {
   createSessionEntryWithTranscript,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
   patchSessionEntryCore,
-  persistSessionTranscriptTurn,
   withTranscriptWriteLock,
 } from "../../src/config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../src/config/sessions/session-accessor.sqlite-entry.js";
@@ -57,20 +37,11 @@ import {
   withSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
 } from "../../src/config/sessions/session-entry-read-runtime.js";
-import { readDurableTranscriptPrefix } from "../../src/config/sessions/session-transcript-events.js";
 import { readTranscriptStatsAsync } from "../../src/config/sessions/session-transcript-stats.js";
 import { readSessionTransientLifetime } from "../../src/config/sessions/session-transient-lifetime.js";
 import { recoverTransientSessionEntries } from "../../src/config/sessions/session-transient-recovery.js";
 import { createSessionTranscriptHeader } from "../../src/config/sessions/transcript-header.js";
-import {
-  appendExactAssistantMessageToSessionTranscript,
-  type SessionTranscriptAssistantMessage,
-} from "../../src/config/sessions/transcript.js";
 import type { InternalSessionEntry, SessionEntry } from "../../src/config/sessions/types.js";
-import {
-  aggregateSessionTranscriptUsage,
-  createSessionTranscriptUsageAccumulator,
-} from "../../src/gateway/session-transcript-derived-readers.js";
 import {
   createAuthorizedUserFiles,
   type AuthorizedUserFiles,
@@ -79,24 +50,12 @@ import {
   runExclusiveSessionLifecycle,
   runExclusiveSessionLifecycleMutation,
 } from "../../src/sessions/session-lifecycle-admission.js";
-import { createUserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
 import { escapeMarkdownText } from "../../src/shared/text/escape-markdown.js";
 import { stripMarkdown } from "../../src/shared/text/strip-markdown.js";
-import {
-  isTranscriptOnlyOpenClawAssistantMessage,
-  OPENCLAW_DELIVERY_MIRROR_MODEL,
-  OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-  OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-} from "../../src/shared/transcript-only-openclaw-assistant.js";
 import type { ProtectedAutomationLifecycleWrite } from "../../src/state/protected-automation-lifecycle.types.js";
 import type { ProtectedChatSharePin } from "../../src/state/protected-chat-share-view.js";
 import type { ProtectedAgentCatalog } from "./agents.js";
-import {
-  protectedAttachmentPolicy,
-  protectedSavedAttachments,
-  protectedUserMessage,
-  type PreparedAttachment,
-} from "./attachments.js";
+import { protectedAttachmentPolicy } from "./attachments.js";
 import { extractAutomationNotice } from "./automation-notification-text.js";
 import { AUTOMATIONS_CHAT_PLUGIN_ID } from "./automations-chat/contract.js";
 import type {
@@ -108,7 +67,7 @@ import {
   protectedChatSessionStore,
   validProtectedChatId as validId,
 } from "./chat-session-store.js";
-import { ProtectedError, publicError, unavailable } from "./errors.js";
+import { ProtectedError, unavailable } from "./errors.js";
 import type { ProtectedScriptBroker } from "./member-scripts.js";
 import {
   createSdkJournalProjectionCache,
@@ -133,26 +92,6 @@ import {
 } from "./sdk-journal-storage.js";
 import { runProtectedSharing } from "./sharing-store.js";
 import { composeSideReturnText } from "./side-return.js";
-import {
-  activityToolName,
-  applyActivityDurations,
-  createWidgetChain,
-  mergeActivityDetail,
-  projectActivity,
-  projectNativeBrowserFailure,
-  projectNativeToolActivity,
-  projectConnectorFailure,
-  projectFileOutcome,
-  projectToolCallId,
-  projectToolInput,
-  projectToolOutcome,
-  projectToolResult,
-  projectWebSources,
-  projectScriptActivity,
-  widgetIdPattern,
-  withActivityFile,
-  type Widget,
-} from "./tool-events.js";
 import {
   digestTranscriptRecords,
   readVerifiedTranscriptPrefix,
@@ -213,17 +152,6 @@ export function firstTurnChatId(profileDirectory: string, requestId: string) {
   hash[8] = (hash[8]! & 0x3f) | 0x80;
   const hex = hash.toString("hex", 0, 16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-function transcriptText(content: unknown): string {
-  return typeof content === "string"
-    ? content
-    : Array.isArray(content)
-      ? content
-          .filter((block) => isRecord(block) && block.type === "text")
-          .map((block) => (typeof block.text === "string" ? block.text : ""))
-          .join("\n")
-      : "";
 }
 
 function memberFacingAlertText(text: string, allowRoutine = false): string {
@@ -381,7 +309,6 @@ function sideOf(entry: SessionEntry) {
     : undefined;
 }
 
-const sideReturnModel = "protected-side-return";
 const conversationPluginId = "alcove-conversations";
 
 function conversationOf(entry: SessionEntry) {
@@ -395,21 +322,6 @@ export function isOrdinaryProtectedChat(entry: SessionEntry) {
     !entry.protectedAuthoringKind &&
     !conversationOf(entry)
   );
-}
-
-/** A parent-chat message that a member sent back from one of its side chats. */
-function sideReturnOf(message: Record<string, unknown>) {
-  const note = message.protectedSideNote;
-  return message.role === "assistant" &&
-    message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-    message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-    message.model === sideReturnModel &&
-    isRecord(note) &&
-    typeof note.chatId === "string" &&
-    validId(note.chatId) &&
-    typeof note.title === "string"
-    ? { chatId: note.chatId, title: note.title }
-    : undefined;
 }
 
 /** Main is a system conversation each member gets once; it never uses a chat-budget slot. */
@@ -473,20 +385,6 @@ export function tracksProtectedChatAdmission(entry: SessionEntry, profileId: str
 
 function chargesChatBudget(entry: SessionEntry) {
   return !isProtectedMainChat(entry);
-}
-
-function readRunUsageReceipt(message: Record<string, unknown>) {
-  const receipt = message.protectedRunUsage;
-  if (
-    message.role === "assistant" &&
-    message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-    message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-    message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
-    isRecord(receipt)
-  ) {
-    return receipt;
-  }
-  return undefined;
 }
 
 function sameSdkJournalImages(
@@ -1206,666 +1104,6 @@ export function createProtectedChats(options: {
       ([, identity]) => identity.operation,
     );
   };
-  const projectTranscriptSource = (
-    entry: SessionEntry,
-    events: Awaited<ReturnType<typeof loadTranscriptEvents>>,
-    includeModelHistory = false,
-  ) => {
-    const id = entry.sessionId;
-    const messages: ProtectedMessage[] = [];
-    let projections = projectToolResult(undefined, undefined);
-    let reply: ProtectedMessage | undefined;
-    let replyMessage: Record<string, unknown> | undefined;
-    const toolReplies: ProtectedMessage[] = [];
-    let reasoning: string[] = [];
-    let activity = new Map<string, ProtectedActivity>();
-    let turnStartedAt: number | undefined;
-    let turnMessageStart = 0;
-    let usage: ProtectedChatResponse["usage"];
-    let runUsage = createSessionTranscriptUsageAccumulator();
-    const widgetChain = createWidgetChain();
-    // A side chat's chain starts after the parent prefix; it never points at the parent's widgets.
-    const inheritedEvents = entry.protectedSideForkedAt?.eventCount ?? 0;
-    for (const [eventIndex, event] of events.entries()) {
-      if (!isRecord(event) || !isRecord(event.message)) {
-        continue;
-      }
-      const chainWidget = eventIndex < inheritedEvents ? (widget: Widget) => widget : widgetChain;
-      if (
-        event.message.role === "assistant" &&
-        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-        event.message.model === "protected-model-selection"
-      ) {
-        if (
-          reply &&
-          Value.Check(ProtectedAnsweringModelSchema, event.message.protectedAnsweringModel) &&
-          (event.message.protectedFallbackReason === undefined ||
-            Value.Check(ProtectedModelFallbackReasonSchema, event.message.protectedFallbackReason))
-        ) {
-          reply.answeringModel = event.message.protectedAnsweringModel;
-          delete reply.fallbackReason;
-          delete reply.requestedModel;
-          if (
-            Value.Check(ProtectedModelFallbackReasonSchema, event.message.protectedFallbackReason)
-          ) {
-            reply.fallbackReason = event.message.protectedFallbackReason;
-            if (Value.Check(ProtectedAnsweringModelSchema, event.message.protectedRequestedModel)) {
-              reply.requestedModel = event.message.protectedRequestedModel;
-            }
-          }
-        }
-        continue;
-      }
-      const runReceipt = readRunUsageReceipt(event.message);
-      if (runReceipt) {
-        if (reply?.id === runReceipt.responseId) {
-          // Archived child replies use different activity IDs from the enclosing turn.
-          for (const message of messages.slice(turnMessageStart)) {
-            if (message.activity) {
-              message.activity = applyActivityDurations(
-                message.activity,
-                runReceipt.activityDurations,
-              );
-            }
-          }
-        }
-        if (usage && reply?.id === runReceipt.responseId && runReceipt.sourceOnly !== true) {
-          for (const field of ["inputTokens", "outputTokens"] as const) {
-            delete usage[field];
-            const value = runReceipt[field];
-            if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
-              usage[field] = value;
-            }
-          }
-        }
-        continue;
-      }
-      const budgetReceipt = event.message.protectedContextBudget;
-      if (
-        event.message.role === "assistant" &&
-        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-        event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
-        isRecord(budgetReceipt)
-      ) {
-        if (
-          usage &&
-          reply?.id === budgetReceipt.responseId &&
-          typeof budgetReceipt.contextSize === "number" &&
-          Number.isSafeInteger(budgetReceipt.contextSize) &&
-          budgetReceipt.contextSize > 0
-        ) {
-          usage.contextSize = budgetReceipt.contextSize;
-        }
-        continue;
-      }
-      const terminalReceipt =
-        event.message.role === "assistant" &&
-        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-        event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
-        (event.message.protectedTerminalCompletion === "tool-batch" ||
-          event.message.protectedTerminalCompletion === "source-reply");
-      if (
-        event.message.role === "assistant" &&
-        event.message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        event.message.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-        event.message.model === OPENCLAW_DELIVERY_MIRROR_MODEL &&
-        isRecord(event.message.protectedSpecialistTask)
-      ) {
-        // Old task receipts are control records, not chat messages.
-        continue;
-      }
-      const completedReply =
-        terminalReceipt && replyMessage?.stopReason === "toolUse" ? reply : undefined;
-      if (terminalReceipt && !completedReply) {
-        continue;
-      }
-      // A host receipt completes the existing reply; it is not another model message.
-      const message: Record<string, unknown> = completedReply
-        ? { ...replyMessage, stopReason: "stop" }
-        : event.message;
-      if (message.role === "toolResult") {
-        const callId = projectToolCallId(message.toolCallId);
-        const prior = callId && activity.get(callId);
-        if (prior) {
-          const script = projectScriptActivity(
-            message.toolName,
-            message.details,
-            message.isError ? (message.content ?? []) : undefined,
-          );
-          // A placeholder result records only that the tool never finished; it has no real time.
-          const interrupted = isSyntheticMissingToolResult(message);
-          const failure = interrupted
-            ? "interrupted"
-            : projectConnectorFailure(message.toolName, message.details);
-          const failed =
-            Boolean(message.isError) || failure !== undefined || script?.kind === "error";
-          const detail = mergeActivityDetail(
-            prior.detail,
-            !failed || (!interrupted && message.toolName === "web_fetch")
-              ? projectToolOutcome(message.toolName, message.details)
-              : undefined,
-            failure ? { failure } : undefined,
-            failed
-              ? projectNativeBrowserFailure(message.toolName, message.protectedBrowserFailure)
-              : undefined,
-          );
-          const settled: ProtectedActivity = {
-            ...prior,
-            status: failed ? "failed" : "done",
-            ...(script ? { script } : {}),
-            ...(!interrupted &&
-            typeof message.timestamp === "number" &&
-            Number.isSafeInteger(message.timestamp) &&
-            message.timestamp >= 0
-              ? { finishedAt: message.timestamp }
-              : {}),
-            ...(detail ? { detail } : {}),
-          };
-          activity.set(
-            prior.id,
-            failed
-              ? settled
-              : withActivityFile(settled, projectFileOutcome(message.toolName, message.details)),
-          );
-        }
-        if (!message.isError) {
-          const projected = projectToolResult(message.toolName, message.details);
-          projections.sources = [...projections.sources, ...projected.sources].slice(0, 20);
-          projections.widgets = [
-            ...projections.widgets,
-            ...projected.widgets.map(chainWidget),
-          ].slice(0, 20);
-          if (projected.files) {
-            const files = new Map((projections.files ?? []).map((file) => [file.id, file]));
-            for (const file of projected.files) {
-              files.set(file.id, file);
-            }
-            projections.files = [...files.values()];
-          }
-          if (reply) {
-            reply.sources = projections.sources;
-            reply.widgets = projections.widgets;
-            if (projections.files) {
-              reply.files = projections.files;
-            }
-          }
-        }
-        continue;
-      }
-      if (message.role !== "user" && message.role !== "assistant") {
-        continue;
-      }
-      // Hidden runner prompts (retry continuations) are model-only context, not member turns,
-      // so they neither show nor start a new turn.
-      if (message.role === "user" && message.display === false) {
-        continue;
-      }
-      const content = transcriptText(message.content);
-      const provider = typeof message.provider === "string" ? message.provider : undefined;
-      if (
-        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        message.model === "protected-automation-proposal" &&
-        Value.Check(ProtectedAutomationProposalSchema, message.protectedAutomationProposal)
-      ) {
-        messages.push({
-          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
-          role: "assistant",
-          text: content,
-          status: "complete",
-          automationProposal: message.protectedAutomationProposal,
-        });
-        continue;
-      }
-      if (
-        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        message.model === "protected-automation-created" &&
-        Value.Check(ProtectedAutomationCreationReceiptSchema, message.protectedAutomationCreated)
-      ) {
-        const receipt = message.protectedAutomationCreated as ProtectedAutomationCreationReceipt;
-        messages.push({
-          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
-          role: "assistant",
-          text: content,
-          status: "complete",
-          automationCreated: receipt,
-        });
-        continue;
-      }
-      if (
-        message.model === "protected-automation-create-intent" &&
-        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
-      ) {
-        continue;
-      }
-      if (
-        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        message.model === "protected-automation-alert" &&
-        Value.Check(ProtectedAutomationAlertSchema, message.protectedAutomationAlert)
-      ) {
-        messages.push({
-          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
-          role: "assistant",
-          text: memberFacingSavedAlertText(content),
-          status: "complete",
-          automationAlert: message.protectedAutomationAlert as ProtectedAutomationAlert,
-        });
-        continue;
-      }
-      if (
-        message.model === "protected-reply-binding" &&
-        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
-      ) {
-        continue;
-      }
-      if (
-        message.model === "protected-research-update" &&
-        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER
-      ) {
-        messages.push({
-          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
-          role: "assistant",
-          text: content,
-          status: "complete",
-        });
-        continue;
-      }
-      const sideReturn = sideReturnOf(message);
-      if (sideReturn) {
-        // A returned reply stands alone: it is not the turn's reply and carries no usage or timing.
-        messages.push({
-          id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
-          role: "assistant",
-          text: content,
-          status: "complete",
-          sideNote: sideReturn,
-          // These are references to the side chat's widgets, so they never join this chat's chain.
-          widgets: Array.isArray(message.protectedSideWidgets)
-            ? message.protectedSideWidgets.flatMap((widget) =>
-                isRecord(widget) &&
-                typeof widget.id === "string" &&
-                widgetIdPattern.test(widget.id) &&
-                typeof widget.title === "string"
-                  ? [{ id: widget.id, title: widget.title }]
-                  : [],
-              )
-            : [],
-        });
-        continue;
-      }
-      // Existing assistant replies keep their text and artifacts; task controls are no longer read.
-      const childMessage =
-        provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-        message.api === OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-        message.model === "protected-child";
-      const childUsage =
-        childMessage && isRecord(message.protectedChildUsage)
-          ? message.protectedChildUsage
-          : undefined;
-      const usageMessage = childUsage
-        ? {
-            ...message,
-            provider: childUsage.modelProvider,
-            model: childUsage.model,
-            usage: {
-              input: childUsage.inputTokens,
-              output: childUsage.outputTokens,
-              cacheRead: childUsage.cacheRead,
-              cacheWrite: childUsage.cacheWrite,
-              contextUsage: childUsage.contextUsage,
-            },
-          }
-        : message;
-      if (message.role === "user") {
-        runUsage = createSessionTranscriptUsageAccumulator();
-      } else if (
-        !completedReply &&
-        (provider === "sparky" ||
-          provider === "github-copilot" ||
-          provider === "anthropic" ||
-          provider === "openai" ||
-          childUsage)
-      ) {
-        runUsage.add(usageMessage);
-      }
-      const errorText = typeof message.errorMessage === "string" ? message.errorMessage : "";
-      const text =
-        message.role === "assistant" && message.stopReason === "error"
-          ? publicError(
-              new FailoverError("Saved assistant failure", {
-                reason: classifyFailoverReason(errorText, { provider }) ?? "unknown",
-                provider,
-              }),
-            ).message
-          : content;
-      const status =
-        message.role === "assistant"
-          ? childMessage && message.protectedChildStatus === "failed"
-            ? "failed"
-            : message.stopReason === "aborted"
-              ? "interrupted"
-              : message.stopReason === "error" || message.stopReason === "toolUse"
-                ? "failed"
-                : "complete"
-          : undefined;
-      if (message.role === "assistant" && status === "complete") {
-        const snapshot = childUsage ?? aggregateSessionTranscriptUsage([usageMessage]);
-        const tokens = runUsage.finish();
-        const inputTokens = derivePromptTokens({
-          input: tokens?.inputTokens,
-          cacheRead: tokens?.cacheRead,
-          cacheWrite: tokens?.cacheWrite,
-        });
-        const usageProvider = snapshot?.modelProvider;
-        usage =
-          typeof snapshot?.totalTokens === "number" &&
-          typeof snapshot.model === "string" &&
-          (usageProvider === "sparky" ||
-            usageProvider === "github-copilot" ||
-            usageProvider === "anthropic" ||
-            usageProvider === "openai")
-            ? {
-                contextTokens: snapshot.totalTokens,
-                // Native run usage omits zero counters, which can be adapter defaults.
-                ...(inputTokens !== undefined && Number.isSafeInteger(inputTokens)
-                  ? { inputTokens }
-                  : {}),
-                ...(tokens?.outputTokens !== undefined &&
-                Number.isSafeInteger(tokens.outputTokens) &&
-                tokens.outputTokens > 0
-                  ? { outputTokens: tokens.outputTokens }
-                  : {}),
-                provider: usageProvider,
-                model: snapshot.model,
-              }
-            : undefined;
-      }
-      if (message.role === "user") {
-        projections = projectToolResult(undefined, undefined);
-        reply = undefined;
-        replyMessage = undefined;
-        toolReplies.length = 0;
-        reasoning = [];
-        activity = new Map();
-        const timestamp =
-          typeof event.timestamp === "string" ? Date.parse(event.timestamp) : Number.NaN;
-        turnStartedAt = Number.isFinite(timestamp) ? timestamp : undefined;
-        turnMessageStart = messages.length;
-      } else if (!completedReply && Array.isArray(message.content)) {
-        for (const block of message.content) {
-          if (!isRecord(block)) {
-            continue;
-          }
-          if (block.type === "thinking" && typeof block.thinking === "string") {
-            reasoning.push(block.thinking.trim());
-          }
-          if (block.type === "toolCall") {
-            const native =
-              message.excludeFromContext === true &&
-              typeof message.idempotencyKey === "string" &&
-              message.idempotencyKey.startsWith("protected-native:");
-            const item = (native ? projectNativeToolActivity : projectActivity)(
-              block.name,
-              block.id,
-              "running",
-              block.arguments,
-            );
-            if (item) {
-              const tool = item.tool ?? activityToolName(block.name);
-              const detail = item.detail ?? projectToolInput(block.name, block.arguments);
-              activity.set(item.id, {
-                ...item,
-                ...(tool ? { tool } : {}),
-                ...(detail ? { detail } : {}),
-              });
-            }
-          }
-        }
-      }
-      const completedAt =
-        typeof event.timestamp === "string" ? Date.parse(event.timestamp) : Number.NaN;
-      const attachments = message.role === "user" ? protectedSavedAttachments(message) : [];
-      const metadata = message["__openclaw"];
-      const childActivity: ProtectedActivity[] = [];
-      if (childMessage && message.protectedChildActivity !== undefined) {
-        if (!Array.isArray(message.protectedChildActivity)) {
-          throw new ProtectedError(
-            500,
-            "history_invalid",
-            "Saved reply activity is invalid. Ask the server operator to check this chat.",
-          );
-        }
-        for (const item of message.protectedChildActivity) {
-          if (!Value.Check(ProtectedActivitySchema, item)) {
-            throw new ProtectedError(
-              500,
-              "history_invalid",
-              "Saved reply activity is invalid. Ask the server operator to check this chat.",
-            );
-          }
-          childActivity.push(item);
-        }
-      }
-      const nativeReply =
-        typeof message.idempotencyKey === "string" &&
-        message.idempotencyKey.startsWith("protected-native:");
-      // Native replies keep selection on the message, not in a separate artifact.
-      const fallbackReason = nativeReply
-        ? (message.protectedFallbackReason ?? message.fallbackReason)
-        : undefined;
-      const nativeFallback = Value.Check(ProtectedModelFallbackReasonSchema, fallbackReason);
-      const answeringModel = (nativeFallback
-        ? (message.protectedAnsweringModel ?? message.answeringModel)
-        : undefined) ?? { provider, id: message.model };
-      const requestedModel = message.protectedRequestedModel;
-      const modelFallback = message.protectedModelFallback;
-      const timedChildActivity = applyActivityDurations(
-        childActivity,
-        message.protectedChildActivityDurations,
-      );
-      const savedActivityOrder = message.protectedActivityOrder;
-      const activityOrder =
-        nativeReply &&
-        savedActivityOrder !== undefined &&
-        Value.Check(ProtectedMessageSchema.properties.activityOrder, savedActivityOrder)
-          ? savedActivityOrder
-          : undefined;
-      const nativeReasoning = activityOrder
-        ? Array.isArray(message.content)
-          ? message.content
-              .flatMap((block) =>
-                isRecord(block) && block.type === "thinking" && typeof block.thinking === "string"
-                  ? [block.thinking]
-                  : [],
-              )
-              .join("")
-          : ""
-        : undefined;
-      const validActivityOrder =
-        nativeReasoning !== undefined &&
-        activityOrder !== undefined &&
-        activityOrder.length === activity.size &&
-        new Set(activityOrder.map(({ activityId }) => activityId)).size === activity.size &&
-        activityOrder.every(
-          ({ activityId, reasoningOffset }, index) =>
-            activity.has(activityId) &&
-            reasoningOffset <= nativeReasoning.length &&
-            reasoningOffset >= (activityOrder[index - 1]?.reasoningOffset ?? 0),
-        );
-      const projected: ProtectedMessage = {
-        id:
-          completedReply?.id ??
-          (typeof event.id === "string" ? event.id : `${id}:${messages.length}`),
-        role: message.role,
-        text,
-        ...(message.role === "assistant" &&
-        status === "complete" &&
-        Value.Check(ProtectedAnsweringModelSchema, answeringModel)
-          ? { answeringModel }
-          : {}),
-        ...(message.role === "assistant" && status === "complete" && nativeFallback
-          ? {
-              fallbackReason,
-              ...(Value.Check(ProtectedAnsweringModelSchema, requestedModel)
-                ? { requestedModel }
-                : {}),
-            }
-          : {}),
-        ...(message.role === "assistant" &&
-        status === "complete" &&
-        nativeReply &&
-        modelFallback !== undefined &&
-        Value.Check(ProtectedMessageSchema.properties.modelFallback, modelFallback)
-          ? { modelFallback }
-          : {}),
-        ...(message.role === "user" && isRecord(metadata)
-          ? {
-              ...(typeof metadata.protectedRequestId === "string"
-                ? { requestId: metadata.protectedRequestId }
-                : {}),
-              ...(attachments.length ? { attachments } : {}),
-            }
-          : {}),
-        ...(message.role === "assistant" &&
-        typeof message.protectedAgentId === "string" &&
-        /^[a-z][a-z0-9-]{0,47}$/u.test(message.protectedAgentId)
-          ? { agentId: message.protectedAgentId }
-          : {}),
-        ...(childMessage &&
-        typeof message.protectedChildRunId === "string" &&
-        validId(message.protectedChildRunId)
-          ? { runId: message.protectedChildRunId }
-          : {}),
-        ...(status ? { status } : {}),
-        ...(message.role === "assistant"
-          ? childMessage
-            ? {
-                widgets: Array.isArray(message.protectedChildWidgets)
-                  ? message.protectedChildWidgets
-                      .filter(
-                        (widget): widget is Widget =>
-                          isRecord(widget) &&
-                          typeof widget.id === "string" &&
-                          widgetIdPattern.test(widget.id) &&
-                          typeof widget.title === "string",
-                      )
-                      .map((widget) => chainWidget({ id: widget.id, title: widget.title }))
-                  : [],
-                ...(Array.isArray(message.protectedChildFiles)
-                  ? {
-                      files: message.protectedChildFiles.filter(
-                        (file): file is ProtectedFileReference =>
-                          Value.Check(ProtectedFileReferenceSchema, file),
-                      ),
-                    }
-                  : {}),
-              }
-            : {
-                ...projections,
-                ...(nativeReply &&
-                status === "complete" &&
-                Array.isArray(message.protectedNativeFiles)
-                  ? {
-                      files: message.protectedNativeFiles.filter(
-                        (file): file is ProtectedFileReference =>
-                          Value.Check(ProtectedFileReferenceSchema, file),
-                      ),
-                    }
-                  : {}),
-                ...(nativeReply &&
-                status === "complete" &&
-                Array.isArray(message.protectedNativeSources)
-                  ? { sources: projectWebSources(message.protectedNativeSources) }
-                  : {}),
-              }
-          : {}),
-        ...(message.role === "assistant" && !childMessage && status !== "failed" && reasoning.length
-          ? { reasoning: validActivityOrder ? nativeReasoning : reasoning.join("\n") }
-          : {}),
-        ...(message.role === "assistant" && !childMessage && status !== "failed" && activity.size
-          ? { activity: [...activity.values()] }
-          : {}),
-        ...(message.role === "assistant" &&
-        !childMessage &&
-        status !== "failed" &&
-        validActivityOrder
-          ? { activityOrder }
-          : {}),
-        ...(message.role === "assistant" && timedChildActivity.length
-          ? { activity: timedChildActivity }
-          : {}),
-        ...(message.role === "assistant" &&
-        status === "complete" &&
-        turnStartedAt !== undefined &&
-        Number.isFinite(completedAt) &&
-        completedAt >= turnStartedAt
-          ? { durationMs: completedAt - turnStartedAt }
-          : {}),
-      };
-      if (completedReply) {
-        messages[messages.length - 1] = projected;
-      } else {
-        messages.push(projected);
-      }
-      if (message.role === "assistant") {
-        if (message.stopReason === "toolUse" && text.trim()) {
-          toolReplies.push(projected);
-        } else if (
-          completedReply ||
-          (message.stopReason === "stop" &&
-            typeof provider === "string" &&
-            provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
-            message.api !== OPENCLAW_TRANSCRIPT_ARTIFACT_API &&
-            !isTranscriptOnlyOpenClawAssistantMessage(message))
-        ) {
-          // A completed turn also settles its earlier visible tool-call fragments.
-          for (const toolReply of toolReplies) {
-            toolReply.status = "complete";
-          }
-          toolReplies.length = 0;
-        }
-        if (reply && !childMessage && replyMessage?.model !== "protected-child") {
-          delete reply.sources;
-          delete reply.widgets;
-        }
-        reply = projected;
-        replyMessage = message;
-        if (completedReply && event.message.protectedTerminalCompletion === "source-reply") {
-          // The widget stays with the model's preamble; the host delivered the note after it.
-          reply = {
-            id: typeof event.id === "string" ? event.id : `${id}:${messages.length}`,
-            role: "assistant",
-            text: transcriptText(event.message.content),
-            status: "complete",
-          };
-          messages.push(reply);
-          replyMessage = event.message;
-        }
-      }
-    }
-    const visible = messages.filter(
-      (message) =>
-        message.role === "user" ||
-        message.text.trim() ||
-        message.widgets?.length ||
-        message.status !== "failed",
-    );
-    const chat: ProtectedChat = {
-      ...summary(entry),
-      messages: visibleChatMessages(entry, visible),
-    };
-    return {
-      chat,
-      usage,
-      ...(includeModelHistory ? { modelHistory: visible } : {}),
-    };
-  };
   const readWithUsage = async (
     authority: ProtectedChatAuthority,
     id: string,
@@ -2044,11 +1282,6 @@ export function createProtectedChats(options: {
       await session.close();
     }
   };
-  const readReportTranscript = async (authority: ProtectedChatAuthority, id: string) => {
-    const source = await readTranscriptSource(authority, id);
-    // Report evidence for a side chat excludes the inherited parent events.
-    return { ...source, inherited: source.entry.protectedSideForkedAt?.eventCount ?? 0 };
-  };
   return {
     env,
     agentId,
@@ -2104,30 +1337,6 @@ export function createProtectedChats(options: {
       });
     },
     prepareNewEntry,
-    async admitFirstMessage(
-      authority: ProtectedChatAuthority,
-      entry: SessionEntry,
-      input: Parameters<typeof protectedUserMessage>[0],
-    ) {
-      const id = entry.sessionId;
-      const recorder = createUserTurnTranscriptRecorder({
-        message: protectedUserMessage(input),
-        target: {
-          ...scope(authority, id),
-          sessionId: id,
-          expectedSessionId: id,
-          initialSessionEntry: entry,
-          sessionEntry: undefined,
-        },
-        assertOriginalInputCommit: authority.assertCurrent,
-      });
-      const saved = await recorder.persistApproved();
-      if (!saved?.appended || !saved.sessionEntry) {
-        throw new ProtectedError(409, "request_conflict", "Read the first turn before retrying.");
-      }
-      authority.assertCurrent();
-      return { recorder, entry: saved.sessionEntry };
-    },
     list,
     async automationRunChats(authority: ProtectedChatAuthority, automationId: string) {
       return (await ownedEntries(authority))
@@ -3083,140 +2292,6 @@ export function createProtectedChats(options: {
         },
       });
     },
-    async appendConversationMessage(
-      authority: ProtectedChatAuthority,
-      id: string,
-      input: {
-        operationId: string;
-        text: string;
-        expectedLifecycleRevision?: string | null;
-        allowRoutineAlert?: true;
-        alert?: ProtectedAutomationAlert;
-        creationIntent?: ProtectedAutomationStartRequest;
-        creationReceipt?: ProtectedAutomationCreationReceipt;
-        automationProposal?: ProtectedAutomationProposal;
-        binding?: {
-          requestId: string;
-          request: ProtectedAutomationReplyRequest;
-          context: ProtectedAutomationReplyContext;
-        };
-      },
-      admittedTurn?: ProtectedChatWriteAdmission,
-    ) {
-      const entry = await readEntry(authority, id);
-      if (
-        input.expectedLifecycleRevision !== undefined &&
-        input.expectedLifecycleRevision !== (entry.lifecycleRevision ?? null)
-      ) {
-        throw new ProtectedError(409, "delivery_pending", "The Research destination was replaced.");
-      }
-      const message: SessionTranscriptAssistantMessage & {
-        protectedAutomationAlert?: ProtectedAutomationAlert;
-        protectedAutomationCreateIntent?: ProtectedAutomationStartRequest;
-        protectedAutomationCreated?: ProtectedAutomationCreationReceipt;
-        protectedAutomationProposal?: ProtectedAutomationProposal;
-        protectedReplyBinding?: typeof input.binding;
-      } = {
-        role: "assistant",
-        content: input.text ? [{ type: "text", text: input.text }] : [],
-        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-        model: input.creationIntent
-          ? "protected-automation-create-intent"
-          : input.creationReceipt
-            ? "protected-automation-created"
-            : input.automationProposal
-              ? "protected-automation-proposal"
-              : input.alert
-                ? "protected-automation-alert"
-                : input.binding
-                  ? "protected-reply-binding"
-                  : "protected-research-update",
-        usage: makeZeroUsageSnapshot(),
-        stopReason: "stop",
-        timestamp: Date.now(),
-        ...(input.alert ? { protectedAutomationAlert: input.alert } : {}),
-        ...(input.creationIntent ? { protectedAutomationCreateIntent: input.creationIntent } : {}),
-        ...(input.creationReceipt ? { protectedAutomationCreated: input.creationReceipt } : {}),
-        ...(input.automationProposal && { protectedAutomationProposal: input.automationProposal }),
-        ...(input.binding ? { protectedReplyBinding: input.binding } : {}),
-      };
-      const { alert } = input;
-      let committed: { messageId: string; completedAtMs: number; text: string } | undefined;
-      const appendOptions: Parameters<typeof appendExactAssistantMessageToSessionTranscript>[0] = {
-        ...scope(authority, id),
-        expectedSessionId: id,
-        expectedLifecycleRevision: entry.lifecycleRevision ?? null,
-        idempotencyKey: input.operationId,
-        assertCurrent: authority.assertCurrent,
-        message,
-        ...(alert
-          ? {
-              beforeMessageWrite: ({ message: pendingMessage }) => {
-                if (pendingMessage.role !== "assistant") {
-                  return null;
-                }
-                const text = mainAlertText(
-                  transcriptText(pendingMessage.content),
-                  alert,
-                  input.allowRoutineAlert === true,
-                );
-                if (!text) {
-                  throw new ProtectedError(
-                    409,
-                    "delivery_pending",
-                    "There is no member-facing Main update.",
-                  );
-                }
-                return { ...pendingMessage, content: [{ type: "text", text }] };
-              },
-            }
-          : {}),
-        onMessageCommitted: (receipt) => {
-          if (
-            !isRecord(receipt.message) ||
-            typeof receipt.message.timestamp !== "number" ||
-            !Number.isSafeInteger(receipt.message.timestamp) ||
-            receipt.message.timestamp < 0
-          ) {
-            throw new ProtectedError(
-              409,
-              "delivery_pending",
-              "The stored chat update has no native timestamp. Reconcile this operation.",
-            );
-          }
-          committed = {
-            messageId: receipt.messageId,
-            completedAtMs: receipt.message.timestamp,
-            text: transcriptText(receipt.message.content),
-          };
-        },
-      };
-      const saved = await withTrackedChatWrite(
-        authority,
-        entry,
-        async () => {
-          if ((await readEntry(authority, id)).protectedSdkJournal) {
-            throw new ProtectedError(
-              409,
-              "delivery_pending",
-              "Chat updates must use the SDK journal.",
-            );
-          }
-          return await appendExactAssistantMessageToSessionTranscript(appendOptions);
-        },
-        admittedTurn,
-      );
-      authority.assertCurrent();
-      if (!saved.ok || !committed || committed.messageId !== saved.messageId) {
-        throw new ProtectedError(
-          409,
-          "delivery_pending",
-          "The chat update was not confirmed. Retry the same operation.",
-        );
-      }
-      return { ...saved, completedAtMs: committed.completedAtMs, text: committed.text };
-    },
     async readRunSource(
       authority: ProtectedChatAuthority,
       source: {
@@ -3306,40 +2381,27 @@ export function createProtectedChats(options: {
       id: string,
       reference: TranscriptPrefix & { title: string; source?: "sdk-journal" },
     ) {
-      if (reference.source === "sdk-journal") {
-        const current = await readEntry(authority, id);
-        if (!current.protectedSdkJournal || (await isOwnerPrivate(authority, id))) {
-          return undefined;
-        }
-        const { chat } = await readWithUsage(authority, id, current);
-        const events = readVerifiedTranscriptPrefix(journalReportEvents(chat.messages), reference);
-        if (!events) {
-          return undefined;
-        }
-        const messages = chat.messages.slice(0, events.length);
-        return {
-          chat: { ...chat, title: reference.title, messages },
-          usage: sdkJournalReplyUsage(
-            current.protectedSdkJournal,
-            new Set(messages.map((message) => message.id)),
-          ),
-          events,
-        };
-      }
-      if (await isOwnerPrivate(authority, id)) {
-        return missing();
-      }
-      const { entry, events, inherited } = await readReportTranscript(authority, id);
-      const verified = readVerifiedTranscriptPrefix(events, reference, inherited);
-      if (!verified) {
+      const current = await readEntry(authority, id);
+      if (
+        reference.source !== "sdk-journal" ||
+        !current.protectedSdkJournal ||
+        (await isOwnerPrivate(authority, id))
+      ) {
         return undefined;
       }
+      const { chat } = await readWithUsage(authority, id, current);
+      const events = readVerifiedTranscriptPrefix(journalReportEvents(chat.messages), reference);
+      if (!events) {
+        return undefined;
+      }
+      const messages = chat.messages.slice(0, events.length);
       return {
-        ...projectTranscriptSource(
-          { ...entry, displayName: reference.title },
-          events.slice(0, inherited + verified.length),
+        chat: { ...chat, title: reference.title, messages },
+        usage: sdkJournalReplyUsage(
+          current.protectedSdkJournal,
+          new Set(messages.map((message) => message.id)),
         ),
-        events: verified,
+        events,
       };
     },
     async readPinnedSharedChat(
@@ -3349,43 +2411,22 @@ export function createProtectedChats(options: {
     ): Promise<ProtectedChat | undefined> {
       const entry = await readEntry(authority, id);
       if (
+        reference.source !== "sdk-journal" ||
+        !entry.protectedSdkJournal ||
         entry.protectedShareDisclosureEpoch !== reference.epoch ||
         (!isOrdinaryProtectedChat(entry) && !isExactProtectedMainChat(entry, authority.profileId))
       ) {
         return undefined;
       }
       const { title, updatedAt } = reference;
-      if (reference.source === "sdk-journal") {
-        if (!entry.protectedSdkJournal) {
-          return undefined;
-        }
-        const { chat } = await readWithUsage(authority, id, entry);
-        const messages = readVerifiedTranscriptPrefix(shareMessages(chat.messages), reference);
-        const current = await readEntry(authority, id);
-        return messages &&
-          current.protectedShareDisclosureEpoch === reference.epoch &&
-          current.protectedSdkJournal?.generation === entry.protectedSdkJournal.generation
-          ? { id, title, updatedAt, version: String(updatedAt), messages }
-          : undefined;
-      }
-      const events = await readDurableTranscriptPrefix(
-        { ...scope(authority, id), sessionId: entry.sessionId },
-        reference,
-      );
-      authority.assertCurrent();
-      const verified = events && readVerifiedTranscriptPrefix(events, reference);
-      if (!verified) {
-        return undefined;
-      }
-      const { chat } = projectTranscriptSource(entry, verified);
-      // Linked assets need separate version proof. Never enrich this projection from live files.
-      return {
-        id,
-        title,
-        updatedAt,
-        version: String(updatedAt),
-        messages: shareMessages(chat.messages),
-      };
+      const { chat } = await readWithUsage(authority, id, entry);
+      const messages = readVerifiedTranscriptPrefix(shareMessages(chat.messages), reference);
+      const current = await readEntry(authority, id);
+      return messages &&
+        current.protectedShareDisclosureEpoch === reference.epoch &&
+        current.protectedSdkJournal?.generation === entry.protectedSdkJournal.generation
+        ? { id, title, updatedAt, version: String(updatedAt), messages }
+        : undefined;
     },
     withRefreshedSharePin<T>(
       authority: ProtectedChatAuthority,
@@ -3510,42 +2551,6 @@ export function createProtectedChats(options: {
         throw new ProtectedError(409, "chat_changed", "The chat changed before the turn settled.");
       }
     },
-    async saveContextBudget(
-      authority: ProtectedChatAuthority,
-      id: string,
-      result: {
-        runId: string;
-        responseId: string;
-        contextSize: number;
-        lifecycleRevision: string | null;
-      },
-    ) {
-      const message = {
-        role: "assistant",
-        content: [],
-        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-        model: OPENCLAW_DELIVERY_MIRROR_MODEL,
-        usage: makeZeroUsageSnapshot(),
-        stopReason: "stop",
-        timestamp: Date.now(),
-        protectedContextBudget: { responseId: result.responseId, contextSize: result.contextSize },
-      } satisfies SessionTranscriptAssistantMessage & {
-        protectedContextBudget: { responseId: string; contextSize: number };
-      };
-      const saved = await appendExactAssistantMessageToSessionTranscript({
-        ...scope(authority, id),
-        expectedSessionId: id,
-        expectedLifecycleRevision: result.lifecycleRevision,
-        idempotencyKey: `protected-context-budget:${result.runId}`,
-        message,
-        assertCurrent: authority.assertCurrent,
-      });
-      authority.assertCurrent();
-      if (!saved.ok) {
-        throw new ProtectedError(500, "save_failed", "The context budget could not be saved.");
-      }
-    },
     async withFileAction<T>(
       authority: ProtectedChatAuthority,
       id: string,
@@ -3569,62 +2574,6 @@ export function createProtectedChats(options: {
       // Take custody before waiting for the native lock. The locked read still checks liveness.
       const entry = await readEntry(authority, id);
       return await withTrackedChatWrite(authority, entry, run, admittedTurn);
-    },
-    // The native runner writes the keyed member message before dispatching the model.
-    async saveUserMessage(
-      authority: ProtectedChatAuthority,
-      id: string,
-      input: {
-        runId: string;
-        text: string;
-        timestamp: number;
-        requestId?: string;
-        attachments?: readonly PreparedAttachment[];
-        parentLifecycleRevision: string | null;
-      },
-    ) {
-      const entry = await readEntry(authority, id);
-      if (entry.protectedSdkJournal) {
-        throw new ProtectedError(
-          409,
-          "main_history_changed",
-          "Chat turns must use the SDK journal.",
-        );
-      }
-      const chargeWrite = hasTranscriptWriteBudget();
-      const turn = await persistSessionTranscriptTurn(scope(authority, id), {
-        assertCurrent: authority.assertCurrent,
-        expectedSessionId: id,
-        expectedLifecycleRevision: input.parentLifecycleRevision,
-        updateMode: "inline",
-        touchSessionEntry: true,
-        messages: [
-          {
-            message: protectedUserMessage({
-              text: input.text,
-              timestamp: input.timestamp,
-              runId: input.runId,
-              requestId: input.requestId,
-              attachments: input.attachments,
-            }),
-            idempotencyLookup: "scan",
-            ...(chargeWrite
-              ? {
-                  workerPreparation: {
-                    prepareMessageAfterIdempotencyCheck: (candidate: unknown) => {
-                      chargeTranscriptWrite(candidate);
-                      return candidate;
-                    },
-                  },
-                }
-              : {}),
-          },
-        ],
-      });
-      authority.assertCurrent();
-      if (turn.rejectedReason || !turn.messages[0]) {
-        throw new ProtectedError(500, "save_failed", "The message could not be saved.");
-      }
     },
     recoverTransient(assertCurrent: () => void) {
       return recoverTransientSessionEntries({

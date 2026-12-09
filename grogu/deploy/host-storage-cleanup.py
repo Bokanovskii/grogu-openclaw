@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
@@ -46,6 +46,9 @@ RUN_MEDIA = re.compile(r"ai\.grogu\.media-([0-9a-f]{40})-[A-Za-z0-9_]{8}")
 RELEASE_MEDIA = re.compile(
     r"ai\.grogu\.(?:matched-(?:release-)?|aiare-timeout-|aiare-browser-source-|member-worker-cap-)"
     r"([0-9a-f]{8})(?:-(?:measurement|final|forward))?"
+)
+VARIANT_MEASUREMENT_MEDIA = re.compile(
+    r"ai\.grogu\.matched-([0-9a-f]{8})-clock-(?:diag|pause)-measurement"
 )
 RETIRED_STATE = re.compile(r"images|helper-[0-9a-f]{8}\.py")
 PROTECTED = Path("/Users/groguProtected")
@@ -320,7 +323,7 @@ def retire_media(apply, retiring):
             result["kept"].append(entry(name, "live worker"))
             continue
         run = RUN_MEDIA.fullmatch(name)
-        release = RELEASE_MEDIA.fullmatch(name)
+        release = RELEASE_MEDIA.fullmatch(name) or VARIANT_MEASUREMENT_MEDIA.fullmatch(name)
         if not run and not release:
             result["unmanaged"].append(name)
             continue
@@ -776,19 +779,30 @@ def run_media(revision, command):
         raise ValueError("Run media requires a full reviewed revision.")
     if not require_floor(HOST_DB, "Media run"):
         return 75
-    media = Path(tempfile.mkdtemp(prefix=f"ai.grogu.media-{revision}-", dir=HOST_DB))
-    with lease(media / MEDIA_LEASE, os.O_RDWR | os.O_CREAT | os.O_EXCL) as lock:
+    ROOT_STATE.mkdir(mode=0o700, exist_ok=True)
+    state = ROOT_STATE.lstat()
+    if (not stat.S_ISDIR(state.st_mode) or state.st_uid != os.geteuid()
+            or stat.S_IMODE(state.st_mode) != 0o700):
+        raise ValueError("Invalid cleanup state directory.")
+    # Cleanup also holds daemon.lock. Publish the directory and its held lease
+    # together, then release the daemon lock before running the producer.
+    with ExitStack() as custody:
+        with lease(ROOT_STATE / "daemon.lock", os.O_RDWR | os.O_CREAT, wait=True):
+            media = Path(tempfile.mkdtemp(prefix=f"ai.grogu.media-{revision}-", dir=HOST_DB))
+            lock = custody.enter_context(lease(media / MEDIA_LEASE,
+                                               os.O_RDWR | os.O_CREAT | os.O_EXCL))
         print(f"Host media: {media}", flush=True)
         try:
             return supervise(command, {**os.environ, "GROGU_MEDIA": str(media)}, lock)
         finally:
             try:
-                if media_held(media):
-                    raise ValueError("a process still holds the media open")
-                # Park under the state directory so the next tick finishes an interrupted removal.
-                retiring = ROOT_STATE / "retiring"
-                retiring.mkdir(mode=0o700, exist_ok=True)
-                remove_tree(media, media.lstat(), retiring)
+                # The cleanup job also drains this quarantine.
+                with lease(ROOT_STATE / "daemon.lock", os.O_RDWR, wait=True):
+                    if media_held(media):
+                        raise ValueError("a process still holds the media open")
+                    retiring = ROOT_STATE / "retiring"
+                    retiring.mkdir(mode=0o700, exist_ok=True)
+                    remove_tree(media, media.lstat(), retiring)
                 print("Host media removed.", flush=True)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 print(f"Host media retained for the host job: {error}", file=sys.stderr, flush=True)

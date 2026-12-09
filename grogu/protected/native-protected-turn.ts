@@ -1377,6 +1377,7 @@ export async function runNativeProtectedTurn(options: {
           dispatchCatalog?.tools?.some(({ name }) => name === "load_plugin") ?? null;
       },
       onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
+      onSparkyReply: turn.noteReplyRepeat && ((provider) => turn.noteReplyRepeat?.({ provider })),
       onToolEvidenceTruncated: turn.toolCalls?.truncate,
       onFrame(type, tool) {
         if (type === "firstMessageSaved") {
@@ -1582,6 +1583,7 @@ export async function runNativeProtectedTurn(options: {
         ownerTestSessionHash: turn.ownerTestSessionHash,
         userText: turn.input.text,
         answer,
+        noteReplyRepeat: turn.noteReplyRepeat,
         attachments: turn.input.attachments?.map(({ metadata }) => metadata),
         reply: {
           answeringModel: {

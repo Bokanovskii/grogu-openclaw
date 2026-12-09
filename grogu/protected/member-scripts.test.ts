@@ -2386,7 +2386,10 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   let requestedModel = "fixture";
   let upstreamDisconnect = false;
   const toolLists: (string[] | null)[] = [];
+  const replyEvidence: unknown[] = [];
   const statuses: number[] = [];
+  const firstDelta = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "Try four useful local resources " } }] })}\n\n`;
+  const nextDelta = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "four useful local resources nearby." } }] })}\n\n`;
   let response = "";
   let finishResponse: (() => void) | undefined;
   let reasoningTurnId: string | undefined;
@@ -2406,7 +2409,8 @@ test("native Sparky keeps authorization on the host and refuses a different upst
           })
         : new ReadableStream({
             start(controller) {
-              controller.enqueue(Buffer.from("data: synthetic\n\n"));
+              controller.enqueue(Buffer.from(firstDelta.slice(0, 12)));
+              controller.enqueue(Buffer.from(firstDelta.slice(12) + nextDelta));
               finishResponse = () => controller.close();
             },
           });
@@ -2464,8 +2468,10 @@ test("native Sparky keeps authorization on the host and refuses a different upst
         if (frame.phase === "status") {
           statuses.push(frame.status);
         } else if (frame.phase === "data") {
+          if (!response) {
+            reasoningTurnId = frame.turnId;
+          }
           response += Buffer.from(frame.data, "base64").toString();
-          reasoningTurnId = frame.turnId;
         } else if (frame.phase === "end") {
           usageTurnId = frame.turnId;
           return {
@@ -2522,6 +2528,7 @@ test("native Sparky keeps authorization on the host and refuses a different upst
     authority: scope,
     turn: { model: "sparky/fixture", prompt: "Relay this.", streamReasoning: true, tools: [] },
     onSparkyRequestTools: (names) => toolLists.push(names),
+    onSparkyReply: (facts) => replyEvidence.push(facts),
     onEvent(event) {
       if (event.type === "reasoning") {
         reasoning.push(event.text);
@@ -2538,11 +2545,13 @@ test("native Sparky keeps authorization on the host and refuses a different upst
   assert.deepEqual(await session.send(input), { type: "complete", text: "Relayed." });
   assert.deepEqual(reasoning, ["Checking the result."]);
   assert.equal(usageEvents, 1);
-  assert.equal(response, "data: synthetic\n\n");
+  assert.equal(response, firstDelta + nextDelta);
+  assert.deepEqual(replyEvidence, [{ repeatSeam: true, repeatedWords: 4 }]);
   upstreamDisconnect = true;
   await session.send(input);
   assert.deepEqual(statuses, [200, 502]);
-  assert.equal(response, "data: synthetic\n\n");
+  assert.equal(response, firstDelta + nextDelta);
+  assert.equal(replyEvidence.length, 1);
   requestedModel = "not-authorized";
   await assert.rejects(session.send(input), /Invalid native Sparky request/u);
   assert.equal(provider.mock.callCount(), 2);

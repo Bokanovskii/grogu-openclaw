@@ -113,6 +113,7 @@ type TurnInput = {
     exposure: NonNullable<Extract<NativeSessionEvent, { type: "complete" }>["sdkToolExposure"]>,
   ): void;
   onSparkyRequestTools?(names: string[] | null): void;
+  onSparkyReply?: Parameters<typeof exchangeNativeSparkyResponse>[7];
   onEvent(event: Output): void | Promise<void>;
   commitFirstMessage?(sealed: SealedSdkJournal, messageId: string): Promise<void>;
   commitJournal?(sealed: SealedSdkJournal, text: string): Promise<void>;
@@ -1314,6 +1315,7 @@ export async function openMemberWorkerNativeSession(options: {
                   turnId,
                   event.requestId,
                   input.onSparkyRequestTools,
+                  input.onSparkyReply,
                 );
               }
               break;

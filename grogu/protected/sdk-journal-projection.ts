@@ -6,6 +6,7 @@ import type { ProtectedSdkJournalMessage } from "../../src/config/sessions/types
 import { LruCache } from "../../src/infra/lru-cache.js";
 import { joinCopilotAssistantText } from "../member-runtime/copilot-assistant-text.mjs";
 import { protectedAttachmentPolicy } from "./attachments.js";
+import { collectSdkReplyRepeats, type ReplyRepeatEvidence } from "./reply-repeat-evidence.js";
 import type { SdkJournalRecord, SdkJournalRecordRange } from "./sdk-journal-storage.js";
 import { copyActivityFile, withActivityFile } from "./tool-events.js";
 
@@ -21,6 +22,7 @@ export type SdkJournalProjection = {
   firstMessageCheckpointErrorId?: string;
   lastMessageId?: string;
   lastNativeReplyText?: string;
+  replyRepeatEvidence?: Pick<ReplyRepeatEvidence, "sdkFinal" | "saved">;
   replyUserByMessageId: ReadonlyMap<string, string>;
   replyEventByMessageId: ReadonlyMap<string, string>;
 };
@@ -207,6 +209,7 @@ export async function projectSdkJournal(
   events: AsyncIterable<SdkJournalRecord> | Iterable<SdkJournalRecord>,
   imported?: ReadonlyMap<string, SdkJournalImportedMessage>,
   checkpoint?: { firstMessageId: string },
+  observeReplyRequestId?: string,
 ): Promise<SdkJournalProjection> {
   const messages: ProtectedMessage[] = [];
   const append = (message: ProtectedMessage, timestamp: unknown) => {
@@ -230,6 +233,8 @@ export async function projectSdkJournal(
   let firstMessageCheckpointErrorId: string | undefined;
   let lastMessageId: string | undefined;
   let lastNativeReplyText: string | undefined;
+  let observedUserId: string | undefined;
+  const repeats = observeReplyRequestId ? collectSdkReplyRepeats() : undefined;
   let activeTurn: { userId: string; turnId: string } | undefined;
   const markOutcome = (
     userId: string,
@@ -380,6 +385,9 @@ export async function projectSdkJournal(
         event.timestamp,
       );
       lastMessageId = id;
+      if (data.clientTurnId === observeReplyRequestId) {
+        observedUserId = id;
+      }
     } else if (event.type === "assistant.turn_start" && typeof data.turnId === "string") {
       checkpointMessageId = undefined;
       activeTurn = currentUserId ? { userId: currentUserId, turnId: data.turnId } : undefined;
@@ -406,6 +414,9 @@ export async function projectSdkJournal(
         continue;
       }
       lastNativeReplyText = data.content;
+      if (userId === observedUserId) {
+        repeats?.append(data.content);
+      }
       const prior = replyByUserId.get(userId);
       const thought = turnId ? reasoning.get(turnId)?.join("\n") : undefined;
       if (prior) {
@@ -487,6 +498,7 @@ export async function projectSdkJournal(
       }
     }
   }
+  const observedReply = observedUserId ? replyByUserId.get(observedUserId) : undefined;
   return {
     messages,
     userEventByMessageId,
@@ -496,5 +508,6 @@ export async function projectSdkJournal(
     lastNativeReplyText,
     replyUserByMessageId,
     replyEventByMessageId,
+    ...(observedReply && repeats && { replyRepeatEvidence: repeats.finish(observedReply.text) }),
   };
 }

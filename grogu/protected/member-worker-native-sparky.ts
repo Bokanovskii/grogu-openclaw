@@ -12,6 +12,7 @@ import {
   MemberWorkerRetirementError,
   type NativeSessionFrame,
 } from "./member-worker-contract.js";
+import { observeSparkyReply, type ReplyRepeatEvidence } from "./reply-repeat-evidence.js";
 
 const maxRequestBytes = 4 * 1024 * 1024;
 const maxResponseBytes = 4 * 1024 * 1024;
@@ -376,6 +377,7 @@ export async function* exchangeNativeSparkyResponse(
   turnId: string,
   requestId: string,
   observeTools?: ObserveTools,
+  observeReply?: (facts: NonNullable<ReplyRepeatEvidence["provider"]>) => void,
 ): AsyncGenerator<ProviderFrame> {
   const envelope = { type: "sparkyResponse", turnId, requestId } as const;
   const { response, idle, progress, dispose } = await relay(body, authority, signal, observeTools);
@@ -384,6 +386,8 @@ export async function* exchangeNativeSparkyResponse(
   const retryAfter = response.headers.get("retry-after");
   const usable = media === "text/event-stream" || media === "application/json";
   const reader = response.ok && usable ? response.body?.getReader() : undefined;
+  const reply =
+    reader && observeReply ? observeSparkyReply(media === "text/event-stream") : undefined;
   try {
     let first: ReadableStreamReadResult<Uint8Array> | undefined;
     let status = response.ok && !usable ? 502 : response.status;
@@ -421,6 +425,7 @@ export async function* exchangeNativeSparkyResponse(
         if (bytes > maxResponseBytes) {
           throw new MemberWorkerFailure("execution-failed");
         }
+        reply?.push(chunk);
         for (let at = 0; at < chunk.byteLength; at += MEMBER_WORKER_CHUNK_BYTES) {
           yield {
             ...envelope,
@@ -432,6 +437,10 @@ export async function* exchangeNativeSparkyResponse(
         }
       }
       idle.throwIfAborted();
+      const facts = reply?.finish();
+      if (facts) {
+        observeReply?.(facts);
+      }
     }
   } catch (error) {
     signal.throwIfAborted();

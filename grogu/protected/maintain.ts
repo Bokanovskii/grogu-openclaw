@@ -27,6 +27,7 @@ import {
 } from "./member-worker-contract.js";
 import { aggregateOwnerRouteCounts } from "./owner-route-counts.js";
 import { stampReleaseTiming } from "./release-timing.js";
+import { readReplyRepeatEvidence } from "./reply-repeat-evidence.js";
 import { readScriptTurnEvidence } from "./script-turn-evidence.js";
 import {
   parseRuntimeSettings,
@@ -664,6 +665,10 @@ async function main() {
         }
         if (isNativeSparkyRequestTools(record.sparkyRequestTools)) {
           printed.sparkyRequestTools = record.sparkyRequestTools;
+        }
+        const replyRepeatEvidence = readReplyRepeatEvidence(record.replyRepeatEvidence);
+        if (replyRepeatEvidence) {
+          printed.replyRepeatEvidence = replyRepeatEvidence;
         }
         if (arg === undefined) {
           records.push(JSON.stringify(printed));

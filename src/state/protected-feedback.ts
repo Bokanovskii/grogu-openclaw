@@ -11,6 +11,7 @@ import {
   type OpenClawStateDatabase,
 } from "./openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema.js";
+import { sdkErrorDiagnosticPrefix, uuidPattern } from "./protected-feedback-contract.js";
 import { isProtectedRunDetails, type ProtectedRunDetails } from "./protected-run-details.js";
 import {
   isActiveMember,
@@ -298,11 +299,6 @@ export const clearedProtectedRunEvidence = {
 export const protectedFeedbackDayMs = 24 * 60 * 60_000;
 export const protectedFeedbackRetentionDays = 90;
 export const protectedFeedbackRetentionMs = protectedFeedbackRetentionDays * protectedFeedbackDayMs;
-export const uuidPattern =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
-
-export const sdkErrorDiagnosticPrefix = "native-sdk:";
-
 export function readRetainedProtectedTurnEvidence(db: DatabaseSync, runId: string) {
   const schema = getAdmittedSqliteSchemaFacts(db);
   if (!schema) {

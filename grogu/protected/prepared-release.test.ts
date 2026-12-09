@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmod,
@@ -18,7 +18,9 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { test, type TestContext } from "node:test";
-import { c as createArchive } from "tar";
+import { promisify } from "node:util";
+import { build } from "esbuild";
+import { c as createArchive, x as extractArchive } from "tar";
 import {
   callProtectedDeploymentControl,
   createProtectedDeploymentControl,
@@ -35,6 +37,50 @@ async function fixture(t: TestContext) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
+
+void test("the standalone entry archive can complete the release ready check", async (t) => {
+  const home = await fixture(t);
+  const config = path.join(home, "config");
+  const entry = path.join(home, "entry");
+  const output = await fixture(t);
+  await Promise.all([mkdir(config, { mode: 0o700 }), mkdir(entry)]);
+  await build({
+    entryPoints: {
+      entry: "grogu/protected/release-entry-main.ts",
+      release: "grogu/protected/prepared-release-main.ts",
+    },
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    outdir: output,
+    outExtension: { ".js": ".mjs" },
+    banner: {
+      js: 'import { createRequire as createEntryRequire } from "node:module"; const require = createEntryRequire(import.meta.url);',
+    },
+    logLevel: "error",
+  });
+  const archive = path.join(output, "entry.tar");
+  const files = ["entry.mjs", "release.mjs"];
+  await createArchive({ cwd: output, file: archive }, files);
+  await extractArchive({ cwd: entry, file: archive });
+  assert.deepEqual((await readdir(entry)).toSorted(), files);
+  const actions: string[] = [];
+  const control = await createProtectedDeploymentControl(
+    path.join(config, "entry-control.sock"),
+    async (action) => {
+      actions.push(action);
+      return { status: "ready" };
+    },
+    "entry",
+  );
+  t.after(() => control.close());
+  await promisify(execFile)(process.execPath, [path.join(entry, "release.mjs"), "ready"], {
+    cwd: entry,
+    env: { HOME: home },
+    timeout: 10_000,
+  });
+  assert.deepEqual(actions, ["ready"]);
+});
 
 void test("activation reports only valid, role-bound check body timing pairs", async (t) => {
   for (const mode of ["success", "duplicate", "refused"]) {

@@ -18,7 +18,7 @@ import { derivePromptTokens, makeZeroUsageSnapshot } from "../../src/agents/usag
 import { computeUsageTokenTotals } from "../../src/infra/session-cost-usage-pricing.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { resolveOpenAIRequestReasoning } from "../../src/plugin-sdk/llm.js";
-import { sdkErrorDiagnosticPrefix } from "../../src/state/protected-feedback.js";
+import { sdkErrorDiagnosticPrefix } from "../../src/state/protected-feedback-contract.js";
 import { isProtectedConnectorCountTool } from "../../src/state/protected-tool-telemetry.js";
 import { truncateUtf8Prefix } from "../../src/utils/utf8-truncate.js";
 import {

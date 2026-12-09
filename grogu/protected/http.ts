@@ -169,10 +169,10 @@ import {
   type ProtectedChatShareView,
 } from "../../src/state/protected-chat-share-view.js";
 import type { ProtectedDelegatedModelUsage } from "../../src/state/protected-delegated-model-usage.js";
+import { uuidPattern } from "../../src/state/protected-feedback-contract.js";
 import {
   protectedFeedbackRetentionMs,
   protectedRatingStorageEntry,
-  uuidPattern,
 } from "../../src/state/protected-feedback.js";
 import type { ProtectedSharingWorkerOperations } from "../../src/state/protected-sharing.worker.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";

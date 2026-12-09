@@ -1034,6 +1034,9 @@ chmod 600 /absolute/private/entry.tar
 shasum -a 256 /absolute/private/entry.tar /absolute/private/entry/entry.mjs /absolute/private/entry/release.mjs
 ```
 
+The standalone modules must not load runtime files. The prepared release test
+extracts only these two modules and runs `release.mjs ready` with a local test socket.
+
 On macOS, plain `tar -cf` can add AppleDouble metadata entries (`._entry.mjs` and
 `._release.mjs`). The upgrader rejects these extra entries. Before proceeding,
 make sure that `tar -tvf` lists exactly two regular files (lines starting with

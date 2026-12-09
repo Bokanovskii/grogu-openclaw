@@ -7,7 +7,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal, waitForAbortSignal } from "../../src/infra/abort-signal.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import type { ProtectedAdmissionIdentity } from "../../src/state/protected-admission-current.js";
-import { sdkErrorDiagnosticPrefix, uuidPattern } from "../../src/state/protected-feedback.js";
+import {
+  sdkErrorDiagnosticPrefix,
+  uuidPattern,
+} from "../../src/state/protected-feedback-contract.js";
 import { isProtectedToolEvidence } from "../../src/state/protected-tool-telemetry.js";
 import {
   kindDisclosureHeader,

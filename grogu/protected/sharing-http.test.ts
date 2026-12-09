@@ -2040,31 +2040,34 @@ void test("protected conversations negotiate Main and recover one creation throu
   } satisfies ProtectedAutomationStartRequest;
   const { contextAccess: _contextAccess, ...defaultDraft } = request.draft;
   const intentOnly = { ...request, draft: defaultDraft, requestId: "synthetic-intent-only" };
+  const oldIntent = { ...intentOnly, requestId: "synthetic-old-intent" };
   const ownerAuthority = {
     profileId: id("owner"),
     assertCurrent() {},
     async revalidate() {},
   };
   await chats.appendConversationMessage(ownerAuthority, main.chatId, {
-    operationId: `protected-automation-create-intent:${intentOnly.requestId}`,
+    operationId: `protected-automation-create-intent:${oldIntent.requestId}`,
     text: "",
-    creationIntent: intentOnly,
+    creationIntent: oldIntent,
     expectedLifecycleRevision:
       (await chats.readEntry(ownerAuthority, main.chatId)).lifecycleRevision ?? null,
   });
-  const unresolvedIntent = await invoke("owner", `/automations/start/${intentOnly.requestId}`);
+  const unresolvedIntent = await invoke("owner", `/automations/start/${oldIntent.requestId}`);
   assert.equal(unresolvedIntent.status, 409);
   assert.equal((await unresolvedIntent.json()).error.code, "creation_pending");
+  const rejectedIntent = await invoke("owner", "/automations/start", {
+    method: "POST",
+    body: oldIntent,
+  });
+  assert.equal(rejectedIntent.status, 409);
+  assert.equal((await rejectedIntent.json()).error.code, "creation_access_unconfirmed");
+  assert.equal((await invoke("owner", `/automations/start/${oldIntent.requestId}`)).status, 409);
   const recoveredIntent = await ok(
     await invoke("owner", "/automations/start", { method: "POST", body: intentOnly }),
   );
   assert.equal(recoveredIntent.status, "saved-not-started");
-  assert.equal(recoveredIntent.enabled, false);
-  assert.equal(recoveredIntent.definition.contextAccess, "isolated");
-  assert.deepEqual(
-    await ok(await invoke("owner", "/automations/start", { method: "POST", body: intentOnly })),
-    recoveredIntent,
-  );
+  assert.equal(recoveredIntent.definition.contextAccess, "member");
   const nativeReceipt = holdNextNativeReply(
     t,
     (command) =>

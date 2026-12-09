@@ -265,21 +265,24 @@ export function createProtectedAutomationConversations(input: {
         const previous = operations.find(
           (item) => item.request?.requestId === request.requestId,
         )?.request;
-        // Older intents omitted the access field before the isolated default was applied.
-        const contextAccess = previous
-          ? (previous.draft.contextAccess ?? "isolated")
-          : defaultNewAutomationContextAccess;
+        if (previous && previous.draft.contextAccess === undefined) {
+          throw new ProtectedError(
+            409,
+            "creation_access_unconfirmed",
+            "This older request did not record access. Check for a saved automation before creating a new draft.",
+          );
+        }
         const admittedRequest = {
           ...request,
-          draft: { ...request.draft, contextAccess: request.draft.contextAccess ?? contextAccess },
+          draft: {
+            ...request.draft,
+            contextAccess:
+              request.draft.contextAccess ??
+              previous?.draft.contextAccess ??
+              defaultNewAutomationContextAccess,
+          },
         };
-        if (
-          previous &&
-          !isDeepStrictEqual(
-            { ...previous, draft: { ...previous.draft, contextAccess } },
-            admittedRequest,
-          )
-        ) {
+        if (previous && !isDeepStrictEqual(previous, admittedRequest)) {
           throw new ProtectedError(
             409,
             "request_conflict",

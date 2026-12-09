@@ -3955,7 +3955,7 @@ void test("Family HTTP isolates chats, relays device authorization, and durably 
   });
   assert.deepEqual(await calendarValidationResponse.json(), {
     valid: true,
-    draft: { ...calendarDraft, thinking: "ultra" },
+    draft: { ...calendarDraft, contextAccess: "member", thinking: "ultra" },
   });
   assert.equal(first.observedAgents.length, 0);
   const automationStorage = await (await first.call("alice", "/storage/chats")).json();

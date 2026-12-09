@@ -2027,7 +2027,7 @@ void test("Main defaults new automation intents to member access without broaden
   assert.equal(rejected.status, 409);
   assert.equal((await rejected.json()).error.code, "creation_access_unconfirmed");
   const saved = await ok(await save(request), 201);
-  assert.equal(saved.status, "saved-not-started");
+  assert.equal(saved.status, "draft");
   assert.equal(saved.definition.contextAccess, "member");
 });
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
+import { alcoveProofFetch } from "./lib/alcove-proof-transport.mjs";
 
 const service = "ai.grogu.alcove-report-reader";
 const usage =
@@ -101,7 +102,7 @@ async function main() {
     }
   }
   const method = resolving ? "PATCH" : "GET";
-  const response = await fetch(url, {
+  const response = await alcoveProofFetch(url, {
     method,
     ...(resolving ? { body: JSON.stringify({ status: "reviewed" }) } : {}),
     headers: {

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { parseArgs } from "node:util";
+import { alcoveProofFetch } from "./lib/alcove-proof-transport.mjs";
 
 const service = "ai.grogu.alcove-owner-test";
 const tokenPattern = /^alcove_owner_test_[A-Za-z0-9_-]{43}$/u;
@@ -109,7 +110,7 @@ async function main() {
     headers.set("X-Alcove-Capabilities", capabilities.join(","));
   }
   const call = (route, init) =>
-    fetch(new URL(`/api/protected/v1/${route}`, origin), {
+    alcoveProofFetch(new URL(`/api/protected/v1/${route}`, origin), {
       headers,
       redirect: "error",
       signal: AbortSignal.timeout(init ? 16 * 60_000 : 60_000),

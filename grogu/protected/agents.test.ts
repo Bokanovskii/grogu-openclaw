@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createProtectedAgentCatalog, protectedResearchAgent } from "./agents.js";
+import { turnCapabilityGuidance } from "./turn-runner-context.js";
 
 void test("every agent reports only actions a tool result confirmed", () => {
   const grogu = createProtectedAgentCatalog().get("grogu");
@@ -9,6 +10,21 @@ void test("every agent reports only actions a tool result confirmed", () => {
     assert.match(prompt, /only when a tool result in this turn shows it happened/u);
     assert.match(prompt, /If no available tool can do what the member asked, say so plainly/u);
   }
+});
+
+void test("capability guidance names only admitted personal reads and checks sign-in before claiming access", () => {
+  const prompt = turnCapabilityGuidance(["gmail_read_thread", "count_messages"], true);
+  assert.match(prompt, /Available personal reads: Gmail, Apple Messages/u);
+  assert.match(prompt, /read-only/u);
+  assert.match(prompt, /Seats\.aero when the award-flights skill confirms the connection/u);
+  assert.doesNotMatch(prompt, /calendar/u);
+  const unavailable = turnCapabilityGuidance([], false);
+  assert.doesNotMatch(unavailable, /Gmail|Apple Messages|calendar|Seats\.aero/u);
+  const grogu = createProtectedAgentCatalog().get("grogu");
+  assert.doesNotMatch(
+    grogu?.native.systemPrompt ?? "",
+    /cannot book, buy|chats, permitted files, and the public web/u,
+  );
 });
 
 void test("the modern catalog advertises native web search without a host search key", () => {

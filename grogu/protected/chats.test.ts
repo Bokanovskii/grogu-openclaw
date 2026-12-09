@@ -185,6 +185,7 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const toolTurnId = randomUUID();
   const completed = snapshot(
     user,
+    { type: "session.resume", id: randomUUID(), data: {} },
     { type: "assistant.turn_start", id: randomUUID(), data: { turnId: toolTurnId } },
     {
       type: "assistant.message",

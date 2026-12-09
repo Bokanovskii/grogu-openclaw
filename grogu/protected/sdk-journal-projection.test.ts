@@ -45,26 +45,40 @@ test("the first SDK checkpoint keeps the saved input without a failed reply", as
       },
     ],
   ]);
-  const completed = await projectSdkJournal(
-    chatId,
-    [
-      ...records,
-      { event: { type: "assistant.turn_start", id: "start", data: { turnId: "2" } } },
-      {
-        event: {
-          type: "assistant.message",
-          id: "answer",
-          data: { turnId: "2", content: "Answer after the checkpoint." },
-        },
+  const completedRecords = [
+    ...records,
+    { event: { type: "assistant.turn_start", id: "start", data: { turnId: "2" } } },
+    {
+      event: {
+        type: "assistant.message",
+        id: "answer",
+        data: { turnId: "2", content: "Answer after the checkpoint." },
       },
-      { event: { type: "assistant.turn_end", id: "end", data: { turnId: "2" } } },
-    ],
-    identities,
-  );
+    },
+    { event: { type: "assistant.turn_end", id: "end", data: { turnId: "2" } } },
+  ];
+  const completed = await projectSdkJournal(chatId, completedRecords, identities);
   assert.deepEqual(completed.messages, [
     user,
     { id: "answer", role: "assistant", text: "Answer after the checkpoint.", status: "complete" },
   ]);
+  const later = await projectSdkJournal(
+    chatId,
+    [
+      ...completedRecords,
+      { event: { type: "session.resume", id: "later-resume", data: {} } },
+      { event: { type: "assistant.turn_start", id: "later-start", data: { turnId: "3" } } },
+      {
+        event: {
+          type: "assistant.message",
+          id: "unbound-answer",
+          data: { turnId: "3", content: "Unbound answer." },
+        },
+      },
+    ],
+    identities,
+  );
+  assert.deepEqual(later.messages, completed.messages);
   const failed = await projectSdkJournal(
     chatId,
     [...records, { event: { ...limit, id: "real-limit" } }],

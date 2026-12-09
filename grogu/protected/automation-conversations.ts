@@ -29,7 +29,7 @@ export type ConversationAdmission = ProtectedChatAuthority & {
   revalidate(): Promise<void>;
   turnRunId?: string;
   chatWrite?: ProtectedChatWriteAdmission;
-  managedResearch?: true;
+  managedAutomation?: true;
 };
 type Result = { alert: Omit<ProtectedAutomationAlert, "runId">; text: string };
 

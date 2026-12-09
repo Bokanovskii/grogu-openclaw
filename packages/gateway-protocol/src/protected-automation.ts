@@ -220,6 +220,8 @@ export const ProtectedAutomationRecordSchema = node({
   version: Type.String({ minLength: 1, maxLength: 128 }),
   enabled: Type.Boolean(),
   state: Type.Union([Type.Literal("active"), Type.Literal("paused")]),
+  /** Alcove owns this automation's definition; members may pause it or change its model. */
+  managed: Type.Optional(Type.Literal(true)),
   nextCheckAt: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
   nextCheckReason: Type.Optional(
     Type.Union([Type.Literal("model"), Type.Literal("fallback"), Type.Literal("backoff")]),

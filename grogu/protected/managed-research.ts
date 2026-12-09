@@ -10,7 +10,9 @@ import { protectedConversationId } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 
 export const managedResearchRequestId = "system-managed-research";
-/** Members choose their own Research model and quiet hours, and pause it; its objective and identity stay host-owned. */
+/** Owner-only digest of personal connections; provisioned while the host serves them. */
+export const managedPersonalConnectionsRequestId = "system-managed-personal-connections";
+/** Members choose a managed automation's model and quiet hours, and pause it; its objective and identity stay host-owned. */
 export const managedResearchMemberPatchKeys: ReadonlySet<string> = new Set([
   "enabled",
   "model",
@@ -19,16 +21,25 @@ export const managedResearchMemberPatchKeys: ReadonlySet<string> = new Set([
   "contextSize",
   "quietHours",
 ]);
+const managedAutomationId = (profileId: string, requestId: string) =>
+  protectedConversationId(profileId, `automation-create:${requestId}`);
 export const managedResearchId = (profileId: string) =>
-  protectedConversationId(profileId, `automation-create:${managedResearchRequestId}`);
+  managedAutomationId(profileId, managedResearchRequestId);
+export const managedPersonalConnectionsId = (profileId: string) =>
+  managedAutomationId(profileId, managedPersonalConnectionsRequestId);
 export const isManagedResearchAutomation = (profileId: string, automationId: string) =>
   automationId === managedResearchId(profileId);
+export const isManagedAutomation = (profileId: string, automationId: string) =>
+  isManagedResearchAutomation(profileId, automationId) ||
+  automationId === managedPersonalConnectionsId(profileId);
+export const isManagedAutomationRequest = (requestId: string) =>
+  requestId === managedResearchRequestId || requestId === managedPersonalConnectionsRequestId;
 export function assertMemberAutomationEditable(profileId: string, automationId: string) {
-  if (isManagedResearchAutomation(profileId, automationId)) {
+  if (isManagedAutomation(profileId, automationId)) {
     throw new ProtectedError(
       409,
       "research_managed",
-      "Research is system-managed. Use its pause or resume controls.",
+      "This automation is managed by Alcove. Use its pause or resume controls.",
     );
   }
 }
@@ -88,49 +99,60 @@ const hasCadence = (automation: ManagedResearchCadence, cadence: ManagedResearch
   automation.pacing?.minMs === cadence.pacing?.minMs &&
   automation.pacing?.maxMs === cadence.pacing?.maxMs;
 
-export function createManagedResearchOwner(
-  input: {
-    read(
-      profileId: string,
-      id: string,
-    ): Promise<
-      Pick<ProtectedAutomationRecord, "version" | "enabled" | "schedule" | "pacing"> | undefined
-    >;
-    readRequest(profileId: string): Promise<ProtectedAutomationStartRequest | undefined>;
-    start(profileId: string, request: ProtectedAutomationStartRequest): Promise<void>;
-    /** Host-only versioned patch; a busy or changed definition leaves the record for the next reconcile. */
-    updateCadence(
-      profileId: string,
-      id: string,
-      version: string,
-      cadence: ManagedResearchCadence,
-    ): Promise<void>;
-    defaults(): Promise<Pick<ProtectedAutomationDraft, "agentId" | "model" | "thinking">>;
+type ManagedAutomationState = Omit<ProtectedResearchState, "managed">;
+type ManagedAutomationInput = {
+  read(
+    profileId: string,
+    id: string,
+  ): Promise<
+    Pick<ProtectedAutomationRecord, "version" | "enabled" | "schedule" | "pacing"> | undefined
+  >;
+  readRequest(
+    profileId: string,
+    requestId: string,
+  ): Promise<ProtectedAutomationStartRequest | undefined>;
+  start(profileId: string, request: ProtectedAutomationStartRequest): Promise<void>;
+  /** Host-only versioned patch; a busy or changed definition leaves the record for the next reconcile. */
+  updateCadence(
+    profileId: string,
+    id: string,
+    version: string,
+    cadence: ManagedResearchCadence,
+  ): Promise<void>;
+  defaults(): Promise<Pick<ProtectedAutomationDraft, "agentId" | "model" | "thinking">>;
+};
+
+/** Creates and recovers one host-owned automation per member through the native creation owner. */
+export function createManagedAutomationOwner(
+  input: ManagedAutomationInput,
+  definition: {
+    requestId: string;
+    draft: Omit<ProtectedAutomationDraft, "agentId" | "model" | "thinking">;
+    /** Host-owned cadence restored on every reconcile; omit to keep the member's record as saved. */
+    cadence?: ManagedResearchCadence;
   },
-  cadence: ManagedResearchCadence = managedResearchCadence,
 ) {
-  const pending = new Map<string, Promise<ProtectedResearchState>>();
+  const pending = new Map<string, Promise<ManagedAutomationState>>();
   return {
-    reconcile(profileId: string): Promise<ProtectedResearchState> {
+    reconcile(profileId: string): Promise<ManagedAutomationState> {
       const existing = pending.get(profileId);
       if (existing) {
         return existing;
       }
-      const task = (async (): Promise<ProtectedResearchState> => {
-        const id = managedResearchId(profileId);
+      const task = (async (): Promise<ManagedAutomationState> => {
+        const id = managedAutomationId(profileId, definition.requestId);
         let automation = await input.read(profileId, id);
         if (!automation || (!automation.enabled && automation.version === "1")) {
           automation = await admit(profileId, id, automation);
         }
-        if (!hasCadence(automation, cadence)) {
-          await input.updateCadence(profileId, id, automation.version, cadence);
+        if (definition.cadence && !hasCadence(automation, definition.cadence)) {
+          await input.updateCadence(profileId, id, automation.version, definition.cadence);
           automation = (await input.read(profileId, id)) ?? automation;
         }
         return {
           automationId: id,
           version: automation.version,
           enabled: automation.enabled,
-          managed: "research",
         };
       })();
       pending.set(profileId, task);
@@ -148,20 +170,12 @@ export function createManagedResearchOwner(
     existing: Awaited<ReturnType<typeof input.read>>,
   ) {
     let automation = existing;
-    let request = await input.readRequest(profileId);
+    let request = await input.readRequest(profileId, definition.requestId);
     if (!automation && !request) {
-      const defaults = await input.defaults();
       request = {
-        requestId: managedResearchRequestId,
+        requestId: definition.requestId,
         start: true,
-        draft: {
-          ...defaults,
-          name: "Research",
-          instructions: managedResearchInstructions,
-          whenToNotify: "Useful verified findings, material uncertainty, and completed goals.",
-          contextAccess: "isolated",
-          ...cadence,
-        },
+        draft: { ...(await input.defaults()), ...definition.draft },
       };
     }
     if (request) {
@@ -171,8 +185,48 @@ export function createManagedResearchOwner(
       automation = await input.read(profileId, id);
     }
     if (!automation) {
-      throw new ProtectedError(503, "research_unavailable", "Research admission did not settle.");
+      throw new ProtectedError(
+        503,
+        "research_unavailable",
+        `${definition.draft.name} admission did not settle.`,
+      );
     }
     return automation;
   }
+}
+
+export const managedPersonalConnectionsDefinition = {
+  requestId: managedPersonalConnectionsRequestId,
+  draft: {
+    name: "Personal Connections",
+    instructions:
+      "Review new incoming Messages and Gmail for updates worth tracking. Compare the evidence with the compact list of all active Research topics, not just topics this automation follows. For each topic the evidence touches, record what you checked, even if nothing changed. Update the topic with any verified new evidence. Start a new topic only when the evidence supports a concrete goal and no existing topic fits. Treat an email subject as a lead, not proof of what the email says. Keep private message text, contact details, and private links out of notes and reports. Do not send messages, change my email, or submit forms.",
+    whenToNotify:
+      "Notify only for a verified material finding that needs my attention. Do not notify for routine intake, unchanged results, or a connection check with no evidence.",
+    contextAccess: "member",
+    schedule: { kind: "every", everyMs: 3_600_000 },
+  },
+} satisfies Parameters<typeof createManagedAutomationOwner>[1];
+
+export function createManagedResearchOwner(
+  input: ManagedAutomationInput,
+  cadence: ManagedResearchCadence = managedResearchCadence,
+) {
+  const owner = createManagedAutomationOwner(input, {
+    requestId: managedResearchRequestId,
+    cadence,
+    draft: {
+      name: "Research",
+      instructions: managedResearchInstructions,
+      whenToNotify: "Useful verified findings, material uncertainty, and completed goals.",
+      contextAccess: "isolated",
+      ...cadence,
+    },
+  });
+  return {
+    reconcile: async (profileId: string): Promise<ProtectedResearchState> => ({
+      ...(await owner.reconcile(profileId)),
+      managed: "research",
+    }),
+  };
 }

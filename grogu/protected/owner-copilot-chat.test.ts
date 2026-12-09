@@ -4222,6 +4222,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   const delegationToken = "github_pat_syntheticDelegationOnly";
   const accessIssuer = "https://synthetic.cloudflareaccess.com";
   let accountChecks = 0;
+  const checkedTokens: string[] = [];
   const searchCalls: unknown[] = [];
   t.mock.module(new URL("../../src/agents/tools/web-search.ts", import.meta.url).href, {
     namedExports: {
@@ -4251,6 +4252,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
       ...copilotApi,
       async resolveCopilotRuntimeAuth({ githubToken }: { githubToken: string }) {
         accountChecks++;
+        checkedTokens.push(githubToken);
         assert.ok(githubToken === token || githubToken === delegationToken);
         return { apiKey: githubToken, source: "fixture", baseUrl: copilotBase };
       },
@@ -4654,7 +4656,8 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
             );
           };
           const memberContext = input.automationTools.some(({ name }) => name === "member_context");
-          const research = input.automationTools.some(({ name }) => name === "research_topics");
+          // Member automations also get research_topics; only managed Research passes carry its queue prompt.
+          const research = /least-served|fair due queue/u.test(input.prompt);
           if (memberContext) {
             memberContextDispatches++;
             if (rejectMemberContext) {
@@ -4707,6 +4710,7 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
               [
                 "notification_decision",
                 "next_check",
+                "automation_state",
                 "research_topics",
                 "sessions_send",
                 ...(memberContext ? ["member_context"] : []),
@@ -4757,7 +4761,13 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
           assert.doesNotMatch(input.prompt, /Synthetic reply for the automation/u);
           assert.deepEqual(
             input.automationTools.map((tool) => tool.name),
-            ["notification_decision", "next_check", "automation_complete", "sessions_send"],
+            [
+              "notification_decision",
+              "next_check",
+              "automation_complete",
+              "automation_state",
+              "sessions_send",
+            ],
           );
           assert.match(await execute("notification_decision", { notify: true }), /decided/u);
           assert.match(await execute("next_check", { in: "2m" }), /proposed/u);
@@ -4854,7 +4864,8 @@ test("the configured owner chat uses the worker for Sparky and its own Copilot a
   });
   assert.equal(rejected.status, 422);
   assert.equal(await fixture.errorCode(rejected), "model_unavailable");
-  assert.equal(accountChecks, 0);
+  // Restart warms the owner account in the background; only the client token must never be checked.
+  assert.ok(!checkedTokens.includes("synthetic-client-token"));
   const f15Capabilities =
     "sharing-v1, model-accounts-server-v1, model-context-v1, automation-conversations-v1";
   for (const [text, reply, route] of [

@@ -2031,6 +2031,92 @@ void test("Main defaults new automation intents to member access without broaden
   assert.equal(saved.definition.contextAccess, "member");
 });
 
+void test("Main publishes an admitted automation proposal while its writes drain", async (t) => {
+  const { app, call, ok, id, stateDir, useCanonicalTurns } = await createSharingFixture(t);
+  const entered = createDeferredCore<void>();
+  const allowProposal = createDeferredCore<void>();
+  const capabilities = "automation-conversations-v1,automations-chat-v1";
+  const { chatId } = await ok(await call("owner", "/conversations/main", {}, capabilities));
+  const target = { ownerProfileId: id("owner"), chatId };
+  const name = "Synthetic museum watch";
+  const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, respond) => {
+    assert.ok(Array.isArray(body.messages));
+    const last = body.messages.at(-1);
+    if (isRecord(last) && last.role === "tool") {
+      assert.match(String(last.content), /"status":"proposed","writeApplied":false/u);
+      respond({ content: "Ready for review." }, true);
+      return;
+    }
+    entered.resolve();
+    await allowProposal.promise;
+    respond(
+      {
+        tool_calls: [
+          {
+            index: 0,
+            id: "synthetic-main-proposal",
+            type: "function",
+            function: {
+              name: "automations_propose",
+              arguments: JSON.stringify({
+                draft: {
+                  name,
+                  instructions: "Watch the museum's opening hours.",
+                  whenToNotify: "Only when the hours change.",
+                  model: "synthetic",
+                  schedule: { kind: "every", everyMs: 60_000 },
+                },
+              }),
+            },
+          },
+        ],
+      },
+      false,
+    );
+  });
+  useCanonicalTurns(canonical.turns);
+  await connectSyntheticCopilot(stateDir, target.ownerProfileId);
+  const response = await call(
+    "owner",
+    `/chats/${chatId}/turns`,
+    {
+      method: "POST",
+      body: { provider: "sparky", model: "synthetic", text: "Draft a museum watch." },
+    },
+    capabilities,
+  );
+  assert.equal(response.status, 200);
+  const stream = response.text();
+  let draining: ReturnType<typeof app.chatDisclosures.closeTrackedAdmission>;
+  try {
+    await Promise.race([
+      entered.promise,
+      stream.then((text) => assert.fail(`Main did not reach the model: ${text}`)),
+    ]);
+    assert.ok(app.chatDisclosures.hasActive(target));
+    draining = app.chatDisclosures.closeTrackedAdmission(target, t.signal);
+  } finally {
+    allowProposal.resolve();
+  }
+  const closure = await draining;
+  assert.equal(closure.status, "closed");
+  closure.reopen();
+  const events = (await stream)
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line));
+  assert.equal(events.at(-1)?.type, "done", canonical.errors.join("\n"));
+  const proposal = events.find(({ type }) => type === "automation-proposal")?.receipt;
+  assert.equal(proposal?.kind, "create");
+  assert.equal(proposal.draft.name, name);
+  const { chat } = await ok(await call("owner", `/chats/${chatId}`, {}, capabilities));
+  assert.deepEqual(
+    chat.messages.find(({ automationProposal }: ProtectedMessage) => automationProposal)
+      ?.automationProposal,
+    proposal,
+  );
+});
+
 function memberResearchFactory() {
   let registration: Parameters<OpenClawPluginApi["registerTool"]>[0] | undefined;
   const api = createTestPluginApi({
@@ -3321,6 +3407,18 @@ void test(
       );
       assert.equal(denied.status, 409, await denied.clone().text());
     }
+    const connectionsVersion = (
+      await ok(await call("admin", `/automations/${connections!.id}`, {}, capabilities))
+    ).automation.version;
+    const connectionsModel = { model: { provider: "sparky", id: "synthetic" }, thinking: null };
+    const chosen = await ok(
+      await call(
+        "admin",
+        `/automations/${connections!.id}`,
+        { method: "PATCH", headers: { "if-match": connectionsVersion }, body: connectionsModel },
+        capabilities,
+      ),
+    );
     for (const [route, method, body] of [
       [`/automations/${research.automationId}`, "DELETE", undefined],
       [`/automations/${research.automationId}/publish`, "POST", {}],
@@ -3367,6 +3465,14 @@ void test(
       [researchCadence.schedule, researchCadence.pacing, { provider: "sparky", id: "synthetic" }],
     );
     assert.equal(paced.automation.enabled, false);
+    const reprovisioned = await ok(
+      await call("admin", `/automations/${connections!.id}`, {}, capabilities),
+    );
+    assert.notEqual(chosen.automation.thinking, "medium", "The choice differs from the default.");
+    assert.deepEqual(
+      [reprovisioned.automation.model, reprovisioned.automation.thinking],
+      [connectionsModel.model, chosen.automation.thinking],
+    );
     researchCadence = fixedResearchCadence;
     await restart();
     const fixedState = await ok(await invoke("/research"));

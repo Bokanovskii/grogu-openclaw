@@ -318,9 +318,10 @@ async function prepareNativeTurns(
   const restoredHistories: string[] = [];
   const githubToolJobs = new Set<string>();
   const delegatedGithubToolJobs = new Set<string>();
+  const twoCallPrompt = "Synthetic question answered after a second model call.";
   const copilotPending = new Map<
     string,
-    { id: string; reasoning: boolean; partial?: "send" | "fail" }
+    { id: string; reasoning: boolean; secondCall: boolean; partial?: "send" | "fail" }
   >();
   let setupRetryTurnId: string | undefined;
   let copilotTurns = 0;
@@ -685,6 +686,7 @@ async function prepareNativeTurns(
                 copilotPending.set(request.jobId, {
                   id: frame.turnId,
                   reasoning: frame.reasoningSummary === "concise",
+                  secondCall: frame.prompt.includes(twoCallPrompt),
                   ...(frame.prompt.includes(partialFailurePrompt) && { partial: "send" }),
                 });
                 return {
@@ -716,6 +718,20 @@ async function prepareNativeTurns(
                 if (copilotTurn.partial === "fail") {
                   copilotPending.delete(request.jobId);
                   throw new Error("Synthetic private transport detail.");
+                }
+                if (copilotTurn.secondCall) {
+                  copilotTurn.secondCall = false;
+                  return {
+                    ...base,
+                    admitted: true,
+                    frame: {
+                      type: "usage",
+                      turnId: copilotTurn.id,
+                      inputTokens: 120,
+                      cacheReadTokens: 110,
+                      outputTokens: 5,
+                    },
+                  };
                 }
                 if (copilotTurn.reasoning) {
                   copilotTurn.reasoning = false;
@@ -2127,7 +2143,11 @@ async function prepareNativeTurns(
           [receipt],
         );
         const before = await ok(await call("recipient", "/automations"));
-        assert.equal(before.automations.length, 0, "Proposing must not save an automation.");
+        assert.deepEqual(
+          before.automations.filter(({ managed }: { managed?: boolean }) => !managed),
+          [],
+          "Proposing must not save an automation.",
+        );
         const followup = await call(
           "recipient",
           `/chats/${chatId}/turns`,
@@ -2263,7 +2283,7 @@ async function prepareNativeTurns(
           body: {
             provider: "github-copilot",
             model: copilotModel,
-            text: "Synthetic quota question.",
+            text: thinking ? twoCallPrompt : "Synthetic quota question.",
             requestId: randomUUID(),
             account: "server",
             ...(thinking && { thinking }),
@@ -2323,6 +2343,7 @@ async function prepareNativeTurns(
     ]);
     const savedThought = await ok(await call("admin", `/chats/${chat.id}`));
     assert.equal(savedThought.chat.messages.at(-1)?.reasoning, "Checking the answer.");
+    assert.equal(savedThought.usage?.contextTokens, 120);
     assert.match(
       await (await copilotTurn("recipient", member.chat.id)).text(),
       /Synthetic Copilot reply/u,

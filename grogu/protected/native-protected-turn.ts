@@ -434,6 +434,8 @@ export async function runNativeProtectedTurn(options: {
     definitions.push(workspacePublication);
   }
   let usage = makeZeroUsageSnapshot();
+  // Turn usage sums model calls, but the context meter shows only the latest prompt.
+  let latestContextTokens: number | undefined;
   const retainedActivity = new Map<string, { name: string; failed: boolean; target?: string }>();
   const retainedWidgets = new Map<string, { id: string; title: string }>();
   const retainedFiles = new Map<string, ProtectedFileReference>();
@@ -990,6 +992,13 @@ export async function runNativeProtectedTurn(options: {
       usage.output += event.outputTokens ?? 0;
       usage.cacheRead += event.cacheReadTokens ?? 0;
       usage.cacheWrite += event.cacheWriteTokens ?? 0;
+      latestContextTokens =
+        event.inputTokens ||
+        derivePromptTokens({
+          cacheRead: event.cacheReadTokens ?? 0,
+          cacheWrite: event.cacheWriteTokens ?? 0,
+        }) ||
+        latestContextTokens;
     } else if (event.type === "delta") {
       if (event.sdkFirstTextMs !== undefined) {
         turn.noteTiming?.("nativeSdkFirstTextMs", event.sdkFirstTextMs);
@@ -1476,7 +1485,7 @@ export async function runNativeProtectedTurn(options: {
       });
       const fallbackReason =
         reason && Value.Check(ProtectedModelFallbackReasonSchema, reason) ? reason : undefined;
-      const contextTokens = derivePromptTokens(usage);
+      const contextTokens = latestContextTokens;
       turn.markStep("journalPublishStarted");
       const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
         requestId: journalRequestId,
@@ -1631,6 +1640,7 @@ export async function runNativeProtectedTurn(options: {
               lastNativeEvent = undefined;
               lastNativeTool = undefined;
               usage = makeZeroUsageSnapshot();
+              latestContextTokens = undefined;
               started = performance.now();
               turn.modelSelected?.(fallback.provider, fallback.model);
             },

@@ -314,20 +314,40 @@ function bindTools(definitions, turn, socket) {
       description,
       parameters,
       ...(eagerHostTools.has(name) && { defer: "never" }),
-      handler(args, invocation) {
+      async handler(args, invocation) {
+        const callId = invocation.toolCallId;
+        if (!isId(callId) || turn.calls.has(callId) || turn.slotWaiters.has(callId)) {
+          throw new Error("Invalid native session tool call.");
+        }
         invocation.signal.throwIfAborted();
+        // Models can fan out more parallel calls than the host keeps in flight. Extra calls wait
+        // for a slot in arrival order instead of failing.
+        if (turn.acceptingTools && turn.calls.size + turn.slotWaiters.size >= maxPendingToolCalls) {
+          await new Promise((resolve, reject) => {
+            const abort = () => {
+              turn.slotWaiters.delete(callId);
+              reject(invocation.signal.reason);
+            };
+            invocation.signal.addEventListener("abort", abort, { once: true });
+            turn.slotWaiters.set(callId, () => {
+              invocation.signal.removeEventListener("abort", abort);
+              resolve();
+            });
+          });
+        }
         if (!turn.acceptingTools) {
           throw new Error("The native session turn has settled.");
-        }
-        const callId = invocation.toolCallId;
-        if (!isId(callId) || turn.calls.has(callId) || turn.calls.size >= maxPendingToolCalls) {
-          throw new Error("Invalid native session tool call.");
         }
         let abort;
         return new Promise((resolve, reject) => {
           abort = () => reject(invocation.signal.reason);
           invocation.signal.addEventListener("abort", abort, { once: true });
           turn.calls.set(callId, { resolve, name, args, signal: invocation.signal });
+          if (invocation.signal.aborted) {
+            // A queued call can be aborted after its slot is handed over; release it to the next.
+            abort();
+            return;
+          }
           try {
             writeFrame(socket, {
               type: "tool",
@@ -342,11 +362,31 @@ function bindTools(definitions, turn, socket) {
           }
         }).finally(() => {
           invocation.signal.removeEventListener("abort", abort);
-          turn.calls.delete(callId);
+          releaseToolSlot(turn, callId);
         });
       },
     };
   });
+}
+
+function releaseToolSlot(turn, callId) {
+  if (!turn.calls.delete(callId)) {
+    return;
+  }
+  const [next] = turn.slotWaiters;
+  if (next) {
+    const [waitingCallId, wake] = next;
+    turn.slotWaiters.delete(waitingCallId);
+    wake();
+  }
+}
+
+function settleToolSlots(turn) {
+  turn.acceptingTools = false;
+  for (const wake of turn.slotWaiters.values()) {
+    wake();
+  }
+  turn.slotWaiters.clear();
 }
 
 const browserElementTools = new Set([
@@ -442,11 +482,17 @@ function sdkToolFailure(parameters, data, credentials, httpStatus) {
           ? "permission_denied"
           : /(?:\btimed out\b|\bTimeoutError\b)/u.test(diagnostic)
             ? "timeout"
-            : /(?:\baborted\b|\bcancelled\b|\bAbortError\b)/u.test(diagnostic)
+            : /(?:\baborted\b|\bcancelled\b|\bAbortError\b|native session turn has settled)/u.test(
+                  diagnostic,
+                )
               ? "interrupted"
               : Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599
                 ? "http_error"
-                : "unknown";
+                : !diagnostic
+                  ? "unknown"
+                  : typeof data.error?.message === "string"
+                    ? "exception"
+                    : "error_result";
   const properties = parameters?.properties;
   const candidate =
     reason === "invalid_arguments"
@@ -1337,7 +1383,7 @@ export async function runNativeCopilotSocket(
         if (publication?.callId === frame.callId) {
           await closePublication();
         }
-        turn.calls.delete(frame.callId);
+        releaseToolSlot(turn, frame.callId);
         call.resolve({ resultType: "success", textResultForLlm: frame.text });
         continue;
       }
@@ -1405,6 +1451,7 @@ export async function runNativeCopilotSocket(
       const accepted = {
         id: frame.turnId,
         calls: new Map(),
+        slotWaiters: new Map(),
         acceptingTools: true,
         seatsAero: frame.seatsAero,
       };
@@ -1622,7 +1669,7 @@ export async function runNativeCopilotSocket(
         })
         .then(
           async (text) => {
-            accepted.acceptingTools = false;
+            settleToolSlots(accepted);
             // The SDK can finish at [DONE] before the host ends its bound response.
             await sparky?.waitForEnd(accepted.id);
             await seatsEndpoint?.waitForEnd(accepted.id);
@@ -1651,7 +1698,7 @@ export async function runNativeCopilotSocket(
             writeFrame(socket, withExposure({ type: "complete", turnId: accepted.id, text }));
           },
           async (error) => {
-            accepted.acceptingTools = false;
+            settleToolSlots(accepted);
             if (lifetime.signal.aborted) {
               throw error;
             }

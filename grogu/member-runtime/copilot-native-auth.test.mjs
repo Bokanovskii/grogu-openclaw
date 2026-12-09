@@ -1722,6 +1722,108 @@ test("native Copilot preloads frequent tools and registers inbox and automation 
   await worker;
 });
 
+test("native Copilot queues parallel tool calls past the in-flight cap and classifies SDK failures", async (t) => {
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  let lookup;
+  let emit;
+  const fanOut = 40;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async (definitions) => {
+      lookup = definitions.find(({ name }) => name === "research_topics").handler;
+    },
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
+    sendAndWait: async () => {
+      const results = await Promise.all(
+        Array.from({ length: fanOut }, (_, index) =>
+          lookup(
+            { topic: index },
+            { toolCallId: `lookup-${index}`, signal: new AbortController().signal },
+          ),
+        ),
+      );
+      for (const [callId, data] of [
+        ["sdk-exception", { error: { message: "Error: synthetic SDK fault" } }],
+        ["sdk-result", { result: { content: "Synthetic refusal from the tool." } }],
+        ["sdk-silent", {}],
+      ]) {
+        emit({
+          type: "tool.execution_start",
+          data: { toolCallId: callId, toolName: "custom_fixture", arguments: {} },
+        });
+        emit({
+          type: "tool.execution_complete",
+          data: { toolCallId: callId, success: false, ...data },
+        });
+      }
+      return { data: { content: `${results.length} lookups.` } };
+    },
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  const model = "claude-haiku-5.5";
+  send({
+    type: "open",
+    sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
+    model,
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    sparky: null,
+  });
+  assert.equal((await receive()).type, "ready");
+  const turnId = "fan-out";
+  send({
+    type: "turn",
+    turnId,
+    model,
+    prompt: "Look up every topic.",
+    tools: [{ name: "research_topics", description: "Topics", parameters: { type: "object" } }],
+  });
+  const nextFrame = async () => {
+    let frame = await receive();
+    while (frame.type === "usage") {
+      frame = await receive();
+    }
+    return frame;
+  };
+  const dispatched = [];
+  while (dispatched.length < 32) {
+    const frame = await nextFrame();
+    assert.equal(frame.type, "tool", JSON.stringify(frame));
+    dispatched.push(frame.callId);
+  }
+  // Calls past the cap wait for a slot instead of failing, then dispatch in arrival order.
+  for (let answered = 0; answered < fanOut; answered++) {
+    send({ type: "toolResult", turnId, callId: dispatched[answered], text: "Topic." });
+    if (dispatched.length < fanOut) {
+      const frame = await nextFrame();
+      assert.equal(frame.type, "tool", JSON.stringify(frame));
+      dispatched.push(frame.callId);
+    }
+  }
+  assert.deepEqual(
+    dispatched,
+    Array.from({ length: fanOut }, (_, index) => `lookup-${index}`),
+  );
+  const failures = [];
+  let frame = await nextFrame();
+  while (frame.type !== "complete") {
+    if (frame.type === "activity" && frame.status === "failed") {
+      failures.push([frame.callId, frame.toolFailure]);
+    }
+    frame = await nextFrame();
+  }
+  assert.equal(frame.text, `${fanOut} lookups.`);
+  assert.deepEqual(failures, [
+    ["sdk-exception", { errorClass: "Error", reason: "exception" }],
+    ["sdk-result", { errorClass: "other", reason: "error_result" }],
+    ["sdk-silent", { errorClass: "other", reason: "unknown" }],
+  ]);
+  send({ type: "close" });
+  await worker;
+});
+
 test("native Copilot keeps progressing turns and quiet tools alive, then retires a stalled turn", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.mock.method(CopilotClient.prototype, "start", async () => {});

@@ -1412,7 +1412,7 @@ export async function createNativeCopilotSession({
                     } else if (connector && openSeats) {
                       try {
                         await connector.attach(openSeats, toolSignal, timing);
-                        connection = `${connector.label} is connected. Use tool search to find the matching tool.`;
+                        connection = `${connector.label} is connected. For a requested lookup, call the matching tool in this turn before answering.`;
                       } catch {
                         timing.status = "connector_failed";
                         await connector.clear();

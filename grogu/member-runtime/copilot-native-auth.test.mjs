@@ -2475,7 +2475,6 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     prompts.push(input.messages);
     const seats = tools.find(({ name }) => name === `seats-aero-${searchTool}`);
     const loader = tools.find(({ name }) => name === "load_plugin");
-    const lookup = tools.find(({ name }) => name === "tool_search_tool");
     const userAt = input.messages.findLastIndex(
       ({ role, content }) => role === "user" && !String(content).startsWith("<system_reminder>"),
     );
@@ -2507,16 +2506,17 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       } else if (seesAwardSkill && providerReady) {
         assert.match(toolResult, /By default, show the shortlist in the chat as a Markdown table/u);
         assert.match(toolResult, /Create an HTML file only if the member asks/u);
-        assert.doesNotMatch(toolResult, /Before replying, call/u);
         assert.match(toolResult, /Cached Seats\.aero availability/u);
         assert.match(toolResult, /may be out of date/u);
         assert.match(toolResult, /live search can confirm/u);
         assert.match(toolResult, /Never call cached Seats\.aero results a \\?"sample\\?"/u);
         assert.doesNotMatch(toolResult, /```html/u);
-        assert.equal(seats, undefined, "Seats schemas must not be loaded with the skill.");
-        assert.ok(lookup, "Tool search must be available for live award lookup.");
-        next = lookup;
-        args = { query: `seats-aero-${searchTool}`, limit: 1 };
+        assert.ok(
+          seats,
+          "The primary fare tool must be usable in the next model request after load.",
+        );
+        next = seats;
+        args = search;
       } else if (toolResult.includes(availability)) {
         assert.match(toolResult, /miles_price.{1,8}60000.{1,16}remaining_seats.{1,8}2/u);
         assert.match(toolResult, /miles_price.{1,8}45000/u);
@@ -2550,14 +2550,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
           assert.doesNotMatch(context, /Award flights and points/u);
           checkedCompactedRequest = true;
         }
-        assert.ok(
-          lookup,
-          "Loaded Seats tools must be searchable without calling load_plugin again.",
-        );
-        next = lookup;
-        args = { query: `seats-aero-${searchTool}`, limit: 1 };
-      } else if (!toolResult?.includes(availability)) {
-        assert.ok(seats, "Tool search must restore the original Seats tool name.");
+        assert.ok(seats, "Restored Seats tool must be available without load_plugin.");
         next = seats;
         args = search;
       }

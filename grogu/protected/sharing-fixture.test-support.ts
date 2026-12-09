@@ -96,16 +96,18 @@ export async function createSharingFixture(
         throw new ProtectedError(401, "unauthorized", "Sign in.");
       }
 
+      const login = request.headers.get("x-test-login");
+      const ownerTest = subject === subjects.admin && login === "owner-test";
+      const ownerStorage = ownerTest && request.headers.get("x-grogu-owner-storage") === "owner";
       return {
         issuer,
         subject,
         kind: subject === subjects.development ? "development" : "human",
-        ...(subject === subjects.admin &&
-          request.headers.get("x-test-login") === "owner-test" && {
-            ownerTestLane: true as const,
-            storageSubject: subjects.development,
-          }),
-        sessionId: request.headers.get("x-test-login") ?? `session-${subject}`,
+        ...(ownerTest && {
+          ownerTestLane: true as const,
+          ...(!ownerStorage && { storageSubject: subjects.development }),
+        }),
+        sessionId: ownerStorage ? "owner-test-owner-storage" : (login ?? `session-${subject}`),
         expiresAt,
         assertCurrent() {},
         async revalidate() {},

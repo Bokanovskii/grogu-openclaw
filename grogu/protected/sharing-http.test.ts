@@ -7904,6 +7904,31 @@ void test("the reports grant returns only the member chat prefix they attached",
   assert.doesNotMatch(JSON.stringify(requestHealth), /Seats\.aero|Synthetic member/u);
   assert.deepEqual(await health(runId), requestHealth);
   assert.equal((await call("owner", "/admin/health")).status, 403);
+  const isolatedHeaders = { "x-test-login": "owner-test" };
+  const ownerStorageHeaders = { ...isolatedHeaders, "x-grogu-owner-storage": "owner" };
+  await ok(await call("admin", "/admin/health", { headers: isolatedHeaders }), 403);
+  const deniedPush = await ok(
+    await call(
+      "admin",
+      "/admin/push/test",
+      { method: "POST", headers: ownerStorageHeaders },
+      "owner-push-test-v1",
+    ),
+    403,
+  );
+  assert.equal(deniedPush.error.code, "owner_required");
+  const ownerHealth = await ok(
+    await call("admin", "/admin/health", { headers: ownerStorageHeaders }),
+  );
+  assert.ok(Array.isArray(ownerHealth.groups));
+  assert.deepEqual(
+    await ok(
+      await call("admin", `/admin/health?requestId=${healthRequestId}`, {
+        headers: ownerStorageHeaders,
+      }),
+    ),
+    requestHealth,
+  );
   const automationRunId = randomUUID();
   const privateRunId = randomUUID();
   const db = new DatabaseSync(databasePath);

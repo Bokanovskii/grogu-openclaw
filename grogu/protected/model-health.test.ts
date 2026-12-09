@@ -161,6 +161,43 @@ void test("a heartbeat cannot replace newer chat evidence and stale health expir
   assert.equal(health.status(), "unknown");
 });
 
+void test("native Sparky checks live authority once after resolving the key, before sending", async (t) => {
+  const signal = new AbortController().signal;
+  const revoked = new Error("Grant revoked while resolving the key");
+  let keyResolved = false;
+  let current = true;
+  let grantReads = 0;
+  const relay = prepareNativeSparkyRelay({
+    baseUrl: "https://sparky.example/v1",
+    model: "fixture",
+    async resolveCredential() {
+      keyResolved = true;
+      current = false;
+      return "fixture";
+    },
+  });
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    assert.fail("The request crossed a revoked grant."),
+  );
+  const authority = {
+    assertCurrent() {},
+    async revalidate() {
+      grantReads++;
+      if (!current) {
+        throw revoked;
+      }
+    },
+  };
+  const payload = JSON.stringify({
+    model: "fixture",
+    messages: [{ role: "user", content: "Synthetic prompt" }],
+  });
+  await assert.rejects(relay(payload, authority, signal), revoked);
+  assert.equal(keyResolved, true);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(grantReads, 1);
+});
+
 void test("model health flags offered models with a recent majority of unavailable turns", async (t) => {
   const home = path.resolve(".artifacts", `model-health-${randomUUID()}`);
   const stateDir = path.join(home, "state");

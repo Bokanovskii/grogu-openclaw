@@ -2470,6 +2470,9 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
         next = loader;
         args = { name: "travel", skill: "award-flights" };
       } else if (seesAwardSkill && providerReady) {
+        assert.match(toolResult, /By default, show the shortlist in the chat as a Markdown table/u);
+        assert.match(toolResult, /Create an HTML file only if the member asks/u);
+        assert.doesNotMatch(toolResult, /Before replying, call/u);
         assert.match(toolResult, /Cached Seats\.aero availability/u);
         assert.match(toolResult, /may be out of date/u);
         assert.match(toolResult, /live search can confirm/u);

@@ -250,9 +250,24 @@ test("native sends forward the logical journal turn ID separately from the promp
   }
 });
 
-test("a blank final message after tools fails as no_response instead of reusing narration", async (t) => {
+test("blank or absent final messages after tools fail as no_response instead of reusing narration", async (t) => {
   const cases = [
     { name: "settled", events: [], settled: true },
+    { name: "settled without a final event", events: [], settled: true, absent: true },
+    {
+      name: "declared tool never started",
+      events: [],
+      settled: undefined,
+      absent: true,
+      missingTool: true,
+    },
+    {
+      name: "tools start after narration without declared calls",
+      events: [],
+      settled: true,
+      absent: true,
+      undeclared: true,
+    },
     {
       name: "filtered",
       events: [{ type: "assistant.usage", data: { finishReason: "content_filter" } }],
@@ -264,7 +279,7 @@ test("a blank final message after tools fails as no_response instead of reusing 
       settled: undefined,
     },
   ];
-  for (const { name, events, settled } of cases) {
+  for (const { name, events, settled, absent, undeclared, missingTool } of cases) {
     await t.test(name, async (subtest) => {
       let emit;
       subtest.mock.method(CopilotClient.prototype, "createSession", async () => ({
@@ -274,17 +289,28 @@ test("a blank final message after tools fails as no_response instead of reusing 
           return () => {};
         },
         async sendAndWait() {
-          emit({
+          const narration = {
             type: "assistant.message",
             data: {
               content: "web_fetch received an error (HTTP 404).",
-              toolRequests: [{ toolCallId: "call" }],
+              ...(undeclared
+                ? {}
+                : {
+                    toolRequests: [
+                      { toolCallId: "call" },
+                      ...(missingTool ? [{ toolCallId: "missing" }] : []),
+                    ],
+                  }),
             },
-          });
+          };
+          emit(narration);
           emit({ type: "tool.execution_start", data: { toolCallId: "call" } });
           emit({ type: "tool.execution_complete", data: { toolCallId: "call" } });
           for (const event of events) {
             emit(event);
+          }
+          if (absent) {
+            return narration;
           }
           const final = { type: "assistant.message", data: { content: "" } };
           emit(final);

@@ -61,8 +61,24 @@ On the networked native route, the SDK owns `web_fetch`. The host provides
 `web_search`. The session can also search public pages through its guest browser.
 Before a GitHub-backed spare reports ready, it initializes the SDK's MCP host
 and tool catalog. SDK 2.0.4 does this work even with the GitHub server disabled.
+Moving it out of preparation added about two seconds to the first Send in
+live fresh chats, even when a warm worker was available.
 This preparation does not send a model request or attach optional connectors.
 Send binds the current turn's host tools to that same session.
+
+The offline CI gate runs the real SDK client against a fake RPC transport.
+It charges 500 ms of simulated time to each of three preparation calls.
+Fresh and reopened workers must finish those calls before `ready`.
+After `ready`, the first delta must arrive within 100 ms of simulated time.
+Turn-bound tool binding and a selected model change remain valid.
+A fresh journal must save and acknowledge the first message before inference.
+The gate also runs host tests for spare preparation, claim, restore, and refill.
+The isolated owner HTTP test checks that scheduled runs do not claim a spare.
+
+Requalify fresh and reopened live latency when changing the SDK pin.
+The offline guard detects RPC changes and misplaced calls, but does not measure
+SDK internals or provider latency.
+
 The SDK can vary built-in tools by model. Compare dispatch inventories only
 for the same effective provider, model, and phase. Contrast automation-only
 tools separately. GitHub repository tools remain excluded for every model.

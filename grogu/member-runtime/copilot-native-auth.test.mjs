@@ -2216,7 +2216,7 @@ test("the native socket stops SDK startup if the host disconnects before admissi
   assert.equal(stop.mock.callCount(), 1);
 });
 
-test("an exact warm journal prepares the SDK catalog before Send without starting connectors or inference", async (t) => {
+test("cold, refused, and cancelled journal opens do not prepare a tool catalog", async (t) => {
   const opening = {
     type: "open",
     sessionId: "07aa519e-2baa-4f44-a60c-a432e7c101c9",
@@ -2224,35 +2224,20 @@ test("an exact warm journal prepares the SDK catalog before Send without startin
     github: { kind: "member-oauth", token: "gho_syntheticfixture" },
     sparky: null,
   };
-  for (const mode of ["cold", "ready", "missing", "cancelled"]) {
+  for (const mode of ["cold", "missing", "cancelled"]) {
     await t.test(mode, async (subtest) => {
-      let clock = 0;
-      subtest.mock.method(performance, "now", () => clock);
       const started = Promise.withResolvers();
       const catalog = Promise.withResolvers();
       subtest.mock.method(CopilotClient.prototype, "start", async () => {});
       subtest.mock.method(CopilotClient.prototype, "stop", async () => {
         catalog.resolve({ list: [{ id: opening.model }] });
       });
-      const list = subtest.mock.fn(async () => {
-        assert.equal(mode, "ready");
-        clock += 20;
-      });
-      const initializeAndValidate = subtest.mock.fn(async () => {
-        assert.equal(list.mock.callCount(), 1);
-        clock += 30;
-      });
-      const sendAndWait = subtest.mock.fn(async () => {
-        assert.equal(initializeAndValidate.mock.callCount(), 1);
-        return { data: { content: "Synthetic warm reply." } };
-      });
+      const list = subtest.mock.fn(() => assert.fail("Do not prepare MCP for this journal."));
       subtest.mock.method(CopilotClient.prototype, "createSession", async () =>
         assert.fail("Do not replace the restored journal with a new session."),
       );
       const resume = subtest.mock.method(CopilotClient.prototype, "resumeSession", async () => ({
         disconnect: async () => {},
-        setTools: async () => {},
-        on: () => () => {},
         rpc: {
           model: {
             list() {
@@ -2260,20 +2245,14 @@ test("an exact warm journal prepares the SDK catalog before Send without startin
               started.resolve();
               return catalog.promise;
             },
-            switchTo: async () => ({ modelId: opening.model }),
           },
-          mcp: {
-            list,
-            startServer: () => assert.fail("Do not start optional connectors before use."),
-          },
-          tools: { initializeAndValidate },
+          mcp: { list },
         },
-        sendAndWait,
       }));
       const directory = await mkdtemp(join(tmpdir(), "native-warm-journal-"));
       subtest.after(() => rm(directory, { recursive: true, force: true }));
       const { send, receive, worker, disconnect } = await nativeSocketFixture(subtest, {
-        retainedState: { directory, resume: true, journal: mode === "ready" },
+        retainedState: { directory, resume: true },
       });
       if (mode === "cold") {
         send(opening);
@@ -2306,7 +2285,7 @@ test("an exact warm journal prepares the SDK catalog before Send without startin
       if (mode === "cancelled") {
         disconnect();
         assert.equal((await observed).frame, undefined);
-      } else if (mode === "missing") {
+      } else {
         catalog.resolve({ list: [{ id: "different-model" }] });
         assert.deepEqual((await observed).frame, {
           type: "prepareFailed",
@@ -2314,41 +2293,191 @@ test("an exact warm journal prepares the SDK catalog before Send without startin
         });
         send({ type: "close" });
         await worker;
-      } else {
-        clock += 70;
-        catalog.resolve({ list: [{ id: opening.model }] });
-        const result = await observed;
-        try {
-          assert.ifError(result.error);
-          assert.equal(result.frame.prepareSdk, true);
-          assert.equal(list.mock.callCount(), 1);
-          assert.equal(initializeAndValidate.mock.callCount(), 1);
-          assert.equal(sendAndWait.mock.callCount(), 0);
-          assert.equal(result.frame.openTiming?.modelCatalogMs, 70);
-          assert.equal(result.frame.openTiming?.githubMcpMs, 20);
-          assert.equal(result.frame.openTiming?.githubToolsMs, 30);
-          send({
-            type: "turn",
-            turnId: "first",
-            model: opening.model,
-            prompt: "Continue.",
-            tools: [],
-          });
-          const reply = await receive();
-          assert.equal(reply.type, "complete");
-          assert.equal(reply.text, "Synthetic warm reply.");
-        } finally {
-          send({ type: "close" });
-          await worker;
-        }
       }
       assert.equal(resume.mock.callCount(), 1);
       assert.equal(resume.mock.calls[0].arguments[0], opening.sessionId);
       assert.equal(resume.mock.calls[0].arguments[1].configDirectory, directory);
       assert.deepEqual(resume.mock.calls[0].arguments[1].mcp?.disabledServers, ["github"]);
-      assert.equal(list.mock.callCount(), mode === "ready" ? 1 : 0);
-      assert.equal(initializeAndValidate.mock.callCount(), mode === "ready" ? 1 : 0);
-      assert.equal(sendAndWait.mock.callCount(), mode === "ready" ? 1 : 0);
+      assert.equal(list.mock.callCount(), 0);
+    });
+  }
+});
+
+test("fresh and reopened warm workers keep expensive SDK calls out of Send", async (t) => {
+  const sdkPackage = new URL("../package.json", import.meta.resolve("@microsoft/copilot-sdk"));
+  assert.equal(
+    JSON.parse(await readFile(sdkPackage, "utf8")).version,
+    "2.0.4",
+    "Qualify the new SDK's first-turn preparation before updating this version pin.",
+  );
+  const model = "gpt-6-luna";
+  const prep = ["session.model.list", "session.mcp.list", "session.tools.initializeAndValidate"];
+  for (const resume of [false, true]) {
+    await t.test(resume ? "reopened" : "fresh", async (subtest) => {
+      const directory = await mkdtemp(join(tmpdir(), "native-warm-send-"));
+      subtest.after(() => rm(directory, { recursive: true, force: true }));
+      const [sessionId, turnId, clientTurnId, messageId] = Array.from({ length: 4 }, randomUUID);
+      let clock = 0;
+      subtest.mock.method(performance, "now", () => clock);
+      const calls = [];
+      const stages = prep.map(() => ({
+        started: Promise.withResolvers(),
+        finish: Promise.withResolvers(),
+      }));
+      let committed = false;
+      const emitAnswer = () => {
+        // oxlint-disable-next-line eslint/no-underscore-dangle -- Emit through the SDK's event transport boundary.
+        session._dispatchEvent({
+          type: "assistant.message_delta",
+          data: { messageId, deltaContent: "PONG" },
+        });
+        const reply = { type: "assistant.message", data: { messageId, content: "PONG" } };
+        // oxlint-disable-next-line eslint/no-underscore-dangle -- Emit through the SDK's event transport boundary.
+        session._dispatchEvent(reply);
+        return reply;
+      };
+      const session = new CopilotSession(sessionId, {
+        async sendRequest(method, params) {
+          calls.push({ method, at: clock });
+          const stage = prep.indexOf(method);
+          if (stage !== -1) {
+            assert.equal(clock, stage * 500, "The prior preparation RPC must have completed.");
+            stages[stage].started.resolve();
+            await stages[stage].finish.promise;
+            clock += 500;
+          }
+          switch (method) {
+            case "session.model.list":
+              return { list: [{ id: model }] };
+            case "session.mcp.list":
+              return { servers: [] };
+            case "session.tools.initializeAndValidate":
+              return {};
+            case "session.model.switchTo":
+              return { modelId: params.modelId };
+            case "session.tools.set":
+              return {};
+            case "session.sendMessages":
+              assert.equal(params.clientTurnId, clientTurnId);
+              if (params.messages.length) {
+                assert.equal(params.maxToolTurns, 0);
+              } else {
+                assert.ok(committed, "Inference must wait for the host's journal commit.");
+                emitAnswer();
+              }
+              return { messageIds: [messageId] };
+            case "session.sendAndWait":
+              return { response: emitAnswer(), aborted: false };
+            case "session.tools.getCurrentMetadata":
+            case "session.metadata.getContextAttribution":
+              return {};
+            default:
+              assert.fail(`Unexpected SDK request: ${method}`);
+          }
+        },
+      });
+      subtest.mock.method(CopilotClient.prototype, "start", async () => {});
+      subtest.mock.method(CopilotClient.prototype, "stop", async () => {});
+      subtest.mock.method(session, "disconnect", async () => {});
+      subtest.mock.getter(CopilotClient.prototype, "rpc", () => ({
+        sessions: {
+          async save({ sessionId: saved }) {
+            assert.equal(saved, sessionId);
+            calls.push({ method: "sessions.save", at: clock });
+          },
+        },
+      }));
+      subtest.mock.method(CopilotClient.prototype, "createSession", async (config) => {
+        assert.equal(resume, false);
+        assert.equal(config.sessionId, sessionId);
+        assert.deepEqual(config.mcp.disabledServers, ["github"]);
+        return session;
+      });
+      subtest.mock.method(CopilotClient.prototype, "resumeSession", async (id, config) => {
+        assert.equal(resume, true);
+        assert.equal(id, sessionId);
+        assert.equal(config.configDirectory, directory);
+        assert.deepEqual(config.mcp.disabledServers, ["github"]);
+        return session;
+      });
+      const { send, receive, worker } = await nativeSocketFixture(subtest, {
+        retainedState: { directory, resume, journal: true },
+      });
+      try {
+        const readiness = receive();
+        send({
+          type: "open",
+          sessionId,
+          model,
+          github: { kind: "member-oauth", token: "gho_syntheticfixture" },
+          sparky: null,
+          prepareSdk: true,
+        });
+        for (const { started, finish } of stages) {
+          assert.equal(
+            await Promise.race([started.promise.then(() => "building"), readiness]),
+            "building",
+          );
+          finish.resolve();
+        }
+        assert.deepEqual(
+          calls,
+          prep.map((method, index) => ({ method, at: index * 500 })),
+        );
+        const ready = await readiness;
+        assert.equal(ready.prepareSdk, true);
+        assert.equal(ready.openTiming?.guestOpenMs, 1500);
+        assert.equal(ready.openTiming?.githubToolsMs, 500);
+
+        const sentAt = clock;
+        send({
+          type: "turn",
+          turnId,
+          clientTurnId,
+          ...(!resume && { commitFirstMessage: true }),
+          model: resume ? "claude-haiku-5.5" : model,
+          prompt: "Reply PONG.",
+          tools: [],
+        });
+        if (!resume) {
+          const saved = await receive();
+          assert.equal(saved.type, "firstMessageSaved");
+          assert.equal(saved.messageId, messageId);
+          committed = true;
+          send({ type: "firstMessageCommitted", turnId, messageId });
+        }
+        const delta = await receive();
+        assert.equal(delta.type, "delta");
+        assert.equal(delta.text, "PONG");
+        assert.ok(clock - sentAt < 100, "Warm Send spent simulated time in SDK preparation.");
+        const complete = await receive();
+        assert.equal(complete.type, "complete");
+        assert.equal(complete.text, "PONG");
+        const sendCalls = calls.slice(prep.length).map(({ method }) => method);
+        assert.deepEqual(
+          sendCalls.filter(
+            (method) =>
+              ![
+                "session.tools.getCurrentMetadata",
+                "session.metadata.getContextAttribution",
+              ].includes(method),
+          ),
+          resume
+            ? ["session.model.switchTo", "session.tools.set", "session.sendAndWait"]
+            : [
+                "session.tools.set",
+                "session.sendMessages",
+                "sessions.save",
+                "session.sendMessages",
+              ],
+        );
+      } finally {
+        for (const { finish } of stages) {
+          finish.resolve();
+        }
+        send({ type: "close" });
+        await worker;
+      }
     });
   }
 });

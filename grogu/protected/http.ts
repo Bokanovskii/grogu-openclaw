@@ -13571,12 +13571,13 @@ export function createProtectedHttp(options: {
                   withRestore: (open, signal) =>
                     files(
                       (owned) =>
-                        open((worker) =>
+                        open((worker, _readWorkerFence, reservedLeaseId) =>
                           chats.prepareSdkJournalWarm({
                             authority: { ...authority, assertCurrent: assertWarmCurrent },
                             chatId: id,
                             expectedGeneration: journalGeneration,
                             worker,
+                            reservedLeaseId,
                             files: owned,
                           }),
                         ),
@@ -15873,6 +15874,7 @@ export function createProtectedHttp(options: {
                   "github-copilot",
                   undefined,
                   true,
+                  ownCopilotSpareBinding(account.authProfileId),
                 );
               }
               await warmCopilotAccount(account);

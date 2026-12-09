@@ -641,7 +641,8 @@ class Job:
 
         try:
             browser = self.request.get("language") == "browser"
-            if self.journal is not None:
+            unbound_journal = self.journal is not None and "sessionId" not in self.request["journal"]
+            if self.journal is not None and not unbound_journal:
                 if not self.journal_ready.wait(max(0, self.started + EXECUTION_SECONDS - time.monotonic())):
                     raise Refused("not-ready")
                 with self.lock:
@@ -684,7 +685,8 @@ class Job:
                     args += ["--mount", f"type=bind,src={path},dst=/run/grogu-copilot-state",
                              "--env=GROGU_NATIVE_SDK_CACHE=" + ("seed" if seed else "resume")]
                 if self.journal is not None:
-                    mode = "resume" if self.request["journal"]["restore"] else "seed"
+                    mode = ("unbound" if unbound_journal
+                            else "resume" if self.request["journal"]["restore"] else "seed")
                     args += ["--mount", f"type=bind,src={self.journal.root},dst=/run/grogu-copilot-state",
                              "--env=GROGU_NATIVE_SDK_JOURNAL=" + mode]
             if self.owner_turn:
@@ -1278,6 +1280,10 @@ class Engine:
         # Admission pins come from the trusted boot owner, never from private requests.
         image_label = command(docker("image", "inspect", "--format",
                                      '{{index .Config.Labels "ai.grogu.native-sdk-cache"}}', image))
+        self.account_preparation = bool(native_network) and command(docker(
+            "image", "inspect", "--format",
+            '{{index .Config.Labels "ai.grogu.native-account-preparation"}}', image,
+        )).strip() == b"1"
         if native_network:
             idle = IdleSdkState(Path("/run/grogu/native-sdk"))
             idle.recover()

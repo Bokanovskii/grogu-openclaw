@@ -877,8 +877,9 @@ function observeTools(
 
 export async function runNativeCopilotSocket(
   socket,
-  { traceSdk, retainedState, timingScratch } = {},
+  { traceSdk, retainedState: initialRetainedState, timingScratch } = {},
 ) {
+  let retainedState = initialRetainedState;
   const bufferedWarm = traceSdk === "buffer";
   const lifetime = new AbortController();
   const cancel = () => lifetime.abort();
@@ -898,6 +899,7 @@ export async function runNativeCopilotSocket(
   let active;
   let pendingImages;
   let githubToken;
+  let prefetchedGithub;
   let sdkTiming;
   let tracingSettled = false;
   let completedTurnId;
@@ -932,7 +934,9 @@ export async function runNativeCopilotSocket(
         process.stderr.write("Native SDK timing scratch is unavailable.\n");
       }
     }
-    runtime = prepareNativeCopilotRuntime(directory, sdkTiming?.telemetry);
+    if (!retainedState?.unbound) {
+      runtime = prepareNativeCopilotRuntime(directory, sdkTiming?.telemetry);
+    }
     let journalClosing = false;
     let historyOnly = false;
     let compaction;
@@ -950,10 +954,14 @@ export async function runNativeCopilotSocket(
         throw new Error("The SDK journal is still compacting.");
       }
       if (frame.type === "close") {
-        if (retainedState?.journal && (!session || turn || pendingImages)) {
+        if (
+          retainedState?.journal &&
+          !retainedState.unbound &&
+          (!session || turn || pendingImages)
+        ) {
           throw new Error("The native journal still has unsettled writes.");
         }
-        if (retainedState?.journal) {
+        if (retainedState?.journal && session) {
           await session.flushJournal();
         }
         journalClosing = true;
@@ -964,6 +972,37 @@ export async function runNativeCopilotSocket(
       }
       if (admissionFailed) {
         throw new Error("The native session could not open.");
+      }
+      if (frame.type === "prepareAccount") {
+        if (!retainedState?.unbound || prefetchedGithub || !frame.github) {
+          throw new Error("Invalid native account preparation.");
+        }
+        try {
+          runtime = prepareNativeCopilotRuntime(directory, sdkTiming?.telemetry, {
+            github: frame.github,
+            journalDirectory: retainedState.directory,
+          });
+          const cancelPreparation = addAbortListener(lifetime.signal, () => {
+            void runtime.stop().catch(() => undefined);
+          });
+          try {
+            await runtime.client.listModels();
+            lifetime.signal.throwIfAborted();
+          } finally {
+            cancelPreparation[Symbol.dispose]();
+          }
+        } catch (error) {
+          if (lifetime.signal.aborted) {
+            throw error;
+          }
+          await runtime?.stop();
+          writeFrame(socket, { type: "prepareFailed", phase: "model-catalog" });
+          admissionFailed = true;
+          continue;
+        }
+        prefetchedGithub = frame.github;
+        writeFrame(socket, { type: "accountPrepared" });
+        continue;
       }
       if (!session) {
         const openReceivedAt = performance.now();
@@ -980,9 +1019,26 @@ export async function runNativeCopilotSocket(
               frame.prepareSdk !== undefined)) ||
           (frame.historyCompaction !== undefined &&
             (frame.historyOnly !== true || frame.historyCompaction !== true)) ||
-          (frame.prepareSdk !== undefined && frame.prepareSdk !== true)
+          (frame.prepareSdk !== undefined && frame.prepareSdk !== true) ||
+          (retainedState?.unbound
+            ? !prefetchedGithub ||
+              frame.github?.kind !== prefetchedGithub.kind ||
+              frame.github.token !== prefetchedGithub.token ||
+              frame.sparky !== null ||
+              frame.prepareSdk !== true ||
+              frame.historyOnly !== undefined ||
+              typeof frame.journalRestore !== "boolean"
+            : frame.journalRestore !== undefined)
         ) {
           throw new Error("Invalid native session admission.");
+        }
+        if (retainedState?.unbound) {
+          retainedState = {
+            directory: retainedState.directory,
+            journal: true,
+            resume: frame.journalRestore,
+          };
+          prefetchedGithub = undefined;
         }
         historyOnly = frame.historyOnly === true;
         if (historyOnly) {
@@ -1781,7 +1837,7 @@ export async function runNativeCopilotSocket(
           process.exitCode = 1;
         });
     }
-    if (retainedState?.journal && !journalClosing) {
+    if (retainedState?.journal && !retainedState.unbound && !journalClosing) {
       throw new Error("The native journal did not receive a close request.");
     }
   } finally {
@@ -1814,7 +1870,7 @@ if (import.meta.main) {
     const mode = journalMode ?? cacheMode;
     if (
       (cacheMode !== undefined && journalMode !== undefined) ||
-      (mode !== undefined && mode !== "seed" && mode !== "resume")
+      (mode !== undefined && mode !== "seed" && mode !== "resume" && journalMode !== "unbound")
     ) {
       throw new Error("Invalid native SDK state mode.");
     }
@@ -1828,6 +1884,7 @@ if (import.meta.main) {
               directory: "/run/grogu-copilot-state",
               resume: mode === "resume",
               ...(journalMode !== undefined && { journal: true }),
+              ...(journalMode === "unbound" && { unbound: true }),
             },
       timingScratch: "/run/grogu-sdk-timing",
     });

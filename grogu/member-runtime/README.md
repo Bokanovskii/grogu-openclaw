@@ -150,6 +150,10 @@ checks the model and prepares the GitHub-backed tool catalog in parallel, then
 echoes `prepareSdk: true` in `ready` only after both finish. Ordinary opens omit
 the field. This does not send an inference request, open an inference socket, or
 prime a provider prompt cache.
+An idle Copilot spare can load its account's model catalog before a chat is
+chosen. That process has no SDK session until it binds one fresh journal or
+restores one exact saved journal. Account preparation alone does not permit
+claiming the worker, and it never runs inference.
 Native GitHub Copilot sessions use streaming HTTP for CAPI Responses instead
 of negotiating a WebSocket on the first turn after an open or resume. The
 transport stays the same on later turns; Sparky uses its separate provider.

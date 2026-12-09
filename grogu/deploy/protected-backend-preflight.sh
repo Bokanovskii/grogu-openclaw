@@ -47,7 +47,7 @@ run_guard() {
 require_candidate
 (
   cd -- "$checkout"
-  run_guard 'fresh and reopened warm workers|cold, refused, and cancelled' \
+  run_guard 'fresh and reopened warm workers|cold, refused, and cancelled|account-prepared worker' \
     grogu/member-runtime/copilot-native-auth.test.mjs
   run_guard 'native Main Send uses a restored spare|new focus hint prepares a lease|interactive spare claims reuse' \
     grogu/protected/member-scripts.test.ts \

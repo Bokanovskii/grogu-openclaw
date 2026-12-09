@@ -144,6 +144,7 @@ test("guest health performs a new readiness exchange after script startup withou
     if (request.op === "readiness" && refuse) {
       return { error: "not-ready" };
     }
+    return undefined;
   });
   try {
     await broker.start();
@@ -232,7 +233,7 @@ test("native Main Send uses a restored spare and refills the empty slot after se
         return { ready: true, bootGeneration, journalRouting: true };
       case "native.start":
         assert.equal(request.expectedBootGeneration, bootGeneration);
-        if (!request.journal?.restore) {
+        if (!request.journal || !("restore" in request.journal) || !request.journal.restore) {
           assert.ok(request.journal);
           emptyJobs.add(request.jobId);
           supersededWorkspace ??= request.workspaceId;
@@ -581,6 +582,170 @@ test("an exact restore can replace a cancelled warm open that allocated no works
   );
   assert.notEqual(openedIds[1], staleId);
   assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
+});
+
+test("a prepared account spare binds the selected journal in its existing workspace", async (t) => {
+  for (const revoked of [false, true]) {
+    await t.test(
+      revoked ? "revoked browser cannot bind" : "current browser restores once",
+      async (subtest) => {
+        const bootGeneration = randomUUID();
+        const sdkSessionId = randomUUID();
+        const generation = randomUUID();
+        const scope = invocation().scope;
+        const github = { kind: "member-oauth" as const, token: "gho_fixture" };
+        const accountPrepared = Promise.withResolvers<void>();
+        const data = Buffer.from("synthetic journal");
+        const manifest = {
+          bytes: data.length,
+          sha256: createHash("sha256").update(data).digest("hex"),
+        };
+        const { broker, calls, errors } = fixture(async (request) => {
+          switch (request.op) {
+            case "readiness.native":
+              return { ready: true, bootGeneration, warmAdmission: true };
+            case "readiness.nativeJournal":
+              return {
+                ready: true,
+                bootGeneration,
+                journalRouting: true,
+                accountPreparation: true,
+              };
+            case "native.start":
+              return { accepted: true };
+            case "native.journal.bind":
+              return { bound: true };
+            case "native.journal.restore":
+              return { nextOffset: request.chunk.totalBytes, complete: true };
+            case "native.exchange":
+              if (request.frame?.type === "prepareAccount") {
+                accountPrepared.resolve();
+                return { admitted: true, frame: { type: "accountPrepared" } };
+              }
+              return {
+                admitted: true,
+                frame:
+                  request.frame?.type === "open"
+                    ? { type: "ready", prepareSdk: true, retainedState: true }
+                    : null,
+              };
+            case "native.claim":
+              return { claimed: true };
+            default:
+              return undefined;
+          }
+        });
+        subtest.after(() => broker.shutdown());
+        broker.requestHot(
+          scope,
+          "account",
+          "fixture",
+          github,
+          undefined,
+          undefined,
+          { generation: null },
+          true,
+          "account",
+        );
+        await accountPrepared.promise;
+        assert.ok(!calls.some(({ op }) => op === "native.journal.bind" || op === "native.claim"));
+        const revokedError = new Error("Browser authority was revoked.");
+        broker.requestHot(
+          {
+            ...scope,
+            async revalidate() {
+              if (revoked) {
+                throw revokedError;
+              }
+            },
+          },
+          "browser",
+          "fixture",
+          github,
+          undefined,
+          undefined,
+          {
+            generation,
+            withRestore: (open) =>
+              open(async (worker, _, reservedLeaseId) => {
+                assert.ok(reservedLeaseId);
+                return {
+                  leaseId: reservedLeaseId,
+                  sdkSessionId,
+                  lease: {
+                    ...worker,
+                    leaseId: reservedLeaseId,
+                    profileId: scope.memberId,
+                    chatId: scope.sessionId,
+                    lifecycleRevision: randomUUID(),
+                    expected: { generation, sdkSessionId },
+                  },
+                  restore: {
+                    files: [
+                      { name: "events.jsonl", ...manifest },
+                      { name: "workspace.yaml", ...manifest },
+                    ],
+                    async read() {
+                      return { data, totalBytes: data.length, eof: true };
+                    },
+                  },
+                };
+              }),
+          },
+          true,
+          "account",
+        );
+        const hot = await broker.takeReadyHot(
+          scope,
+          "browser",
+          "another-model",
+          github,
+          undefined,
+          generation,
+          "account",
+        );
+        if (revoked) {
+          assert.equal(hot.outcome, "no-lease");
+          assert.deepEqual(errors, [revokedError]);
+          assert.ok(!calls.some(({ op }) => op === "native.journal.bind" || op === "native.claim"));
+          assert.ok(calls.some(({ op }) => op === "workspace.close"));
+          return;
+        }
+        assert.equal(hot.outcome, "ready", errors.map((error) => String(error)).join("\n"));
+        try {
+          assert.equal(await hot.session.claim(scope), true);
+          assert.deepEqual(errors, []);
+          const start = calls.find((call) => call.op === "native.start");
+          const bind = calls.find((call) => call.op === "native.journal.bind");
+          assert.ok(start?.journal && bind);
+          assert.deepEqual(start.journal, { leaseId: bind.leaseId });
+          assert.equal(start.workspaceId, bind.workspaceId);
+          assert.equal(start.jobId, bind.jobId);
+          assert.equal(bind.sessionId, sdkSessionId);
+          assert.equal(hot.session.restoredJournal?.restoredLease.leaseId, bind.leaseId);
+          assert.equal(calls.filter(({ op }) => op === "workspace.open").length, 1);
+          const phases = calls.flatMap((call) => {
+            if (call.op === "native.exchange" && call.frame) {
+              return [call.frame.type];
+            }
+            return call.op.startsWith("native.journal.") || call.op === "native.claim"
+              ? [call.op]
+              : [];
+          });
+          assert.deepEqual(phases, [
+            "prepareAccount",
+            "native.journal.bind",
+            "native.journal.restore",
+            "native.journal.restore",
+            "open",
+            "native.claim",
+          ]);
+        } finally {
+          await hot.session.close();
+        }
+      },
+    );
+  }
 });
 
 test("Main journal resume refusal names the SDK reopen failure and retires the workspace", async () => {

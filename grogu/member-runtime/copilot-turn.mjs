@@ -656,19 +656,37 @@ export async function runCopilotTurn({ directory, model, baseUrl, tools = [], ..
   );
 }
 
-function nativeClient(directory, telemetry, mode, journalDirectory) {
+function nativeGithubCredentialToken(github) {
+  const pattern =
+    github?.kind === "member-oauth"
+      ? /^gh[ou]_[A-Za-z0-9]+$/u
+      : github?.kind === "delegated-copilot"
+        ? /^github_pat_[A-Za-z0-9_]+$/u
+        : null;
+  const token = github?.token;
+  return pattern && typeof token === "string" && token.length <= 512 && pattern.test(token)
+    ? token
+    : undefined;
+}
+
+function nativeClient(directory, telemetry, mode, journalDirectory, token) {
   const baseDirectory =
     journalDirectory ?? (process.env.GROGU_NATIVE_CHAT_WORKSPACE === "1" ? homedir() : directory);
   return new CopilotClient({
     mode: mode ?? "coding-agent",
     runtime: RuntimeConnection.forInProcess({ baseDirectory }),
-    github: { useLoggedInUser: false },
+    github: { useLoggedInUser: false, ...(token && { token }) },
     ...(telemetry && { observability: { telemetry } }),
   });
 }
 
-export function prepareNativeCopilotRuntime(directory, telemetry) {
-  const client = nativeClient(directory, telemetry);
+export function prepareNativeCopilotRuntime(directory, telemetry, account) {
+  const { github, journalDirectory } = account ?? {};
+  const token = nativeGithubCredentialToken(github);
+  if (github && !token) {
+    throw new Error("Native Copilot requires the credential for its admitted GitHub account.");
+  }
+  const client = nativeClient(directory, telemetry, undefined, journalDirectory, token);
   const startedAt = performance.now();
   const readiness = client.start().then(
     () => ({ ready: true, elapsed: performance.now() - startedAt }),
@@ -705,13 +723,7 @@ export async function createNativeCopilotSession({
   onOpenTiming,
 }) {
   sessionSignal.throwIfAborted();
-  const pattern =
-    github?.kind === "member-oauth"
-      ? /^gh[ou]_[A-Za-z0-9]+$/u
-      : github?.kind === "delegated-copilot"
-        ? /^github_pat_[A-Za-z0-9_]+$/u
-        : null;
-  const token = github?.token;
+  const token = nativeGithubCredentialToken(github);
   if (
     (historyCompaction === true && !historyOnly) ||
     (historyOnly
@@ -719,8 +731,7 @@ export async function createNativeCopilotSession({
         Number(Boolean(github)) + Number(Boolean(sparky)) !== Number(Boolean(historyCompaction)) ||
         prepareSdk
       : !github && !sparky) ||
-    (github &&
-      (!pattern || typeof token !== "string" || token.length > 512 || !pattern.test(token)))
+    (github && !token)
   ) {
     throw new Error("Native Copilot requires the credential for its admitted GitHub account.");
   }

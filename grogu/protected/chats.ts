@@ -1406,6 +1406,7 @@ export function createProtectedChats(options: {
       chatId: string;
       expectedGeneration: string;
       worker: SdkJournalWorkerFence;
+      reservedLeaseId?: string;
       files: Pick<AuthorizedUserFiles, "assertCurrent" | "read">;
     }) {
       const { authority, chatId, files } = input;
@@ -1427,7 +1428,7 @@ export function createProtectedChats(options: {
       }
       const lease: SdkJournalLease = {
         ...input.worker,
-        leaseId: randomUUID(),
+        leaseId: input.reservedLeaseId ?? randomUUID(),
         profileId: authority.profileId,
         chatId,
         lifecycleRevision: entry.lifecycleRevision,

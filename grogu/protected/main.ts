@@ -20,6 +20,7 @@ import {
 } from "./deployment-control.js";
 import { readSettingsJson } from "./deployment-settings.js";
 import { ProtectedError, publicError } from "./errors.js";
+import { hasCandidateLaneSettings, withProtectedLoopbackOwner } from "./loopback-owner.js";
 import { createProtectedScriptBroker } from "./member-scripts.js";
 import { createProtectedMemberWorkerAcceptance } from "./member-worker-acceptance.js";
 import { MemberWorkerFailure } from "./member-worker-contract.js";
@@ -153,6 +154,11 @@ async function startProtectedRuntimeWithEntries({
     throw error;
   }
   startupTrace.mark("protected.distribution-and-state-owner");
+  if (behindReleaseEntry && hasCandidateLaneSettings(settings)) {
+    throw new ProtectedStartupError(
+      "The candidate proof lane settings are not allowed behind the release entry.",
+    );
+  }
   if (settings.stateDir !== stateDir) {
     throw new ProtectedStartupError(
       "Protected runtime settings do not match the admitted state directory.",
@@ -321,7 +327,7 @@ async function startProtectedRuntimeWithEntries({
   const invitePolicySupported =
     settings.ownerSubject !== undefined && (await supportsProtectedInvitePolicy());
   const policySync = createProtectedInviteAwarePolicySync(stateDir, invitePolicySupported);
-  const verifyIdentity = createCloudflareAccessVerifier({
+  const accessVerifier = createCloudflareAccessVerifier({
     issuer: accessIssuer,
     audience: accessAudience,
     isAllowed: ({ subject }) => allowed.has(subject),
@@ -342,6 +348,15 @@ async function startProtectedRuntimeWithEntries({
         : undefined,
     origin,
   });
+  const verifyIdentity =
+    settings.loopbackOwnerDigest && settings.ownerSubject
+      ? withProtectedLoopbackOwner(accessVerifier, {
+          digest: settings.loopbackOwnerDigest,
+          issuer: accessIssuer,
+          ownerSubject: settings.ownerSubject,
+          isAllowed: ({ subject }) => allowed.has(subject),
+        })
+      : accessVerifier;
   const models = await Promise.all(
     [sparky, copilot].map(async (model) => {
       if (model.provider === "sparky") {
@@ -404,7 +419,7 @@ async function startProtectedRuntimeWithEntries({
   const scripts = createProtectedScriptBroker({
     enabled: settings.memberScripts === true,
     ownerCopilotEnabled,
-    control: createMemberWorkerControl(),
+    control: createMemberWorkerControl(settings.memberWorkerEndpoint),
     onCleanupError: (error) => {
       const reason =
         error instanceof MemberWorkerFailure
@@ -806,11 +821,15 @@ async function startProtectedRuntimeWithEntries({
       }
     },
   );
-  server.listen(behindReleaseEntry ? port + 2 : port, "127.0.0.1", () => {
-    scheduler.record("listenerMs");
-    startupTrace.mark("ready");
-    listenerReady.resolve();
-  });
+  server.listen(
+    settings.candidatePort ?? (behindReleaseEntry ? port + 2 : port),
+    "127.0.0.1",
+    () => {
+      scheduler.record("listenerMs");
+      startupTrace.mark("ready");
+      listenerReady.resolve();
+    },
+  );
 }
 
 function failProtectedStartup(error: unknown): never {

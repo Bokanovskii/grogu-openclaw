@@ -2,6 +2,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
+import { isLoopbackPeer, protectedLoopbackPeerHeader } from "./loopback-owner.js";
 
 export type OnProtectedResponseSettled = (release: () => void) => void;
 
@@ -94,9 +95,12 @@ export function createProtectedServer(
       const method = incoming.method ?? "GET";
       const headers = new Headers();
       for (const [name, value] of Object.entries(incoming.headers)) {
-        if (typeof value === "string") {
+        if (typeof value === "string" && name !== protectedLoopbackPeerHeader) {
           headers.set(name, value);
         }
+      }
+      if (isLoopbackPeer(incoming.socket.remoteAddress)) {
+        headers.set(protectedLoopbackPeerHeader, "1");
       }
       const hasBody = method !== "GET" && method !== "HEAD";
       const request = new Request(`${origin}${incoming.url}`, {

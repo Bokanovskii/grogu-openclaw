@@ -965,6 +965,17 @@ Before installation, make sure that `nativeHostSend.realHostSend` and `diskRemov
 are `true`. Match the receipt's host commit, backend archive hash, and worker media
 seal to the planned release. A readiness receipt or a Python-built request is not enough.
 
+For the candidate proof lane, append `--serve` instead. After the replacement
+guest is ready, the proof prints `{"candidateWorker": "ready", "endpoint": ...}`
+and keeps the guest up for a separate candidate host on that private socket.
+Run it as the same user as that host: the host admits only a socket and stage
+directory that its own user owns with no group or other access. Stop it with
+SIGTERM. It then removes the disposable disk and prints a `candidateServe`
+receipt with `diskRemoved: true`. Use
+[grogu/deploy/candidate-proof-lane.mjs](../deploy/candidate-proof-lane.mjs)
+rather than running this mode by hand; see
+[Candidate proof lane](README.md#candidate-proof-lane).
+
 Native media can advertise `sdkCache: true` in `readiness.native`. Only a
 checksum-pinned runtime image with the cache support label enables it. Older
 images stay cold. The host then requests an idle cache for eligible text

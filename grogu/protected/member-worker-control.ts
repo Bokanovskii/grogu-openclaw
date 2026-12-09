@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createConnection } from "node:net";
+import { dirname } from "node:path";
 import process from "node:process";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -21,7 +22,7 @@ import {
 // launchd creates the socket only where the worker account (498) may create files.
 // That directory is root-owned, worker-group writable, and traversable by the client.
 const endpointDirectory = "/private/var/db/ai.grogu.member-worker-socket";
-const endpoint = `${endpointDirectory}/control.sock`;
+const launchdEndpoint = `${endpointDirectory}/control.sock`;
 const workerGroup = 498;
 const frameLimit = 96 * 1024;
 const phaseMilliseconds = 5000;
@@ -82,11 +83,33 @@ function unavailable(message: string): never {
   throw new ProtectedError(503, "script_transport_unavailable", message);
 }
 
-async function inspectEndpoint(uid: number, gid: number, assertCurrent: () => void) {
+async function inspectPrivateEndpoint(path: string, uid: number, assertCurrent: () => void) {
+  const directory = await lstat(dirname(path));
+  assertCurrent();
+  if (!directory.isDirectory() || directory.uid !== uid || (directory.mode & 0o077) !== 0) {
+    unavailable("The script worker endpoint has unconfirmed directory custody.");
+  }
+  const stat = await lstat(path);
+  assertCurrent();
+  if (!stat.isSocket() || stat.uid !== uid || (stat.mode & 0o077) !== 0) {
+    unavailable("The script worker endpoint has unconfirmed protected-service custody.");
+  }
+  return stat;
+}
+
+async function inspectEndpoint(
+  uid: number,
+  gid: number,
+  assertCurrent: () => void,
+  privateEndpoint: string | undefined,
+) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       (async () => {
+        if (privateEndpoint) {
+          return await inspectPrivateEndpoint(privateEndpoint, uid, assertCurrent);
+        }
         for (const path of ["/", "/private", "/private/var", "/private/var/db"]) {
           const directory = await lstat(path);
           assertCurrent();
@@ -104,7 +127,7 @@ async function inspectEndpoint(uid: number, gid: number, assertCurrent: () => vo
         ) {
           unavailable("The script worker endpoint has unconfirmed directory custody.");
         }
-        const stat = await lstat(endpoint);
+        const stat = await lstat(launchdEndpoint);
         assertCurrent();
         if (
           !stat.isSocket() ||
@@ -172,8 +195,13 @@ function parseFrame(bytes: Buffer): unknown {
   return value;
 }
 
-/** Fixed launchd endpoint custody is separate from native getpeereid authentication. */
-export function createMemberWorkerControl(): MemberWorkerControl {
+/**
+ * Fixed launchd endpoint custody is separate from native getpeereid authentication. A candidate
+ * proof lane passes its disposable guest's socket, which must sit in a private directory owned by
+ * this service user.
+ */
+export function createMemberWorkerControl(privateEndpoint?: string): MemberWorkerControl {
+  const endpoint = privateEndpoint ?? launchdEndpoint;
   const uid = process.getuid?.();
   const gid = process.getgid?.();
   let active = 0;
@@ -312,7 +340,7 @@ export function createMemberWorkerControl(): MemberWorkerControl {
       active++;
       activeWarm += Number(background);
       try {
-        const before = await inspectEndpoint(uid, gid, admitted);
+        const before = await inspectEndpoint(uid, gid, admitted, privateEndpoint);
         admitted();
         const body = Buffer.from(JSON.stringify(request), "utf8");
         if (!body.length || body.length > frameLimit) {

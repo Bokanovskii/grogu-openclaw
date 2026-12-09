@@ -1476,13 +1476,7 @@ export async function createNativeCopilotSession({
             installedSkills.delete(key);
             continue;
           }
-          const guidance = await Promise.race([
-            setup.promise,
-            loadPlugin.handler({ name, skill }, { signal }),
-          ]);
-          if (name !== preloadSkill) {
-            promptContext = [promptContext, guidance].filter(Boolean).join("\n\n");
-          }
+          await Promise.race([setup.promise, loadPlugin.handler({ name, skill }, { signal })]);
         }
         clearTimeout(setupTimer);
         setupCancellation[Symbol.dispose]();

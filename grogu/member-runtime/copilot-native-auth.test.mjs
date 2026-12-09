@@ -2498,7 +2498,7 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
       }
     } else if (userText.includes("Continue award lookup")) {
       if (!result) {
-        assert.match(userText, /Award flights and points/u);
+        assert.doesNotMatch(userText, /Award flights and points/u);
         assert.ok(
           lookup,
           "Loaded Seats tools must be searchable without calling load_plugin again.",

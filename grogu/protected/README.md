@@ -5934,7 +5934,7 @@ Travel ships with two skills and the dashboard template in
 discovers Seats.aero tools when a native Copilot turn loads the Award flights
 skill. Loading the Travel dashboard skill does not contact Seats.aero.
 After a successful plugin skill load, later eligible journal turns in the same
-chat restore its guidance and tools before inference. The journal keeps only
+chat restore its tools before inference without repeating the skill text. The journal keeps
 the plugin and skill identities for restoration, not connector authority or
 credentials. Deploy the host and worker together so both accept the list.
 Award results appear in the chat by default; the skill uses the dashboard

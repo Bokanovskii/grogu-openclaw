@@ -4061,8 +4061,10 @@ For a fresh journal, `sdkSendMs` precedes the SDK's first-message admission.
 host clock, `nativeFirstMessageCommitStarted` and
 `nativeFirstMessageCommitSettled` bracket the journal read and durable commit.
 `nativeFirstMessageJournalPublishStarted` and
-`nativeFirstMessageJournalPublishSettled` isolate journal publication and
-re-admission within that interval.
+`nativeFirstMessageJournalPublishSettled` isolate durable journal publication.
+The worker continues only after the host acknowledges the saved message.
+The host reads the checkpoint back and admits the final journal write when
+the reply is ready, not before inference.
 These offsets and span start times share one clock. The SDK's transport
 spans can report HTTP response headers. The pinned SDK does not expose native
 WebSocket handshake or first raw frame timing; missing spans cannot be used to

@@ -136,12 +136,22 @@ test("a first SDK message creates the recoverable chat before its reply is publi
   const selected = selectMainAutomationLedgerPosts(posts, 0);
   assert.deepEqual(selected.posts, posts.slice(2));
   assert.ok(admitted.publishFirstMessage);
+  const read = files.read.bind(files);
+  const journalReads = t.mock.method(files, "read", (...args: Parameters<typeof read>) =>
+    read(...args),
+  );
   await admitted.publishFirstMessage(first.manifest, first.read, {
     messageId,
     requestId,
     userText,
     mainPostSequence: selected.through,
   });
+  assert.equal(
+    journalReads.mock.calls.filter(({ arguments: [name] }) => name.includes("/events.jsonl/"))
+      .length,
+    1,
+    "First-message acknowledgment must not read back the verified checkpoint.",
+  );
   const savedCheckpoint = await chats.readEntry(authority, chatId);
   const highWaterMark = savedCheckpoint.protectedSdkJournal?.importedIdentities?.find(
     ([, item]) => item.id === messageId,

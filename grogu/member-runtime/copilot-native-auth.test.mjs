@@ -1616,6 +1616,57 @@ test("a journal worker restores imported Main history and truncates only the sel
   assert.ok((await read(second)).some(({ id }) => id === user.id));
 });
 
+test("native Sparky keeps the provider exchange bound when the SDK fails before relay end", async (t) => {
+  const sdkFailed = Promise.withResolvers();
+  t.mock.method(CopilotClient.prototype, "start", async () => {});
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  t.mock.method(CopilotClient.prototype, "createSession", async ({ sessionId, inference }) => ({
+    setTools: async () => {},
+    on: () => () => {},
+    async sendAndWait() {
+      const provider = inference.providers.find(({ name }) => name === "sparky");
+      const key = await provider.bearerTokenProvider({ providerName: "sparky", sessionId });
+      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ model: "fixture", messages: [] }),
+      });
+      const reader = response.body.getReader();
+      try {
+        assert.equal(new TextDecoder().decode((await reader.read()).value), "data: [DONE]\n\n");
+      } finally {
+        await reader.cancel();
+      }
+      sdkFailed.resolve();
+      throw Object.assign(new Error("Synthetic provider overload"), {
+        data: { errorType: "query", turnId: "fixture", statusCode: 503 },
+      });
+    },
+  }));
+  const { send, receive, worker } = await nativeSocketFixture(t);
+  void worker.catch(() => {});
+  const sessionId = randomUUID();
+  const turnId = randomUUID();
+  const model = "sparky/fixture";
+  send({ type: "open", sessionId, model, github: null, sparky: { model: "fixture" } });
+  assert.equal((await receive()).type, "ready");
+  send({ type: "turn", turnId, model, prompt: "Synthetic question.", tools: [] });
+  const request = await receive();
+  assert.equal(request.type, "sparkyRequest", JSON.stringify(request.diagnostic));
+  const frame = { type: "sparkyResponse", turnId, requestId: request.requestId };
+  send({ ...frame, phase: "status", status: 200, contentType: "text/event-stream" });
+  send({ ...frame, phase: "data", data: Buffer.from("data: [DONE]\n\n").toString("base64") });
+  await sdkFailed.promise;
+  send({ ...frame, phase: "end" });
+  const failure = await receive();
+  assert.equal(failure.type, "requestFailed");
+  assert.equal(failure.reason, "overloaded");
+  assert.equal(failure.status, 503);
+  assert.equal(failure.replaySafe, true);
+  send({ type: "close" });
+  await worker;
+});
+
 test("native journal saves the first message before inference and continues it after restore", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "native-first-journal-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

@@ -1821,6 +1821,8 @@ export async function runNativeCopilotSocket(
           },
           async (error) => {
             settleToolSlots(accepted);
+            // A failed SDK request can still have a bound provider response to drain.
+            await sparky?.waitForEnd(accepted.id);
             if (lifetime.signal.aborted) {
               throw error;
             }

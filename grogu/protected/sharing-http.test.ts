@@ -2326,6 +2326,11 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
     text: "[[GROGU_NOTIFICATION]]\nSynthetic retired journal alert.\n[[/GROGU_NOTIFICATION]]",
     alert: { automationId: automation.id, runId, resultId, audience: "owner" },
   });
+  const legacyScope = { ...chats.scope(authority, chatId), sessionId: chatId };
+  const legacyText = "Synthetic stale SQLite transcript must not enter native Main.";
+  await appendTranscriptMessages(legacyScope, {
+    messages: [{ message: { role: "user", content: legacyText } }],
+  });
   const plan = await chats.inspectMainAlertJournal(authority);
   assert.ok(plan);
   assert.equal(plan.chatId, chatId);
@@ -2361,6 +2366,7 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
     pendingRetirement: true,
   });
   const resetView = await ok(await invoke(`/chats/${chatId}`));
+  assert.deepEqual(await loadTranscriptEvents(legacyScope), []);
   assert.deepEqual(
     resetView.chat.messages.map(({ id }: ProtectedMessage) => id),
     alerts.slice(0, 12).map(({ id }) => id),
@@ -2374,6 +2380,7 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
   const modelInputs: string[] = [];
   const canonical = await canonicalProtectedTurns(t, stateDir, "active", async (body, respond) => {
     assert.ok(Array.isArray(body.messages));
+    assert.ok(!JSON.stringify(body.messages).includes(legacyText));
     const user = body.messages.findLast(
       (message: unknown) => isRecord(message) && message.role === "user",
     );

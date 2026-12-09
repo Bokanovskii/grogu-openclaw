@@ -1981,13 +1981,23 @@ void test("the configured owner can explicitly share Main without enabling Main 
 
 void test("protected conversations negotiate Main and recover one creation through activation", async (t) => {
   const entered = createDeferredCore<void>();
-  const turnStart = createDeferredCore<ProtectedAutomationStartRequest>();
+  const allowProposal = createDeferredCore<void>();
   const { app, call, ok, id, chats } = await createSharingFixture(t, async (turn) => {
-    if (turn.input.text === "Create from an admitted Main turn.") {
+    if (turn.input.text === "Draft from an admitted Main turn.") {
       entered.resolve();
-      const request = await turnStart.promise;
-      assert.ok(turn.automationChat?.start);
-      assert.equal((await turn.automationChat.start(request)).status, "draft");
+      await allowProposal.promise;
+      assert.ok(turn.automationChat);
+      const result = await turn.automationChat.proposeCreate({
+        draft: {
+          name: "Synthetic museum watch",
+          instructions: "Watch the museum's opening hours.",
+          whenToNotify: "Only when the hours change.",
+          model: "synthetic",
+          schedule: { kind: "every", everyMs: 60_000 },
+        },
+      });
+      assert.equal(result.status, "proposed");
+      assert.equal(result.writeApplied, false);
     }
   });
   const capabilities =
@@ -2338,10 +2348,9 @@ void test("protected conversations negotiate Main and recover one creation throu
     assert.equal(response.status, 404);
     assert.equal((await response.json()).error.code, "automation_unavailable");
   }
-  const turnRequest = { ...request, requestId: "admitted-turn-draft", start: false };
   const turn = await invoke("owner", `/chats/${main.chatId}/turns`, {
     method: "POST",
-    body: { provider: "sparky", model: "synthetic", text: "Create from an admitted Main turn." },
+    body: { provider: "sparky", model: "synthetic", text: "Draft from an admitted Main turn." },
   });
   assert.equal(turn.status, 200);
   await Promise.race([
@@ -2352,7 +2361,7 @@ void test("protected conversations negotiate Main and recover one creation throu
       .then((text) => assert.fail(`Expected the Main turn: ${text}`)),
   ]);
   const draining = app.chatDisclosures.closeTrackedAdmission(target, AbortSignal.timeout(10_000));
-  turnStart.resolve(turnRequest);
+  allowProposal.resolve();
   const finished = await draining;
   assert.equal(finished.status, "closed");
   finished.reopen();
@@ -2362,9 +2371,14 @@ void test("protected conversations negotiate Main and recover one creation throu
     .filter((line) => line.trim())
     .map((line) => JSON.parse(line));
   assert.equal(events.at(-1)?.type, "done");
-  const receipt = await ok(await invoke("owner", `/automations/start/${turnRequest.requestId}`));
-  assert.equal(receipt.status, "draft");
-  assert.deepEqual(events.find(({ type }) => type === "automation-created")?.receipt, receipt);
+  const proposal = events.find(({ type }) => type === "automation-proposal")?.receipt;
+  assert.equal(proposal?.kind, "create");
+  assert.equal(proposal.draft.name, "Synthetic museum watch");
+  const saved = await chats.read(ownerAuthority, main.chatId);
+  assert.deepEqual(
+    saved.messages.find(({ automationProposal }) => automationProposal)?.automationProposal,
+    proposal,
+  );
 });
 
 function memberResearchFactory() {

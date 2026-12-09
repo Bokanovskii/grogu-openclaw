@@ -6362,6 +6362,45 @@ cannot start a turn is not verified. The ordinary member cannot use the
 owner-only telemetry reader or personal connectors. Do not weaken those access
 rules to fill gaps in this matrix.
 
+### Candidate proof lane
+
+Before cutover, Release can prove the exact candidate host and guest against the
+owner's real accounts without touching production storage. Run it on Grogubot as
+the protected service user, from the reviewed candidate host checkout (with its
+client build), using the same pinned worker inputs that the retained proof uses:
+
+```sh
+node grogu/deploy/candidate-proof-lane.mjs --host /reviewed/host \
+  --inputs /reviewed/inputs --pin INPUTS_SHA256 [--port 19889] [--samples 6]
+```
+
+The script:
+
+1. Creates a disposable private home with a fresh storage key, runs `maintain.ts
+init` and `provision-storage-key`, and admits only the production owner
+   subject. It copies the owner's Copilot settings and points
+   `ownerCopilotDelegationCredentialFile` at the production file, so the
+   candidate uses the owner's real GitHub/Copilot access. It never copies
+   credential stores or owner storage.
+2. Starts the guest with `member-worker-retained-proof.py --serve` and the host
+   with `candidatePort` (loopback, default 19889) and `memberWorkerEndpoint` set
+   to the guest's private socket.
+3. Generates a one-run owner bearer in memory and writes only its digest as
+   `loopbackOwnerDigest`. The host accepts that bearer only from a loopback peer
+   on a loopback `Host`, with no Cloudflare headers. Any other bearer request is
+   refused, never passed to Access. The bearer is never written or logged.
+4. Proves web_search and web_fetch without `tool_search_tool` in a regular chat,
+   a side chat, Main, and an isolated automation Run. It then measures
+   first-visible latency (p50/p95) for `gpt-6-luna` and `claude-haiku-5.5` on
+   fresh chats.
+5. Stops the host and guest, removes the home and the disposable disk, and
+   prints one JSON receipt (`passed`, per-check results, latency). On failure it
+   adds redacted log tails.
+
+Production configuration never sets `loopbackOwnerDigest`, `candidatePort`, or
+`memberWorkerEndpoint`; the host refuses them behind the release entry. Telemetry
+marks candidate requests as `testLane: "candidate"`.
+
 ### Production warm path
 
 After each release, run the warm path check in the same serial Release window.

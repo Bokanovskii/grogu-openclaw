@@ -802,6 +802,22 @@ def host_send_fixture(node, checkout, revision, backend, backend_pin):
     return {"host": revision, "backendArchiveSHA256": backend_pin, **receipt}
 
 
+SERVE = "serve"
+
+
+def serve_until_stopped(child):
+    """Candidate proof lane: keep the admitted guest up for a separate host until SIGTERM."""
+    stopping = []
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda _number, _frame: stopping.append(True))
+    print(json.dumps({"candidateWorker": "ready", "endpoint": str(Path.cwd() / ENDPOINT)}),
+          flush=True)
+    while not stopping:
+        require(child.poll() is None, "The disposable worker exited while serving.")
+        time.sleep(0.5)
+    return {"served": True}
+
+
 def probe(phase, child, owner_copilot=False, measurements=None, host_send=None):
     deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
@@ -824,6 +840,8 @@ def probe(phase, child, owner_copilot=False, measurements=None, host_send=None):
                 and native.get("ready") is True
                 and native == expected,
                 "The replacement boot did not admit native job networking.")
+        if host_send == SERVE:
+            return serve_until_stopped(child)
         if host_send is not None:
             return host_send_fixture(*host_send)
         if measurements is not None:
@@ -1022,9 +1040,12 @@ def main(stage, inputs, pin, owner_copilot=False, host_send=None):
     require(disk_identity(disk) == old,
             "The replacement did not boot on the original disposable disk.")
     receipt = {"oldBoot": True, "sameDisk": True, "diskRemoved": True}
-    receipt.update({"events": result} if host_send is None else {
-        "nativeHostSend": {**result, "workerMediaSeal": pin},
-    })
+    if host_send == SERVE:
+        receipt["candidateServe"] = {**result, "workerMediaSeal": pin}
+    else:
+        receipt.update({"events": result} if host_send is None else {
+            "nativeHostSend": {**result, "workerMediaSeal": pin},
+        })
     disk.unlink()
     run.rmdir()
     for phase in ("old", "next"):
@@ -1063,6 +1084,8 @@ if __name__ == "__main__":
                     "Pass the reviewed device, inode and size of the retained disk.")
             native_measurement_pair(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
                                     Path(sys.argv[5]), sys.argv[6], tuple(map(int, sys.argv[7:])))
+        elif len(sys.argv) == 5 and sys.argv[4] == "--serve":
+            main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], host_send=SERVE)
         elif len(sys.argv) == 10 and sys.argv[4] == "--native-host-send":
             main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],
                  host_send=(Path(sys.argv[5]), Path(sys.argv[6]), sys.argv[7],
@@ -1072,7 +1095,7 @@ if __name__ == "__main__":
                     "Usage: member-worker-retained-proof.py /private/stage /reviewed/inputs PIN_SHA "
                     "[--owner-copilot|--owner-copilot-search|--owner-copilot-research"
                     "|--owner-copilot-native|--native-member-files"
-                    "|--native-host-send /path/to/node /reviewed/host HOST_SHA /reviewed/backend.tgz BACKEND_SHA"
+                    "|--serve|--native-host-send /path/to/node /reviewed/host HOST_SHA /reviewed/backend.tgz BACKEND_SHA"
                     "|--native-measurement-pair /reviewed/measured PIN_SHA "
                     "DEVICE INODE SIZE]")
             main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3],

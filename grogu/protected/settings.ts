@@ -7,6 +7,7 @@ import { registerSecretValueForRedaction } from "../../src/logging/secret-redact
 import type { StorageLimits } from "./capacity.js";
 import { isPublicCopilotAccountEndpoint } from "./copilot-account-endpoints.js";
 import { parseDeploySettings } from "./deployment-settings.js";
+import { protectedLoopbackOwnerDigestPattern } from "./loopback-owner.js";
 import { MAIN_CONNECTOR_PLUGIN_ID } from "./main-connector-tools/contract.js";
 import { nativeSessionCredential } from "./member-worker-contract.js";
 import { protectedOwnerTestDigestPattern } from "./owner-test-grant.js";
@@ -112,6 +113,9 @@ export function parseRuntimeSettings(value: unknown) {
     ownerGmail,
     reportReaderDigest,
     ownerTestDigest,
+    loopbackOwnerDigest,
+    memberWorkerEndpoint,
+    candidatePort,
   } = value;
   const testClientId =
     value.testClientId === undefined ||
@@ -174,6 +178,22 @@ export function parseRuntimeSettings(value: unknown) {
     (ownerTestDigest !== undefined &&
       (typeof ownerTestDigest !== "string" ||
         !protectedOwnerTestDigestPattern.test(ownerTestDigest))) ||
+    (loopbackOwnerDigest !== undefined &&
+      (typeof loopbackOwnerDigest !== "string" ||
+        !protectedLoopbackOwnerDigestPattern.test(loopbackOwnerDigest) ||
+        ownerSubject === undefined)) ||
+    (candidatePort !== undefined &&
+      (!Number.isInteger(candidatePort) ||
+        typeof candidatePort !== "number" ||
+        candidatePort < 1024 ||
+        candidatePort > 65535 ||
+        Math.abs(candidatePort - deploy.port) <= 2 ||
+        loopbackOwnerDigest === undefined)) ||
+    (memberWorkerEndpoint !== undefined &&
+      (typeof memberWorkerEndpoint !== "string" ||
+        !path.isAbsolute(memberWorkerEndpoint) ||
+        path.normalize(memberWorkerEndpoint) !== memberWorkerEndpoint ||
+        path.basename(memberWorkerEndpoint) !== "control.sock")) ||
     !isRecord(sparkySecret) ||
     sparkySecret.source !== sparkyRef.source ||
     sparkySecret.provider !== sparkyRef.provider ||
@@ -203,6 +223,9 @@ export function parseRuntimeSettings(value: unknown) {
     ...(ownerGmail === true ? { ownerGmail } : {}),
     ...(reportReaderDigest === undefined ? {} : { reportReaderDigest }),
     ...(ownerTestDigest === undefined ? {} : { ownerTestDigest }),
+    ...(loopbackOwnerDigest === undefined ? {} : { loopbackOwnerDigest }),
+    ...(memberWorkerEndpoint === undefined ? {} : { memberWorkerEndpoint }),
+    ...(candidatePort === undefined ? {} : { candidatePort: candidatePort as number }),
     sparkySecret: sparkyRef,
     ownerCopilotDelegationCredentialFile,
     ownerCopilotDelegationPrivateRepository,

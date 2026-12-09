@@ -15,6 +15,8 @@ export type VerifiedProtectedIdentity = {
   subject: string;
   kind: "human" | "development";
   ownerTestLane?: true;
+  /** The candidate proof lane's loopback owner bearer; see loopback-owner.ts. */
+  candidateLane?: true;
   /** Subject whose profile stores this session's chats, Main, files and automations. */
   storageSubject?: string;
   displayName?: string;

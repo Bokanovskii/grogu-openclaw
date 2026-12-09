@@ -37,7 +37,6 @@ import {
 } from "../../packages/gateway-protocol/src/protected-conversations.js";
 import { classifyFailoverReason } from "../../src/agents/failover/classify.js";
 import { FailoverError } from "../../src/agents/failover/error.js";
-import type { TerminalModelRequestMetadata } from "../../src/agents/model-request-telemetry.js";
 import {
   chargeTranscriptWrite,
   hasTranscriptWriteBudget,
@@ -3121,83 +3120,6 @@ export function createProtectedChats(options: {
         );
       }
       return { ...saved, completedAtMs: committed.completedAtMs, text: committed.text };
-    },
-    async saveRunUsage(
-      authority: ProtectedChatAuthority,
-      id: string,
-      result: {
-        runId: string;
-        responseId: string;
-        parentLifecycleRevision: string | null;
-        requests: readonly TerminalModelRequestMetadata[];
-        activityDurations?: Readonly<Record<string, number>>;
-      },
-    ) {
-      const tokens = aggregateSessionTranscriptUsage(
-        result.requests.map((request) => ({
-          usage: {
-            input: request.inputTokens ?? undefined,
-            output: request.outputTokens ?? undefined,
-          },
-        })),
-      );
-      const counters = {
-        ...(result.requests.every((request) => request.inputTokens !== null) &&
-        tokens?.inputTokens !== undefined &&
-        Number.isSafeInteger(tokens.inputTokens) &&
-        tokens.inputTokens > 0
-          ? { inputTokens: tokens.inputTokens }
-          : {}),
-        ...(result.requests.every((request) => request.outputTokens !== null) &&
-        tokens?.outputTokens !== undefined &&
-        Number.isSafeInteger(tokens.outputTokens) &&
-        tokens.outputTokens > 0
-          ? { outputTokens: tokens.outputTokens }
-          : {}),
-      };
-      const message = {
-        role: "assistant",
-        content: [],
-        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-        model: OPENCLAW_DELIVERY_MIRROR_MODEL,
-        usage: makeZeroUsageSnapshot(),
-        stopReason: "stop",
-        timestamp: Date.now(),
-        protectedRunUsage: {
-          runId: result.runId,
-          responseId: result.responseId,
-          ...(result.requests.length === 0 ? { sourceOnly: true } : {}),
-          ...counters,
-          ...(result.activityDurations ? { activityDurations: result.activityDurations } : {}),
-        },
-      } satisfies SessionTranscriptAssistantMessage & {
-        protectedRunUsage: {
-          runId: string;
-          responseId: string;
-          inputTokens?: number;
-          outputTokens?: number;
-          sourceOnly?: boolean;
-          // Older runtimes read only the token counters from this receipt.
-          activityDurations?: Readonly<Record<string, number>>;
-        };
-      };
-      const saved = await appendExactAssistantMessageToSessionTranscript({
-        ...scope(authority, id),
-        expectedSessionId: id,
-        expectedLifecycleRevision: result.parentLifecycleRevision,
-        idempotencyKey: `protected-run-usage:${result.runId}`,
-        assertCurrent: authority.assertCurrent,
-        message,
-      });
-      authority.assertCurrent();
-      if (!saved.ok) {
-        throw new ProtectedError(
-          500,
-          "save_failed",
-          "The run's saved reply could not be recorded.",
-        );
-      }
     },
     async readRunSource(
       authority: ProtectedChatAuthority,

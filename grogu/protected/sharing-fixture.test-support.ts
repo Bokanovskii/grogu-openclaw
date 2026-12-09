@@ -6,6 +6,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { ProtectedMeSchema } from "../../packages/gateway-protocol/src/protected.js";
 import { closeSessionTranscriptReconcileWorkerPool } from "../../src/config/sessions/session-transcript-reconcile-pool.js";
+import { createAuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
 import { root } from "../../src/infra/fs-safe.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../src/state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../../src/state/openclaw-state-db-cache.js";
@@ -14,7 +15,7 @@ import { createStorageValueEncryption } from "../../src/storage/encryption.js";
 import { addProtectedSubject, migrateProtectedSubjects } from "./admission-store.js";
 import { createProtectedAgentCatalog } from "./agents.js";
 import { measureProtectedStorage } from "./capacity.js";
-import { createProtectedChats } from "./chats.js";
+import { createProtectedChats, mainJournalPost } from "./chats.js";
 import { ProtectedError } from "./errors.js";
 import { createProtectedHttp } from "./http.js";
 import { MEMBER_WORKER_CHUNK_BYTES } from "./member-worker-contract.js";
@@ -45,6 +46,7 @@ export async function connectSyntheticCopilot(stateDir: string, profileId: strin
 
 export type FixtureCleanup = {
   after(callback: () => void | Promise<void>): void;
+  diagnostic?(message: string): void;
 };
 
 type SyntheticJournalOpening = Awaited<
@@ -93,15 +95,17 @@ async function openSyntheticJournal({
       Buffer.from(`${JSON.stringify({ type, id: randomUUID(), data })}\n`),
     ]);
   };
-  const fork = (eventId?: string) => {
+  const truncate = (eventId: string) => {
     assert.ok(restore);
-    if (eventId) {
-      const rows = files["events.jsonl"].toString("utf8").trimEnd().split("\n");
-      const cut = rows.findIndex((row) => JSON.parse(row).id === eventId);
-      assert.ok(cut > 0);
-      files["events.jsonl"] = Buffer.from(`${rows.slice(0, cut).join("\n")}\n`);
-    }
-    sdkSessionId = randomUUID();
+    const rows = files["events.jsonl"].toString("utf8").trimEnd().split("\n");
+    const cut = rows.findIndex((row) => JSON.parse(row).id === eventId);
+    assert.ok(cut >= 0);
+    files["events.jsonl"] = Buffer.from(
+      rows
+        .slice(0, cut)
+        .map((row) => `${row}\n`)
+        .join(""),
+    );
   };
   const manifest = (): SdkJournalSnapshotManifest => ({
     leaseId,
@@ -117,7 +121,19 @@ async function openSyntheticJournal({
     const data = content.subarray(offset, offset + limit);
     return { data, totalBytes: content.length, eof: offset + data.length === content.length };
   };
-  return { append, fork, manifest, read };
+  return {
+    append,
+    truncate,
+    fork(eventId?: string) {
+      assert.ok(restore);
+      if (eventId) {
+        truncate(eventId);
+      }
+      sdkSessionId = randomUUID();
+    },
+    manifest,
+    read,
+  };
 }
 
 type SyntheticJournalCheckpoint = Awaited<
@@ -138,7 +154,7 @@ export function createSyntheticJournalWorker(
     async openNativeCopilot(authority, opening, _sparky, _mark, _warm, _note, prepare) {
       assert.ok(prepare && (opening.historyOnly || respond));
       const worker = syntheticJournalWorker();
-      const { append, fork, manifest, read } = await openSyntheticJournal(
+      const { append, fork, manifest, read, truncate } = await openSyntheticJournal(
         await prepare(worker, () => worker),
       );
       const session: NativeSession = {
@@ -196,6 +212,10 @@ export function createSyntheticJournalWorker(
         async forkHistory(eventId) {
           authority.assertCurrent();
           fork(eventId);
+        },
+        async truncateHistory(eventId) {
+          authority.assertCurrent();
+          truncate(eventId);
         },
         sealJournal: seal,
       };
@@ -280,7 +300,9 @@ export function syntheticSparkyJournalWorker(baseUrl: string, key: string) {
   });
 }
 
-export async function admitSyntheticReply(turn: ProtectedTurn) {
+export async function admitSyntheticReply(
+  turn: Pick<ProtectedTurn, "prepareMainJournal" | "input" | "runId" | "ownerTestSessionHash">,
+) {
   const journal = turn.prepareMainJournal;
   assert.ok(journal, "Synthetic turns need an admitted journal.");
   const worker = syntheticJournalWorker();
@@ -431,19 +453,24 @@ export async function createSharingFixture(
       ],
       mainJournalWorker: syntheticHistoryWorker,
       async run(turn) {
-        const intent = await onTurn?.(turn);
-        if (intent) {
-          return intent;
+        try {
+          const intent = await onTurn?.(turn);
+          if (intent) {
+            return intent;
+          }
+          if (turn.researchPass && canonicalResearchRun) {
+            return await canonicalResearchRun(turn);
+          }
+          await publishSyntheticReply(
+            turn,
+            turn.automationContextAccess
+              ? "[[GROGU_NOTIFICATION]]\nSynthetic reply for the automation.\n[[/GROGU_NOTIFICATION]]"
+              : `Synthetic reply to ${turn.input.text}`,
+          );
+        } catch (error) {
+          t.diagnostic?.(error instanceof Error ? (error.stack ?? error.message) : String(error));
+          throw error;
         }
-        if (turn.researchPass && canonicalResearchRun) {
-          return await canonicalResearchRun(turn);
-        }
-        await publishSyntheticReply(
-          turn,
-          turn.automationContextAccess
-            ? "[[GROGU_NOTIFICATION]]\nSynthetic reply for the automation.\n[[/GROGU_NOTIFICATION]]"
-            : `Synthetic reply to ${turn.input.text}`,
-        );
       },
       async steer() {
         assert.fail("This fixture does not steer turns.");
@@ -555,6 +582,83 @@ export async function createSharingFixture(
     storageLimits,
     globalUsage,
     chats,
+    async appendJournalPost(
+      member: Member,
+      chatId: string,
+      operationId: string,
+      message: Parameters<typeof mainJournalPost>[0],
+    ) {
+      const authority = {
+        profileId: id(member),
+        assertCurrent() {},
+        async revalidate() {},
+        signal: new AbortController().signal,
+      };
+      const files = await createAuthorizedUserFiles({
+        ...authority,
+        usersRoot,
+        encryption,
+        maxBytes: maxFileBytes,
+      });
+      try {
+        await chats.editSdkJournal({
+          authority,
+          chatId,
+          files,
+          scripts: syntheticHistoryWorker,
+          retainForRecovery: () => assert.fail("Synthetic journal post must settle."),
+          edit: { type: "append", operationId, message: mainJournalPost(message) },
+        });
+        const receipt = await chats.readSdkJournalReceipt(authority, chatId, operationId);
+        assert.ok(receipt, "Synthetic journal post must have a receipt.");
+        return receipt;
+      } finally {
+        files.dispose();
+      }
+    },
+    async seedJournal(
+      member: Member,
+      chatId: string,
+      text: string,
+      answer: string,
+      {
+        runId = randomUUID(),
+        reply,
+      }: {
+        runId?: string;
+        reply?: Parameters<SyntheticJournalCheckpoint["publish"]>[2]["reply"];
+      } = {},
+    ) {
+      const authority = { profileId: id(member), assertCurrent() {}, async revalidate() {} };
+      const files = await createAuthorizedUserFiles({
+        ...authority,
+        usersRoot,
+        encryption,
+        maxBytes: maxFileBytes,
+      });
+      try {
+        const entry = await chats.readEntry(authority, chatId);
+        const publish = await admitSyntheticReply({
+          runId,
+          input: { text, provider: "sparky", model: "synthetic" },
+          prepareMainJournal: {
+            generation: entry.protectedSdkJournal?.generation ?? null,
+            prepare: (fence) =>
+              chats.prepareSdkJournalTurn({
+                ...fence,
+                chatId,
+                authority,
+                files,
+                expectedGeneration: entry.protectedSdkJournal?.generation ?? null,
+                retainForRecovery: () => assert.fail("Synthetic journal must settle."),
+              }),
+          },
+        });
+        await publish(answer, reply);
+      } finally {
+        files.dispose();
+      }
+    },
     databasePath,
     call,
     ok,
@@ -578,26 +682,27 @@ export async function createSharingFixture(
       profiles.set(member, me.user.id);
     },
     stop: () => app.shutdown(),
-    restart: async (
-      overrides?: Pick<
-        typeof httpOptions,
-        | "syntheticScheduledPersonalRead"
-        | "localScheduledCalendarRead"
-        | "reportReader"
-        | "ownerCopilotChat"
-        | "ownerCopilotAllChats"
-        | "ownerCopilotScheduled"
-        | "copilotTestSubject"
-        | "ownerTestStorageSubject"
-        | "readPersonalConnectionsStatus"
-        | "ownerGmail"
-        | "heartbeatSparky"
-        | "localForegroundCalendarList"
-        | "localForegroundRecentMessages"
-        | "syntheticForegroundRecentMessages"
-        | "privateConnectorCopilotOrigin"
-      >,
-    ) => {
+    restart: async ({
+      startAutomations = true,
+      ...overrides
+    }: Pick<
+      typeof httpOptions,
+      | "syntheticScheduledPersonalRead"
+      | "localScheduledCalendarRead"
+      | "reportReader"
+      | "ownerCopilotChat"
+      | "ownerCopilotAllChats"
+      | "ownerCopilotScheduled"
+      | "copilotTestSubject"
+      | "ownerTestStorageSubject"
+      | "readPersonalConnectionsStatus"
+      | "ownerGmail"
+      | "heartbeatSparky"
+      | "localForegroundCalendarList"
+      | "localForegroundRecentMessages"
+      | "syntheticForegroundRecentMessages"
+      | "privateConnectorCopilotOrigin"
+    > & { startAutomations?: boolean } = {}) => {
       await app.shutdown();
       activeHttpOptions = { ...httpOptions, ...overrides };
       app = createProtectedHttp(activeHttpOptions);
@@ -605,7 +710,9 @@ export async function createSharingFixture(
         await app.initializeStorageMeasurement();
       }
       await app.startChatModelFallback();
-      await app.startAutomations(() => {});
+      if (startAutomations) {
+        await app.startAutomations(() => {});
+      }
     },
   };
 }

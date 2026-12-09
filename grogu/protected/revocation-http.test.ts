@@ -496,6 +496,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
   const stateDir = path.resolve(".artifacts", `protected-gmail-search-${randomUUID()}`);
   const usersDir = path.join(stateDir, "users");
   await mkdir(usersDir, { recursive: true, mode: 0o700 });
+  await prepareProtectedSharedState(stateDir, () => {});
   const issuer = "https://access.example";
   const origin = "https://alcove.example";
   const member = randomUUID();
@@ -825,7 +826,7 @@ void test("standalone foreground Gmail search releases only the exact live priva
       capabilities: capabilities ? `profile-v1, ${capabilities}` : "profile-v1",
     });
   const readMe = async (response: Response, expected?: true) => {
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 200, response.ok ? "" : await response.text());
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(response.headers.get("vary"), "X-Alcove-Capabilities");
     const me: unknown = await response.json();
@@ -2539,11 +2540,17 @@ for (const saveDrafts of [false, true]) {
       assert.equal(ownerMeResponse.status, 200);
       const ownerMe: ProtectedMe = await ownerMeResponse.json();
       assert.notEqual(ownerMe.user.id, me.user.id);
+      const openedMain = await call(mainPath, "GET", memberSubject, undefined, me.user.id);
+      assert.equal(openedMain.status, 200, await openedMain.clone().text());
+      const { chatId: mainId } = await openedMain.json();
       const listResponse = await call("/chats", "GET", memberSubject, undefined, me.user.id);
       assert.equal(listResponse.status, 200);
       const owned: { chats: { id: string; main?: true }[] } = await listResponse.json();
       const mains = owned.chats.filter((chat) => chat.main);
-      assert.equal(mains.length, 1, "/me must already have created the member's private Main");
+      assert.deepEqual(
+        mains.map(({ id }) => id),
+        [mainId],
+      );
       const main = mains[0]!;
       assert.notEqual(main.id, chatId);
       assert.deepEqual(owned.chats.map((chat) => chat.id).toSorted(), [chatId, main.id].toSorted());

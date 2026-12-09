@@ -4711,12 +4711,6 @@ export function createProtectedHttp(options: {
                     usage: (value) => {
                       tokens = value;
                     },
-                    saveUserMessage: async () => {
-                      throw new Error(
-                        "Protected turns must save messages through the SDK journal.",
-                      );
-                    },
-                    contextBudget: () => {},
                     modelRequest: (record, grantId, issue) => {
                       modelRequests.push(record);
                       if (issue) {
@@ -7347,22 +7341,22 @@ export function createProtectedHttp(options: {
           }
           // A run chat bound before SDK journals cannot take another turn; the run moves to a
           // fresh journal-backed chat and the legacy chat stays retained with this automation.
-          const legacyChatId =
-            binding.runChatId && requiresMainJournal()
-              ? await chats.readEntry(runAuthority.authority, binding.runChatId).then(
-                  (entry) =>
-                    !entry.protectedSdkJournal && !entry.protectedSdkJournalPending
-                      ? binding.runChatId!
-                      : undefined,
-                  (error: unknown) => {
-                    if (error instanceof ProtectedError && error.status === 404) {
-                      return undefined;
-                    }
-                    throw error;
-                  },
-                )
-              : undefined;
-          const chatId = legacyChatId ? randomUUID() : (binding.runChatId ?? randomUUID());
+          const boundChatId = binding.runChatId;
+          const legacyChatId = boundChatId
+            ? await chats.readEntry(runAuthority.authority, boundChatId).then(
+                (entry) =>
+                  !entry.protectedSdkJournal && !entry.protectedSdkJournalPending
+                    ? boundChatId
+                    : undefined,
+                (error: unknown) => {
+                  if (error instanceof ProtectedError && error.status === 404) {
+                    return undefined;
+                  }
+                  throw error;
+                },
+              )
+            : undefined;
+          const chatId = legacyChatId ? randomUUID() : (boundChatId ?? randomUUID());
           runChatId = chatId;
           const startedAtMs = Date.now();
           const start = await writeProtectedAutomationLifecycle(

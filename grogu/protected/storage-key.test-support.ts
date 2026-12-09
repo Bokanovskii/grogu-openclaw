@@ -1,10 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
-import type { TestContext } from "node:test";
 import { captureEnv } from "../../src/test-utils/env.js";
 
 export async function useTestStorageKey(
-  t: TestContext,
+  t: { after(callback: () => void | Promise<void>): void },
   stateDir: string,
   keyFile = `${stateDir}.key`,
 ) {

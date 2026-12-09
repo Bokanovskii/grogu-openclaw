@@ -17,7 +17,6 @@ import type { TerminalModelRequestMetadata } from "../../src/agents/model-reques
 import type { HostSessionAccess } from "../../src/agents/tools/scoped-session-access.js";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
 import type { AuthorizedUserFiles } from "../../src/infra/authorized-user-files.js";
-import type { UserTurnTranscriptRecorder } from "../../src/sessions/user-turn-transcript.js";
 import type { ProtectedTopicOutcomeLane } from "../../src/state/protected-topic-outcomes.types.js";
 import type { ResearchMemberBinding } from "../plugins/research-topics/ledger.js";
 import type { ProtectedAgentDefinition } from "./agents.js";
@@ -129,7 +128,6 @@ export type ProtectedTurn = {
     lifecycleRevision: string | null;
   };
   input: TurnInput;
-  userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   availableAttachments?: readonly ProtectedAttachment[];
   automationChat?: AutomationsChatBindings;
   automationState?: import("./automations-chat/automation-state.js").AutomationStateBinding;
@@ -172,15 +170,12 @@ export type ProtectedTurn = {
     import("./turn-timing.js").ProtectedTurnTimer["scripts"],
     "offered" | "tool"
   >;
-  /** Saves the member's message for native turns. */
-  saveUserMessage: (mainAutomationPostContext?: string) => Promise<void>;
   usage: (tokens: number | null) => void;
   answeringModel?: (
     model: { provider: ProtectedModel["provider"]; id: string; accountGrantId?: string },
     fallbackReason?: string,
   ) => void;
   modelSelected?: (provider: string, model: string) => void;
-  contextBudget: (tokens: number) => void;
   modelRequest: (
     record: TerminalModelRequestMetadata,
     accountGrantId?: string,

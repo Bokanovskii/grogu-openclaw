@@ -1,4 +1,9 @@
+import { Value } from "typebox/value";
 import { isProtectedScheduledPersonalReadFailure } from "../../packages/gateway-protocol/src/protected-automation-results.js";
+import {
+  ProtectedMessageSchema,
+  type ProtectedMessage,
+} from "../../packages/gateway-protocol/src/protected.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { OpenClawStateDatabase } from "./openclaw-state-db.js";
@@ -22,6 +27,11 @@ import type {
   ProtectedAutomationOwnerInboxEntry,
 } from "./protected-automation-lifecycle.types.js";
 import { readProtectedAutomationCheck } from "./protected-automation-pacing.js";
+import {
+  mainPostLedgerKey,
+  mainPostStorageContext,
+  openProtectedAutomationResultText,
+} from "./protected-automation-results-encryption.js";
 import { isOwner, protectedAutomationResultNotification } from "./protected-automation-results.js";
 import type { ProtectedAutomationResultStorageEntry } from "./protected-automation-results.types.js";
 import { readProtectedAutomationFollowerGrant } from "./protected-automation-sharing.js";
@@ -309,6 +319,92 @@ export function readProtectedIsolatedAutomationRunChat(
   );
 }
 
+export function readProtectedMainPosts(
+  database: OpenClawStateDatabase,
+  input: {
+    profileId: string;
+    chatId: string;
+    postId?: string;
+    resultIds?: readonly string[];
+    after?: number;
+    before?: number;
+    limit: number;
+  },
+): { sequence: number; postedAt: number; message: ProtectedMessage }[] {
+  admit(database);
+  const { profileId, chatId, postId, resultIds, after, before, limit } = input;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+    throw new Error("Main post page limit is outside its admitted range.");
+  }
+  const { db } = database;
+  const k = typed(db);
+  let query = k
+    .selectFrom("protected_automation_owner_inbox")
+    .select([
+      "sequence",
+      "run_id",
+      "created_at_ms",
+      "main_post_ciphertext",
+      "result_id",
+      "automation_id",
+    ])
+    .where("profile_id", "=", profileId)
+    .where("main_chat_id", "=", chatId);
+  if (postId !== undefined) {
+    query = query.where("run_id", "=", mainPostLedgerKey(postId));
+  }
+  if (resultIds !== undefined) {
+    query = query.where(
+      "sequence",
+      "in",
+      k
+        .selectFrom("protected_automation_owner_inbox")
+        .select(({ fn }) => fn.max<number>("sequence").as("sequence"))
+        .where("profile_id", "=", profileId)
+        .where("main_chat_id", "=", chatId)
+        .where("result_id", "in", resultIds)
+        .groupBy("result_id"),
+    );
+  }
+  if (after !== undefined) {
+    query = query.where("sequence", ">", after);
+  }
+  if (before !== undefined) {
+    query = query.where("sequence", "<", before);
+  }
+  return executeSqliteQuerySync(db, query.orderBy("sequence", "desc").limit(limit)).rows.map(
+    ({
+      sequence,
+      run_id: ledgerKey,
+      created_at_ms: postedAt,
+      main_post_ciphertext: ciphertext,
+      result_id: resultId,
+      automation_id: automationId,
+    }) => {
+      if (ciphertext === null) {
+        throw new Error("Delivered Main post is missing its durable content.");
+      }
+      const message: unknown = JSON.parse(
+        openProtectedAutomationResultText(
+          db,
+          ciphertext,
+          mainPostStorageContext(profileId, chatId, ledgerKey),
+        ),
+      );
+      if (
+        !Value.Check(ProtectedMessageSchema, message) ||
+        mainPostLedgerKey(message.id) !== ledgerKey ||
+        message.role !== "assistant" ||
+        message.automationAlert?.resultId !== resultId ||
+        message.automationAlert.automationId !== automationId
+      ) {
+        throw new Error("Delivered Main post does not match its ledger identity.");
+      }
+      return { sequence, postedAt, message };
+    },
+  );
+}
+
 export function readProtectedAutomationOwnerInbox(
   database: OpenClawStateDatabase,
   input: { profileId: string },
@@ -328,6 +424,7 @@ export function readProtectedAutomationOwnerInbox(
       "result.payload_json as payload_json",
     ])
     .where("inbox.profile_id", "=", input.profileId)
+    .where("inbox.main_chat_id", "is", null)
     .where("run.status", "=", "succeeded")
     .whereRef("result.central_owner_profile_id", "=", "run.profile_id")
     .whereRef("run.automation_id", "=", "inbox.automation_id")

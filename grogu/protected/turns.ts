@@ -135,7 +135,9 @@ export type ProtectedTurn = {
   researchTopics?: ResearchMemberBinding;
   researchPass?: ProtectedTopicOutcomeLane;
   replyContextText?: string;
-  mainAutomationPosts?: import("./automation-notification-text.js").MainAutomationPostSelection;
+  mainAutomationLedgerPosts?: ReturnType<
+    typeof import("./automation-notification-text.js").selectMainAutomationLedgerPosts
+  >;
   /** Server-bound to this scheduled adaptive run; only successful settlement can use its proposal. */
   proposeNextCheck?: (delayMs: number) => void;
   decideNotification?: (notify: boolean) => void;

@@ -26,7 +26,10 @@ import {
   researchCheckRefusals,
 } from "../plugins/research-topics/schema.js";
 import { protectedAttachmentPolicy } from "./attachments.js";
-import { protectedUserModelText } from "./automation-notification-text.js";
+import {
+  protectedUserModelText,
+  renderMainAutomationPostContext,
+} from "./automation-notification-text.js";
 import {
   AUTOMATIONS_PROPOSE_TOOL_NAME,
   isAutomationsChatProposeParameters,
@@ -1190,35 +1193,49 @@ export async function runNativeProtectedTurn(options: {
       ...(turn.loadedPlugins?.length && { loadedPlugins: turn.loadedPlugins }),
       ...(turn.preloadSkill && { preloadSkill: turn.preloadSkill }),
       ...(sparky && { contextSize: selected.contextSize }),
-      prompt: turn.replyContextText
-        ? `${turn.input.text}\n\n${turn.replyContextText}`
-        : turn.input.text,
+      prompt: protectedUserModelText(turn.input.text, turn.replyContextText),
       ...(turn.replyContextText && { displayPrompt: turn.input.text }),
       clientTurnId: journalRequestId,
       promptContext: protectedUserModelText(systemPrompt, proposalContext),
       tools: definitions,
     };
-    const requestBytes = Buffer.byteLength(
-      JSON.stringify({
-        version: MEMBER_WORKER_VERSION,
-        requestId: sizeProbeId,
-        op: "native.exchange",
-        workspaceId: sizeProbeId,
-        jobId: sizeProbeId,
-        frame: {
-          ...request,
-          ...(images.length > 0 && { imageCount: images.length }),
-          type: "turn",
-          turnId: sizeProbeId,
-        },
-      }),
-    );
-    if (requestBytes > OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
+    const requestBytes = (candidate: Send["turn"]) =>
+      Buffer.byteLength(
+        JSON.stringify({
+          version: MEMBER_WORKER_VERSION,
+          requestId: sizeProbeId,
+          op: "native.exchange",
+          workspaceId: sizeProbeId,
+          jobId: sizeProbeId,
+          frame: {
+            ...candidate,
+            ...(images.length > 0 && { imageCount: images.length }),
+            type: "turn",
+            turnId: sizeProbeId,
+          },
+        }),
+      );
+    if (requestBytes(request) > OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
       throw new ProtectedError(
         422,
         "native_turn_size",
         "This conversation and its tools exceed the native worker request size. Start a new chat or send a shorter message.",
       );
+    }
+    const posts = turn.mainAutomationLedgerPosts?.posts ?? [];
+    for (let start = 0; start < posts.length; start++) {
+      const context = [renderMainAutomationPostContext(posts.slice(start)), turn.replyContextText]
+        .filter(Boolean)
+        .join("\n\n");
+      const candidate = {
+        ...request,
+        prompt: protectedUserModelText(turn.input.text, context),
+        displayPrompt: turn.input.text,
+      };
+      if (requestBytes(candidate) <= OWNER_WORKER_INFERENCE_REQUEST_BYTES) {
+        Object.assign(request, candidate);
+        break;
+      }
     }
     let lastSeatsDiscovery: SeatsAeroDiscovery | undefined;
     const input: Send = {
@@ -1447,6 +1464,7 @@ export async function runNativeProtectedTurn(options: {
           userText: turn.input.text,
           attachments: turn.input.attachments?.map(({ metadata }) => metadata),
           ownerTestSessionHash: turn.ownerTestSessionHash,
+          mainPostSequence: turn.mainAutomationLedgerPosts?.through,
         });
         await onFirstMessage?.();
       };
@@ -1490,6 +1508,7 @@ export async function runNativeProtectedTurn(options: {
       const publication = admittedJournal.publish(sealed.manifest, sealed.source.read, {
         requestId: journalRequestId,
         runId: turn.runId,
+        mainPostSequence: turn.mainAutomationLedgerPosts?.through,
         ...(turn.loadedPlugins || loadedPlugins.size
           ? { loadedPlugins: [...loadedPlugins.values()] }
           : {}),

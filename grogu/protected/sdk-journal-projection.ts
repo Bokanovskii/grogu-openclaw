@@ -113,6 +113,7 @@ function publicImportedMessage(
     nativeFirstMessage: _nativeFirstMessage,
     loadedPlugins: _loadedPlugins,
     firstMessageCheckpointErrorId: _firstMessageCheckpointErrorId,
+    mainPostSequence: _mainPostSequence,
     ...message
   }: SdkJournalImportedMessage,
   text: string,

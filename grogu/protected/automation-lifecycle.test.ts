@@ -41,6 +41,8 @@ import { createProtectedAgentCatalog } from "./agents.js";
 import {
   listProtectedAutomationLifecycleRuns,
   listProtectedAutomationOwnerInbox,
+  listProtectedMainPosts,
+  publishProtectedMainPost,
   readProtectedAutomationLastScheduledAttempt,
   readProtectedAutomationLifecycleStorageUsage,
   readProtectedAutomationRunChat,
@@ -4305,10 +4307,45 @@ void test("unfollowing or unpublishing removes receipts and they never come back
   await r.follow(stayer, true);
   const first = await r.run();
   assert.deepEqual(await r.deliver(first), { status: "committed" });
+  const chatId = randomUUID();
+  const mainPost = {
+    id: randomUUID(),
+    role: "assistant" as const,
+    text: "Synthetic delivered Main post.",
+    status: "complete" as const,
+    automationAlert: {
+      automationId: r.f.automationId,
+      runId: first.runId,
+      resultId: first.resultId,
+      audience: "follower" as const,
+    },
+  };
+  const published = await publishProtectedMainPost(r.f.stateDir, leaver.auth.admission, {
+    now: first.deliveredAtMs,
+    chatId,
+    lifecycleRevision: randomUUID(),
+    message: mainPost,
+  });
+  assert.equal(published.status, "published");
 
   await r.unfollow(leaver);
   assert.deepEqual(await r.inbox(leaver.id), []);
-  assert.deepEqual(await r.receipts(leaver.id), []);
+  assert.equal((await r.receipts(leaver.id)).length, 1);
+  const posts = await listProtectedMainPosts(r.f.stateDir, leaver.auth.admission, {
+    chatId,
+    limit: 10,
+  });
+  assert.deepEqual(
+    posts.map(({ message }) => message),
+    [mainPost],
+  );
+  assert.deepEqual(
+    await listProtectedMainPosts(r.f.stateDir, stayer.auth.admission, {
+      chatId,
+      limit: 10,
+    }),
+    [],
+  );
   assert.deepEqual(await r.inbox(stayer.id), [first.runId]);
   await r.follow(leaver, true);
   assert.deepEqual(await r.inbox(leaver.id), []);
@@ -4323,13 +4360,36 @@ void test("unfollowing or unpublishing removes receipts and they never come back
   assert.deepEqual(await r.inbox(r.f.ownerId), [first.runId, second.runId].toSorted());
 });
 
-void test("retention retires a pruned run's receipts for every recipient", async (t) => {
+void test("a run's distinct Main publications survive and recover after inbox pruning", async (t) => {
   const r = await receiptFixture(t, "isolated");
   const follower = await r.newFollower();
   await r.follow(follower, true);
   const finished = await r.run();
   assert.deepEqual(await r.deliver(finished), { status: "committed" });
   assert.deepEqual(await r.inbox(follower.id), [finished.runId]);
+  const chatId = randomUUID();
+  const lifecycleRevision = randomUUID();
+  const first = { id: randomUUID(), text: "First Research publication." };
+  const second = { id: randomUUID(), text: "Recovered Research publication." };
+  const publish = (post: typeof first, now: number) =>
+    publishProtectedMainPost(r.f.stateDir, r.owner.admission, {
+      chatId,
+      lifecycleRevision,
+      now,
+      message: {
+        ...post,
+        role: "assistant",
+        status: "complete",
+        automationAlert: {
+          automationId: r.f.automationId,
+          runId: finished.runId,
+          resultId: finished.resultId,
+          audience: "owner",
+        },
+      },
+    });
+  const delivered = await publish(first, finished.deliveredAtMs);
+  assert.ok(delivered.status === "published" && delivered.post);
   for (let index = 0; index < 50; index++) {
     const now = 10_000 + index;
     assert.deepEqual(
@@ -4348,6 +4408,62 @@ void test("retention retires a pruned run's receipts for every recipient", async
   assert.deepEqual(await r.inbox(follower.id), []);
   assert.deepEqual(await r.inbox(r.f.ownerId), []);
   assert.deepEqual(await r.receipts(follower.id), []);
+  const recovered = await publish(second, 20_000);
+  assert.ok(recovered.status === "published" && recovered.post);
+  assert.deepEqual(await publish(second, 21_000), recovered);
+  const posts = await listProtectedMainPosts(r.f.stateDir, r.owner.admission, {
+    chatId,
+    limit: 10,
+  });
+  assert.deepEqual(
+    posts.map(({ message }) => message.id),
+    [second.id, first.id],
+  );
+  assert.ok(recovered.post.sequence > delivered.post.sequence);
+  assert.deepEqual(await r.inbox(r.f.ownerId), []);
+});
+
+void test("a late Main delivery is visible beyond the last published post", async (t) => {
+  const r = await receiptFixture(t, "isolated");
+  const follower = await r.newFollower();
+  await r.follow(follower, true);
+  const first = await r.run();
+  assert.deepEqual(await r.deliver(first), { status: "committed" });
+  const second = await r.run();
+  assert.deepEqual(await r.deliver(second), { status: "committed" });
+  const chatId = randomUUID();
+  const lifecycleRevision = randomUUID();
+  const publish = (run: typeof first, text: string) =>
+    publishProtectedMainPost(r.f.stateDir, follower.auth.admission, {
+      chatId,
+      lifecycleRevision,
+      now: second.deliveredAtMs,
+      message: {
+        id: randomUUID(),
+        role: "assistant",
+        text,
+        status: "complete",
+        automationAlert: {
+          automationId: r.f.automationId,
+          runId: run.runId,
+          resultId: run.resultId,
+          audience: "follower",
+        },
+      },
+    });
+  const newer = await publish(second, "Second run delivered promptly.");
+  assert.ok(newer.status === "published" && newer.post);
+  const delayed = await publish(first, "First run delivered later.");
+  assert.equal(delayed.status, "published");
+  const posts = await listProtectedMainPosts(r.f.stateDir, follower.auth.admission, {
+    chatId,
+    after: newer.post.sequence,
+    limit: 10,
+  });
+  assert.deepEqual(
+    posts.map(({ message }) => message.text),
+    ["First run delivered later."],
+  );
 });
 
 void test("followers get no receipt for an automation that is not isolated", async (t) => {

@@ -29,6 +29,7 @@ type Database = ProtectedAutomationDatabase & {
     automation_id: string;
     profile_id: string;
     charged_bytes: number;
+    main_chat_id: string | null;
   };
 };
 
@@ -43,6 +44,7 @@ type Follow = FollowRef & { storageOverheadBytes: number };
 const ensureSchema = createOpenClawStateSchemaEnsurer({
   table: "protected_automation_publications",
   additionalTables: ["protected_automation_subscriptions"],
+  migrateExistingTables: ["protected_automation_owner_inbox"],
   endMarker:
     "    REFERENCES protected_automation_members(automation_id, profile_id) ON DELETE CASCADE\n) STRICT;\n",
   operationLabel: "protected.automationSharing.schema",
@@ -178,8 +180,8 @@ function activeFollowers(db: DatabaseSync, automationId: string, subscribedOnly 
 }
 
 /**
- * Deletes inbox receipts a revoked follower can no longer read, so they stay gone if the member
- * follows again. Returns their ledger entries; each recipient owns and pays for its own receipts.
+ * Retires the inbox view when a follower loses access. Delivered Main history stays
+ * owned by its recipient, even if the member follows again later.
  */
 function deleteFollowerReceipts(
   db: DatabaseSync,
@@ -189,15 +191,17 @@ function deleteFollowerReceipts(
   if (!tableExists(db, "protected_automation_owner_inbox")) {
     return [];
   }
-  const query = queries(db)
-    .deleteFrom("protected_automation_owner_inbox")
-    .where("automation_id", "=", automationId);
+  const k = queries(db);
+  const recipient = "profileId" in scope ? scope.profileId : scope.exceptProfileId;
+  const comparator = "profileId" in scope ? "=" : "!=";
   return executeSqliteQuerySync(
     db,
-    ("profileId" in scope
-      ? query.where("profile_id", "=", scope.profileId)
-      : query.where("profile_id", "!=", scope.exceptProfileId)
-    ).returning(["run_id", "profile_id", "charged_bytes"]),
+    k
+      .deleteFrom("protected_automation_owner_inbox")
+      .where("automation_id", "=", automationId)
+      .where("profile_id", comparator, recipient)
+      .where("main_chat_id", "is", null)
+      .returning(["run_id", "profile_id", "charged_bytes"]),
   ).rows.map((row) => ({
     id: `protected-automation-inbox:${row.run_id}`,
     profileId: row.profile_id,

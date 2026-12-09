@@ -57,6 +57,9 @@ export type ProtectedAutomationLifecycleDatabase = ProtectedAutomationResultData
       created_at_ms: number;
       charged_bytes: number;
       read_at_ms: Generated<number | null>;
+      main_chat_id: Generated<string | null>;
+      main_lifecycle_revision: Generated<string | null>;
+      main_post_ciphertext: Generated<string | null>;
     };
   };
 
@@ -165,6 +168,16 @@ export type ProtectedAutomationLifecycleCommand = {
       now: number;
       /** Followers whose own quota could not take the entry; the owner is never skipped. */
       skipRecipients?: string[];
+    }
+  | {
+      kind: "publish-main-post";
+      runId: string;
+      resultId: string;
+      now: number;
+      postId: string;
+      chatId: string;
+      lifecycleRevision: string;
+      ciphertext: string;
     }
   | { kind: "delete" }
   | { kind: "remove"; expectedRevision: number }

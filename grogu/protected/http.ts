@@ -13567,7 +13567,7 @@ export function createProtectedHttp(options: {
         await revalidate();
         const active = runs.get(id);
         void (proposalModelKey ? warmAutomationModels() : warmOwnCopilotCatalog());
-        return profileJson({
+        return json({
           chat,
           latestTurnIssue:
             latest && latest.outcome !== "complete" && (!active || latest.runId === active.id)

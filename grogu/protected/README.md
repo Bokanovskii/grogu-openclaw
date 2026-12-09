@@ -5925,6 +5925,8 @@ Travel ships with two skills and the dashboard template in
 `grogu/member-runtime/travel/`. The [Travel plugin](../plugins/travel/README.md)
 discovers Seats.aero tools when a native Copilot turn loads the Award flights
 skill. Loading the Travel dashboard skill does not contact Seats.aero.
+Award results appear in the chat by default; the skill uses the dashboard
+template only when the member requests a file, page, dashboard, or trip plan.
 Agent-specific skills live in `grogu/protected/agent-skills/<id>/SKILL.md`.
 Skill frontmatter supplies `name` and `description`. The shared skill reader
 includes Travel's bundled `template.html`. The prompt lists skill names

@@ -320,6 +320,33 @@ test("a native turn with only blank replies fails as no_response instead of an e
   try {
     await assert.rejects(session.send({ prompt: "Synthetic user text.", signal }), {
       reason: "no_response",
+      replaySafe: false,
+    });
+  } finally {
+    await session.close();
+  }
+});
+
+test("a native turn with no model output fails as replay-safe no_response for fallback", async (t) => {
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on: () => () => {},
+    sendAndWait: async () => undefined,
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const { signal } = new AbortController();
+  const session = await createNativeCopilotSession({
+    directory: process.cwd(),
+    sessionId: randomUUID(),
+    model: "claude-haiku-5.5",
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    signal,
+  });
+  try {
+    await assert.rejects(session.send({ prompt: "Synthetic user text.", signal }), {
+      reason: "no_response",
+      replaySafe: true,
     });
   } finally {
     await session.close();

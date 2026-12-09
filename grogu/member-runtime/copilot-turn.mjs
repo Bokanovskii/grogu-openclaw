@@ -644,7 +644,7 @@ async function sendTurn(
   // The journal projects no reply for a blank turn, so a native turn must fail instead.
   if (text === undefined || (native && !text.trim())) {
     const error = new Error("Copilot did not return an assistant response.");
-    throw native ? new NativeCopilotRequestFailure("no_response", null, false, error) : error;
+    throw native ? new NativeCopilotRequestFailure("no_response", null, replaySafe, error) : error;
   }
   return text;
 }

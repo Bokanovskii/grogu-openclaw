@@ -3072,6 +3072,7 @@ function measureNativeTurnBroker(
   label: string,
   canonical: { requests: string[]; readonly completedRequests: number },
   shutdown: () => Promise<void>,
+  limit = 500,
 ) {
   const beforeRequests = canonical.requests.length;
   const beforeCompleted = canonical.completedRequests;
@@ -3110,8 +3111,8 @@ function measureNativeTurnBroker(
       const name =
         classes.has(event.requestClass) || classes.size < 31 ? event.requestClass : "other";
       classes.set(name, (classes.get(name) ?? 0) + 1);
-      if (requests > 500 && !failure) {
-        failure = new Error(`${label} exceeded 500 SQLite writer-broker requests.`);
+      if (requests > limit && !failure) {
+        failure = new Error(`${label} exceeded ${limit} SQLite writer-broker requests.`);
         unsubscribe();
         report();
         closing = shutdown();
@@ -3140,6 +3141,66 @@ function measureNativeTurnBroker(
     },
   };
 }
+
+void test("a native multi-round chat keeps writer-broker traffic bounded", async (t) => {
+  const fixture = await createSharingFixture(t);
+  const { call, ok, id, stateDir, useCanonicalTurns } = fixture;
+  const { chat } = await ok(await call("owner", "/chats", { method: "POST", body: {} }));
+  const canonical = await canonicalProtectedTurns(t, stateDir, "active", (body, respond) => {
+    assert.ok(Array.isArray(body.messages));
+    const results = body.messages.filter((row) => isRecord(row) && row.role === "tool");
+    const last = results.at(-1);
+    if (isRecord(last)) {
+      assert.ok(typeof last.content === "string");
+      const result: unknown = JSON.parse(last.content);
+      assert.ok(isRecord(result) && Array.isArray(result.messages));
+    }
+    if (results.length === 5) {
+      respond({ content: "Synthetic report complete." }, true);
+      return;
+    }
+    respond(
+      {
+        tool_calls: [
+          {
+            index: 0,
+            id: `synthetic-repeated-history-${results.length}`,
+            type: "function",
+            function: {
+              name: "sessions_history",
+              arguments: JSON.stringify({ sessionKey: chat.id }),
+            },
+          },
+        ],
+      },
+      false,
+    );
+  });
+  useCanonicalTurns(canonical.turns);
+  await connectSyntheticCopilot(stateDir, id("owner"));
+  const budget = measureNativeTurnBroker(
+    t,
+    "native-chat-multi-round",
+    canonical,
+    () => fixture.app.shutdown(),
+    105,
+  );
+  const response = await call("owner", `/chats/${chat.id}/turns`, {
+    method: "POST",
+    body: {
+      provider: "sparky",
+      model: "synthetic",
+      requestId: randomUUID(),
+      text: "Read the chat history.",
+    },
+  });
+  assert.equal(response.status, 200);
+  const stream = await response.text();
+  budget.finish();
+  await budget.assertWithinBudget();
+  assert.match(stream, /"type":"done"/u, canonical.errors.join("\n"));
+  assert.equal(canonical.completedRequests, 6);
+});
 
 void test("owner-test /me does not reconcile Research, with or without capabilities", async (t) => {
   const admitted = new Set<string>();

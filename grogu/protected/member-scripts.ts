@@ -168,7 +168,13 @@ type WarmSelection = {
   journal: WarmNativeJournal;
   authority: Pick<NativeInvocation, "assertCurrent" | "revalidate">;
 };
-type HotMissReason = "host-busy" | "unavailable" | "capacity" | "not-ready" | "start-failed";
+type HotMissReason =
+  | "host-busy"
+  | "unavailable"
+  | "capacity"
+  | "not-ready"
+  | "start-failed"
+  | "after-claim";
 type WarmSetupNote = Parameters<ProtectedTurnTimer["note"]>;
 const HOT_MISS_MS = 30_000;
 // Bound host custody to the guest's native idle lifecycle, not a separate warm window.
@@ -179,6 +185,7 @@ type HotLease = {
   bind?: (key: string, selection: WarmSelection) => void;
   unboundAccountKey?: string;
   waitingClaims: number;
+  startedAt: number;
   prime?: true;
   journalGeneration?: string;
   accountCurrent(): boolean;
@@ -255,6 +262,7 @@ export function createProtectedScriptBroker(options: {
     expires: number;
     workerFailure?: ProtectedWorkerStartFailure;
   }>(HOT_MISS_LIMIT);
+  const lastHotClaim = new LruCache<number>(HOT_MISS_LIMIT);
   const deferredHot = new Map<
     string,
     {
@@ -1767,6 +1775,7 @@ export function createProtectedScriptBroker(options: {
       const lease: HotLease = {
         key,
         waitingClaims: 0,
+        startedAt: performance.now(),
         prime,
         ...(journalGeneration !== undefined && { journalGeneration }),
         accountCurrent() {
@@ -1802,7 +1811,8 @@ export function createProtectedScriptBroker(options: {
         },
       };
       hotLeases.set(target, lease);
-      const started = performance.now();
+      lastHotClaim.delete(target);
+      const started = lease.startedAt;
       const setupNotes: WarmSetupNote[] = [];
       let idleBeforeSelectionMs = 0;
       let selectChat: ((signal: AbortSignal) => Promise<WarmSelection>) | undefined;
@@ -1844,7 +1854,13 @@ export function createProtectedScriptBroker(options: {
             traceSdk,
           },
           sparky,
-          undefined,
+          (step) => {
+            if (step === "nativeWarmAccountPrepared") {
+              setupNotes.push(["nativeWarmStartToAccountPreparedMs", performance.now() - started]);
+            } else if (step === "nativeWarmJournalBound") {
+              setupNotes.push(["nativeWarmStartToBindMs", performance.now() - started]);
+            }
+          },
           randomUUID(),
           (...note) => setupNotes.push(note),
           prepareJournal,
@@ -1861,10 +1877,9 @@ export function createProtectedScriptBroker(options: {
       const preparation = prepareSpare()
         .then(async (session) => {
           if (hotLeases.get(target) === lease) {
-            setupNotes.push([
-              "nativeWarmPreparationMs",
-              performance.now() - started - idleBeforeSelectionMs,
-            ]);
+            const readyMs = performance.now() - started;
+            setupNotes.push(["nativeWarmStartToReadyMs", readyMs]);
+            setupNotes.push(["nativeWarmPreparationMs", readyMs - idleBeforeSelectionMs]);
             lease.setupNotes = setupNotes;
             lease.session = session;
             lease.disarm();
@@ -1924,6 +1939,7 @@ export function createProtectedScriptBroker(options: {
       journalGeneration?: string,
       startupBinding?: string,
       noteSetup?: ProtectedTurnTimer["note"],
+      markLookup?: ProtectedTurnTimer["at"],
     ): Promise<
       | { outcome: "no-lease"; reason?: HotMissReason; workerFailure?: ProtectedWorkerStartFailure }
       | { outcome: "binding-mismatch" }
@@ -1942,6 +1958,10 @@ export function createProtectedScriptBroker(options: {
             reason: miss.reason,
             ...(miss.workerFailure && { workerFailure: miss.workerFailure }),
           } as const;
+        }
+        const claimedAt = lastHotClaim.peek(target);
+        if (claimedAt !== undefined && performance.now() - claimedAt < HOT_LEASE_MS) {
+          return { outcome: "no-lease", reason: "after-claim" } as const;
         }
         return { outcome: "no-lease" } as const;
       };
@@ -1977,7 +1997,9 @@ export function createProtectedScriptBroker(options: {
         return noLease();
       }
       const preparation = warming.get(target);
+      noteSetup?.("nativeWarmStartToLookupMs", performance.now() - lease.startedAt);
       if (!lease.session && preparation) {
+        markLookup?.("nativeHotLookupPending");
         // Join the existing open rather than racing it with a second workspace.
         lease.waitingClaims++;
         try {
@@ -2022,6 +2044,9 @@ export function createProtectedScriptBroker(options: {
           ...session,
           async claim(current, resolveSparkyCredential) {
             const claimed = await session.claim(current, resolveSparkyCredential);
+            if (claimed && !hotLeases.has(target)) {
+              lastHotClaim.set(target, performance.now());
+            }
             if (journalGeneration === undefined) {
               if (claimed) {
                 drainDeferredHot();
@@ -2958,6 +2983,7 @@ export function createProtectedScriptBroker(options: {
     ready = false;
     scriptsReady = false;
     hotMisses.clear();
+    lastHotClaim.clear();
     deferredHot.clear();
     for (const lease of hotLeases.values()) {
       lease.retire();

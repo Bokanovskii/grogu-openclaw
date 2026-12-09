@@ -231,6 +231,10 @@ const nativeWorkspaceFileChunk = {
 const nativeSdkTimingMs = Type.Integer({ minimum: 0, maximum: maxSdkTimingMs });
 const nativeSdkBoundaries = {
   sdkSendMs: Type.Optional(nativeSdkTimingMs),
+  firstMessageSaveStartedMs: Type.Optional(nativeSdkTimingMs),
+  firstMessageSavedMs: Type.Optional(nativeSdkTimingMs),
+  firstMessageAcknowledgedMs: Type.Optional(nativeSdkTimingMs),
+  firstMessageContinuationMs: Type.Optional(nativeSdkTimingMs),
   firstPublicDeltaMs: Type.Optional(nativeSdkTimingMs),
   firstPublicTextMs: Type.Optional(nativeSdkTimingMs),
 };

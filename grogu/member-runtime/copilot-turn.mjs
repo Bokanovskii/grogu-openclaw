@@ -404,6 +404,7 @@ async function sendTurn(
     onUsage,
     onEvent,
     onSdkSend,
+    onContinuation,
     commitFirstMessage,
     resumeFirstMessage,
     native,
@@ -596,6 +597,9 @@ async function sendTurn(
   // The pinned SDK chunks long waits. Infinity leaves turn expiry to the idle watchdog.
   if (!commitFirstMessage) {
     onSdkSend?.();
+  }
+  if (continueFirstMessage) {
+    onContinuation?.();
   }
   const sending = continueFirstMessage
     ? session.rpc.sendMessages({ messages: [], clientTurnId, wait: true }).then(() => {
@@ -1192,6 +1196,7 @@ export async function createNativeCopilotSession({
       preloadSkill,
       onGeneratedImages,
       onFirstMessage,
+      onFirstMessageSave,
       tools = [],
       ...turn
     }) {
@@ -1548,6 +1553,7 @@ export async function createNativeCopilotSession({
           prompt,
           ...(onFirstMessage && {
             async commitFirstMessage(messageId, checkpointSignal) {
+              onFirstMessageSave?.();
               await client.rpc.sessions.save({ sessionId });
               checkpointSignal.throwIfAborted();
               await onFirstMessage(messageId, checkpointSignal);

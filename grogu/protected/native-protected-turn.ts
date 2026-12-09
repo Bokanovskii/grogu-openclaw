@@ -1379,6 +1379,9 @@ export async function runNativeProtectedTurn(options: {
       onSparkyRequestTools: turn.noteNativeSparkyRequestTools,
       onToolEvidenceTruncated: turn.toolCalls?.truncate,
       onFrame(type, tool) {
+        if (type === "firstMessageSaved") {
+          turn.markStep("nativeFirstMessageCommitStarted");
+        }
         lastNativeEvent = type;
         if (tool) {
           lastNativeTool = tool;
@@ -1442,6 +1445,7 @@ export async function runNativeProtectedTurn(options: {
           generation ?? undefined,
           turn.nativeHotStartupBinding,
           turn.noteTiming,
+          turn.markStep,
         )
       : undefined;
     let claimed: NativeSession | undefined;
@@ -1475,6 +1479,7 @@ export async function runNativeProtectedTurn(options: {
               capacity: "nativeHotMissNoLeaseCapacity",
               "not-ready": "nativeHotMissNoLeaseNotReady",
               "start-failed": "nativeHotMissNoLeaseStartFailed",
+              "after-claim": "nativeHotMissNoLeaseAfterClaim",
             } as const
           )[hot.reason],
         );
@@ -1510,6 +1515,7 @@ export async function runNativeProtectedTurn(options: {
           mainPostSequence: turn.mainAutomationLedgerPosts?.through,
         });
         await onFirstMessage?.();
+        turn.markStep("nativeFirstMessageCommitSettled");
       };
     }
     if (resumeFirstGeneration !== undefined) {

@@ -3864,6 +3864,8 @@ Each admitted turn, including private Main, writes one `[protected-turn-timing]`
 completion. `admissionMs` counts from
 request handling start; `providerRequestStartMs`, `firstProviderOutputMs`,
 `firstClientVisibleOutputMs`, and `completionMs` count from the end of admission.
+For a native SDK turn, `providerRequestStartMs` marks the host's call to the
+worker, not the outbound network request.
 If the client supplied a UUID request ID, `requestId` links the record to that request.
 On a native SDK failure, the timing record keeps the selected provider/model,
 recognized error code and class, and known host frames when available. It keeps
@@ -3879,6 +3881,13 @@ earlier work. `nativeSdkWarmModelCatalogMs`, `nativeSdkWarmGithubMcpMs`, and
 `nativeSdkWarmGithubToolsMs` break down SDK preparation on guests that report it.
 These are not additive to Send latency: use `nativeHotLookupStarted` to
 `nativeHotLeaseReady` for the portion the turn actually waited for.
+`nativeWarmStartToLookupMs`, `nativeWarmStartToAccountPreparedMs`,
+`nativeWarmStartToBindMs`, and `nativeWarmStartToReadyMs` count from when the
+broker starts that spare. They include time spent waiting for a chat selection.
+`nativeHotLookupPending` marks a lookup that joined an open in progress.
+`nativeHotMissNoLeaseAfterClaim` marks an empty slot since its last claim.
+The other `nativeHotMiss*` marks describe a mismatch, refusal, or a different
+reason for an empty slot.
 The authenticated owner test can send `X-Alcove-Stream-Probe: 1` on a chat
 turn with a UUID `requestId`. Look up that ID in `[protected-stream-probe]`
 records in `state/logs/runtime.stdout.log` and `state/logs/entry.stdout.log`.
@@ -4033,6 +4042,12 @@ The worker removes the raw trace and sends only fixed phase names and elapsed ti
 `sdkSendMs` marks the call to the SDK, `firstPublicDeltaMs` marks the first
 nonblank reasoning or answer delta forwarded by the worker, and
 `firstPublicTextMs` marks the first nonblank answer delta forwarded by the worker.
+For a fresh journal, `sdkSendMs` precedes the SDK's first-message admission.
+`firstMessageSaveStartedMs` and `firstMessageSavedMs` mark the SDK save, and
+`firstMessageAcknowledgedMs` marks when the worker receives the host's reply.
+`firstMessageContinuationMs` marks the SDK call that allows inference. On the
+host clock, `nativeFirstMessageCommitStarted` and
+`nativeFirstMessageCommitSettled` bracket the journal read and durable commit.
 These offsets and span start times share one clock. The SDK's transport
 spans can report HTTP response headers. The pinned SDK does not expose native
 WebSocket handshake or first raw frame timing; missing spans cannot be used to

@@ -1623,6 +1623,7 @@ test("native journal saves the first message before inference and continues it a
   const [sessionId, turnId, clientTurnId] = [randomUUID(), randomUUID(), randomUUID()];
   const { send, receive, worker } = await nativeSocketFixture(t, {
     retainedState: { directory, resume: false, journal: true },
+    timingScratch: directory,
   });
   void worker.catch(() => {});
   const prompt = "Synthetic durable first question.";
@@ -1709,16 +1710,30 @@ test("native journal saves the first message before inference and continues it a
     sendFrame({ ...response, phase: "status", status: 200, contentType: "text/event-stream" });
     sendFrame({ ...response, phase: "data", data: Buffer.from(stream).toString("base64") });
     sendFrame({ ...response, phase: "end" });
+    let timing;
     for (;;) {
       const event = await receiveFrame();
       assert.notEqual(event.type, "requestFailed", JSON.stringify(event.diagnostic));
+      if (event.type === "sdkTiming") {
+        timing = event.report;
+      }
       if (event.type === "complete") {
         assert.equal(event.text, reply);
-        break;
+        return timing;
       }
     }
   };
-  await complete(send, receive, requestId);
+  const timing = await complete(send, receive, requestId);
+  assert.ok(timing);
+  const boundaries = [
+    timing.sdkSendMs,
+    timing.firstMessageSaveStartedMs,
+    timing.firstMessageSavedMs,
+    timing.firstMessageAcknowledgedMs,
+    timing.firstMessageContinuationMs,
+    timing.firstPublicDeltaMs,
+  ];
+  assert.ok(boundaries.every((at, i) => Number.isInteger(at) && (!i || at >= boundaries[i - 1])));
   send({ type: "close" });
   await worker;
 

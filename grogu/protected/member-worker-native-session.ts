@@ -188,7 +188,10 @@ export class NativeGithubToolsUnavailable extends Error {
 }
 
 export class NativeSparePreparationFailure extends MemberWorkerFailure {
-  constructor(readonly phase: Extract<NativeSessionEvent, { type: "prepareFailed" }>["phase"]) {
+  constructor(
+    readonly phase: Extract<NativeSessionEvent, { type: "prepareFailed" }>["phase"],
+    readonly openElapsedMs: number,
+  ) {
     super("execution-failed", "native.exchange");
   }
 }
@@ -556,7 +559,8 @@ export async function openMemberWorkerNativeSession(options: {
       throw error;
     }
     options.markSetup?.("nativeWorkerReady");
-    options.markSetup?.("nativeSdkOpenExchangeStarted");
+    const openStartedAt = performance.now();
+    options.markSetup?.("nativeSdkOpenExchangeStarted", openStartedAt);
     let event = (
       await exchange(
         { ...opening, sparky: options.sparky ? { model: options.sparky.model } : null },
@@ -616,7 +620,10 @@ export async function openMemberWorkerNativeSession(options: {
       throw new NativeSdkCacheMiss();
     }
     if (event.type === "prepareFailed" && warm && opening.prepareSdk) {
-      throw new NativeSparePreparationFailure(event.phase);
+      throw new NativeSparePreparationFailure(
+        event.phase,
+        Math.round(performance.now() - openStartedAt),
+      );
     }
     if (
       event.type !== "ready" ||

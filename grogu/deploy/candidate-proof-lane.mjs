@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +16,7 @@ import { createCandidateLaneClient } from "./candidate-proof-lane-client.mjs";
 
 const usage =
   "Usage: candidate-proof-lane.mjs --host /reviewed/host --inputs /reviewed/inputs --pin SHA256 " +
+  "--evidence /private/new-receipt.jsonl " +
   "[--production-home /Users/groguProtected] [--port 19889] [--samples 6] " +
   "[--gmail-query 'in:inbox newer_than:30d']";
 const { values } = parseArgs({
@@ -23,6 +24,7 @@ const { values } = parseArgs({
     host: { type: "string" },
     inputs: { type: "string" },
     pin: { type: "string" },
+    evidence: { type: "string" },
     "production-home": { type: "string", default: "/Users/groguProtected" },
     port: { type: "string", default: "19889" },
     samples: { type: "string", default: "6" },
@@ -36,6 +38,8 @@ if (
   !values.host ||
   !path.isAbsolute(values.host) ||
   !values.inputs ||
+  !values.evidence ||
+  !path.isAbsolute(values.evidence) ||
   !/^[a-f0-9]{64}$/u.test(values.pin ?? "") ||
   !Number.isInteger(port) ||
   !Number.isInteger(samples) ||
@@ -54,6 +58,25 @@ const origin = "https://chat.bokanovski.com";
 const base = `http://127.0.0.1:${port}/api/protected/v1`;
 const client = createCandidateLaneClient({ base, origin, token });
 const receipt = { startedAt: new Date().toISOString(), port, checks: {}, latency: {} };
+const evidenceFile = await open(values.evidence, "wx", 0o600);
+let evidenceFailed = false;
+async function retainEvidence(record) {
+  try {
+    await evidenceFile.writeFile(`${JSON.stringify(record)}\n`);
+    await evidenceFile.sync();
+  } catch (error) {
+    evidenceFailed = true;
+    throw error;
+  }
+}
+async function retainRun(requestId) {
+  try {
+    await retainEvidence({ kind: "run", ...(await client.runEvidence(requestId)) });
+  } catch (error) {
+    evidenceFailed = true;
+    throw error;
+  }
+}
 const children = [];
 const tails = new Map();
 
@@ -199,7 +222,14 @@ async function startHost() {
   throw new Error("The candidate host did not answer /me.");
 }
 
-const turn = (chatId, text, model = values.model) => client.turn(chatId, text, model);
+async function turn(chatId, text, model = values.model) {
+  const requestId = crypto.randomUUID();
+  try {
+    return await client.turn(chatId, text, model, requestId);
+  } finally {
+    await retainRun(requestId);
+  }
+}
 
 const searchPrompt =
   "Use web_search to find the latest Seattle Kraken news, then use web_fetch on one result. " +
@@ -293,22 +323,30 @@ async function checks() {
     contextAccess: "isolated",
     schedule: { kind: "every", everyMs: 7 * 24 * 60 * 60_000 },
   });
+  let runId;
+  let settled;
   try {
-    const runId = await client.runAutomation(automation);
+    runId = await client.runAutomation(automation);
     const deadline = Date.now() + 10 * 60_000;
-    let finished;
-    while (!finished && Date.now() < deadline) {
+    while (!settled && Date.now() < deadline) {
       await sleep(5000);
-      finished = (await client.automationRuns(automation.id)).find(
-        (entry) => entry.runId === runId,
+      settled = (await client.automationRunHistory(automation.id)).find(
+        (entry) => entry.id === runId && ["succeeded", "failed", "skipped"].includes(entry.status),
       );
     }
+    if (!settled) {
+      throw new Error("Candidate automation did not settle before its proof deadline.");
+    }
+    const finished =
+      settled?.status === "succeeded"
+        ? (await client.automationRuns(automation.id)).find((entry) => entry.runId === runId)
+        : undefined;
     const runChat = (await client.chats()).find(
       (chat) => chat.automationRun?.automationId === automation.id,
     );
     const messages = runChat ? (await client.chat(runChat.id)).messages : [];
     const proof = baseToolsProof({
-      outcome: finished?.text.trim() ? "done" : "incomplete",
+      outcome: finished?.text.trim() ? "done" : (settled?.status ?? "incomplete"),
       tools: messages.flatMap((message) => message.activity ?? []),
     });
     receipt.checks.automation = {
@@ -318,7 +356,15 @@ async function checks() {
       passed: proof.passed && /https?:\/\//u.test(finished.text),
     };
   } finally {
-    await client.deleteAutomation(automation.id);
+    if (runId) {
+      if (!settled) {
+        evidenceFailed = true;
+      }
+      await retainRun(runId);
+    }
+    if (!evidenceFailed) {
+      await client.deleteAutomation(automation.id);
+    }
   }
 
   receipt.checks.gmail = await gmailCheck();
@@ -334,7 +380,9 @@ async function checks() {
         }
         latencies.push(result.firstDeltaMs);
       } finally {
-        await client.deleteChat(chat);
+        if (!evidenceFailed) {
+          await client.deleteChat(chat);
+        }
       }
     }
     latencies.sort((a, b) => a - b);
@@ -388,9 +436,29 @@ try {
     .find((line) => line.includes('"candidateServe"'));
   receipt.worker = serveReceipt ? JSON.parse(serveReceipt) : undefined;
   const keepStage = worker !== undefined && (worker.code !== 0 || !receipt.worker?.diskRemoved);
-  await rm(home, { recursive: true, force: true });
-  receipt.stateRemoved = true;
-  if (keepStage) {
+  if (stopped.some(({ code }) => code === "timeout")) {
+    evidenceFailed = true;
+    failure ??= "Candidate process shutdown was not confirmed.";
+  }
+  try {
+    await retainEvidence({
+      kind: "lane",
+      failed: Boolean(failure),
+      stopped,
+      worker: receipt.worker,
+    });
+  } catch {
+    failure ??= "Candidate evidence could not be saved.";
+  } finally {
+    await evidenceFile.close();
+  }
+  if (!evidenceFailed) {
+    await rm(home, { recursive: true, force: true });
+    receipt.stateRemoved = true;
+  } else {
+    receipt.stateRetained = home;
+  }
+  if (keepStage || evidenceFailed) {
     receipt.stageRetained = stage;
   } else {
     await rm(stage, { recursive: true, force: true });

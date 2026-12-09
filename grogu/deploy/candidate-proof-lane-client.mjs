@@ -123,6 +123,87 @@ export function createCandidateLaneClient({
     async automationRuns(id) {
       return (await json(`/automations/${id}/runs`)).runs;
     },
+    /** @param {string} id */
+    async automationRunHistory(id) {
+      return (await json(`/automations/${id}/run-history`)).runs;
+    },
+    /** Bounded production telemetry from the isolated proof's existing owner grant. @param {string} requestId */
+    async runEvidence(requestId) {
+      const route = `/admin/health?requestId=${encodeURIComponent(requestId)}`;
+      let evidence;
+      try {
+        evidence = await json(route, { signal: AbortSignal.timeout(10_000) });
+      } catch (error) {
+        if (error instanceof Error && error.message === "GET /admin/health -> HTTP 404") {
+          return { requestId, telemetry: "unavailable" };
+        }
+        throw error;
+      }
+      const { runId, at, feature, status, errorCode, phase, reason, diagnostics, landmarks } =
+        evidence;
+      if (evidence.requestId !== requestId && runId !== requestId) {
+        throw new Error("Candidate Health evidence does not match its request.");
+      }
+      return {
+        requestId,
+        runId,
+        at,
+        feature,
+        status,
+        errorCode,
+        phase,
+        reason,
+        httpStatus: diagnostics?.issue?.httpStatus,
+        landmarks,
+        modelChain: evidence.modelChain.map(({ provider, outcome, wallDurationMs }) => ({
+          provider,
+          outcome,
+          wallDurationMs,
+        })),
+        ...(evidence.toolReceipts && {
+          toolReceipts: {
+            truncated: evidence.toolReceipts.truncated,
+            calls: evidence.toolReceipts.calls.map(
+              ({
+                tool,
+                operation,
+                status: outcome,
+                durationMs,
+                startedAtMs,
+                inputBytes,
+                outputBytes,
+                httpStatus,
+                fetchOutcome,
+                failure,
+                requestedLimit,
+                returnedCount,
+                toolFailure,
+              }) => ({
+                tool,
+                operation,
+                status: outcome,
+                durationMs,
+                startedAtMs,
+                inputBytes,
+                outputBytes,
+                httpStatus,
+                fetchOutcome,
+                failure,
+                requestedLimit,
+                returnedCount,
+                toolFailure: toolFailure
+                  ? {
+                      stage: toolFailure.stage,
+                      errorClass: toolFailure.errorClass,
+                      reason: toolFailure.reason,
+                    }
+                  : undefined,
+              }),
+            ),
+          },
+        }),
+      };
+    },
     /** @param {string} id @param {number} deadlineMs Absolute deadline after reserving cleanup time. */
     async observeScheduledResearch(id, deadlineMs) {
       if (!/^[a-f0-9-]{36}$/u.test(id)) {
@@ -218,10 +299,17 @@ export function createCandidateLaneClient({
       /** @type {string} */ chatId,
       /** @type {string} */ text,
       /** @type {string} */ model,
+      /** @type {string | undefined} */ requestId = undefined,
     ) {
       const started = performance.now();
       const response = await api(`/chats/${chatId}/turns`, {
-        ...post({ provider: "github-copilot", model, text, timeZone: "America/Los_Angeles" }),
+        ...post({
+          provider: "github-copilot",
+          model,
+          text,
+          timeZone: "America/Los_Angeles",
+          requestId,
+        }),
       });
       /** @type {{ firstDeltaMs?: number; tools: { kind: string; tool?: string; status: string }[]; text: string; outcome: string }} */
       const result = { firstDeltaMs: undefined, tools: [], text: "", outcome: "incomplete" };

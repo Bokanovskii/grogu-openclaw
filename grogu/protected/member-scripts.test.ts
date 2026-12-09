@@ -19,6 +19,7 @@ import {
   type MemberWorkerControl,
   type MemberWorkerRequest,
 } from "./member-worker-contract.js";
+import { NativeSparePreparationFailure } from "./member-worker-native-session.js";
 import { SCRIPT_PLUGIN_ID } from "./script-tools/contract.js";
 import scriptPlugin from "./script-tools/index.js";
 import { projectToolResult } from "./tool-events.js";
@@ -936,6 +937,7 @@ test("a refused warm SDK exchange replaces its closed worker without another hin
     }
     return undefined;
   });
+
   t.after(() => {
     failOpen.resolve();
     return broker.shutdown();
@@ -978,6 +980,38 @@ test("a refused warm SDK exchange replaces its closed worker without another hin
   );
   await recovered.session.close();
   await awakened.session.close();
+});
+
+test("failed warm MCP preparation reports its phase and host open time", async (t) => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  const { broker, errors } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, warmAdmission: true };
+      case "native.start":
+        return { accepted: true };
+      case "native.exchange":
+        if (request.frame === null) {
+          return { admitted: true, frame: null };
+        }
+        assert.equal(request.frame?.type, "open");
+        now += 37;
+        return { admitted: true, frame: { type: "prepareFailed", phase: "github-tools" } };
+      default:
+        return undefined;
+    }
+  });
+  t.after(() => broker.shutdown());
+  broker.requestHot(invocation().scope, "binding", "fixture", {
+    kind: "member-oauth",
+    token: "gho_synthetic",
+  });
+  await setImmediate();
+  const [failure] = errors;
+  assert.ok(failure instanceof NativeSparePreparationFailure);
+  assert.equal(failure.phase, "github-tools");
+  assert.equal(failure.openElapsedMs, 37);
 });
 
 test("focus restarts a pending warm refill after readiness recovers", async (t) => {

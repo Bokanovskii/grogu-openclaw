@@ -93,6 +93,27 @@ class WorkerCustodyTest(unittest.TestCase):
                 with self.assertRaisesRegex(worker.Refused, "change only"):
                     worker.main(["replace-guest-media"])
 
+    def test_paired_lock_admits_only_the_fixed_daemon_writable_runtime_directory(self):
+        run = self.path / "run"
+        leaf = run / "ai.grogu.protected.release"
+        run.mkdir()
+        leaf.mkdir()
+        run_info = SimpleNamespace(st_uid=worker.ROOT, st_gid=1, st_mode=0o40775)
+        leaf_info = SimpleNamespace(st_uid=worker.ROOT, st_gid=1, st_mode=0o40700)
+        with patch.object(worker, "no_acl"):
+            with patch.object(worker.os, "fstat", side_effect=[run_info, leaf_info]):
+                worker.require_release_lock_at(self.fd)
+            run_info.st_mode = 0o40777
+            with patch.object(worker.os, "fstat", return_value=run_info), \
+                    self.assertRaisesRegex(worker.Refused, "runtime directory custody"):
+                worker.require_release_lock_at(self.fd)
+            run_info.st_mode = 0o40775
+            leaf.rmdir()
+            leaf.symlink_to(run, target_is_directory=True)
+            with patch.object(worker.os, "fstat", return_value=run_info), \
+                    self.assertRaises(OSError):
+                worker.require_release_lock_at(self.fd)
+
     def test_paired_activation_refuses_missing_or_unsettled_shutdown_receipt(self):
         boot = b"8841CD5C-64F0-471B-834A-35877C5C7D20"
         self.path.chmod(0o750)

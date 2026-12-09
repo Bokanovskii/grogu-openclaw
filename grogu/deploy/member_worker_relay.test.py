@@ -17,7 +17,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, mock_open, patch
 
 
 HERE = Path(__file__).parent
@@ -42,6 +42,19 @@ def request(op, **fields):
 
 
 class FramingTest(unittest.TestCase):
+    def test_bootstrap_eof_emits_a_fixed_host_console_reason(self):
+        service = relay_module.Service(None, MagicMock())
+        self.assertTrue(service.slots.acquire(blocking=False))
+        connection, peer = socket.socketpair()
+        peer.close()
+        console = mock_open()
+        with patch.object(socket, "VMADDR_CID_HOST", 2, create=True), \
+                patch.object(relay_module, "open", console, create=True):
+            service.connection(connection, (2, 1234))
+        console.assert_called_once_with("/dev/console", "w", encoding="ascii")
+        self.assertEqual("".join(call.args[0] for call in console().write.call_args_list),
+                         "GROGU_WORKER_CLOSE:eof\n")
+
     def test_native_startup_refusal_keeps_exit_evidence_without_child_output(self):
         engine_module = sys.modules["member_worker_relay_engine"]
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as stderr:

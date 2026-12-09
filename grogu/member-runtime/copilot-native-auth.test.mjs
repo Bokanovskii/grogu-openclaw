@@ -2471,19 +2471,20 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     );
     const result = input.messages.slice(userAt + 1).findLast(({ role }) => role === "tool");
     const userText = JSON.stringify(input.messages[userAt]?.content);
-    const automation = userText.includes("Help me design an automation");
+    const automation = userText.includes("notify me on each run with the top deals");
     const toolResult = JSON.stringify(result?.content);
     const seesAwardSkill = toolResult?.includes("# Award flights and points");
     let next;
     let args;
     if (automation) {
       if (toolResult?.includes("Put progress markers")) {
-        assert.match(toolResult, /Put progress markers.*automation_state/u);
-        assert.doesNotMatch(toolResult, /Seats\.aero|```html/u);
+        assert.match(toolResult, /goal and filters forward from the preceding conversation/u);
+        assert.match(toolResult, /“Notify me on each run” is a complete notification rule/u);
+        assert.match(toolResult, /Omit `model` unless the member/u);
+        assert.doesNotMatch(toolResult, /```html/u);
         next = tools.find(({ name }) => name === "automations_propose");
-        if (next) {
-          args = { name: "Ballard Clay openings" };
-        }
+        assert.ok(next, "Loading the skill must expose the review-card tool directly.");
+        args = { name: "Top award deals" };
       } else if (!result) {
         assert.ok(!tools.some(({ name }) => name === "automations_propose"));
         next = loader;
@@ -2802,14 +2803,14 @@ test("native SDK loads Automations guidance and Travel tools on demand in chat",
     const priorLoads = timings.length;
     assert.match(
       await session.send({
-        prompt: "Help me design an automation.",
+        prompt: "Can you start an automation and notify me on each run with the top deals",
         signal,
         onPluginLoad,
         tools,
       }),
       /Proposal ready/u,
     );
-    assert.deepEqual(proposals, [{ name: "Ballard Clay openings" }]);
+    assert.deepEqual(proposals, [{ name: "Top award deals" }]);
     assert.deepEqual(
       timings
         .slice(priorLoads)

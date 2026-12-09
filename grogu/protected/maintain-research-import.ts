@@ -120,9 +120,9 @@ export async function backfillProtectedResearchTopicEnds(
       }
       return parseRequest({
         action: "update",
-        id: entry.id,
-        expectedRevision: entry.expectedRevision,
-        changes: entry.changes,
+        updates: [
+          { id: entry.id, expectedRevision: entry.expectedRevision, changes: entry.changes },
+        ],
       });
     },
   );
@@ -151,9 +151,7 @@ export async function backfillProtectedResearchTopicTitles(
         : `${current.brief}${current.brief ? "\n\n" : ""}## Original topic title\n\n${original}`;
       const request = parseRequest({
         action: "update",
-        id,
-        expectedRevision,
-        changes: { title, brief },
+        updates: [{ id, expectedRevision, changes: { title, brief } }],
       });
       requireShortResearchTitle(request);
       return request;
@@ -267,10 +265,10 @@ function readPersonalTopics(sourceLedger: string): PersonalTopic[] {
   const db = openNodeSqliteDatabase(resolveImmutableSqliteFileUri(source), { readOnly: true });
   try {
     const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-    if (version < 2 || version > 6) {
+    if (version < 2 || version > 7) {
       refuse(
         "source_unsupported",
-        "Use a personal Research ledger snapshot at schema version 2 through 6.",
+        "Use a personal Research ledger snapshot at schema version 2 through 7.",
       );
     }
     const query = getNodeSqliteKysely<LedgerDatabase>(db);

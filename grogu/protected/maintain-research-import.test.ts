@@ -11,7 +11,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../../src/state/openclaw-
 import { resolveOpenClawStateSqlitePath } from "../../src/state/openclaw-state-db.paths.js";
 import { ensureCanonicalUserProfileForVerifiedIdentity } from "../../src/state/user-profile-writes.js";
 import { ResearchLedger } from "../plugins/research-topics/ledger.js";
-import { parseRequest } from "../plugins/research-topics/schema.js";
+import { parseRequest, researchInactivityRule } from "../plugins/research-topics/schema.js";
 import {
   addProtectedSubject,
   bindProtectedAdmission,
@@ -309,6 +309,7 @@ void test("personal Research import copies only the owner's topics into their me
       ...alpha,
       title: "Alpha research lead",
       brief: imported.brief,
+      completionRule: `${alpha.completionRule} ${researchInactivityRule}`,
       status: "active",
       sessionRefs: [],
       sources: [],

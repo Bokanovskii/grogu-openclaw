@@ -464,6 +464,10 @@ export function createResearchTopicsTool(
                         }
                       : undefined),
                   mainSession,
+                  ...(member?.producer &&
+                    member.observationSource?.kind === "automation" && {
+                      automationId: member.observationSource.automationId,
+                    }),
                   ...input,
                 },
               });

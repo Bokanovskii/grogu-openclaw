@@ -79,7 +79,10 @@ void test("scheduled member producers can read Research and stage a topic post",
   });
   const research = member?.find(({ name }) => name === "research_topics");
   assert.ok(research);
-  assert.equal(Value.Check(research.parameters, { action: "lookup", query: "member topic" }), true);
+  assert.equal(
+    Value.Check(research.parameters, { action: "lookup", queries: ["member topic"] }),
+    true,
+  );
   assert.equal(Value.Check(research.parameters, { action: "due" }), false);
   const read = await research.execute(
     "synthetic-read",
@@ -94,7 +97,7 @@ void test("scheduled member producers can read Research and stage a topic post",
   assert.equal(summary.brief.length, 2_000);
   const lookup = await research.execute(
     "synthetic-lookup",
-    { action: "lookup", query: "trail" },
+    { action: "lookup", queries: ["trail"] },
     assertCurrent,
     new AbortController().signal,
   );
@@ -105,7 +108,13 @@ void test("scheduled member producers can read Research and stage a topic post",
       id: `trail-${index}`,
       title: "Trail conditions",
     })),
-    match: "terms",
+    results: [
+      {
+        query: "trail",
+        match: "terms",
+        ids: Array.from({ length: 5 }, (_, index) => `trail-${index}`),
+      },
+    ],
     compact: true,
   });
   const post = member?.find(({ name }) => name === "sessions_send");

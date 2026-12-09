@@ -434,9 +434,9 @@ it("stores real thread updates and deletes completed topics only after a matchin
       await entered.promise;
       correcting = source.execute("race-correction", {
         action: "update",
-        id: "race-topic",
-        expectedRevision: 1,
-        changes: { title: "Corrected constraints" },
+        updates: [
+          { id: "race-topic", expectedRevision: 1, changes: { title: "Corrected constraints" } },
+        ],
       });
       expect(
         (

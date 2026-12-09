@@ -2,6 +2,8 @@ import type { openNodeSqliteDatabase } from "openclaw/plugin-sdk/sqlite-worker-r
 
 type Database = ReturnType<typeof openNodeSqliteDatabase>;
 
+const AUTOMATION_INDEX =
+  "CREATE INDEX topics_automation ON topics(automationId, status) WHERE automationId IS NOT NULL;";
 const TOPICS = `
 CREATE TABLE topics (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, brief TEXT NOT NULL, why TEXT NOT NULL,
@@ -15,9 +17,10 @@ CREATE TABLE topics (
   lastCheckOperationId TEXT, lastCheckFingerprint TEXT,
   completionId TEXT, completionReason TEXT, ownerText TEXT, completedAtMs INTEGER,
   expiresAtMs INTEGER, observationsJson TEXT NOT NULL DEFAULT '[]', lastFindingAtMs INTEGER,
-  shortTitle TEXT
+  shortTitle TEXT, automationId TEXT
 ) STRICT;
 CREATE INDEX topics_due ON topics(status, workState, serviceCount, priority, waitingSinceMs, id);
+${AUTOMATION_INDEX}
 CREATE TABLE topic_sources (
   topicId TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
   sourceId TEXT NOT NULL REFERENCES sources(id),
@@ -66,7 +69,7 @@ CREATE TABLE sources (
 // Called once, inside the connection's admission transaction. DDL and migration roll back together.
 export function initializeLedgerDatabase(db: Database, now: number, search = true) {
   const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-  if (version > 6) {
+  if (version > 7) {
     throw new Error("Research ledger schema is newer than this plugin. Use the matching plugin.");
   }
   if (version === 0) {
@@ -124,7 +127,7 @@ export function initializeLedgerDatabase(db: Database, now: number, search = tru
     db.exec("ALTER TABLE topics ADD COLUMN observationsJson TEXT NOT NULL DEFAULT '[]'");
   } else if (version === 3) {
     db.exec("ALTER TABLE topics ADD COLUMN observationsJson TEXT NOT NULL DEFAULT '[]'");
-  } else if (version < 4 || version > 6) {
+  } else if (version < 4 || version > 7) {
     throw new Error("Unsupported research ledger schema. Use a compatible forward repair.");
   }
   if (version >= 2 && version < 5) {
@@ -133,11 +136,15 @@ export function initializeLedgerDatabase(db: Database, now: number, search = tru
   if (version >= 2 && version < 6) {
     db.exec("ALTER TABLE topics ADD COLUMN shortTitle TEXT");
   }
+  if (version >= 2 && version < 7) {
+    db.exec("ALTER TABLE topics ADD COLUMN automationId TEXT");
+    db.exec(AUTOMATION_INDEX);
+  }
   if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {
     throw new Error("Research ledger integrity failed. Stop writes and arrange a forward repair.");
   }
   if (db.prepare("PRAGMA foreign_key_check").get()) {
     throw new Error("Research ledger links failed integrity checks. Arrange a forward repair.");
   }
-  db.exec("PRAGMA user_version=6;");
+  db.exec("PRAGMA user_version=7;");
 }

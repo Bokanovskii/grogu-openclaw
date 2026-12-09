@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import {
@@ -714,16 +714,6 @@ async function exerciseOwnerGmail(
   await fixture.start(offlineOwner);
   replaceApp();
   await status("connected");
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  // The stored offline grant renews itself after a Gateway restart.
-  t.mock.timers.tick(61_000);
-  await status("connected");
-  assert.equal(refreshes, 1);
-  refreshFails = true;
-  t.mock.timers.tick(121_000);
-  await status("reauthorization_required");
-  assert.equal(refreshes, 2);
-  // Owner chat reads name the exact refresh failure instead of a generic sign-in message.
   const prepareMainRead = () => {
     assert.ok(ownerGmail);
     return ownerGmail.prepareMainInboxRead({
@@ -736,6 +726,31 @@ async function exerciseOwnerGmail(
       revalidate: async () => undefined,
     });
   };
+  const authority = JSON.parse(await readFile(fixture.authorityPath, "utf8"));
+  const [, device, inode] = authority.file.split(":");
+  const writeAuthority = (file: string) =>
+    writeFile(fixture.authorityPath, JSON.stringify({ ...authority, file }), { mode: 0o600 });
+  // A reboot renumbers the APFS device; the same database file stays authoritative.
+  await writeAuthority(`file:${BigInt(device) + 1n}:${inode}`);
+  await status("connected");
+  // Another physical file stays refused, as a classified read failure rather than "unclassified".
+  await writeAuthority(`file:${device}:${BigInt(inode) + 1n}`);
+  await assert.rejects(prepareMainRead(), {
+    connectorReadStage: "credential-unavailable",
+    message:
+      "Alcove could not open the saved Gmail sign-in (grant). Try again, or reconnect Gmail in Alcove Settings if it keeps failing.",
+  });
+  await writeAuthority(authority.file);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  // The stored offline grant renews itself after a Gateway restart.
+  t.mock.timers.tick(61_000);
+  await status("connected");
+  assert.equal(refreshes, 1);
+  refreshFails = true;
+  t.mock.timers.tick(121_000);
+  await status("reauthorization_required");
+  assert.equal(refreshes, 2);
+  // Owner chat reads name the exact refresh failure instead of a generic sign-in message.
   await assert.rejects(prepareMainRead(), {
     connectorReadStage: "refresh-failed",
     message:

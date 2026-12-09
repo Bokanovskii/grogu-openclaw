@@ -84,7 +84,14 @@ export function requireSettledProtectedGmailAuthority(filename: string, database
     birthtime: authority.birthtime,
   });
   const current = readDatabasePathIdentitySync(databasePath);
-  if (current.key !== expected.key || current.birthtime !== expected.birthtime) {
+  // macOS renumbers APFS st_dev across reboots, so the device part of the key is not durable.
+  // The inode, birth time and the SQLite head check still pin the same physical file.
+  const inode = (key: string) => key.slice(key.lastIndexOf(":") + 1);
+  if (
+    !current.key.startsWith("file:") ||
+    inode(current.key) !== inode(expected.key) ||
+    current.birthtime !== expected.birthtime
+  ) {
     throw new ProtectedGmailAuthorityError(
       "Protected Gmail shared-state file does not match recovery authority.",
     );

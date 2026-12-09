@@ -17,7 +17,10 @@ import { executeGmailMcpOperation } from "./gmail-mcp.js";
 import { createGmailOAuthAdmission } from "./gmail-oauth-admission.js";
 import type { OwnerGmailOperator } from "./gmail-operator.js";
 import { createGmailSearchDiagnostics } from "./gmail-search-diagnostics.js";
-import { connectorReadFailure } from "./personal-mcp-foreground-admission.js";
+import {
+  connectorReadFailure,
+  connectorReadFailureStage,
+} from "./personal-mcp-foreground-admission.js";
 
 type Login = Readonly<{ profileId: string; sessionHash: string }>;
 const mainInboxQuery = "in:inbox newer_than:7d";
@@ -90,6 +93,15 @@ export function ownerGmailReadFailureMessage(
     return "Gmail answered with a response that could not be read. Try again.";
   }
   return `The Gmail inbox read stopped at ${record.providerStage ?? record.stage}. Try again.`;
+}
+
+type OwnerGmailPreparePhase = "admission" | "revalidate" | "grant" | "pin";
+
+/** A fixed reason for a Gmail read that stopped before reaching Google. */
+export function ownerGmailPrepareFailureMessage(phase: OwnerGmailPreparePhase): string {
+  return phase === "revalidate"
+    ? "Alcove could not confirm this request may still read Gmail. Try again."
+    : `Alcove could not open the saved Gmail sign-in (${phase}). Try again, or reconnect Gmail in Alcove Settings if it keeps failing.`;
 }
 
 export function createOwnerGmail({
@@ -195,134 +207,163 @@ export function createOwnerGmail({
     assertCurrent();
     return { ...authority, connection, signal, assertCurrent };
   };
+  async function prepare(
+    authority: Authority & { runId: string },
+    enter: (phase: OwnerGmailPreparePhase) => void,
+  ) {
+    const { runId } = authority;
+    if (disconnecting || !available(authority.profileId)) {
+      return undefined;
+    }
+    const login = admit({
+      ...authority,
+      assertCurrent() {
+        authority.assertCurrent();
+        if (disconnecting) {
+          throw unavailable();
+        }
+      },
+    });
+    enter("revalidate");
+    await login.revalidate();
+    enter("grant");
+    const startedAt = Date.now();
+    const refreshFailure = () => {
+      const last = lastRefreshFailure;
+      return last && last.at >= startedAt
+        ? connectorReadFailure("refresh-failed", ownerGmailRefreshFailureMessage(last.failure))
+        : undefined;
+    };
+    let version: string | undefined;
+    try {
+      version = await custody.currentGrant(login);
+    } catch (error) {
+      throw refreshFailure() ?? error;
+    }
+    if (!version) {
+      const failure = refreshFailure();
+      if (failure) {
+        throw failure;
+      }
+      return undefined;
+    }
+    // Only offline grants record this operator's OAuth client, so only they are credited.
+    if (!store.refreshToken(connection, version)) {
+      return undefined;
+    }
+    enter("pin");
+    const assertCurrent = await custody.pinAccessGrant(login, version);
+    if (!assertCurrent) {
+      return undefined;
+    }
+    return {
+      assertCurrent,
+      async revalidate() {
+        await login.revalidate();
+        if (!(await custody.pinAccessGrant(login, version))) {
+          throw unavailable();
+        }
+      },
+      async read(
+        toolSignal?: AbortSignal,
+        selection?: string | { query?: string; pageToken?: string },
+        recordProof?: (proof: GmailReadProof) => void,
+      ) {
+        const threadId = typeof selection === "string" ? selection : undefined;
+        const page = typeof selection === "object" ? selection : undefined;
+        const signal = AbortSignal.any([
+          login.signal,
+          ...(toolSignal ? [toolSignal] : []),
+          AbortSignal.timeout(60_000),
+        ]);
+        let released: string | undefined;
+        let proof: GmailReadProof | undefined;
+        const binding = { ...connection, sessionHash: login.sessionHash, runId };
+        const diagnostic = diagnoseMainRead();
+        const read = prepareGmailForegroundRead({
+          custody,
+          diagnostics: diagnostic.progress,
+          pinnedVersion: version,
+          action: {
+            binding,
+            request:
+              threadId !== undefined
+                ? { tool: "get_thread", threadId }
+                : {
+                    tool: "search_threads",
+                    query: page?.query ?? mainInboxQuery,
+                    pageToken: page?.pageToken,
+                    pageSize: mainInboxPreviewLimit,
+                    view: "THREAD_VIEW_SUMMARY",
+                  },
+            signal,
+          },
+          assertCurrent: login.assertCurrent,
+          revalidate: login.revalidate,
+          releasePrivateResult(result) {
+            diagnostic.progress.stage("preview-projection");
+            if (threadId !== undefined) {
+              released = serializeGmailThread(result);
+              proof = { kind: "read", threadId };
+            } else {
+              const inbox = serializeGmailInbox(result, mainInboxPreviewLimit);
+              released = inbox.text;
+              proof = inbox.proof;
+            }
+            return undefined;
+          },
+        });
+        let outcome: string | undefined;
+        try {
+          outcome = await read();
+        } catch {
+          outcome = undefined;
+        }
+        if (outcome !== "completed" || released === undefined) {
+          const record = diagnostic.finish("unavailable");
+          signal.throwIfAborted();
+          throw connectorReadFailure("read-failed", ownerGmailReadFailureMessage(outcome, record));
+        }
+        diagnostic.finish("result");
+        signal.throwIfAborted();
+        assertCurrent();
+        if (proof) {
+          recordProof?.(proof);
+        }
+        return released;
+      },
+    };
+  }
   return {
     available,
     canSearch: (profileId: string) => !disconnecting && available(profileId),
     search,
     connectionId: connection.connectionId,
     async prepareMainInboxRead(authority: Authority & { runId: string }) {
-      const { runId } = authority;
-      if (disconnecting || !available(authority.profileId)) {
-        return undefined;
-      }
-      const login = admit({
-        ...authority,
-        assertCurrent() {
-          authority.assertCurrent();
-          if (disconnecting) {
-            throw unavailable();
-          }
-        },
-      });
-      await login.revalidate();
-      const startedAt = Date.now();
-      const refreshFailure = () => {
-        const last = lastRefreshFailure;
-        return last && last.at >= startedAt
-          ? connectorReadFailure("refresh-failed", ownerGmailRefreshFailureMessage(last.failure))
-          : undefined;
-      };
-      let version: string | undefined;
+      let phase: OwnerGmailPreparePhase = "admission";
       try {
-        version = await custody.currentGrant(login);
+        return await prepare(authority, (next) => {
+          phase = next;
+        });
       } catch (error) {
-        throw refreshFailure() ?? error;
-      }
-      if (!version) {
-        const failure = refreshFailure();
-        if (failure) {
-          throw failure;
+        authority.signal.throwIfAborted();
+        if (connectorReadFailureStage(error) !== "unclassified") {
+          throw error;
         }
-        return undefined;
+        // Custody and storage errors are fixed host strings; no mail or provider text reaches here.
+        process.stderr.write(
+          `${JSON.stringify({
+            event: "protected-gmail-prepare-failed",
+            phase,
+            error: error instanceof Error ? error.name : typeof error,
+            reason: error instanceof Error ? error.message.slice(0, 160) : "none",
+          })}\n`,
+        );
+        throw connectorReadFailure(
+          "credential-unavailable",
+          ownerGmailPrepareFailureMessage(phase),
+        );
       }
-      // Only offline grants record this operator's OAuth client, so only they are credited.
-      if (!store.refreshToken(connection, version)) {
-        return undefined;
-      }
-      const assertCurrent = await custody.pinAccessGrant(login, version);
-      if (!assertCurrent) {
-        return undefined;
-      }
-      return {
-        assertCurrent,
-        async revalidate() {
-          await login.revalidate();
-          if (!(await custody.pinAccessGrant(login, version))) {
-            throw unavailable();
-          }
-        },
-        async read(
-          toolSignal?: AbortSignal,
-          selection?: string | { query?: string; pageToken?: string },
-          recordProof?: (proof: GmailReadProof) => void,
-        ) {
-          const threadId = typeof selection === "string" ? selection : undefined;
-          const page = typeof selection === "object" ? selection : undefined;
-          const signal = AbortSignal.any([
-            login.signal,
-            ...(toolSignal ? [toolSignal] : []),
-            AbortSignal.timeout(60_000),
-          ]);
-          let released: string | undefined;
-          let proof: GmailReadProof | undefined;
-          const binding = { ...connection, sessionHash: login.sessionHash, runId };
-          const diagnostic = diagnoseMainRead();
-          const read = prepareGmailForegroundRead({
-            custody,
-            diagnostics: diagnostic.progress,
-            pinnedVersion: version,
-            action: {
-              binding,
-              request:
-                threadId !== undefined
-                  ? { tool: "get_thread", threadId }
-                  : {
-                      tool: "search_threads",
-                      query: page?.query ?? mainInboxQuery,
-                      pageToken: page?.pageToken,
-                      pageSize: mainInboxPreviewLimit,
-                      view: "THREAD_VIEW_SUMMARY",
-                    },
-              signal,
-            },
-            assertCurrent: login.assertCurrent,
-            revalidate: login.revalidate,
-            releasePrivateResult(result) {
-              diagnostic.progress.stage("preview-projection");
-              if (threadId !== undefined) {
-                released = serializeGmailThread(result);
-                proof = { kind: "read", threadId };
-              } else {
-                const inbox = serializeGmailInbox(result, mainInboxPreviewLimit);
-                released = inbox.text;
-                proof = inbox.proof;
-              }
-              return undefined;
-            },
-          });
-          let outcome: string | undefined;
-          try {
-            outcome = await read();
-          } catch {
-            outcome = undefined;
-          }
-          if (outcome !== "completed" || released === undefined) {
-            const record = diagnostic.finish("unavailable");
-            signal.throwIfAborted();
-            throw connectorReadFailure(
-              "read-failed",
-              ownerGmailReadFailureMessage(outcome, record),
-            );
-          }
-          diagnostic.finish("result");
-          signal.throwIfAborted();
-          assertCurrent();
-          if (proof) {
-            recordProof?.(proof);
-          }
-          return released;
-        },
-      };
     },
     async status(authority: Authority) {
       return custody.status(admit(authority), authority.revalidate);

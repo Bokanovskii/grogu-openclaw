@@ -435,6 +435,9 @@ async function sendTurn(
   let replaySafe = true;
   let continuationMessage;
   let continuationError;
+  // The host journal projection ends the reply at the last non-blank top-level message; a
+  // model can finish with an empty message after text that accompanied its tool calls.
+  let lastReplyText;
   let firstModelTurnId;
   let sawText = false;
   const assistantStream = native ? createCopilotAssistantStream() : undefined;
@@ -500,6 +503,9 @@ async function sendTurn(
       onEvent?.(event);
       if (event.agentId) {
         return;
+      }
+      if (event.type === "assistant.message" && !event.checkpoint && event.data.content?.trim()) {
+        lastReplyText = event.data.content;
       }
       if (continueFirstMessage && !event.checkpoint) {
         if (event.type === "assistant.message" && !event.data.toolRequests?.length) {
@@ -627,11 +633,12 @@ async function sendTurn(
   if (tail) {
     onDelta?.(tail);
   }
-  if (!outcome.message) {
+  const text = lastReplyText ?? outcome.message?.data.content;
+  if (text === undefined) {
     const error = new Error("Copilot did not return an assistant response.");
     throw native ? new NativeCopilotRequestFailure("no_response", null, false, error) : error;
   }
-  return outcome.message.data.content;
+  return text;
 }
 
 export async function runCopilotTurn({ directory, model, baseUrl, tools = [], ...turn }) {

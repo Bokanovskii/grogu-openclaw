@@ -145,6 +145,7 @@ func borrowDisk(_ state: Int32) throws -> Int32 {
 
 struct WorkerDiskBoot {
   private static let marker = "com.grogu.member-worker.vm-owner"
+  static let cleanStopMarker = "com.grogu.member-worker.clean-stop"
   let boot: UUID
 
   static func current() throws -> Self {
@@ -160,22 +161,38 @@ struct WorkerDiskBoot {
   // The caller holds the exclusive disk lock. A process crash releases that lock,
   // but only confirmed VM teardown (or a host reboot) releases this boot record.
   func claim(_ disk: Int32) throws {
-    var previous = [UInt8](repeating: 0, count: 36)
+    var previous = [UInt8](repeating: 0, count: 39)
     let count = fgetxattr(disk, Self.marker, &previous, previous.count, 0, 0)
     if count == -1 {
       try require(errno == ENOATTR, "Cannot read the previous VM stop record.")
     } else {
-      guard count == previous.count, let owner = UUID(uuidString: String(decoding: previous, as: UTF8.self))
+      let record = String(decoding: previous.prefix(count), as: UTF8.self)
+      let uuid = record.hasPrefix("v2:") ? String(record.dropFirst(3)) : record
+      guard let owner = UUID(uuidString: uuid)
       else { throw WorkerError.refused("The previous VM stop record is invalid.") }
       try require(owner != boot, "Previous VM stop is unconfirmed. Retain disk custody for inspection.")
     }
-    let result = Array(boot.uuidString.utf8).withUnsafeBytes {
+    try require(fremovexattr(disk, Self.cleanStopMarker, 0) == 0 || errno == ENOATTR,
+                "Cannot clear the previous clean shutdown receipt.")
+    let result = Array("v2:\(boot.uuidString)".utf8).withUnsafeBytes {
       fsetxattr(disk, Self.marker, $0.baseAddress, $0.count, 0, 0)
     }
     try require(result == 0 && fsync(disk) == 0, "Cannot record disk ownership before VM boot.")
   }
 
-  static func settle(_ disk: Int32) throws {
+  static func settle(_ disk: Int32, cleanGuestShutdown: Bool = false) throws {
+    if cleanGuestShutdown {
+      let boot = try current().boot
+      var info = stat()
+      try require(fstat(disk, &info) == 0, "Cannot identify the stopped disk.")
+      let mtime = info.st_mtimespec
+      let receipt = "\(boot.uuidString):\(info.st_dev):\(info.st_ino):\(info.st_size)"
+        + ":\(mtime.tv_sec):\(mtime.tv_nsec)"
+      let result = Array(receipt.utf8).withUnsafeBytes {
+        fsetxattr(disk, Self.cleanStopMarker, $0.baseAddress, $0.count, 0, 0)
+      }
+      try require(result == 0, "Cannot record a clean guest shutdown.")
+    }
     try require(fremovexattr(disk, marker, 0) == 0 && fsync(disk) == 0,
                 "Cannot settle the VM stop record.")
   }
@@ -1732,7 +1749,7 @@ final class WorkerService: VMOwner {
     _ = rootCheck.seal()
     console.fileHandleForReading.readabilityHandler = nil
     if recordedDiskBoot {
-      do { try WorkerDiskBoot.settle(disk) }
+      do { try WorkerDiskBoot.settle(disk, cleanGuestShutdown: guestShutdownCompleted) }
       catch {
         workerLog.error("Worker disk stop record did not settle: \(error.localizedDescription, privacy: .public)")
         exit(70)
@@ -1796,21 +1813,26 @@ final class WorkerService: VMOwner {
           stage: URL(fileURLWithPath: workerBase + "/payload"),
           disk: URL(fileURLWithPath: "/dev/fd/\(disk)"), console: console, control: true,
           production: true, nativeNetwork: true, memory: .elastic)
-        try WorkerDiskBoot.current().claim(disk)
         let service = WorkerService(
           configuration: configuration, listener: listener, disk: disk,
           peer: peer, console: console, recordedDiskBoot: true)
         var signals: [DispatchSourceSignal] = []
-        for number in [SIGINT, SIGTERM] {
+        for number in [SIGINT, SIGTERM, SIGUSR2] {
           signal(number, SIG_IGN)
           let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
           source.setEventHandler {
-            service.finish(code: 128 + number, message: "Worker interrupted.", graceful: true)
+            if number == SIGUSR2 {
+              service.finish(code: 0, message: "Worker release shutdown requested.", graceful: true,
+                             preserveVMOnStopFailure: true)
+            } else {
+              service.finish(code: 128 + number, message: "Worker interrupted.", graceful: true)
+            }
           }
           source.resume()
           signals.append(source)
         }
         DispatchQueue.main.async { service.run() }
+        try WorkerDiskBoot.current().claim(disk)
         withExtendedLifetime((service, signals)) { dispatchMain() }
       } catch {
         workerLog.error("Worker refused: \(error.localizedDescription, privacy: .public)")

@@ -818,6 +818,37 @@ and `control.iso` against `MEDIA_REPLACEMENT_FROM_PINS`. Keep the predecessor
 media and installer as release evidence. The installer discards the displaced
 payload after a successful swap.
 
+For a paired host and guest release, prepare the host generation and put Alcove
+in maintenance. Stop the protected runtime and keep the release lock. Use
+`stop-for-release` from the admitted installer to stop the worker. This command
+asks the guest to shut down while launchd still owns the worker. If it times out,
+it does not force the VM off. Keep maintenance and inspect the worker log.
+
+Stage the reviewed guest inputs at the fixed input path. Use
+`activate-paired-release` instead of calling host `activate` and
+`replace-guest-media` separately. The installer holds an exclusive lock on
+`disk.img` through both switches. It requires a clean shutdown record from the
+current host boot. The record names that disk and its last write time. The
+installer then runs read-only `e2fsck -fn` on that same open disk.
+If either check fails, neither switch starts. The installer does not repair the
+disk. Standalone `replace-guest-media` requires the same checks.
+
+If the host switches but the guest switch fails, keep maintenance and the
+retained stage. Use the same admitted installer to run `resume-paired-release-media`.
+This command requires the exact promoted host and the exact retained guest media.
+It completes the guest switch without starting the worker or the protected runtime.
+
+Before the first guarded release, admit a worker that supports `stop-for-release`.
+Older workers cannot produce the clean shutdown record. Do not create a record
+for an older worker or use the ordinary `stop` command as a substitute. Pin the
+admitted shutdown-capable predecessor in `MEDIA_SAFE_STOP_PREDECESSOR_WORKER_SHA256`
+and in the transition inputs. Without both pins, the installer refuses a forward
+media switch. Install
+the exact reviewed arm64 `e2fsck` binary at
+`/Library/PrivilegedHelperTools/ai.grogu.member-worker-e2fsck` as root with mode
+`0500`. The installer pins its SHA-256 in `FSCK_SHA256`. Do not use a binary
+from `PATH` or from a directory that another account can write to.
+
 For the forward recovery from the GitHub warm-up media, stage only the new
 `worker`, `seed.iso`, and `control.iso` in the same root-owned input directory.
 The kernel, initrd, and root image pins are unchanged. Prove the transition

@@ -6,6 +6,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 from types import SimpleNamespace
 import plistlib
 import subprocess
@@ -84,10 +86,115 @@ class WorkerCustodyTest(unittest.TestCase):
             with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", None), \
                     self.assertRaisesRegex(worker.Refused, "reviewed prior installation"):
                 worker.main(["replace-guest-media"])
+            with self.assertRaisesRegex(worker.Refused, "No reviewed clean-shutdown predecessor"):
+                worker.main(["activate-paired-release"])
             previous = {**worker.PRODUCTION_PINS, "control.iso": "0" * 64, "root.img": "1" * 64}
             with patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", previous):
                 with self.assertRaisesRegex(worker.Refused, "change only"):
                     worker.main(["replace-guest-media"])
+
+    def test_paired_activation_refuses_missing_or_unsettled_shutdown_receipt(self):
+        boot = b"8841CD5C-64F0-471B-834A-35877C5C7D20"
+        self.path.chmod(0o750)
+        disk = self.file("disk.img")
+        clean_receipt = self.release_receipt(disk, boot)
+        other_disk_receipt = self.release_receipt(self.file("other.img"), boot)
+        disk.write_bytes(b"new bytes after shutdown")
+        for owner, clean in ((None, None), (b"v2:" + boot, self.release_receipt(disk, boot)),
+                             (None, b"old boot"), (None, other_disk_receipt), (None, clean_receipt)):
+            with self.subTest(owner=owner, clean=clean), \
+                    patch.object(worker, "directory", return_value=contextlib.nullcontext(self.fd)), \
+                    patch.object(worker, "loaded", return_value=False), \
+                    patch.object(worker, "verify_disk"), \
+                    patch.object(worker, "current_host_boot", return_value=boot), \
+                    patch.object(worker, "disk_xattr",
+                                 side_effect=lambda fd, name: owner if name == worker.OWNER_XATTR else clean), \
+                    patch.object(worker, "check_stopped_filesystem") as check, \
+                    patch.object(worker, "checked") as host, \
+                    patch.object(worker, "replace_guest_media") as guest:
+                with self.assertRaisesRegex(worker.Refused, "No clean guest shutdown receipt"):
+                    worker.activate_paired_release()
+                check.assert_not_called()
+                host.assert_not_called()
+                guest.assert_not_called()
+
+    def release_receipt(self, disk, boot):
+        info = disk.stat()
+        sec, ns = divmod(info.st_mtime_ns, 10**9)
+        return b":".join([boot, *(str(value).encode()
+                                 for value in (info.st_dev, info.st_ino, info.st_size, sec, ns))])
+
+    def test_zeroed_ext4_directory_refuses_both_generation_switches(self):
+        tools = {name: shutil.which(name) for name in ("mke2fs", "debugfs", "e2fsck")}
+        if not all(tools.values()):
+            self.skipTest("Put the e2fsprogs executables on PATH to run the real ext4 fixture.")
+        self.path.chmod(0o750)
+        disk = self.file("disk.img")
+        with disk.open("r+b") as image:
+            image.truncate(32 * 1024**2)
+        subprocess.run([tools["mke2fs"], "-q", "-F", "-t", "ext4", "-b", "4096", disk], check=True)
+        commands = self.file("debugfs-commands", b"mkdir /disposable\nblocks /disposable\n")
+        output = subprocess.run([tools["debugfs"], "-w", "-f", commands, disk],
+                                capture_output=True, check=True, text=True).stdout
+        block = int(re.search(r"^(\d+)\s*$", output, re.MULTILINE).group(1))
+        checker = self.path / "e2fsck"
+        shutil.copyfile(tools["e2fsck"], checker)
+        checker.chmod(0o500)
+        boot = b"8841CD5C-64F0-471B-834A-35877C5C7D20"
+        calls = []
+
+        def record_switch(name):
+            with disk.open("rb") as independent:
+                with self.assertRaises(BlockingIOError):
+                    worker.fcntl.flock(independent.fileno(), worker.fcntl.LOCK_EX | worker.fcntl.LOCK_NB)
+            calls.append(name)
+
+        def switch_media(*, activate_host, pair):
+            activate_host()
+            record_switch("guest")
+
+        with patch.object(worker, "directory", side_effect=lambda _: contextlib.nullcontext(self.fd)), \
+                patch.object(worker, "loaded", return_value=False), \
+                patch.object(worker, "verify_disk"), \
+                patch.object(worker, "current_host_boot", return_value=boot), \
+                patch.object(worker, "disk_xattr",
+                             side_effect=lambda fd, name: self.release_receipt(disk, boot)
+                             if name == worker.CLEAN_STOP_XATTR else None), \
+                patch.object(worker, "FSCK_PATH", str(checker)), \
+                patch.object(worker, "FSCK_SHA256", hashlib.sha256(checker.read_bytes()).hexdigest()), \
+                patch.object(worker, "prepared_pair", return_value=("a" * 40, "b" * 64)), \
+                patch.object(worker, "checked", side_effect=lambda *a, **kw: record_switch("host")), \
+                patch.object(worker, "replace_guest_media", side_effect=switch_media):
+            worker.activate_paired_release()
+            self.assertEqual(calls, ["host", "guest"])
+            calls.clear()
+            with disk.open("r+b") as image:
+                image.seek(block * 4096)
+                self.assertNotEqual(image.read(4096), b"\0" * 4096)
+                image.seek(block * 4096)
+                image.write(b"\0" * 4096)
+            before = worker.disk_identity(disk.stat())
+            with self.assertRaisesRegex(worker.Refused, "Read-only ext4 check failed"):
+                worker.activate_paired_release()
+            self.assertEqual(calls, [])
+            self.assertEqual(worker.disk_identity(disk.stat()), before)
+
+    def test_release_stop_timeout_does_not_unload_or_force_worker(self):
+        boot = b"8841CD5C-64F0-471B-834A-35877C5C7D20"
+        self.path.chmod(0o750)
+        self.file("disk.img")
+        with patch.object(worker, "directory", side_effect=lambda _: contextlib.nullcontext(self.fd)), \
+                patch.object(worker, "read_small"), patch.object(worker, "verify_stop_definition"), \
+                patch.object(worker, "current_host_boot", return_value=boot), \
+                patch.object(worker, "disk_xattr", return_value=b"v2:" + boot), \
+                patch.object(worker.fcntl, "flock", side_effect=BlockingIOError), \
+                patch.object(worker.time, "monotonic", side_effect=[0, 1, 121]), \
+                patch.object(worker.time, "sleep"), patch.object(worker, "checked") as launchctl, \
+                patch.object(worker, "lifecycle") as lifecycle:
+            with self.assertRaisesRegex(worker.Refused, "It was not forced off"):
+                worker.stop_for_release()
+        launchctl.assert_called_once_with(["/bin/launchctl", "kill", "SIGUSR2", "system/" + worker.LABEL])
+        lifecycle.assert_not_called()
 
     def test_production_media_transition_is_forward_only(self):
         predecessor = {
@@ -623,8 +730,11 @@ class WorkerCustodyTest(unittest.TestCase):
             with patch.object(worker, "PRODUCTION_PINS", candidate), \
                     patch.object(worker, "MEDIA_REPLACEMENT_FROM_PINS", repaired):
                 control.write_bytes(b"wrong control")
+                host_switch = unittest.mock.Mock()
+                pair = ("a" * 40, "b" * 64)
                 with self.assertRaisesRegex(worker.Refused, "source pin"):
-                    worker.replace_guest_media()
+                    worker.replace_guest_media(activate_host=host_switch, pair=pair)
+                host_switch.assert_not_called()
                 self.assertTrue(service_loaded)
                 self.assertFalse((installed / worker.MEDIA_STAGE).exists())
                 control.write_bytes(original_control)
@@ -697,6 +807,33 @@ class WorkerCustodyTest(unittest.TestCase):
                         self.assertTrue(service_loaded)
                         self.assertFalse(service_disabled)
                         self.assertFalse((installed / worker.MEDIA_START).exists())
+                worker.lifecycle("stop")
+                for name, data in next_media.items():
+                    (roots["inputs"] / name).write_bytes(data)
+                with patch.object(worker, "swap_media_payload", side_effect=OSError("swap refused")):
+                    with self.assertRaisesRegex(worker.Refused, "Paired guest switch did not settle"):
+                        worker.replace_guest_media(activate_host=host_switch, pair=pair)
+                host_switch.assert_called_once_with()
+                self.assertFalse(service_loaded)
+                self.assertTrue(service_disabled)
+                self.assertTrue((installed / worker.MEDIA_STAGE).exists())
+                with patch.object(worker, "stopped_release_disk",
+                                  return_value=contextlib.nullcontext()), \
+                        patch.object(worker, "require_paired_maintenance"), \
+                        patch.object(worker, "protected_release_phase",
+                                     side_effect=worker.Refused("host was not promoted")) as phase:
+                    with self.assertRaisesRegex(worker.Refused, "host was not promoted"):
+                        worker.resume_paired_media()
+                    self.assertEqual(worker.admission(repaired)["pins"], repaired)
+                    phase.side_effect = None
+                    worker.resume_paired_media()
+                    phase.assert_called_with("resume-check", *pair)
+                self.assertEqual(worker.admission(candidate)["pins"], candidate)
+                self.assertFalse(service_loaded)
+                self.assertTrue(service_disabled)
+                self.assertFalse((installed / worker.MEDIA_STAGE).exists())
+                self.assertFalse((installed / worker.PAIRED_STAGE).exists())
+                self.assertEqual((installed / worker.MEDIA_START).read_bytes(), b"start\n")
 
 
 if __name__ == "__main__":

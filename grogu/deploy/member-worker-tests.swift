@@ -315,8 +315,22 @@ _ = try makeConfiguration(
 let hostBoot = try WorkerDiskBoot.current()
 try hostBoot.claim(rootFD)
 expectRefusal { try hostBoot.claim(rootFD) }
-try WorkerDiskBoot.settle(rootFD)
+func cleanStopReceipt(_ fd: Int32) -> String? {
+  var value = [UInt8](repeating: 0, count: 160)
+  let length = fgetxattr(fd, WorkerDiskBoot.cleanStopMarker, &value, value.count, 0, 0)
+  return length < 0 ? nil : String(decoding: value.prefix(length), as: UTF8.self)
+}
+try WorkerDiskBoot.settle(rootFD, cleanGuestShutdown: true)
+let storedStop = cleanStopReceipt(rootFD)!.split(separator: ":")
+var stoppedDisk = stat()
+precondition(fstat(rootFD, &stoppedDisk) == 0)
+precondition(storedStop.map(String.init) == [
+  hostBoot.boot.uuidString, String(stoppedDisk.st_dev), String(stoppedDisk.st_ino),
+  String(stoppedDisk.st_size), String(stoppedDisk.st_mtimespec.tv_sec),
+  String(stoppedDisk.st_mtimespec.tv_nsec),
+])
 try hostBoot.claim(rootFD)
+precondition(cleanStopReceipt(rootFD) == nil)
 // Simulate exit before settlement: the lock dies with the process, not the stop record.
 precondition(flock(rootFD, LOCK_UN) == 0)
 let replacementFD = open(stage.appendingPathComponent("root.img").path, O_RDWR | O_NOFOLLOW)
@@ -326,6 +340,7 @@ precondition(flock(replacementFD, LOCK_EX | LOCK_NB) == 0)
 expectRefusal { try hostBoot.claim(replacementFD) }
 try WorkerDiskBoot(boot: UUID()).claim(replacementFD)
 try WorkerDiskBoot.settle(replacementFD)
+precondition(cleanStopReceipt(replacementFD) == nil)
 
 let jobID = "f126f4e5-c18d-4f0e-8e61-7a386b5e39c5"
 let workspaceID = "a126f4e5-c18d-4f0e-8e61-7a386b5e39c5"

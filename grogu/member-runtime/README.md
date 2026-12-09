@@ -100,7 +100,10 @@ for the same effective provider, model, and phase. Contrast automation-only
 tools separately. GitHub repository tools remain excluded for every model.
 Native sessions include Playwright tools in the first model request. The
 installed skill reader is also present in that request when the host admits it.
-Other Grogu tools can still use Copilot SDK tool search. Native turns use one temporary browser
+Base tools never wait behind Copilot SDK tool search: SDK shell, file and
+`web_fetch` tools, `web_search`, and the host `file`, `script_execute`,
+`temporary_file_write` and `research_topics` tools. Optional plugin and
+connector tools can still use tool search. Native turns use one temporary browser
 instead of opening the legacy host browser too. Playwright opens Chromium when
 a tool needs it. The native worker runs headed Chromium on a private virtual
 display. The display does not listen on the network. Browser state stays

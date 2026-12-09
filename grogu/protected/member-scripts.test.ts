@@ -2813,6 +2813,7 @@ test("native turns relay named activity and retire before handing off a private 
 test("native backpressure retries on an independently prepared fallback only before output", async (t) => {
   for (const mode of [
     "recover",
+    "no-response",
     "streamed",
     "unclassified",
     "revoked",
@@ -2825,6 +2826,7 @@ test("native backpressure retries on an independently prepared fallback only bef
   ] as const) {
     const streamed = mode === "streamed";
     const unclassified = mode === "unclassified";
+    const noResponse = mode === "no-response";
     const unsettled = mode === "sparky-unsettled-checkpoint";
     const copilotCheckpoint = mode === "copilot-after-checkpoint";
     const sparkyCheckpoint =
@@ -2842,6 +2844,7 @@ test("native backpressure retries on an independently prepared fallback only bef
     await t.test(
       {
         recover: "opens the admitted fallback",
+        "no-response": "opens the admitted fallback when the primary returns no output",
         streamed: "does not replay a streamed turn",
         unclassified: "retains an unclassified refusal without replaying it",
         revoked: "holds original turn authority during separate fallback admission",
@@ -2977,8 +2980,8 @@ test("native backpressure retries on an independently prepared fallback only bef
                 frame: {
                   type: "requestFailed",
                   turnId,
-                  reason: unclassified ? "unclassified" : "overloaded",
-                  status: unclassified ? 400 : 503,
+                  reason: unclassified ? "unclassified" : noResponse ? "no_response" : "overloaded",
+                  status: unclassified ? 400 : noResponse ? null : 503,
                   replaySafe: true,
                   ...(unclassified && {
                     diagnostic: {
@@ -3130,8 +3133,10 @@ test("native backpressure retries on an independently prepared fallback only bef
                   ? "rate_limit"
                   : sparkyStatus === 530
                     ? "server_error"
-                    : "overloaded",
-              status: sparkyStatus ?? 503,
+                    : noResponse
+                      ? "no_response"
+                      : "overloaded",
+              status: noResponse ? null : (sparkyStatus ?? 503),
               primaryModel,
               fallbackModel: "fallback",
             },

@@ -765,15 +765,37 @@ class Service:
         try:
             with connection:
                 if peer[0] != socket.VMADDR_CID_HOST:
+                    self.report_close("invalid-peer")
                     return
                 if self.bootstrap is None:
                     send(connection, self.relay.dispatch(receive(connection)))
                 else:
                     self.bootstrap_connection(connection)
-        except (OSError, ValueError, Refused):
-            LOG.warning("Private control connection refused")
+        except Refused as error:
+            self.report_close({
+                "truncated_frame": "eof",
+                "transport_timeout": "timeout",
+                "invalid_frame": "invalid-frame",
+                "invalid_json": "invalid-frame",
+                "not-ready": "not-ready",
+            }.get(error.code, "refused"))
+        except TimeoutError:
+            self.report_close("timeout")
+        except OSError:
+            self.report_close("io")
+        except ValueError:
+            self.report_close("invalid-frame")
         finally:
             self.slots.release()
+
+    @staticmethod
+    def report_close(reason):
+        LOG.warning("Private control connection closed: %s", reason)
+        try:
+            with open("/dev/console", "w", encoding="ascii") as console:
+                print(f"GROGU_WORKER_CLOSE:{reason}", file=console)
+        except OSError:
+            LOG.warning("Private control close report did not reach the host console")
 
     def bootstrap_connection(self, connection):
         deadline = time.monotonic() + FRAME_SECONDS

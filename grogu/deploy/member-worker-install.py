@@ -603,10 +603,31 @@ def protected_release_phase(*args):
                     *args], timeout=180)
 
 
+def require_release_lock_at(var):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    run = os.open("run", flags, dir_fd=var)
+    try:
+        info = os.fstat(run)
+        # macOS can grant the system daemon group write access to this fixed runtime directory.
+        require(info.st_uid == ROOT and
+                (info.st_gid, stat.S_IMODE(info.st_mode)) in ((0, 0o755), (1, 0o775)),
+                "Unexpected system runtime directory custody.")
+        no_acl(run)
+        release_lock = os.open("ai.grogu.protected.release", flags, dir_fd=run)
+        try:
+            info = os.fstat(release_lock)
+            require(info.st_uid == ROOT and info.st_gid == 1 and stat.S_IMODE(info.st_mode) == 0o700,
+                    "Paired release requires the protected release lock.")
+            no_acl(release_lock)
+        finally:
+            os.close(release_lock)
+    finally:
+        os.close(run)
+
+
 def require_paired_maintenance():
-    with directory("/private/var/run/ai.grogu.protected.release") as release_lock:
-        require(stat.S_IMODE(os.fstat(release_lock).st_mode) == 0o700,
-                "Paired release requires the protected release lock.")
+    with directory("/private/var") as var:
+        require_release_lock_at(var)
     control = command(["/Library/PrivilegedHelperTools/ai.grogu.protected-control", "status", "runtime"])
     require(control.returncode == 113
             and not os.path.lexists(PROTECTED_HOME + "/config/runtime-control.sock"),

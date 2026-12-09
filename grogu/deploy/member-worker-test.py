@@ -41,6 +41,42 @@ retained_proof = load("member-worker-retained-proof")
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_root_check_reports_both_streams_and_exact_repair_exit_without_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            console = root / "console"
+            checker = root / "e2fsck"
+            checker.write_text(
+                "#!/bin/sh\n"
+                "echo 'Inode 12, /private/name, reconnecting'\n"
+                "echo 'Entry /another/private/name (inode 34) fixed' >&2\n"
+                "echo 'Inode 12, duplicate diagnostic' >&2\n"
+                "exit 1\n"
+            )
+            checker.chmod(0o700)
+            hook = Path(__file__).with_name("member-worker-root-check.sh").read_text()
+            hook = (hook.replace("/usr/sbin/grogu-e2fsck", f'"{checker}"')
+                    .replace("/run/grogu-root-check.", f'"{root}"/grogu-root-check.')
+                    .replace(">/dev/console", f'>>"{console}"'))
+            subprocess.run(["/bin/sh"], input=hook, text=True, check=True, timeout=5,
+                           env={**os.environ, "ROOT": "/dev/vda"})
+            self.assertEqual(console.read_text().split(), [
+                "GROGU_FSCK_INODE:12", "GROGU_FSCK_INODE:34",
+                "GROGU_FSCK_EXIT:1", "GROGU_ROOT_CHECK:REPAIRED",
+            ])
+            for failed_command, replacement in (
+                ("mktemp -d", "false"),
+                ("LC_ALL=C awk", "false"),
+            ):
+                with self.subTest(failed_command=failed_command):
+                    console.unlink()
+                    subprocess.run(["/bin/sh"], input=hook.replace(failed_command, replacement),
+                                   text=True, check=True, timeout=5,
+                                   env={**os.environ, "ROOT": "/dev/vda"})
+                    self.assertEqual(console.read_text().split(), [
+                        "GROGU_FSCK_EXIT:1", "GROGU_ROOT_CHECK:REPAIRED",
+                    ])
+
     def test_guest_death_survives_next_boot_without_process_output(self):
         for result, code, reason in (
             ("signal", "TERM", "signal:15"),

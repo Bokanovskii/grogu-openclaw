@@ -1350,6 +1350,17 @@ export async function runNativeCopilotSocket(
         frame.traceWarmSdk !== (bufferedWarm ? true : undefined) ||
         (frame.seatsAero !== undefined && frame.seatsAero !== true) ||
         (frame.preloadSkill !== undefined && frame.preloadSkill !== "automations") ||
+        (frame.loadedPlugins !== undefined &&
+          (!Array.isArray(frame.loadedPlugins) ||
+            frame.loadedPlugins.length > 16 ||
+            frame.loadedPlugins.some(
+              (entry) =>
+                !entry ||
+                Object.keys(entry).length !== 2 ||
+                ![entry.plugin, entry.skill].every(
+                  (value) => typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(value),
+                ),
+            ))) ||
         !isId(frame.turnId) ||
         (frame.clientTurnId !== undefined &&
           (!retainedState?.journal || !isId(frame.clientTurnId))) ||
@@ -1497,6 +1508,7 @@ export async function runNativeCopilotSocket(
             resumeFirstMessage: frame.resumeFirstMessage,
             promptContext: frame.promptContext,
             preloadSkill: frame.preloadSkill,
+            loadedPlugins: frame.loadedPlugins,
             attachments,
             signal: lifetime.signal,
             ...(frame.commitFirstMessage && {

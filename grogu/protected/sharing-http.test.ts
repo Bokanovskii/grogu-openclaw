@@ -3179,7 +3179,7 @@ void test(
           maxFileBytes: 64_000,
           managedResearchOwnerFactory: (input) =>
             createManagedResearchOwner(input, researchCadence),
-          readPersonalConnectionsStatus: async () => [],
+          localPersonalConnections: true,
         },
       ),
     );

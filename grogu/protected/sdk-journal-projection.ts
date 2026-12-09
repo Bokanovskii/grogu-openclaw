@@ -111,6 +111,7 @@ function publicImportedMessage(
     modelOnly: _modelOnly,
     native: _native,
     nativeFirstMessage: _nativeFirstMessage,
+    loadedPlugins: _loadedPlugins,
     firstMessageCheckpointErrorId: _firstMessageCheckpointErrorId,
     ...message
   }: SdkJournalImportedMessage,

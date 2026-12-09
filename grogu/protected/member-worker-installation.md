@@ -196,10 +196,21 @@ delete backups, create another cleanup scheduler, or change installed state.
 The service initrd includes the pinned ARM64 ext4 checker. Its pre-mount hook
 runs `e2fsck -f -p` on the fixed `/dev/vda` disk without prompting. It checks
 even a disk marked clean, but only applies safe automatic repairs. If preen
-cannot repair the disk, the guest halts before mounting. The native worker
-reports `ERROR_FS` or `CHECK_FAILED` in the `ai.grogu.member-worker` unified log. Neither checker
-output nor guest filesystem names are logged. Compose the initrd on the
-reviewed build host with `zstd` and the system `ar`.
+cannot repair the disk, the guest halts before mounting. In the host unified
+log for `ai.grogu.member-worker`, look for the checker exit code and inode
+numbers in `GROGU_FSCK_` events. An inode is a filesystem record. The list
+contains numbers mentioned by the checker. It does not prove which records
+changed. The hook reads both streams but does not log paths or raw output.
+It reports when the inode list exceeds its limit. If diagnostic capture fails,
+the checker still runs. Compose the initrd on the reviewed build host with
+`zstd` and the system `ar`.
+
+If the guest connection closes before the worker sends a member request, the
+worker returns `not-ready` without stopping the guest. Look for
+`GROGU_WORKER_CLOSE` in the host unified log. The relay reports a fixed reason
+without request data. If a member request starts to cross the connection, the
+worker still treats an uncertain result as unsettled work. The guest events
+require release media that pins both the new check hook and the new relay.
 
 For replacement media, the production seed derives its NoCloud instance ID
 from the guest configuration and network seed. The production launcher adds

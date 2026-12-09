@@ -546,6 +546,17 @@ struct ControlRequest {
             keys.insert("seatsAero")
             try require(try boolean(seats), "Invalid native Seats.aero turn flag.")
           }
+          if let loaded = frame["loadedPlugins"] {
+            keys.insert("loadedPlugins")
+            let isSlug: (Any?) -> Bool = { value in
+              (value as? String)?.range(of: "^[a-z0-9][a-z0-9-]{0,63}$", options: .regularExpression) != nil
+            }
+            try require((loaded as? [[String: Any]]).map { entries in
+              entries.count <= 16 && entries.allSatisfy {
+                Set($0.keys) == ["plugin", "skill"] && isSlug($0["plugin"]) && isSlug($0["skill"])
+              }
+            } == true, "Invalid native loaded plugins.")
+          }
           if let summary = frame["reasoningSummary"] {
             keys.insert("reasoningSummary")
             try require(summary as? String == "concise", "Invalid native reasoning summary.")
@@ -1315,6 +1326,15 @@ struct WorkerBalloon {
   }
 }
 
+func prepareGuestDispatch<T>(_ prepare: () throws -> T, reconnect: () -> Void) -> T? {
+  do {
+    return try prepare()
+  } catch {
+    reconnect()
+    return nil
+  }
+}
+
 // Only this owner touches VM state. Socket I/O runs off the main queue.
 final class WorkerService: VMOwner {
   let listener: Int32
@@ -1379,7 +1399,11 @@ final class WorkerService: VMOwner {
         workerLog.notice("Guest root check: \(result.rawValue, privacy: .public)")
       }
       for report in guestDeath.consume(bytes) {
-        workerLog.error("Guest death receipt: \(report, privacy: .public)")
+        if report.hasPrefix("GROGU_") {
+          workerLog.notice("Guest diagnostic: \(report, privacy: .public)")
+        } else {
+          workerLog.error("Guest death receipt: \(report, privacy: .public)")
+        }
       }
     }
     DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: startup.deadline)) {
@@ -1596,48 +1620,42 @@ final class WorkerService: VMOwner {
       || (request.op == "workspace.executeLocal" && !networklessAdmitted)
       || (request.expectedBootGeneration.map { $0 != startup.bootId } ?? false)
     {
-      DispatchQueue.global().async {
-        do {
-          let host = try FramedSocket(client, seconds: 5)
-          try host.writeFrame(request.notReady())
-        } catch {
-          FileHandle.standardError.write(Data("Worker refusal could not be delivered.\n".utf8))
-        }
-        DispatchQueue.main.async { self.complete(client) }
-      }
+      refuseUnavailable(request, client: client)
       return
     }
     guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else {
-      finish(code: 69, message: "Guest transport is absent.")
+      reconnect(request, client: client, stage: "transport")
       return
     }
-    var connected = false
+    var connecting = true
     DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(5)) {
-      if !connected && !self.finishing {
-        self.finish(
-          code: 124,
-          message: "Guest connection deadline expired (\(request.op), request \(request.requestId)).")
-      }
+      guard connecting, !self.finishing else { return }
+      connecting = false
+      self.reconnect(request, client: client, stage: "connect-timeout")
     }
     device.connect(toPort: guestPort) { result in
-      connected = true
+      guard connecting else {
+        if case .success(let connection) = result { connection.close() }
+        return
+      }
+      connecting = false
       guard !self.finishing else {
         if case .success(let connection) = result { connection.close() }
         self.complete(client)
         return
       }
       switch result {
-      case .failure: self.finish(code: 69, message: "Production guest relay is absent.")
+      case .failure: self.reconnect(request, client: client, stage: "connect")
       case .success(let connection):
         self.guests[client] = connection
         let boot: BootExchange
         do { boot = try self.startup.exchange(control: true) }
         catch {
-          self.finish(code: 70, message: "Guest boot custody is absent.")
+          self.reconnect(request, client: client, stage: "boot-custody")
           return
         }
         DispatchQueue.global().async {
-          do {
+          guard let (guest, proof) = prepareGuestDispatch({
             let guest = try FramedSocket(connection.fileDescriptor, seconds: 5)
             let sent = try HostClockSample.capture()
             try guest.writeFrame(boot.request(sent))
@@ -1647,11 +1665,18 @@ final class WorkerService: VMOwner {
             guard case .ready(true) = proof.result else {
               throw WorkerError.refused("Guest lost admitted boot readiness.")
             }
-            func bootCurrent() -> Bool {
+            try require(DispatchQueue.main.sync {
               !self.finishing && !self.starting && self.startup.admitted
                 && DispatchTime.now().uptimeNanoseconds < proof.expiresAt
+            }, "Worker boot custody was revoked.")
+            return (guest, proof)
+          }, reconnect: {
+            DispatchQueue.main.async {
+              self.reconnect(request, client: client, stage: "handshake")
             }
-            try require(DispatchQueue.main.sync { bootCurrent() }, "Worker boot custody was revoked.")
+          }) else { return }
+          do {
+            // Any part of the member frame can cross the transport once its write starts.
             try guest.writeFrame(request.bytes)
             let response: Data
             do {
@@ -1672,7 +1697,8 @@ final class WorkerService: VMOwner {
                 if request.isOptionalReadiness || request.requiresOrchestrationAdmission
                   || request.requiresOwnerAdmission
                 {
-                  try require(bootCurrent(), "Worker boot custody was revoked before reply.")
+                  try require(DispatchTime.now().uptimeNanoseconds < proof.expiresAt,
+                              "Worker boot custody was revoked before reply.")
                 }
                 try require(
                   !request.requiresOwnerAdmission || self.ownerAdmitted,
@@ -1707,6 +1733,27 @@ final class WorkerService: VMOwner {
           }
         }
       }
+    }
+  }
+
+  private func reconnect(_ request: ControlRequest, client: Int32, stage: String) {
+    guard !finishing else {
+      complete(client)
+      return
+    }
+    workerLog.notice("Guest transport unavailable before member dispatch (\(stage, privacy: .public)).")
+    guests.removeValue(forKey: client)?.close()
+    refuseUnavailable(request, client: client)
+  }
+
+  private func refuseUnavailable(_ request: ControlRequest, client: Int32) {
+    DispatchQueue.global().async {
+      do {
+        try FramedSocket(client, seconds: 5).writeFrame(request.notReady())
+      } catch {
+        FileHandle.standardError.write(Data("Worker refusal could not be delivered.\n".utf8))
+      }
+      DispatchQueue.main.async { self.complete(client) }
     }
   }
 

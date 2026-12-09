@@ -10,6 +10,67 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 
+test("server Copilot enrollment prewarms the fresh worker without another app open", async (t) => {
+  const { createSharingFixture } = await import("../protected/sharing-fixture.test-support.ts");
+  const { useTestStorageKey } = await import("../protected/storage-key.test-support.ts");
+  const stateDir = await mkdtemp(join(tmpdir(), "send-path-enrollment-"));
+  const scope = new AsyncDisposableStack();
+  t.after(() => scope.disposeAsync());
+  const cleanup = { after: (callback) => scope.defer(callback) };
+  await useTestStorageKey(cleanup, stateDir);
+  const fixture = await createSharingFixture(cleanup, undefined, undefined, { stateDir });
+  const admitted = [];
+  fixture.useCanonicalTurns({
+    models: [
+      {
+        provider: "github-copilot",
+        id: "gpt-6-luna",
+        label: "Luna",
+        thinking: { levels: ["medium"], default: "medium" },
+      },
+    ],
+    run: async () => assert.fail("Account enrollment must not send an inference request."),
+    requestNativeChatWarm(invocation, _binding, model, credential, _trace, provider, journal) {
+      invocation.assertCurrent();
+      admitted.push({
+        member: invocation.memberId,
+        model,
+        kind: credential?.kind,
+        provider,
+        journal,
+      });
+    },
+  });
+  t.mock.method(globalThis, "fetch", async (input) => {
+    switch (new URL(String(input)).pathname) {
+      case "/copilot_internal/user":
+        return Response.json({
+          endpoints: { api: "https://api.individual.githubcopilot.com" },
+          login: "synthetic-owner",
+        });
+      case "/models":
+        return Response.json({ data: [] });
+      default:
+        assert.fail("Unexpected network request during account enrollment.");
+    }
+  });
+  await fixture.ok(
+    await fixture.call("owner", "/model-accounts/github-copilot/token", {
+      method: "PUT",
+      body: { token: `github_pat_${"a".repeat(30)}` },
+    }),
+  );
+  assert.deepEqual(admitted, [
+    {
+      member: fixture.id("owner"),
+      model: "gpt-6-luna",
+      kind: "delegated-copilot",
+      provider: "github-copilot",
+      journal: undefined,
+    },
+  ]);
+});
+
 // Simulated costs, in milliseconds, of SDK work that belongs to warm-up rather than Send.
 const costs = {
   "session.model.list": 300,

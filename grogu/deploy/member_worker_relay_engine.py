@@ -555,6 +555,8 @@ class Job:
                                   elastic_memory=self.elastic_memory, chat_workspace=chat_workspace)
             if self.native_session:
                 args[args.index("--network=none")] = f"--network={self.engine.native_network}"
+                # Disable the SDK's built-in integration before it constructs the session.
+                args.append("--env=COPILOT_ENABLE_BUILTIN_GITHUB_MCP=false")
                 # Xvfb uses /tmp for its X11 socket and display lock.
                 args.append("--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777")
                 if chat_workspace is not None:

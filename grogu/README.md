@@ -713,6 +713,13 @@ lease, and exports it as `GROGU_MEDIA`. When the command exits for any reason,
 the helper removes the directory. If a process still has it open, the
 five-minute job removes it later.
 
+Run disposable matched measurements and clock-resume proofs inside
+`GROGU_MEDIA`. Put worker-pair and scheduler scratch in `GROGU_STAGE` from
+the managed `proof` wrapper. Installer rollback copies belong to the
+enclosing release operation: keep them until it settles, then remove the
+exact copies or keep them in that operation's leased media. Do not create
+new proof roots or backups alongside the managed directories.
+
 The job keeps release media for every commit that an installed release names:
 `/Users/groguProtected/service` (live), `releases/previous` (predecessor), and
 `releases/candidate`. A release names its host commit in `grogu-release.json`
@@ -734,7 +741,10 @@ The job also keeps any media whose `.grogu-media-lease` a running process holds.
 Commit-keyed media from older proofs (`ai.grogu.matched-*`,
 `ai.grogu.aiare-timeout-*`, `ai.grogu.aiare-browser-source-*`,
 `ai.grogu.member-worker-cap-*`) outside that set is removed when no process has
-it open. The live worker disk (`ai.grogu.member-worker`) and payload are always
+it open. This includes the historical `-clock-diag-measurement` and
+`-clock-pause-measurement` variants. Release owns removing superseded entries
+from `release-media.json` under the release lock; cleanup never edits it.
+The live worker disk (`ai.grogu.member-worker`) and payload are always
 kept. Other names are reported as unmanaged and left alone. If the live manifest
 is missing or invalid, the job removes no release media and records a failure.
 

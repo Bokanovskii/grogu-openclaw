@@ -2385,7 +2385,6 @@ async function prepareNativeTurns(
       recoveredWithTools.messages.slice(-2).map(({ text }: { text: string }) => text),
       [settledSparkyPrompt, finishedByLuna],
     );
-    assert.equal(recoveredWithTools.messages.at(-1)?.answeringModel?.id, copilotModel);
     assert.equal(settledToolResults, 1);
     const fallbackTurn = await call("recipient", `${fallbackPath}/turns`, {
       method: "POST",

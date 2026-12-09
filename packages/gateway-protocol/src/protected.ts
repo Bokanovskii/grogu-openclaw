@@ -263,7 +263,7 @@ export const ProtectedMessageSchema = node({
   status: Type.Optional(
     Type.Union([Type.Literal("complete"), Type.Literal("interrupted"), Type.Literal("failed")]),
   ),
-  // Set on a parent-chat message a member sent back from a side chat; only for side-chats-v1 clients.
+  // Set on a parent-chat message a member sent back from a side chat.
   sideNote: Type.Optional(node({ chatId: id, title: Type.String() })),
   automationAlert: Type.Optional(ProtectedAutomationAlertSchema),
   automationCreated: Type.Optional(ProtectedAutomationCreationReceiptSchema),
@@ -285,7 +285,6 @@ export const ProtectedChatSummarySchema = node({
   ),
   main: Type.Optional(Type.Literal(true)),
   automationReply: Type.Optional(ProtectedAutomationReplyContextSchema),
-  // Sent only to clients that negotiated side-chats-v1.
   side: Type.Optional(
     node({
       parentId: id,
@@ -611,7 +610,6 @@ export const ProtectedReturnSideChatResponseSchema = node({
   parent: node({ id, version: Type.String() }),
   message: ProtectedMessageSchema,
 });
-// Sent instead of 204 only to clients that negotiated side-chats-v1.
 export const ProtectedDeleteChatResponseSchema = node({ deletedSideChats: Type.Array(id) });
 export const ProtectedSteerResultSchema = node({ queued: Type.Literal(true) });
 export const ProtectedStopResultSchema = node({ stopped: Type.Literal(true) });

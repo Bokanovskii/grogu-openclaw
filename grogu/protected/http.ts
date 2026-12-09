@@ -999,7 +999,7 @@ export function createProtectedHttp(options: {
     ...baseAutomationCatalog,
     schedule: { ...baseAutomationCatalog.schedule, pacing: protectedAutomationPacingLimits },
   };
-  const catalogFor = (request: Request): AutomationValidationCatalog | undefined => {
+  const catalogFor = (): AutomationValidationCatalog | undefined => {
     const scheduled =
       automationSchedulerStarted && !automationStorageRecovery.status().admissionClosed
         ? pacingCatalog
@@ -1280,7 +1280,7 @@ export function createProtectedHttp(options: {
       onPrepared?: (models: ProtectedModel[], assertCurrent: () => void) => void;
     },
   ) => {
-    const catalog = catalogFor(request);
+    const catalog = catalogFor();
     if (!catalog) {
       return catalog;
     }
@@ -3049,9 +3049,7 @@ export function createProtectedHttp(options: {
       context.automationId !== undefined &&
       !isManagedResearchAutomation(profile.id, context.automationId);
     const researchLane = context.automationContextAccess === "isolated" ? "isolated" : "member";
-    const automationCatalog = startingAutomationMembers.has(profile.id)
-      ? undefined
-      : catalogFor(request);
+    const automationCatalog = startingAutomationMembers.has(profile.id) ? undefined : catalogFor();
     const requestBody = context.first
       ? undefined
       : await timing.admissionStep("body", () => body(request, false, attachmentRequestMaxBytes));
@@ -7737,7 +7735,7 @@ export function createProtectedHttp(options: {
   ): Promise<Response> => {
     const entryFenceReady = request.headers.get(kindDisclosureHeader) === entryFenceReadyKind;
     const holdAtEntry = options.proxyDisclosures?.(request);
-    let automationCatalog = catalogFor(request);
+    let automationCatalog = catalogFor();
     const timing = createProtectedTurnTiming(performance.now());
     const path = new URL(request.url).pathname;
     let reportPhase:
@@ -8768,14 +8766,12 @@ export function createProtectedHttp(options: {
           if (!isOwner) {
             throw new ProtectedError(403, "owner_required", "Owner access is required.");
           }
-        } else {
-          if (identity.kind !== "human") {
-            throw new ProtectedError(
-              403,
-              "push_unavailable",
-              "Notifications require a signed-in member.",
-            );
-          }
+        } else if (identity.kind !== "human") {
+          throw new ProtectedError(
+            403,
+            "push_unavailable",
+            "Notifications require a signed-in member.",
+          );
         }
         // Subscriptions bind to the caller's own profile; delivery targets that profile only.
         const push = await loadProtectedPush();
@@ -8838,29 +8834,25 @@ export function createProtectedHttp(options: {
         }
         await revalidate();
         const people = await listProtectedAdmissions(options.stateDir);
-        {
-          const counts = await readProtectedAutomationCountsByProfile(
-            options.stateDir,
-            assertCurrent,
-          );
-          await revalidate();
-          const byProfile = new Map(counts.map((row) => [row.profileId, row]));
-          return json({
-            people: people.map((person) => {
-              const row = person.profileId ? byProfile.get(person.profileId) : undefined;
-              const total = row?.total ?? 0;
-              const active = row?.active ?? 0;
-              return Object.assign(person, {
-                automationCounts:
-                  person.profileId && person.status === "approved"
-                    ? { total, active, paused: total - active }
-                    : null,
-              });
-            }),
-          });
-        }
-        assertCurrent();
-        return json({ people });
+        const counts = await readProtectedAutomationCountsByProfile(
+          options.stateDir,
+          assertCurrent,
+        );
+        await revalidate();
+        const byProfile = new Map(counts.map((row) => [row.profileId, row]));
+        return json({
+          people: people.map((person) => {
+            const row = person.profileId ? byProfile.get(person.profileId) : undefined;
+            const total = row?.total ?? 0;
+            const active = row?.active ?? 0;
+            return Object.assign(person, {
+              automationCounts:
+                person.profileId && person.status === "approved"
+                  ? { total, active, paused: total - active }
+                  : null,
+            });
+          }),
+        });
       }
       const usagePerson = /^\/admin\/people\/([a-f0-9-]{36})\/usage$/u.exec(pathname);
       if (usagePerson && method === "GET") {
@@ -12707,7 +12699,7 @@ export function createProtectedHttp(options: {
         if (
           !proposalModelKey ||
           !modelAccounts.available() ||
-          !catalogFor(request)?.capabilities.automations.list ||
+          !catalogFor()?.capabilities.automations.list ||
           readPreparedAutomationModels(proposalModelKey)
         ) {
           return;

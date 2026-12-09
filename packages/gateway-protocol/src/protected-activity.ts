@@ -41,9 +41,8 @@ export const ProtectedActivitySchema = node({
   label: Type.String({ maxLength: 200 }),
   status: Type.Union([Type.Literal("running"), Type.Literal("done"), Type.Literal("failed")]),
   script: Type.Optional(ProtectedScriptActivitySchema),
-  // Only for activity-timing-v1 clients; set only when the runtime timed start and result.
+  // Set only when the runtime timed start and result.
   durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
-  // The remaining fields are only for activity-details-v1 clients.
   tool: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
   // Owner reads only: when the tool's result was recorded.
   finishedAt: Type.Optional(Type.Integer({ minimum: 0 })),

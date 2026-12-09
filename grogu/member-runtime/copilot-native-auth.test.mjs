@@ -250,6 +250,44 @@ test("native sends forward the logical journal turn ID separately from the promp
   }
 });
 
+test("a turn ending in an empty message returns the last non-blank reply for the journal", async (t) => {
+  let emit;
+  t.mock.method(CopilotClient.prototype, "createSession", async () => ({
+    setTools: async () => {},
+    on: (listener) => {
+      emit = listener;
+      return () => {};
+    },
+    async sendAndWait() {
+      emit({
+        type: "assistant.message",
+        data: { content: "Synthetic interim reply.", toolRequests: [{ toolCallId: "call" }] },
+      });
+      const final = { type: "assistant.message", data: { content: "" } };
+      emit(final);
+      return final;
+    },
+  }));
+  t.mock.method(CopilotClient.prototype, "stop", async () => {});
+  const { createNativeCopilotSession } = await import("./copilot-turn.mjs");
+  const { signal } = new AbortController();
+  const session = await createNativeCopilotSession({
+    directory: process.cwd(),
+    sessionId: randomUUID(),
+    model: "claude-haiku-5.5",
+    github: { kind: "delegated-copilot", token: "github_pat_synthetic_not_a_token" },
+    signal,
+  });
+  try {
+    assert.equal(
+      await session.send({ prompt: "Synthetic user text.", signal }),
+      "Synthetic interim reply.",
+    );
+  } finally {
+    await session.close();
+  }
+});
+
 test("native fetch routes unreadable pages to Playwright without retrying blocked sites", async (t) => {
   const start = t.mock.method(CopilotClient.prototype, "createSession", async () => ({}));
   t.mock.method(CopilotClient.prototype, "stop", async () => {});

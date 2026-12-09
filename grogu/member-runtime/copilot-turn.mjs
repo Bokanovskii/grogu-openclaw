@@ -254,12 +254,13 @@ const nativePromptInputBytes = {
 };
 
 export class NativeCopilotRequestFailure extends Error {
-  constructor(reason, status, replaySafe, cause, timeoutMs) {
+  constructor(reason, status, replaySafe, cause, timeoutMs, toolWorkSettled) {
     super("Native Copilot provider request failed.", { cause });
     this.reason = reason;
     this.status = status;
     this.replaySafe = replaySafe;
     this.timeoutMs = timeoutMs;
+    this.toolWorkSettled = toolWorkSettled;
   }
 }
 
@@ -445,9 +446,15 @@ async function sendTurn(
   };
   let continuationMessage;
   let continuationError;
-  // The host journal projection ends the reply at the last non-blank top-level message; a
-  // model can finish with an empty message after text that accompanied its tool calls.
+  // A native reply is the final top-level message. Text that accompanied tool calls is
+  // narration, so a blank final message after tools is no_response, not that narration.
   let lastReplyText;
+  let finalReplyText;
+  let sawFinalMessage = false;
+  let pendingToolRequests = false;
+  let contentFiltered = false;
+  const startedTools = new Set();
+  const finishedTools = new Set();
   let firstModelTurnId;
   let sawText = false;
   const assistantStream = native ? createCopilotAssistantStream() : undefined;
@@ -494,6 +501,11 @@ async function sendTurn(
       }
     }
     refreshIdle();
+    if (event.type === "tool.execution_start" && !event.checkpoint) {
+      startedTools.add(event.data.toolCallId);
+    } else if (event.type === "tool.execution_complete" && !event.checkpoint) {
+      finishedTools.add(event.data.toolCallId);
+    }
     try {
       if (event.type === "assistant.turn_start" && !event.agentId) {
         firstModelTurnId ??= event.data.turnId;
@@ -504,6 +516,7 @@ async function sendTurn(
         replaySafe = false;
         if (event.data.contentFilterTriggered || event.data.finishReason === "content_filter") {
           noResponseReplaySafe = false;
+          contentFiltered = true;
         }
       } else if (
         event.type === "assistant.message" &&
@@ -533,6 +546,16 @@ async function sendTurn(
         event.data.content?.trim()
       ) {
         lastReplyText = event.data.content;
+      }
+      if (
+        event.type === "assistant.message" &&
+        !event.checkpoint &&
+        !event.ephemeral &&
+        !event.data.fusion
+      ) {
+        sawFinalMessage = true;
+        pendingToolRequests = Boolean(event.data.toolRequests?.length);
+        finalReplyText = pendingToolRequests ? undefined : event.data.content;
       }
       if (continueFirstMessage && !event.checkpoint) {
         if (event.type === "assistant.message" && !event.data.toolRequests?.length) {
@@ -663,18 +686,28 @@ async function sendTurn(
   if (tail) {
     onDelta?.(tail);
   }
-  const text = lastReplyText ?? outcome.message?.data.content;
-  // The journal projects no reply for a blank turn, so a native turn must fail instead.
+  const text =
+    native && sawFinalMessage ? finalReplyText : (lastReplyText ?? outcome.message?.data.content);
   if (text === undefined || (native && !text.trim())) {
     const error = new Error("Copilot did not return an assistant response.");
-    throw native
-      ? new NativeCopilotRequestFailure(
-          "no_response",
-          null,
-          replayEmptySparkyResponse ? noResponseReplaySafe : replaySafe,
-          error,
-        )
-      : error;
+    if (!native) {
+      throw error;
+    }
+    // Every started tool finished and none is still requested, so the host may continue
+    // from the saved tool results instead of replaying the request.
+    const toolWorkSettled =
+      startedTools.size > 0 &&
+      [...startedTools].every((id) => finishedTools.has(id)) &&
+      !pendingToolRequests &&
+      !contentFiltered;
+    throw new NativeCopilotRequestFailure(
+      "no_response",
+      null,
+      replayEmptySparkyResponse ? noResponseReplaySafe : replaySafe,
+      error,
+      undefined,
+      toolWorkSettled || undefined,
+    );
   }
   return text;
 }

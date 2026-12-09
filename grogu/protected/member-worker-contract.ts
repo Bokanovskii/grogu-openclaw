@@ -653,6 +653,7 @@ const nativeEvent = Type.Union([
       status: Type.Union([Type.Integer({ minimum: 100, maximum: 599 }), Type.Null()]),
       timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
       replaySafe: Type.Boolean(),
+      toolWorkSettled: Type.Optional(Type.Literal(true)),
       sdkToolExposure: Type.Optional(nativeToolExposure),
       toolEvidenceTruncated: Type.Optional(Type.Literal(true)),
       diagnostic: Type.Optional(

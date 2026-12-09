@@ -41,6 +41,54 @@ export function maintenanceEmail(input: string) {
   return email;
 }
 
+type OfflineProtectedState = {
+  owner: NonNullable<Awaited<ReturnType<typeof acquireProtectedStateOwner>>>;
+  workerContext: ReturnType<typeof captureProtectedStateWorkerContext>;
+  storageEncryption: ReturnType<typeof requireProtectedStorageEncryption>;
+  recovery: ReturnType<typeof createProtectedAutomationStorageRecoveryOwner>;
+};
+
+export async function withOfflineProtectedState<T>(
+  stateDir: string,
+  purpose: string,
+  use: (scope: OfflineProtectedState) => Promise<T>,
+): Promise<T> {
+  const owner = await acquireProtectedStateOwner(stateDir);
+  if (!owner) {
+    refuseMaintenance("state_busy", `Stop the listener before ${purpose}.`);
+  }
+  let context: ReturnType<typeof captureProtectedStateWorkerContext> | undefined;
+  let encryption: ReturnType<typeof requireProtectedStorageEncryption> | undefined;
+  const recovery = createProtectedAutomationStorageRecoveryOwner(owner.assertCurrent);
+  try {
+    owner.assertCurrent();
+    await configureProtectedRuntimeWorkers(fileURLToPath(new URL("../..", import.meta.url)));
+    owner.assertCurrent();
+    const storageEncryption = requireProtectedStorageEncryption();
+    encryption = storageEncryption;
+    const workerContext = captureProtectedStateWorkerContext(stateDir);
+    context = workerContext;
+    await prepareProtectedSharedState(stateDir, owner.assertCurrent);
+    return await use({ owner, workerContext, storageEncryption, recovery });
+  } finally {
+    recovery.close();
+    try {
+      try {
+        await recovery.reconcile();
+      } finally {
+        if (context) {
+          await closeOpenClawStateDatabaseByPathAsync(context.admission.databasePath);
+        }
+        await closeOpenClawAgentDatabasesAsync(stateDir);
+      }
+      recovery.assertSettled();
+    } finally {
+      encryption?.dispose();
+      owner.release();
+    }
+  }
+}
+
 /**
  * Runs one offline operation for exactly one active, bound member while the listener is stopped.
  * The exclusive state owner substitutes for the listener; storage recovery settles before release.
@@ -66,22 +114,12 @@ export async function withOfflineProtectedMember<T>(
   }) => Promise<T>,
 ): Promise<T> {
   const { stateDir } = settings;
-  const owner = await acquireProtectedStateOwner(stateDir);
-  if (!owner) {
-    refuseMaintenance("state_busy", `Stop the listener before ${purpose}.`);
-  }
-  let context: ReturnType<typeof captureProtectedStateWorkerContext> | undefined;
-  let encryption: ReturnType<typeof requireProtectedStorageEncryption> | undefined;
-  const recovery = createProtectedAutomationStorageRecoveryOwner(owner.assertCurrent);
-  try {
-    owner.assertCurrent();
-    await configureProtectedRuntimeWorkers(fileURLToPath(new URL("../..", import.meta.url)));
-    owner.assertCurrent();
-    const storageEncryption = requireProtectedStorageEncryption();
-    encryption = storageEncryption;
-    const workerContext = captureProtectedStateWorkerContext(stateDir);
-    context = workerContext;
-    await prepareProtectedSharedState(stateDir, owner.assertCurrent);
+  async function useMember({
+    owner,
+    workerContext,
+    storageEncryption,
+    recovery,
+  }: OfflineProtectedState) {
     const profileId =
       typeof selector !== "string" && "profileId" in selector ? selector.profileId : undefined;
     const testSubject =
@@ -210,21 +248,6 @@ export async function withOfflineProtectedMember<T>(
         }
       },
     });
-  } finally {
-    recovery.close();
-    try {
-      try {
-        await recovery.reconcile();
-      } finally {
-        if (context) {
-          await closeOpenClawStateDatabaseByPathAsync(context.admission.databasePath);
-        }
-        await closeOpenClawAgentDatabasesAsync(stateDir);
-      }
-      recovery.assertSettled();
-    } finally {
-      encryption?.dispose();
-      owner.release();
-    }
   }
+  return withOfflineProtectedState(stateDir, purpose, useMember);
 }

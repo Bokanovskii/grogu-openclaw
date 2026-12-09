@@ -333,6 +333,7 @@ async function main() {
   }
   if (
     (action === "automations" ||
+      action === "reset-main-alert-journals" ||
       action === "research-import" ||
       action === "research-end-states" ||
       action === "research-titles" ||
@@ -346,13 +347,16 @@ async function main() {
     ) => Promise<unknown> =
       action === "automations"
         ? (await import("./maintain-automations.js")).maintainProtectedAutomations
-        : action === "research-import"
-          ? (await import("./maintain-research-import.js")).importProtectedResearchTopics
-          : action === "research-end-states"
-            ? (await import("./maintain-research-import.js")).backfillProtectedResearchTopicEnds
-            : action === "research-titles"
-              ? (await import("./maintain-research-import.js")).backfillProtectedResearchTopicTitles
-              : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
+        : action === "reset-main-alert-journals"
+          ? (await import("./maintain-main-alert-journals.js")).maintainMainAlertJournals
+          : action === "research-import"
+            ? (await import("./maintain-research-import.js")).importProtectedResearchTopics
+            : action === "research-end-states"
+              ? (await import("./maintain-research-import.js")).backfillProtectedResearchTopicEnds
+              : action === "research-titles"
+                ? (await import("./maintain-research-import.js"))
+                    .backfillProtectedResearchTopicTitles
+                : (await import("./maintain-memory-import.js")).importProtectedMemoryNotes;
     const { publicError } = await import("./errors.js");
     const { withConsoleLogsRoutedToStderr } = await import("../../src/cli/json-output-mode.js");
     try {

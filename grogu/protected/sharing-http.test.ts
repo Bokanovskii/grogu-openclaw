@@ -2257,7 +2257,17 @@ void test("quoted automation posts use normal turns and steering without a bindi
 });
 
 void test("Main sends only new ledger posts plus an explicitly quoted older post", async (t) => {
-  const { call, ok, id, chats, stateDir, useCanonicalTurns } = await createSharingFixture(t);
+  const {
+    call,
+    ok,
+    id,
+    chats,
+    stateDir,
+    useCanonicalTurns,
+    appendJournalPost,
+    usersRoot,
+    encryption,
+  } = await createSharingFixture(t);
   const capabilities = "automation-conversations-v1";
   const invoke = (route: string, body?: object) =>
     call("owner", route, body ? { method: "POST", body } : {}, capabilities);
@@ -2312,6 +2322,49 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
   for (const alert of alerts.slice(0, 12)) {
     await post(alert, postedAt);
   }
+  await appendJournalPost("owner", chatId, "synthetic-imported-alert", {
+    text: "[[GROGU_NOTIFICATION]]\nSynthetic retired journal alert.\n[[/GROGU_NOTIFICATION]]",
+    alert: { automationId: automation.id, runId, resultId, audience: "owner" },
+  });
+  const plan = await chats.inspectMainAlertJournal(authority);
+  assert.ok(plan);
+  assert.equal(plan.chatId, chatId);
+  assert.ok("alertCount" in plan);
+  assert.equal(plan.alertCount, 1);
+  assert.ok(plan.entryCount >= plan.alertCount);
+  assert.ok(!JSON.stringify(plan).includes("Synthetic retired journal alert"));
+  const files = await createAuthorizedUserFiles({
+    profileId: authority.profileId,
+    assertCurrent: authority.assertCurrent,
+    usersRoot,
+    encryption,
+    maxBytes: protectedMaxFileBytes,
+  });
+  t.after(() => files.dispose());
+  await assert.rejects(
+    chats.resetMainAlertJournal(authority, { ...plan, generation: randomUUID() }, files),
+    { code: "main_history_changed" },
+  );
+  await assert.rejects(
+    chats.resetMainAlertJournal(authority, plan, {
+      async remove() {
+        throw new Error("Synthetic interruption after pointer commit");
+      },
+    }),
+    /Synthetic interruption/u,
+  );
+  assert.deepEqual(await chats.inspectMainAlertJournal(authority), {
+    profileId: plan.profileId,
+    chatId,
+    lifecycleRevision,
+    generation: plan.generation,
+    pendingRetirement: true,
+  });
+  const resetView = await ok(await invoke(`/chats/${chatId}`));
+  assert.deepEqual(
+    resetView.chat.messages.map(({ id }: ProtectedMessage) => id),
+    alerts.slice(0, 12).map(({ id }) => id),
+  );
   const quote = {
     postId: alerts[0]!.id,
     text: alerts[0]!.text,
@@ -2351,6 +2404,12 @@ void test("Main sends only new ledger posts plus an explicitly quoted older post
     assert.match(await response.text(), /"type":"done"/u, canonical.errors.join("\n"));
   };
   await turn("Read the new notifications.");
+  const fresh = (await chats.readEntry(authority, chatId)).protectedSdkJournal?.generation;
+  assert.ok(fresh && fresh !== plan.generation);
+  assert.equal((await chats.inspectMainAlertJournal(authority))?.generation, plan.generation);
+  assert.equal(await chats.resetMainAlertJournal(authority, plan, files), "already-reset");
+  assert.equal(await chats.inspectMainAlertJournal(authority), undefined);
+  assert.equal((await chats.readEntry(authority, chatId)).protectedSdkJournal?.generation, fresh);
   await post(alerts[12]!, Date.now());
   await turn("Explain the earlier notification.", quote);
   assert.equal(modelInputs.length, 2);

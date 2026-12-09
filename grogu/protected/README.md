@@ -2966,6 +2966,13 @@ only the new side chat's messages.
 For the cutover, release maintenance explicitly resets Main journals that
 contain previously imported alerts. It leaves delivery ledger rows intact.
 The service does not import old alerts or reset journals automatically.
+Stop the protected listener and run `reset-main-alert-journals --json` through
+the protected maintenance helper with `{}` on stdin. The inventory reports
+only target IDs, generation IDs, and entry counts. For each reviewed row pass
+its `profileId`, `chatId`, `lifecycleRevision`, and `generation` in
+`{"apply":[...]}`. This permanently removes those journal turns, not their
+Main chat IDs, ledger posts, automations, topics, or sign-ins. If maintenance
+is interrupted, replay the same apply input while the listener is stopped.
 
 Main runs on the same native Copilot SDK path, native history, and shared tool
 list as every other owner chat. There is no owner-private Main route: turns,

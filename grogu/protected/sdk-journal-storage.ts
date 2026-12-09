@@ -32,7 +32,7 @@ function journalDirectory(chatId: string, generation: string) {
 export async function retireSdkJournalGeneration(
   files: Pick<AuthorizedUserFiles, "remove">,
   chatId: string,
-  generation: SdkJournalGeneration,
+  generation: Pick<SdkJournalGeneration, "generation">,
 ) {
   try {
     await files.remove(journalDirectory(chatId, generation.generation));

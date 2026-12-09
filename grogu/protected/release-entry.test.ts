@@ -21,7 +21,11 @@ import {
   readProtectedEntryDisclosure,
 } from "./deployment-control.js";
 import { createProtectedEntryDisclosures, createProtectedReleaseEntry } from "./release-entry.js";
-import { createProtectedServer, type OnProtectedResponseSettled } from "./server.js";
+import {
+  createProtectedServer,
+  protectedStreamProbeHeader,
+  type OnProtectedResponseSettled,
+} from "./server.js";
 
 async function listen(t: TestContext, server: Server, port = 0) {
   await new Promise<void>((resolve, reject) => {
@@ -392,6 +396,99 @@ void test("proxy preserves request authority, query, downloads and accepted stre
   await writer.write(new TextEncoder().encode('{"type":"delta","text":"retained"}\n'));
   await writer.close();
   assert.equal(await bytes, '{"type":"delta","text":"retained"}\n');
+});
+
+void test("a probed turn flushes its first visible frame through both sockets before completion", async (t) => {
+  const origin = "https://synthetic.example";
+  const requestId = randomUUID();
+  const visible = createDeferredCore<void>();
+  const done = createDeferredCore<void>();
+  const flushes: Array<{
+    hop: string;
+    requestId: string;
+    ingressUnixMs: number;
+    flushUnixMs: number;
+  }> = [];
+  t.mock.method(console, "info", (label: string, line: string) => {
+    if (label === "[protected-stream-probe]") {
+      flushes.push(JSON.parse(line));
+    }
+  });
+  const encoder = new TextEncoder();
+  const first = '{"type":"reasoning","text":"\u00e9"}\n';
+  const firstBytes = encoder.encode(first);
+  const split = firstBytes.indexOf(0xc3) + 1;
+  const prefix = '{"type":"start"}\n{"type":"reasoning","text":" "}\n';
+  const runtime = await listen(
+    t,
+    createProtectedServer(
+      origin,
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(encoder.encode(prefix));
+              await visible.promise;
+              controller.enqueue(firstBytes.subarray(0, split));
+              controller.enqueue(firstBytes.subarray(split));
+              await done.promise;
+              controller.enqueue(encoder.encode('{"type":"delta","text":"later"}\n'));
+              controller.close();
+            },
+          }),
+          {
+            headers: {
+              "content-type": "application/x-ndjson",
+              [protectedStreamProbeHeader]: requestId,
+            },
+          },
+        ),
+      undefined,
+      "runtime-proxy",
+    ),
+  );
+  const proxy = createProtectedReleaseEntry({ origin, runtimeUrl: runtime.url, fetch });
+  const entry = await listen(t, createProtectedServer(origin, proxy.fetch, undefined, "entry"));
+  t.after(() => {
+    visible.resolve();
+    done.resolve();
+  });
+  const response = await fetch(`${entry.url}/api/protected/v1/first-turns`, {
+    method: "POST",
+    headers: { [protectedStreamProbeHeader]: "1" },
+    signal: AbortSignal.timeout(5_000),
+  });
+  assert.equal(response.headers.has(protectedStreamProbeHeader), false);
+  assert.ok(response.body);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const readFrame = async (expected: string) => {
+    let bytes = "";
+    while (bytes.length < expected.length) {
+      const next = await reader.read();
+      assert.equal(next.done, false);
+      bytes += next.value;
+    }
+    assert.equal(bytes, expected);
+  };
+  await readFrame(prefix);
+  assert.equal(flushes.length, 0);
+  visible.resolve();
+  await readFrame(first);
+  assert.deepEqual(
+    flushes.map((row) => [row.hop, row.requestId]),
+    [
+      ["runtime-proxy", requestId],
+      ["entry", requestId],
+    ],
+  );
+  assert.ok(flushes.every(({ ingressUnixMs, flushUnixMs }) => flushUnixMs >= ingressUnixMs));
+  done.resolve();
+  assert.deepEqual(await reader.read(), {
+    value: '{"type":"delta","text":"later"}\n',
+    done: false,
+  });
+  assert.equal((await reader.read()).done, true);
+  assert.equal(flushes.length, 2);
 });
 
 void test("public disclosure holds survive overlapping delivery and runtime restart", async (t) => {

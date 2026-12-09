@@ -616,7 +616,12 @@ async function startProtectedRuntimeWithEntries({
   scheduler.record("usageRetentionMs");
   policySync.trigger();
   const entryDisclosures = disclosureTransport?.bind(app, runtimeLifetime.signal);
-  const server = createProtectedServer(origin, entryDisclosures?.fetch ?? app.fetch, staticClient);
+  const server = createProtectedServer(
+    origin,
+    entryDisclosures?.fetch ?? app.fetch,
+    staticClient,
+    behindReleaseEntry ? "runtime-proxy" : "direct",
+  );
   let seatsAeroLoginActive = false;
   const deploymentControl = await createProtectedDeploymentControl(
     path.join(path.dirname(configPath), "runtime-control.sock"),

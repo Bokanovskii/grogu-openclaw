@@ -1870,7 +1870,10 @@ fixed outcome such as `javascript_shell`, not the result text, requested URL,
 resolved URL, or SDK citations.
 Native failure receipts distinguish SDK failures from host tool failures. They
 retain a fixed error class and reason, not exception text. Validation can also
-identify a declared field without retaining its value.
+identify a declared field without retaining its value. A failed tool result
+can be recorded as `error_result` even when its summary is empty and its HTTP
+status is 200. HTTP 401 is recorded as `permission_denied`; other HTTP failures
+can be `http_error`.
 Older workers do not provide argument and result sizes for SDK tools. Deploy
 the accepting host before workers that emit new evidence fields.
 `truncated` indicates that the turn exceeded the retained call limit. This

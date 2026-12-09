@@ -1855,10 +1855,25 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
         ["sdk-exception", { error: { message: "Error: synthetic SDK fault" } }],
         ["sdk-result", { result: { content: "Synthetic refusal from the tool." } }],
         ["sdk-silent", {}],
+        [
+          "mcp-error-result",
+          {
+            result: { content: "", detailedContent: "Synthetic private connector context" },
+            toolTelemetry: { metrics: { httpStatusCode: 200 } },
+          },
+        ],
+        ["mcp-auth", { toolTelemetry: { metrics: { httpStatusCode: 401 } } }],
+        ["mcp-timeout", { error: { message: "TimeoutError: upstream deadline exceeded" } }],
       ]) {
+        const mcp = callId.startsWith("mcp-");
         emit({
           type: "tool.execution_start",
-          data: { toolCallId: callId, toolName: "custom_fixture", arguments: {} },
+          data: {
+            toolCallId: callId,
+            toolName: mcp ? "fixture-mcp-inspect" : "custom_fixture",
+            ...(mcp && { mcpConfigServerName: "fixture-mcp", mcpToolName: "inspect" }),
+            arguments: {},
+          },
         });
         emit({
           type: "tool.execution_complete",
@@ -1916,15 +1931,22 @@ test("native Copilot queues parallel tool calls past the in-flight cap and class
   let frame = await nextFrame();
   while (frame.type !== "complete") {
     if (frame.type === "activity" && frame.status === "failed") {
-      failures.push([frame.callId, frame.toolFailure]);
+      failures.push([frame.callId, frame.toolFailure, frame.httpStatus]);
+      assert.doesNotMatch(
+        JSON.stringify(frame),
+        /private connector context|upstream deadline exceeded/u,
+      );
     }
     frame = await nextFrame();
   }
   assert.equal(frame.text, `${fanOut} lookups.`);
   assert.deepEqual(failures, [
-    ["sdk-exception", { errorClass: "Error", reason: "exception" }],
-    ["sdk-result", { errorClass: "other", reason: "error_result" }],
-    ["sdk-silent", { errorClass: "other", reason: "unknown" }],
+    ["sdk-exception", { errorClass: "Error", reason: "exception" }, undefined],
+    ["sdk-result", { errorClass: "other", reason: "error_result" }, undefined],
+    ["sdk-silent", { errorClass: "other", reason: "unknown" }, undefined],
+    ["mcp-error-result", { errorClass: "other", reason: "error_result" }, 200],
+    ["mcp-auth", { errorClass: "other", reason: "permission_denied" }, 401],
+    ["mcp-timeout", { errorClass: "TimeoutError", reason: "timeout" }, undefined],
   ]);
   send({ type: "close" });
   await worker;

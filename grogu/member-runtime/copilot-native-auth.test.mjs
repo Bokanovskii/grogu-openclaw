@@ -2297,7 +2297,10 @@ test("cold, refused, and cancelled journal opens do not prepare a tool catalog",
       assert.equal(resume.mock.callCount(), 1);
       assert.equal(resume.mock.calls[0].arguments[0], opening.sessionId);
       assert.equal(resume.mock.calls[0].arguments[1].configDirectory, directory);
-      assert.deepEqual(resume.mock.calls[0].arguments[1].mcp?.disabledServers, ["github"]);
+      assert.deepEqual(resume.mock.calls[0].arguments[1].mcp?.disabledServers, [
+        "github",
+        "github-mcp-server",
+      ]);
       assert.equal(list.mock.callCount(), 0);
     });
   }
@@ -2387,19 +2390,25 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
           },
         },
       }));
-      subtest.mock.method(CopilotClient.prototype, "createSession", async (config) => {
-        assert.equal(resume, false);
-        assert.equal(config.sessionId, sessionId);
-        assert.deepEqual(config.mcp.disabledServers, ["github"]);
-        return session;
-      });
-      subtest.mock.method(CopilotClient.prototype, "resumeSession", async (id, config) => {
-        assert.equal(resume, true);
-        assert.equal(id, sessionId);
-        assert.equal(config.configDirectory, directory);
-        assert.deepEqual(config.mcp.disabledServers, ["github"]);
-        return session;
-      });
+      const create = subtest.mock.method(
+        CopilotClient.prototype,
+        "createSession",
+        async (config) => {
+          assert.equal(resume, false);
+          assert.equal(config.sessionId, sessionId);
+          return session;
+        },
+      );
+      const reopen = subtest.mock.method(
+        CopilotClient.prototype,
+        "resumeSession",
+        async (id, config) => {
+          assert.equal(resume, true);
+          assert.equal(id, sessionId);
+          assert.equal(config.configDirectory, directory);
+          return session;
+        },
+      );
       const { send, receive, worker } = await nativeSocketFixture(subtest, {
         retainedState: { directory, resume, journal: true },
       });
@@ -2428,6 +2437,10 @@ test("fresh and reopened warm workers keep expensive SDK calls out of Send", asy
         assert.equal(ready.prepareSdk, true);
         assert.equal(ready.openTiming?.guestOpenMs, 1500);
         assert.equal(ready.openTiming?.githubToolsMs, 500);
+        const config = resume
+          ? reopen.mock.calls[0].arguments[1]
+          : create.mock.calls[0].arguments[0];
+        assert.deepEqual(config.mcp.disabledServers, ["github", "github-mcp-server"]);
 
         const sentAt = clock;
         send({
@@ -2608,7 +2621,7 @@ async function checkNativeToolCatalog(t, provider) {
   assert.equal((await receiveWhileRunning()).type, "ready");
   const config = createSession.mock.calls[0].arguments[0];
   assert.equal(config.github.mcp, undefined);
-  assert.deepEqual(config.mcp.disabledServers, ["github"]);
+  assert.deepEqual(config.mcp.disabledServers, ["github", "github-mcp-server"]);
   assert.deepEqual(
     config.tools.availableTools.filter((name) => name.startsWith("mcp:github-")),
     [],
@@ -3545,7 +3558,10 @@ test("native web and Playwright activity crosses the socket without host wrapper
   }
   assert.ok(openTiming.guestOpenMs >= openTiming.runtimeWaitMs);
   assert.ok(openTiming.guestOpenMs >= openTiming.sessionMs);
-  assert.deepEqual(createSession.mock.calls[0].arguments[0].mcp.disabledServers, ["github"]);
+  assert.deepEqual(createSession.mock.calls[0].arguments[0].mcp.disabledServers, [
+    "github",
+    "github-mcp-server",
+  ]);
   const turnId = "web-turn";
   send({
     type: "turn",

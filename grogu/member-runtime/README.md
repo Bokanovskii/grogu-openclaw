@@ -141,8 +141,9 @@ The worker connects to the native socket before loading or starting the SDK.
 The relay still authenticates the exact container process at that socket.
 It creates the model session only after the host sends the bound open frame.
 The relay disables the SDK's built-in GitHub MCP integration before process
-startup. The shared session builder also disables the `github` server on create
-and resume. These settings do not disable Copilot inference or host `web_search`.
+startup. The shared session builder also disables both `github` and the SDK's
+`github-mcp-server` name on create and resume. These settings do not disable
+Copilot inference or host `web_search`.
 Scheduler-owned open requests can set `prepareSdk: true` to resolve the
 bound GitHub Copilot model from the session's account catalog. The worker
 echoes `prepareSdk: true` in `ready` after finding that exact model and preparing

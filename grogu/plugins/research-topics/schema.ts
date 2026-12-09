@@ -795,6 +795,56 @@ export const topicEndRequiredText =
   "Set a concrete completionRule from this topic's goal, or set expiresAtMs to its natural deadline.";
 export const researchInactivityRule = "Close after 14 days without new information.";
 export const researchInactivityMs = 14 * 24 * 60 * 60 * 1000;
+export function usesResearchInactivity(rule: string | null | undefined) {
+  return rule?.endsWith(researchInactivityRule) ?? false;
+}
+/** The goal part of a rule once an explicit deadline replaces the inactivity date. */
+export function researchDeadlineRule(rule: string | null) {
+  return usesResearchInactivity(rule)
+    ? rule!.slice(0, -researchInactivityRule.length).trim() || null
+    : rule;
+}
+
+/**
+ * The one close-date rule. A topic Grogu started (origin other than owner) closes at the earlier
+ * of its natural deadline and 14 days after its last new information; when the inactivity date
+ * governs, its rule carries the inactivity sentence so new information can extend it. Topics that
+ * close with their automation are exempt. Owner topics get the inactivity date only without an end.
+ */
+export function researchTopicEnd(
+  topic: Pick<
+    Topic,
+    "origin" | "completionRule" | "expiresAtMs" | "createdAtMs" | "lastFindingAtMs"
+  >,
+  now: number,
+  newInformation = false,
+): Pick<Topic, "completionRule" | "expiresAtMs"> {
+  const kept = { completionRule: topic.completionRule, expiresAtMs: topic.expiresAtMs };
+  const inactivity = usesResearchInactivity(topic.completionRule);
+  const inactiveAtMs =
+    (newInformation ? now : (topic.lastFindingAtMs ?? topic.createdAtMs)) + researchInactivityMs;
+  if (inactivity) {
+    return {
+      ...kept,
+      expiresAtMs: topic.expiresAtMs != null && !newInformation ? topic.expiresAtMs : inactiveAtMs,
+    };
+  }
+  if (
+    readResearchAutomationEndId(topic.completionRule) ||
+    (topic.origin === "owner"
+      ? hasTopicEnd(topic)
+      : topic.expiresAtMs != null && topic.expiresAtMs <= inactiveAtMs)
+  ) {
+    return kept;
+  }
+  const goal = hasTopicEnd({ completionRule: topic.completionRule, expiresAtMs: null })
+    ? topic.completionRule!.trim().slice(0, 2_000 - researchInactivityRule.length - 1)
+    : "";
+  return {
+    completionRule: goal ? `${goal} ${researchInactivityRule}` : researchInactivityRule,
+    expiresAtMs: inactiveAtMs,
+  };
+}
 export function researchAutomationEndRule(automationId: string) {
   return `Close when automation ${automationId} completes or is deleted.`;
 }
@@ -827,7 +877,7 @@ const sharedSchedulingDescription = (observationActions: string) =>
   "due orders least-served first, then priority and oldest waiting. record_check uses expectedRevision " +
   "and a unique operationId per completed unit; it preserves content and keeps unfinished work ready. " +
   "To start monitoring, set workState monitoring with an actual monitoringReason and nextDueAtMs. To keep a topic's existing monitoring schedule in record_check, set workState monitoring without those two fields. Other states take neither, and there is no default timer. " +
-  "Use the goal's actual natural deadline or a concrete completionRule. If neither is known, the member topic closes after 14 days without new information. In record_check, send newInformation:true only with an observation that states a finding new to the topic. Routine checks do not extend that deadline. " +
+  "Use the goal's actual natural deadline or a concrete completionRule. Topics Grogu starts close at the earlier of their natural deadline and 14 days after their last new information; give news and one-off events a short expiresAtMs tied to the event, and set expiresAtMs to now when a topic is no longer relevant. An owner topic without either closes after 14 days without new information. In record_check, send newInformation:true only with an observation that states a finding new to the topic. Routine checks do not extend that deadline. " +
   `Use observation on ${observationActions} to record what this source checked or found and any next useful step. The host adds the source and time. Read the topic's observations first; don't redo another run's work unless something changed or a gap remains. ` +
   "If due returns a topic at or past expiresAtMs, use record_check without fetching, posting, or claiming the goal was achieved. An expired topic keeps its evidence and does not request more work. ";
 

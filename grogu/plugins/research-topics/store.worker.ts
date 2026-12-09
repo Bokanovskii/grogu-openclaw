@@ -31,9 +31,10 @@ import {
   recordTopicObservations,
   requireTopicEnd,
   readResearchAutomationEndId,
-  hasTopicEnd,
+  researchDeadlineRule,
   researchInactivityMs,
-  researchInactivityRule,
+  researchTopicEnd,
+  usesResearchInactivity,
   type LedgerOperations,
   type Request,
   type SessionRef,
@@ -529,7 +530,22 @@ class Ledger {
         if (r.findTopic(request.id)) {
           throw new Error("Research topic already exists. Use get/update; add never overwrites.");
         }
-        const defaultEnd = r.member && evidence.observationSource && !hasTopicEnd(request);
+        const end = {
+          completionRule: request.completionRule ?? null,
+          expiresAtMs: request.expiresAtMs ?? null,
+        };
+        const { completionRule, expiresAtMs } =
+          r.member && evidence.observationSource
+            ? researchTopicEnd(
+                {
+                  ...end,
+                  origin: request.origin ?? "owner",
+                  createdAtMs: now,
+                  lastFindingAtMs: null,
+                },
+                now,
+              )
+            : end;
         const row: Topic = {
           id: request.id,
           title: request.title,
@@ -542,8 +558,8 @@ class Ledger {
           purpose: request.purpose ?? "decision",
           ...schedule({ workState: "ready", monitoringReason: "", nextDueAtMs: null }, request),
           status: "active",
-          completionRule: defaultEnd ? researchInactivityRule : (request.completionRule ?? null),
-          expiresAtMs: defaultEnd ? now + researchInactivityMs : (request.expiresAtMs ?? null),
+          completionRule,
+          expiresAtMs,
           observationsJson: recordTopicObservations(
             now,
             evidence.observationSource,
@@ -594,28 +610,45 @@ class Ledger {
           );
         }
         if (
-          topic.completionRule === researchInactivityRule &&
+          typeof changes.expiresAtMs === "number" &&
+          changes.completionRule === undefined &&
+          usesResearchInactivity(topic.completionRule)
+        ) {
+          changes.completionRule = researchDeadlineRule(topic.completionRule);
+        }
+        if (
+          usesResearchInactivity(topic.completionRule) &&
           changes.completionRule !== undefined &&
-          changes.completionRule !== researchInactivityRule &&
+          !usesResearchInactivity(changes.completionRule) &&
           changes.expiresAtMs === undefined
         ) {
           changes.expiresAtMs = null;
         }
-        if (
-          (changes.completionRule === undefined ? topic.completionRule : changes.completionRule) ===
-          researchInactivityRule
-        ) {
-          if (newInformation) {
-            changes.expiresAtMs = now + researchInactivityMs;
-          } else if (changes.expiresAtMs === null) {
-            throw new Error("The inactivity policy must keep its deadline.");
-          }
+        const ruleAfter =
+          changes.completionRule === undefined ? topic.completionRule : changes.completionRule;
+        const expiryAfter =
+          changes.expiresAtMs === undefined ? topic.expiresAtMs : changes.expiresAtMs;
+        if (usesResearchInactivity(ruleAfter) && changes.expiresAtMs === null) {
+          throw new Error("The inactivity policy must keep its deadline.");
         }
         if (
           r.member &&
           (changes.completionRule !== undefined || changes.expiresAtMs !== undefined)
         ) {
-          requireTopicEnd({ ...topic, ...changes });
+          requireTopicEnd({ completionRule: ruleAfter, expiresAtMs: expiryAfter });
+        }
+        if (r.member || usesResearchInactivity(ruleAfter)) {
+          const end = researchTopicEnd(
+            { ...topic, completionRule: ruleAfter, expiresAtMs: expiryAfter },
+            now,
+            newInformation,
+          );
+          if (end.completionRule !== ruleAfter) {
+            changes.completionRule = end.completionRule;
+          }
+          if (end.expiresAtMs !== expiryAfter) {
+            changes.expiresAtMs = end.expiresAtMs;
+          }
         }
         const existing = r.links(topic.id);
         let links = { aliases, tags, sourceIds, sessionRefs };
@@ -682,16 +715,25 @@ class Ledger {
       case "reopen": {
         const topic = r.topic(request.id);
         r.expectRevision(topic, request.expectedRevision);
-        const completionRule =
+        const requestedRule =
           request.completionRule === undefined ? topic.completionRule : request.completionRule;
-        const expiry =
-          request.expiresAtMs === undefined
-            ? topic.status === "expired"
-              ? completionRule === researchInactivityRule
-                ? now + researchInactivityMs
-                : null
-              : topic.expiresAtMs
-            : request.expiresAtMs;
+        const requested = {
+          completionRule:
+            request.expiresAtMs == null ? requestedRule : researchDeadlineRule(requestedRule),
+          expiresAtMs:
+            request.expiresAtMs === undefined
+              ? topic.status === "expired"
+                ? usesResearchInactivity(requestedRule)
+                  ? now + researchInactivityMs
+                  : null
+                : topic.expiresAtMs
+              : request.expiresAtMs,
+        };
+        // Reopening counts as fresh information, so a Grogu-started topic gets a new 14 days.
+        const { completionRule, expiresAtMs: expiry } =
+          r.member && topic.origin !== "owner"
+            ? researchTopicEnd({ ...topic, ...requested }, now, true)
+            : requested;
         if (r.member) {
           requireTopicEnd({ completionRule, expiresAtMs: expiry });
           if (expiry !== null && expiry <= now) {
@@ -784,8 +826,12 @@ class Ledger {
             "Describe the new information in observation before extending inactivity.",
           );
         }
-        if (topic.expiresAtMs !== null && topic.expiresAtMs <= now) {
-          return expireResearchTopic(r, topic, now);
+        const end =
+          r.member || usesResearchInactivity(topic.completionRule)
+            ? researchTopicEnd(topic, now, request.newInformation)
+            : topic;
+        if (end.expiresAtMs !== null && end.expiresAtMs <= now) {
+          return expireResearchTopic(r, topic, now, end);
         }
         const next = schedule(
           request.workState === "monitoring" && topic.workState === "monitoring"
@@ -799,9 +845,8 @@ class Ledger {
             .updateTable("topics")
             .set({
               ...next,
-              ...(request.newInformation && topic.completionRule === researchInactivityRule
-                ? { expiresAtMs: now + researchInactivityMs }
-                : {}),
+              completionRule: end.completionRule,
+              expiresAtMs: end.expiresAtMs,
               ...(request.observation || evidence.observationSource
                 ? {
                     observationsJson: recordTopicObservations(

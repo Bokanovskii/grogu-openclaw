@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOKit.pwr_mgt
 import Virtualization
 import os
 
@@ -1266,8 +1267,8 @@ final class FramedSocket {
 
   enum EndOfStream: Error { case beforeFrame }
 
-  func transfer(_ bytes: inout [UInt8], writing: Bool, readingHeader: Bool = false) throws {
-    var offset = 0
+  func transfer(_ bytes: inout [UInt8], writing: Bool, readingHeader: Bool = false, offset: Int = 0) throws {
+    var offset = offset
     while offset < bytes.count {
       let now = DispatchTime.now().uptimeNanoseconds
       try require(now < end, "Private control deadline expired.")
@@ -1299,9 +1300,24 @@ final class FramedSocket {
   }
 
   func writeFrame(_ data: Data) throws {
+    try finishFrame(data, prefixWritten: 0)
+  }
+
+  // The VM owner can commit the first bytes without blocking on guest I/O.
+  func startFrame(byteCount: Int) throws -> Int {
+    try require(byteCount > 0 && byteCount <= frameLimit, "Private frame exceeds its limit.")
+    try require(DispatchTime.now().uptimeNanoseconds < end, "Private control deadline expired.")
+    let count = withUnsafeBytes(of: UInt32(byteCount).bigEndian) {
+      write(fd, $0.baseAddress!, $0.count)
+    }
+    try require(count > 0, "Private control frame did not start.")
+    return count
+  }
+
+  func finishFrame(_ data: Data, prefixWritten: Int) throws {
     try require(!data.isEmpty && data.count <= frameLimit, "Private frame exceeds its limit.")
     var bytes = [UInt8](withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) } + data)
-    try transfer(&bytes, writing: true)
+    try transfer(&bytes, writing: true, offset: prefixWritten)
   }
 }
 
@@ -1429,6 +1445,13 @@ final class WorkerService: VMOwner {
   var guests: [Int32: VZVirtioSocketConnection] = [:]
   var startup = WorkerStartup(now: DispatchTime.now().uptimeNanoseconds)
   var bootConnection: VZVirtioSocketConnection?
+  var bootProbePending = false
+  var clockRefreshRequested = false
+  private var powerPort: IONotificationPortRef?
+  private var powerConnection: io_connect_t = 0
+  private var powerNotifier: io_object_t = 0
+  private var hostSleeping = false
+  private var guestResuming = false
   private let maintenanceLog = Logger(subsystem: "ai.grogu.member-worker", category: "guest-disk")
   private let memoryLog = Logger(subsystem: "ai.grogu.member-worker", category: "guest-memory")
   private var balloonPolicy: WorkerBalloon?
@@ -1446,7 +1469,8 @@ final class WorkerService: VMOwner {
   private var orchestrationAdmitted = false
   private var ownerAdmitted = false
   private let recordedDiskBoot: Bool
-  override var starting: Bool { super.starting || !startup.admitted }
+  var clockTransportAvailable: Bool { !hostSleeping && !guestResuming && vm.state == .running }
+  override var starting: Bool { super.starting || !clockTransportAvailable || !startup.admitted }
 
   init(
     configuration: VZVirtualMachineConfiguration, listener: Int32, disk: Int32,
@@ -1462,6 +1486,19 @@ final class WorkerService: VMOwner {
   }
 
   func run() {
+    powerConnection = IORegisterForSystemPower(
+      Unmanaged.passUnretained(self).toOpaque(), &powerPort,
+      { context, _, message, argument in
+        guard let context else { return }
+        Unmanaged<WorkerService>.fromOpaque(context).takeUnretainedValue()
+          .receivePowerMessage(message, argument: argument)
+      }, &powerNotifier)
+    guard powerConnection != 0, let powerPort else {
+      vmStartPending = false
+      finish(code: 69, message: "Host sleep notifications are unavailable.")
+      return
+    }
+    IONotificationPortSetDispatchQueue(powerPort, .main)
     let rootCheck = self.rootCheck
     let guestDeath = GuestDeathConsole()
     #if MEMBER_WORKER_TEST
@@ -1484,10 +1521,67 @@ final class WorkerService: VMOwner {
       }
     }
     DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: startup.deadline)) {
-      if self.starting { self.finishBootTimeout() }
+      if !self.startup.hasAdmitted { self.finishBootTimeout() }
     }
     acceptControls()
     startVM()
+  }
+
+  private func receivePowerMessage(_ message: UInt32, argument: UnsafeMutableRawPointer?) {
+    // IOMessage.h macros are not imported by Swift.
+    switch message {
+    case 0xe0000270: // kIOMessageCanSystemSleep
+      IOAllowPowerChange(powerConnection, Int(bitPattern: argument))
+    case 0xe0000280: // kIOMessageSystemWillSleep
+      hostSleeping = true
+      IOAllowPowerChange(powerConnection, Int(bitPattern: argument))
+    case 0xe0000300: // kIOMessageSystemHasPoweredOn
+      hostSleeping = false
+      refreshGuestClock()
+    default: break
+    }
+  }
+
+  // Resume through the owner so no stale clock proof survives the completion.
+  func resumeGuest(completion: @escaping (Result<Void, Error>) -> Void) {
+    guard !guestResuming && !finishing else {
+      completion(.failure(WorkerError.refused("Guest resume is unavailable.")))
+      return
+    }
+    guestResuming = true
+    vm.resume { result in
+      self.guestResuming = false
+      if case .success = result { self.refreshGuestClock() }
+      completion(result)
+    }
+  }
+
+  func refreshGuestClock() {
+    guard !finishing else { return }
+    let wasAdmitted = startup.admitted
+    if startup.refreshClock(now: DispatchTime.now().uptimeNanoseconds) {
+      clockRefreshRequested = false
+      if let bootConnection {
+        shutdown(bootConnection.fileDescriptor, SHUT_RDWR)
+        self.bootConnection = nil
+      }
+      bootProbePending = false
+      diskPressureSample = nil
+      if let maintenanceConnection {
+        shutdown(maintenanceConnection.fileDescriptor, SHUT_RDWR)
+      }
+      if wasAdmitted {
+        let deadline = startup.deadline
+        DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: deadline)) {
+          if !self.finishing && !self.startup.admitted && self.startup.deadline == deadline {
+            self.finishBootTimeout()
+          }
+        }
+      }
+    } else if startup.phase == .clock && bootProbePending {
+      clockRefreshRequested = true
+    }
+    probeBoot()
   }
 
   override func started() {
@@ -1573,13 +1667,19 @@ final class WorkerService: VMOwner {
   }
 
   private func probeMaintenance() {
-    guard !finishing && startup.admitted,
+    guard !finishing else { return }
+    guard !starting,
       let device = vm.socketDevices.first as? VZVirtioSocketDevice,
       let exchange = try? startup.exchange(
         sampleMemory: balloonPolicy != nil, memoryBudget: balloonPolicy?.memoryBudget)
-    else { return }
+    else { scheduleMaintenanceProbe(); return }
+    let generation = startup.generation
     func complete(_ proof: BootProof?, reschedule: Bool = true) {
       guard !finishing else { return }
+      guard !starting && generation == startup.generation else {
+        if reschedule { scheduleMaintenanceProbe() }
+        return
+      }
       if let status = proof?.maintenance {
         maintenanceProbeFailed = false
         recordMaintenance(status)
@@ -1726,13 +1826,14 @@ final class WorkerService: VMOwner {
       case .success(let connection):
         self.guests[client] = connection
         let boot: BootExchange
+        let clockGeneration = self.startup.generation
         do { boot = try self.startup.exchange(control: true) }
         catch {
           self.reconnect(request, client: client, stage: "boot-custody")
           return
         }
         DispatchQueue.global().async {
-          guard let (guest, proof) = prepareGuestDispatch({ stage in
+          guard let (guest, proof, prefixWritten) = prepareGuestDispatch({ stage in
             let guest = try FramedSocket(connection.fileDescriptor, seconds: 5)
             stage = .clockSend
             let sent = try HostClockSample.capture()
@@ -1749,23 +1850,27 @@ final class WorkerService: VMOwner {
               throw WorkerError.refused("Guest lost admitted boot readiness.")
             }
             stage = .custody
-            try require(DispatchQueue.main.sync {
-              !self.finishing && !self.starting && self.startup.admitted
-                && DispatchTime.now().uptimeNanoseconds < proof.expiresAt
-            }, "Worker boot custody was revoked.")
-            return (guest, proof)
+            let prefixWritten = try DispatchQueue.main.sync {
+              try require(
+                !self.finishing && !self.starting && self.startup.generation == clockGeneration
+                  && DispatchTime.now().uptimeNanoseconds < proof.expiresAt,
+                "Worker boot custody was revoked.")
+              return try guest.startFrame(byteCount: request.bytes.count)
+            }
+            return (guest, proof, prefixWritten)
           }, reconnect: { stage in
             DispatchQueue.main.async {
               self.reconnect(request, client: client, stage: stage.rawValue)
             }
           }) else { return }
           let exchange = request.exchangeWithGuest(
-            write: guest.writeFrame, read: { try guest.readFrame() },
+            write: { try guest.finishFrame($0, prefixWritten: prefixWritten) },
+            read: { try guest.readFrame() },
             toClient: client, bootGeneration: boot.bootId
           ) { accepted in
             try DispatchQueue.main.sync {
               try require(
-                !self.finishing && !self.starting && self.startup.admitted
+                !self.finishing && self.startup.hasAdmitted
                   && self.startup.bootId == boot.bootId,
                 "Worker boot custody was revoked before reply.")
               if request.isOptionalReadiness || request.requiresOrchestrationAdmission
@@ -1863,6 +1968,12 @@ final class WorkerService: VMOwner {
 
   override func interruptIO() {
     startup.close()
+    if let powerPort {
+      IODeregisterForSystemPower(&powerNotifier)
+      IONotificationPortDestroy(powerPort)
+      IOServiceClose(powerConnection)
+      self.powerPort = nil
+    }
     hostPressure?.cancel()
     hostPressure = nil
     if let bootConnection { shutdown(bootConnection.fileDescriptor, SHUT_RDWR) }

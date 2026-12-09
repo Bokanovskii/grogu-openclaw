@@ -316,17 +316,23 @@ Exact additional fields are:
 | `ready`   | `guestBootId`, `control` (Boolean) | Same fields plus `ready` (Boolean), `sampledUnixTimeNs`, `readbackUnixTimeNs` |
 
 The guest binds one native ID by `hello`. Native samples actual
-`CLOCK_REALTIME` and then its monotonic clock immediately before the one clock
+`CLOCK_REALTIME` and then its monotonic clock immediately before each clock
 write. The guest consumes the first clock before `clock_settime_ns`, reads back
 actual guest wall time after that syscall, and completes the acknowledgement
 write before asynchronous bootstrap starts. Duplicate clock requests, stale
 bindings, missing custody, or a failed syscall close with a bounded recorded
-reason; there is no error frame or success-shaped fallback.
+reason. The guest does not send an error frame or a success response.
+
+The VM owner repeats the clock exchange when the VM resumes or the host wakes.
+The guest accepts only a newer sample for the same boot and guest IDs.
+The host blocks new member requests until it accepts a new clock proof and a
+fresh readiness proof. It does not retry a clock write with an uncertain result.
+The memory scheduler adjusts the guest memory target. It does not pause the VM.
 
 `ready: false` is valid only after acknowledged clock initialization, while
 bootstrap continues. `ready: true` requires the admitted image, seccomp,
 resource, Engine, and relay closure, not a listener or a placeholder flag.
-Each reply echoes the original accepted epoch and reads actual current guest
+Each reply echoes the latest accepted epoch and reads actual current guest
 wall time. The native owner rejects stale generations, a delayed callback
 outside its five-second proof interval, and replies at or beyond startup expiry.
 
@@ -338,15 +344,14 @@ received at `T`, readback must lie in
 `[E + max(0, R - A), E + T - S]`, and not exceed actual native wall time at
 receipt. The initial offset is bounded by the measured round trip; this does
 not claim zero skew or installed clock accuracy. Reboot or root reinitialization
-invalidates the generation and requires a fresh native worker boot and clock,
-never resetting time underneath member jobs.
+invalidates the generation and requires a fresh native worker boot and clock.
 
 Native wall time must also progress within the existing five-second exchange
 bound. For readiness, let `W` be actual host wall time at request sampling and
-`D` the measured wall-time span of the original clock exchange. Guest readback
+`D` the measured wall-time span of the latest clock exchange. Guest readback
 must be at least `W - D`. This rejects stale guest time when host wall time
-advances independently of uptime (sleep or clock correction), without attempting
-an in-place clock reset.
+advances independently of uptime (sleep or clock correction). A refused proof
+does not trigger a clock write.
 
 The networkless guest clock free-runs, while the host wall clock is disciplined.
 Every control request repeats the readiness proof, so exact bounds failed live

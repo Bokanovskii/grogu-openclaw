@@ -455,7 +455,7 @@ async function sendTurn(
   let lastReplyText;
   let finalReplyText;
   let sawFinalMessage = false;
-  let pendingToolRequests = false;
+  const requestedTools = new Set();
   let contentFiltered = false;
   const startedTools = new Set();
   const finishedTools = new Set();
@@ -507,6 +507,9 @@ async function sendTurn(
     refreshIdle();
     if (event.type === "tool.execution_start" && !event.checkpoint) {
       startedTools.add(event.data.toolCallId);
+      // A reply candidate that precedes tool work is narration, even if the
+      // SDK did not put toolRequests on that assistant message.
+      finalReplyText = undefined;
     } else if (event.type === "tool.execution_complete" && !event.checkpoint) {
       finishedTools.add(event.data.toolCallId);
     }
@@ -558,8 +561,11 @@ async function sendTurn(
         !event.data.fusion
       ) {
         sawFinalMessage = true;
-        pendingToolRequests = Boolean(event.data.toolRequests?.length);
-        finalReplyText = pendingToolRequests ? undefined : event.data.content;
+        const requests = event.data.toolRequests ?? [];
+        for (const request of requests) {
+          requestedTools.add(request.toolCallId);
+        }
+        finalReplyText = requests.length ? undefined : event.data.content;
       }
       if (continueSavedTurn && !event.checkpoint) {
         if (
@@ -703,18 +709,20 @@ async function sendTurn(
     onDelta?.(tail);
   }
   const text =
-    native && sawFinalMessage ? finalReplyText : (lastReplyText ?? outcome.message?.data.content);
+    native && (sawFinalMessage || startedTools.size > 0)
+      ? finalReplyText
+      : (lastReplyText ?? outcome.message?.data.content);
   if (text === undefined || (native && !text.trim())) {
     const error = new Error("Copilot did not return an assistant response.");
     if (!native) {
       throw error;
     }
-    // Every started tool finished and none is still requested, so the host may continue
+    // Every started or requested tool finished, so the host may continue
     // from the saved tool results instead of replaying the request.
     const toolWorkSettled =
       startedTools.size > 0 &&
       [...startedTools].every((id) => finishedTools.has(id)) &&
-      !pendingToolRequests &&
+      [...requestedTools].every((id) => startedTools.has(id) && finishedTools.has(id)) &&
       !contentFiltered;
     throw new NativeCopilotRequestFailure(
       "no_response",

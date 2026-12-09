@@ -6,9 +6,13 @@ connectors: [seats-aero]
 
 # Award flights and points
 
-Use the Seats.aero MCP tools when they are available and the member asks about
-award flights, mileage, points transfers, deals, or upgrade space. Use cached
-search before live search. Send only the travel filters that the request needs.
+For a requested award lookup, call Seats.aero in this turn as soon as the
+connector loads: use `seats-aero-find_deals` for a deals shortlist or
+`seats-aero-get_flights` for route and date filters. Start with cached results
+and send only the filters the request needs. Carry those filters into follow-ups.
+Prior chats, memory, and public web pages can supply preferences or background,
+not fare results. Do not switch to the Travel dashboard for an award lookup
+unless the member also asks for a trip plan or file.
 
 For every award flight you show, state the route, travel date, mileage program,
 and price per person. Use airport codes and `YYYY-MM-DD` dates in result tables.

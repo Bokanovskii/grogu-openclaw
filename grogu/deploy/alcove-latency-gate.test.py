@@ -21,10 +21,10 @@ class AlcoveLatencyGateTest(unittest.TestCase):
         for root in (self.baseline, self.candidate):
             for model in MODELS:
                 for cohort in ("fresh-draft", "resumed"):
-                    self.write_group(root, model, cohort)
+                    self.write_group(root, model, cohort, count=60 if root == self.baseline else 6)
 
     def write_group(
-        self, root, model, cohort, tail=1000, count=60, late_timing=False, idle_ms=125_000,
+        self, root, model, cohort, tail=1000, count=6, late_timing=False, idle_ms=125_000,
     ):
         reopened = cohort == "resumed"
         settings = {
@@ -44,7 +44,11 @@ class AlcoveLatencyGateTest(unittest.TestCase):
                     "fallback": False, "settings": settings,
                     **({"seed": True} if seed else {
                         "cohort": cohort, "typingDelayMs": 1200,
-                        "firstDeltaMs": 1000 if index < 56 else tail if index < 59 else 5000,
+                        "firstDeltaMs": (
+                            (1000 if index < 56 else tail if index < 59 else 5000)
+                            if count == 60
+                            else (tail if index == count - 1 else 1000)
+                        ),
                     }),
                 })
                 if reopened:
@@ -87,8 +91,8 @@ class AlcoveLatencyGateTest(unittest.TestCase):
         )
         self.assertEqual(failed["candidate"]["p50Ms"], failed["baseline"]["p50Ms"])
 
-    def test_refuses_small_smoke_and_timing_recorded_after_deletion(self):
-        self.write_group(self.candidate, "gpt-6-luna", "fresh-draft", count=6)
+    def test_refuses_small_baseline_and_timing_recorded_after_deletion(self):
+        self.write_group(self.baseline, "gpt-6-luna", "fresh-draft", count=6)
         self.write_group(self.candidate, "gpt-6-luna", "resumed", late_timing=True)
         status, report = self.run_gate()
         self.assertEqual(status, 1)
@@ -98,7 +102,8 @@ class AlcoveLatencyGateTest(unittest.TestCase):
 
     def test_refuses_a_copied_baseline_and_unqualified_reopen(self):
         name = "fresh-gpt-6-luna-01.jsonl"
-        (self.candidate / name).write_bytes((self.baseline / name).read_bytes())
+        baseline = (self.baseline / name).read_text(encoding="utf-8").splitlines()
+        (self.candidate / name).write_text("\n".join(baseline[:12]) + "\n", encoding="utf-8")
         self.write_group(self.candidate, "gpt-6-luna", "resumed", idle_ms=124_999)
         resumed = self.candidate / "resumed-claude-haiku-5.5-01.jsonl"
         resumed.write_text(

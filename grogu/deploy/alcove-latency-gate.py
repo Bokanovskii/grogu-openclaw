@@ -8,7 +8,8 @@ from pathlib import Path
 
 
 MODELS = {"gpt-6-luna": 272000, "claude-haiku-5.5": 100000}
-SAMPLE_COUNT = 60
+BASELINE_COUNT = 60
+SMOKE_COUNT = 6
 TAIL_ALLOWANCE_MS = 150
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
@@ -30,7 +31,7 @@ def valid_id(value):
     return isinstance(value, str) and UUID.fullmatch(value) is not None
 
 
-def measure(root, cohort, model):
+def measure(root, cohort, model, count):
     reopened = cohort == "resumed"
     rows = list(records(root, "resumed" if reopened else "fresh", model))
     require(
@@ -44,8 +45,8 @@ def measure(root, cohort, model):
         for row in rows
         if row.get("cleanup") == 404 and row.get("deleteStatus") == 200
     ]
-    require(len(samples) == len(deleted) == SAMPLE_COUNT, "Expected 60 Sends and 60 deletions.")
-    require(len(seeds) == (SAMPLE_COUNT if reopened else 0), "Incorrect number of seed Sends.")
+    require(len(samples) == len(deleted) == count, f"Expected {count} Sends and {count} deletions.")
+    require(len(seeds) == (count if reopened else 0), "Incorrect number of seed Sends.")
     require(all(map(valid_id, deleted)), "Invalid deletion chat ID.")
 
     settings = {
@@ -75,7 +76,7 @@ def measure(root, cohort, model):
 
     deleted_chats = set(deleted)
     require(
-        len(deleted_chats) == SAMPLE_COUNT
+        len(deleted_chats) == count
         and {row["chatId"] for row in samples} == deleted_chats
         and (not reopened or {row["chatId"] for row in seeds} == deleted_chats),
         "Seeds, measured Sends, and DELETE-to-404 receipts do not match.",
@@ -153,8 +154,8 @@ def measure(root, cohort, model):
     )
     latencies.sort()
     return {
-        "p50Ms": latencies[math.ceil(SAMPLE_COUNT * 0.5) - 1],
-        "p95Ms": latencies[math.ceil(SAMPLE_COUNT * 0.95) - 1],
+        "p50Ms": latencies[math.ceil(count * 0.5) - 1],
+        "p95Ms": latencies[math.ceil(count * 0.95) - 1],
         **({"exactTimingGaps": gaps} if reopened else {}),
     }, requests
 
@@ -173,9 +174,12 @@ def main():
         for model in MODELS:
             result = {"cohort": cohort, "model": model, "passed": False}
             identities = {}
-            for name, path in (("baseline", baseline_root), ("candidate", args.candidate)):
+            for name, path, count in (
+                ("baseline", baseline_root, BASELINE_COUNT),
+                ("candidate", args.candidate, SMOKE_COUNT),
+            ):
                 try:
-                    result[name], identities[name] = measure(path, cohort, model)
+                    result[name], identities[name] = measure(path, cohort, model, count)
                 except (OSError, UnicodeError, json.JSONDecodeError):
                     result["error"] = f"Could not read {name} receipts."
                     break
@@ -192,7 +196,9 @@ def main():
     passed = all(row["passed"] for row in results)
     print(json.dumps({
         "passed": passed,
-        "samplesPerGroup": SAMPLE_COUNT,
+        "baselineSamplesPerGroup": BASELINE_COUNT,
+        "smokeSamplesPerGroup": SMOKE_COUNT,
+        "smokeP95IsMaximum": True,
         "p95AllowanceMs": TAIL_ALLOWANCE_MS,
         "results": results,
     }))

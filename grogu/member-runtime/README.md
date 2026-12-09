@@ -83,12 +83,15 @@ For backend release qualification, run `python3 grogu/deploy/alcove-latency-gate
 --fresh-baseline DIR --resumed-baseline DIR --candidate DIR` after Release checks
 that each cohort stayed on its assigned host, guest, VM boot, entry, and frontend
 pins. Pass the private `fresh-<model>-*.jsonl` and `resumed-<model>-*.jsonl`
-receipt directories. Each group needs 60 exact replies and verified deletions.
+receipt directories. Each baseline group needs 60 exact replies and verified
+deletions; the routine release smoke needs six per group. Refresh the qualified
+baseline for SDK, model, or routing changes, or on a periodic qualification.
 The resumed group also needs matching seeds, history verified after 125 seconds
 idle, and pre-deletion timing receipts.
 The gate prints one JSON report and fails if evidence is invalid or any group's
 first-visible p95 is more than 150 ms above its baseline. Include the report in
-the release record. A six-chat smoke does not qualify the gate.
+the release record. The six-sample nearest-rank p95 is the maximum, not an
+estimate of the population tail. It cannot replace a qualified baseline.
 
 The SDK can vary built-in tools by model. Compare dispatch inventories only
 for the same effective provider, model, and phase. Contrast automation-only

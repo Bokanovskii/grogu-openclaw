@@ -12530,7 +12530,7 @@ export function createProtectedHttp(options: {
             ...(expiresAt === undefined ? {} : { expiresAt }),
             ...(login ? { login } : {}),
           });
-          await warmOwnCopilotCatalog();
+          await warmOwnCopilotCatalog(true);
           return json({ account });
         }
         if (!relay || !modelAccounts.available()) {
@@ -12555,7 +12555,7 @@ export function createProtectedHttp(options: {
             return json(result);
           }
           const account = await modelAccounts.connect(accountAuthority, result.credential);
-          await warmOwnCopilotCatalog();
+          await warmOwnCopilotCatalog(true);
           return json({ status: "authorized", account });
         }
         if (accountConnection?.[1] && method === "DELETE") {
@@ -12727,7 +12727,7 @@ export function createProtectedHttp(options: {
         warmingAutomationModels.set(proposalModelKey, warm);
         return warm;
       }
-      function warmOwnCopilotCatalog() {
+      function warmOwnCopilotCatalog(primeSpare?: true) {
         if (identity.kind !== "human" || !modelAccounts.available()) {
           return;
         }
@@ -12739,6 +12739,13 @@ export function createProtectedHttp(options: {
               revalidate: checkGrant,
             });
             if (account) {
+              if (primeSpare && usesNativeChatWarm) {
+                startOwnCopilotSpare(
+                  profile.id,
+                  protectedConversationId(profile.id, "main"),
+                  account,
+                );
+              }
               await warmCopilotAccount(account);
             }
           })(),

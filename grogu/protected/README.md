@@ -185,8 +185,8 @@ current turn to finish. If the member uses the app before the spare expires,
 the broker refills it after the expired workspace closes. Idle spares do not
 renew indefinitely.
 
-At listener startup, the host can start an empty Copilot spare for an approved
-member's own server account before that member opens a chat. The member's
+At listener startup or after a member connects their own server account, the host
+can start an empty Copilot spare before that member opens a chat. The member's
 current account and credential must match at Send. Main journal restores,
 delegated accounts, and traced turns do not claim this startup spare.
 

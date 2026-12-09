@@ -45,7 +45,7 @@ import { createProtectedSharedTurnRuntime } from "./turn-runtime.js";
 
 for (const [name, warmOnly] of [
   [
-    "prepared native workers serve fresh, resumed, model, reasoning, context, side and Main turns",
+    "prepared native workers serve fresh, resumed, provider, model, reasoning, context, side and Main turns",
     true,
   ],
   ["native turns preserve chat history and read owner connectors as ordinary tools", false],
@@ -357,6 +357,7 @@ async function prepareNativeTurns(
   const sentWarmSettings = new Map<string, WorkerTurn>();
   const claimedJobs = new Set<string>();
   const turnsOnClaimedJobs = new Set<string>();
+  const warmSparkyJobs = new Set<string>();
   type JournalStart = Extract<MemberWorkerRequest, { op: "native.start" }>;
   type BoundJournal = Extract<NonNullable<JournalStart["journal"]>, { sessionId: string }>;
   const firstPreparedOpen = Promise.withResolvers<void>();
@@ -689,6 +690,9 @@ async function prepareNativeTurns(
               if (frame?.type === "open") {
                 assert.equal(frame.sessionId, job.journal.sessionId);
                 if (frame.prepareSdk) {
+                  if (frame.sparky?.model === model.id) {
+                    warmSparkyJobs.add(request.jobId);
+                  }
                   (job.journal.restore ? firstPreparedRestore : firstPreparedOpen).resolve();
                 }
                 if (
@@ -718,8 +722,16 @@ async function prepareNativeTurns(
               }
               if (
                 frame?.type === "turn" &&
-                (frame.model === copilotModel || frame.model === otherCopilotModel)
+                (frame.model === copilotModel ||
+                  frame.model === otherCopilotModel ||
+                  frame.prompt.startsWith("Check warm settings: sparky"))
               ) {
+                if (frame.model === `sparky/${model.id}`) {
+                  assert.ok(
+                    warmSparkyJobs.has(request.jobId),
+                    "Sparky relay must be ready before Send.",
+                  );
+                }
                 if (onCopilotTurn) {
                   assert.ok(delegatedGithubToolJobs.has(request.jobId));
                   assert.equal(githubToolJobs.has(request.jobId), false);
@@ -1633,10 +1645,9 @@ async function prepareNativeTurns(
       const fresh = await call("admin", "/first-turns", {
         method: "POST",
         body: {
-          provider: "github-copilot",
-          model: copilotModel,
-          account: "server",
-          text: "Check warm settings: fresh.",
+          provider: model.provider,
+          model: model.id,
+          text: "Check warm settings: sparky fresh.",
           requestId: freshId,
         },
       });
@@ -1666,6 +1677,7 @@ async function prepareNativeTurns(
       );
       for (const { label, chatId: turnChatId, selectedModel, thinking, contextSize } of [
         { label: "resumed", chatId, selectedModel: copilotModel },
+        { label: "sparky reopened", chatId, selectedModel: model.id },
         { label: "model", chatId, selectedModel: otherCopilotModel },
         { label: "reasoning", chatId, selectedModel: copilotModel, thinking: "medium" },
         { label: "context", chatId, selectedModel: copilotModel, contextSize: 256_000 },
@@ -1678,6 +1690,7 @@ async function prepareNativeTurns(
         contextSize?: number;
       }[]) {
         const requestId = randomUUID();
+        const sparky = selectedModel === model.id;
         const warmed = await call("admin", "/chat-warm", {
           method: "POST",
           body: { provider: "github-copilot", model: copilotModel, chatId: turnChatId },
@@ -1686,9 +1699,9 @@ async function prepareNativeTurns(
         const response = await call("admin", `/chats/${turnChatId}/turns`, {
           method: "POST",
           body: {
-            provider: "github-copilot",
+            provider: sparky ? model.provider : "github-copilot",
             model: selectedModel,
-            account: "server",
+            ...(!sparky && { account: "server" }),
             requestId,
             text: `Check warm settings: ${label}.`,
             ...(thinking && { thinking }),
@@ -1702,7 +1715,7 @@ async function prepareNativeTurns(
         assert.ok(claimedRequests.has(requestId), `${label} Send must claim its prepared worker.`);
         assert.ok(turnsOnClaimedJobs.has(requestId), `${label} Send must use the claimed job.`);
         const frame = sentWarmSettings.get(requestId);
-        assert.equal(frame?.model, selectedModel);
+        assert.equal(frame?.model, sparky ? `sparky/${selectedModel}` : selectedModel);
         if (thinking) {
           assert.equal(frame?.reasoningEffort, thinking);
         }

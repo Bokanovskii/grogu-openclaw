@@ -1059,7 +1059,11 @@ export function createProtectedHttp(options: {
     const ownGithub = nativeSessionCredential(own?.credential.accessToken);
     if (own && ownGithub) {
       await own.revalidateOwnSelection();
-      return { github: ownGithub, assertCurrent: own.assertCurrent };
+      return {
+        github: ownGithub,
+        authProfileId: own.authProfileId,
+        assertCurrent: own.assertCurrent,
+      };
     }
     return undefined;
   };
@@ -1085,6 +1089,7 @@ export function createProtectedHttp(options: {
         await authority.revalidate();
         return {
           github: delegatedGithub,
+          authProfileId: undefined,
           assertCurrent() {
             assertCopilotTestAdmission(owner);
             authority.assertCurrent();
@@ -4565,20 +4570,20 @@ export function createProtectedHttp(options: {
                     nativeOwner: context.interactiveOwner ?? context.automationOwner,
                     traceNativeSdk: context.traceNativeSdk,
                     ...(context.allowNativeHot &&
-                      run.sessionHash &&
+                      sessionHash &&
                       (serverAccount || input.provider === "sparky") &&
                       !sessionEntry.protectedAutomationRunId && {
-                        nativeHotBinding: chatWarmBinding(
-                          run.sessionHash,
-                          serverAccount?.authProfileId ?? null,
-                          serverAccount?.grant?.id,
-                        ),
-                        ...(serverAccount &&
-                          !serverAccount.grant && {
-                            nativeHotStartupBinding: ownCopilotSpareBinding(
-                              serverAccount.authProfileId,
-                            ),
-                          }),
+                        nativeWarmBindings(githubToolsAccountId) {
+                          const accountId = serverAccount?.authProfileId ?? githubToolsAccountId;
+                          const grantId = serverAccount?.grant?.id;
+                          return {
+                            binding: chatWarmBinding(sessionHash, accountId ?? null, grantId),
+                            ...(!grantId &&
+                              accountId && {
+                                startupBinding: ownCopilotSpareBinding(accountId),
+                              }),
+                          };
+                        },
                         recordWarmWorkerFailure: timing.warmWorkerFailure,
                       }),
                     ...((context.interactiveOwner || context.automationOwner) &&
@@ -12822,6 +12827,7 @@ export function createProtectedHttp(options: {
         const github = account
           ? nativeSessionCredential(account.credential.accessToken)
           : (githubTools?.github ?? null);
+        const authProfileId = account?.authProfileId ?? githubTools?.authProfileId;
         if (account && !github) {
           throw new ProtectedError(
             401,
@@ -12858,11 +12864,7 @@ export function createProtectedHttp(options: {
               revalidate: revalidateWarm,
               shutdownSignal: shutdown.signal,
             },
-            chatWarmBinding(
-              session.sessionHash,
-              account?.authProfileId ?? null,
-              account?.grant?.id,
-            ),
+            chatWarmBinding(session.sessionHash, authProfileId ?? null, account?.grant?.id),
             model,
             github,
             undefined,
@@ -12888,7 +12890,7 @@ export function createProtectedHttp(options: {
                 }
               : undefined,
             prime,
-            account && !account.grant ? ownCopilotSpareBinding(account.authProfileId) : undefined,
+            authProfileId && !account?.grant ? ownCopilotSpareBinding(authProfileId) : undefined,
           );
         }
       }

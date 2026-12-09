@@ -157,6 +157,8 @@ const HOT_LEASE_MS = 600_000;
 const HOT_MISS_LIMIT = 64;
 type HotLease = {
   key: string;
+  sparkyModel?: string;
+  sparkyOnly: boolean;
   waitingClaims: number;
   startedAt: number;
   renewAtExpiry?: true;
@@ -172,21 +174,12 @@ type HotLease = {
 
 function hotLeaseKey(
   binding: string,
-  model: string,
   github: NativeOpening["github"],
   traceSdk?: true,
   journalGeneration?: string,
 ) {
   return createHash("sha256")
-    .update(
-      JSON.stringify([
-        binding,
-        model.startsWith("sparky/") ? model : "copilot",
-        github,
-        traceSdk,
-        journalGeneration,
-      ]),
-    )
+    .update(JSON.stringify([binding, github, traceSdk, journalGeneration]))
     .digest("hex");
 }
 
@@ -1597,7 +1590,6 @@ export function createProtectedScriptBroker(options: {
       }
       const key = hotLeaseKey(
         journalGeneration === undefined && !traceSdk ? (startupBinding ?? binding) : binding,
-        model,
         github,
         traceSdk,
         journalGeneration,
@@ -1624,7 +1616,11 @@ export function createProtectedScriptBroker(options: {
         return;
       }
       const existing = hotLeases.get(target);
-      const compatible = existing?.key === key ? existing : undefined;
+      const compatible =
+        existing?.key === key &&
+        (sparky ? existing.sparkyModel === sparky.model : !existing.sparkyOnly)
+          ? existing
+          : undefined;
       if (compatible) {
         if (compatible.accountCurrent()) {
           if (!prime) {
@@ -1700,6 +1696,8 @@ export function createProtectedScriptBroker(options: {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const lease: HotLease = {
         key,
+        sparkyModel: sparky?.model,
+        sparkyOnly: model.startsWith("sparky/"),
         waitingClaims: 0,
         startedAt: performance.now(),
         prime,
@@ -1857,7 +1855,6 @@ export function createProtectedScriptBroker(options: {
       const target = hotSlot(invocation.memberId, journalGeneration);
       const key = hotLeaseKey(
         journalGeneration === undefined && !traceSdk ? (startupBinding ?? binding) : binding,
-        model,
         github,
         traceSdk,
         journalGeneration,
@@ -1883,7 +1880,12 @@ export function createProtectedScriptBroker(options: {
       if (!lease) {
         return noLease();
       }
-      if (lease.key !== key) {
+      if (
+        lease.key !== key ||
+        (model.startsWith("sparky/")
+          ? model !== `sparky/${lease.sparkyModel ?? ""}`
+          : lease.sparkyOnly)
+      ) {
         return { outcome: "binding-mismatch" };
       }
       if (!lease.accountCurrent()) {

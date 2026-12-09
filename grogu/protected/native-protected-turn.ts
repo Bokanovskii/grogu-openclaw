@@ -1438,19 +1438,20 @@ export async function runNativeProtectedTurn(options: {
         },
       );
     };
-    const hotBinding = selected === selection ? turn.nativeHotBinding : undefined;
-    if (hotBinding) {
+    const hotBindings =
+      selected === selection ? turn.nativeWarmBindings?.(githubTools?.authProfileId) : undefined;
+    if (hotBindings) {
       turn.markStep("nativeHotLookupStarted");
     }
-    const hot = hotBinding
+    const hot = hotBindings
       ? await scriptBroker.takeReadyHot(
           invocation,
-          hotBinding,
+          hotBindings.binding,
           model,
           github,
           undefined,
           generation ?? undefined,
-          turn.nativeHotStartupBinding,
+          hotBindings.startupBinding,
           turn.noteTiming,
           turn.markStep,
         )

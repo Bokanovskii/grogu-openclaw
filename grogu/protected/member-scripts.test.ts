@@ -211,6 +211,11 @@ test("native Main Send uses a restored spare and refills the empty slot after se
   const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
   const operations: string[] = [];
   const emptyJobs = new Set<string>();
+  const emptyOpenStarted = Promise.withResolvers<void>();
+  const settleSuperseded = Promise.withResolvers<void>();
+  let supersededWorkspace: string | undefined;
+  let supersededClosing = false;
+  let supersededSettled = false;
   const data = Buffer.from("abc");
   const digest = createHash("sha256").update(data).digest("hex");
   const fixtureFiles = [
@@ -229,8 +234,14 @@ test("native Main Send uses a restored spare and refills the empty slot after se
         if (!request.journal?.restore) {
           assert.ok(request.journal);
           emptyJobs.add(request.jobId);
+          supersededWorkspace ??= request.workspaceId;
           return { accepted: true };
         }
+        assert.equal(
+          supersededSettled,
+          true,
+          "Settle the empty spare before starting its replacement.",
+        );
         assert.deepEqual(request.journal, { sessionId: sdkSessionId, leaseId, restore: true });
         return { accepted: true };
       case "native.journal.restore":
@@ -242,6 +253,10 @@ test("native Main Send uses a restored spare and refills the empty slot after se
         return { claimed: true };
       case "native.exchange":
         if (emptyJobs.has(request.jobId)) {
+          if (request.workspaceId === supersededWorkspace) {
+            emptyOpenStarted.resolve();
+            return { admitted: true, frame: null };
+          }
           return {
             admitted: true,
             frame:
@@ -288,9 +303,20 @@ test("native Main Send uses a restored spare and refills the empty slot after se
         assert.equal(request.expectedBootGeneration, bootGeneration);
         operations.push("manifest");
         return { leaseId, sdkSessionId, files: fixtureFiles };
+      case "workspace.close":
+        if (request.workspaceId === supersededWorkspace) {
+          supersededClosing = true;
+          await settleSuperseded.promise;
+          supersededSettled = true;
+        }
+        return { closing: true, settled: true };
       default:
         return undefined;
     }
+  });
+  t.after(async () => {
+    settleSuperseded.resolve();
+    await broker.shutdown();
   });
 
   await t.test(
@@ -385,7 +411,7 @@ test("native Main Send uses a restored spare and refills the empty slot after se
     { generation: null },
     true,
   );
-  await setImmediate();
+  await emptyOpenStarted.promise;
   assert.equal(emptyJobs.size, 1);
   assert.deepEqual(errors, []);
   const journal = {
@@ -412,6 +438,10 @@ test("native Main Send uses a restored spare and refills the empty slot after se
     },
   } satisfies NonNullable<Parameters<typeof broker.requestHot>[6]>;
   broker.requestHot(scope, "binding", "fixture", github, undefined, undefined, journal, true);
+  await setImmediate();
+  assert.equal(supersededClosing, true, "Do not wait for the stale SDK open to become ready.");
+  assert.equal(operations.length, 0, "Do not start a second spare before close settles.");
+  settleSuperseded.resolve();
   await setImmediate();
   const hot = await broker.takeReadyHot(
     scope,
@@ -471,6 +501,77 @@ test("native Main Send uses a restored spare and refills the empty slot after se
   } finally {
     await next.session.close();
   }
+});
+
+test("an exact restore can replace a cancelled warm open that allocated no workspace", async (t) => {
+  const bootGeneration = randomUUID();
+  const { scope } = invocation();
+  const github = { kind: "delegated-copilot", token: "github_pat_synthetic_only" } as const;
+  const dispatched = Promise.withResolvers<string>();
+  const refuse = Promise.withResolvers<void>();
+  let supersededId: string | undefined;
+  const { broker, calls } = fixture(async (request) => {
+    switch (request.op) {
+      case "readiness.native":
+        return { ready: true, bootGeneration, warmAdmission: true };
+      case "readiness.nativeJournal":
+        return { ready: true, bootGeneration, journalRouting: true };
+      case "workspace.open":
+        if (!supersededId) {
+          supersededId = request.workspaceId;
+          dispatched.resolve(supersededId);
+          await refuse.promise;
+          return { error: "not-ready" };
+        }
+        return { error: "capacity" };
+      case "workspace.close":
+        if (request.workspaceId === supersededId) {
+          return { error: "not-found" };
+        }
+    }
+    return undefined;
+  });
+  t.after(async () => {
+    refuse.resolve();
+    await broker.shutdown();
+  });
+  broker.requestHot(
+    scope,
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    undefined,
+    { generation: null },
+    true,
+  );
+  const staleId = await dispatched.promise;
+  broker.requestHot(
+    scope,
+    "binding",
+    "fixture",
+    github,
+    undefined,
+    undefined,
+    {
+      generation: randomUUID(),
+      withRestore: (open) =>
+        open(async () => assert.fail("The worker refused replacement capacity.")),
+    },
+    true,
+  );
+  refuse.resolve();
+  await setImmediate();
+  const openedIds = calls.flatMap((request) =>
+    request.op === "workspace.open" ? [request.workspaceId] : [],
+  );
+  assert.equal(
+    openedIds.length,
+    2,
+    "A terminal refusal and missing workspace must release the warm slot.",
+  );
+  assert.notEqual(openedIds[1], staleId);
+  assert.equal(calls.filter(({ op }) => op === "workspace.close").length, 1);
 });
 
 test("Main journal resume refusal names the SDK reopen failure and retires the workspace", async () => {

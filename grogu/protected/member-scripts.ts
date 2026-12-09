@@ -114,6 +114,7 @@ type Scope = {
   inputReservation: ScriptBufferReservation;
   opened: boolean;
   opening?: Promise<void>;
+  warmOpenNotReady?: true;
   ownerReplySettled?: boolean;
   closed: boolean;
   closing?: Promise<void>;
@@ -175,7 +176,7 @@ type HotLease = {
   accountCurrent(): boolean;
   refill(): void;
   refillEmpty(): void;
-  retire(): void;
+  retire(cancelPreparation?: boolean): void;
   disarm(): void;
   session?: NativeSession;
   setupNotes?: WarmSetupNote[];
@@ -492,7 +493,7 @@ export function createProtectedScriptBroker(options: {
     onDispatch?: () => void,
   ) {
     const settleNativeOpen =
-      operation.op === "workspace.open" && scope.native && scope.memoryAdmission && !scope.warm;
+      operation.op === "workspace.open" && scope.native && (scope.memoryAdmission || scope.warm);
     const beforeDispatch = settleNativeOpen ? new AbortController() : undefined;
     const abortBeforeDispatch = beforeDispatch
       ? addAbortListener(scope.lifetime.signal, () =>
@@ -519,8 +520,8 @@ export function createProtectedScriptBroker(options: {
         owned(scope);
         assertReleaseCurrent?.();
       },
-      // A dispatched open can be waiting for reclaim. Read its terminal reply for cleanup
-      // even if the turn is cancelled. open() rechecks the turn before it can use the workspace.
+      // A dispatched open can still allocate a workspace. Keep its receipt for cleanup
+      // even if the turn or spare is cancelled. open() rechecks custody before using it.
       cleanup ? undefined : (beforeDispatch?.signal ?? scope.lifetime.signal),
       settleNativeOpen
         ? () => {
@@ -622,6 +623,15 @@ export function createProtectedScriptBroker(options: {
             );
             scope.opened = true;
           } catch (error) {
+            if (
+              scope.warm &&
+              dispatched &&
+              error instanceof MemberWorkerFailure &&
+              error.operation === "workspace.open" &&
+              error.reason === "not-ready"
+            ) {
+              scope.warmOpenNotReady = true;
+            }
             // A dispatched open may own a workspace unless allocation was explicitly refused.
             const notAllocated =
               workspaceCapacity(error) ||
@@ -1215,18 +1225,13 @@ export function createProtectedScriptBroker(options: {
     }
   }
 
-  async function close(
-    scope: Scope,
-    cancel = false,
-    allowMissing = false,
-    retainJobStatus = false,
-  ) {
+  async function close(scope: Scope, cancel = false, retainJobStatus = false) {
     if (scope.closing) {
       return scope.closing;
     }
     clearTimeout(scope.warmCleanup);
     scope.closed = true;
-    scope.lifetime.abort();
+    scope.lifetime.abort(scope.warm ? scope.invocation.signal.reason : undefined);
     scope.job?.nativeSettlement?.reject(new NetworkFailure("grant_inactive"));
     scope.removeAbort();
     const queued = pending.findIndex((job) => job.scope === scope);
@@ -1305,7 +1310,7 @@ export function createProtectedScriptBroker(options: {
               }
             }
             if (
-              allowMissing &&
+              scope.warmOpenNotReady &&
               error instanceof MemberWorkerFailure &&
               error.operation === "workspace.close" &&
               error.reason === "not-found"
@@ -1706,7 +1711,7 @@ export function createProtectedScriptBroker(options: {
       }
       if (foregroundNativeOpens) {
         if (existing?.prime) {
-          existing.retire();
+          existing.retire(journalGeneration !== undefined);
         }
         defer();
         return;
@@ -1718,7 +1723,7 @@ export function createProtectedScriptBroker(options: {
           existing?.journalGeneration !== undefined ||
           existing?.prime
         ) {
-          existing?.retire();
+          existing?.retire(journalGeneration !== undefined);
           defer();
         } else {
           noteMiss("host-busy");
@@ -1758,13 +1763,14 @@ export function createProtectedScriptBroker(options: {
         refill: () => refill(lease.prime),
         refillEmpty: () => refill(true, journal && { generation: null }),
         disarm: () => clearTimeout(timer),
-        retire() {
+        retire(cancelPreparation) {
           lease.disarm();
           if (hotLeases.get(target) === lease) {
             hotLeases.delete(target);
           }
-          // A dispatched warm request must receive its reply before we close its workspace.
-          if (lease.session) {
+          // An exact journal takes priority over an unclaimed spare. Its replacement
+          // can start only after the old workspace's close confirms settlement.
+          if (lease.session || cancelPreparation) {
             lifetime.abort();
           }
         },
@@ -1812,7 +1818,10 @@ export function createProtectedScriptBroker(options: {
         })
         .catch((error) => {
           const shutdownSignal = invocation.shutdownSignal;
-          if (shutdownSignal?.aborted && error === shutdownSignal.reason) {
+          if (
+            (shutdownSignal?.aborted && error === shutdownSignal.reason) ||
+            (lifetime.signal.aborted && error === lifetime.signal.reason)
+          ) {
             lease.retire();
             return;
           }
@@ -2060,16 +2069,7 @@ export function createProtectedScriptBroker(options: {
           markSetup?.("nativeWorkspaceReady");
         } catch (error) {
           try {
-            await close(
-              scope,
-              false,
-              Boolean(
-                warm &&
-                error instanceof MemberWorkerFailure &&
-                error.operation === "workspace.open" &&
-                error.reason === "not-ready",
-              ),
-            );
+            await close(scope);
           } catch (cleanupError) {
             throw new AggregateError([error, cleanupError], "Native workspace did not settle.", {
               cause: cleanupError,
@@ -2780,7 +2780,7 @@ export function createProtectedScriptBroker(options: {
       bindings,
       close: () => close(scope),
       async settleForTranscript() {
-        await close(scope, false, false, true);
+        await close(scope, false, true);
         return scope.job?.receipt?.executionSettled ? scope.job.status : undefined;
       },
     };

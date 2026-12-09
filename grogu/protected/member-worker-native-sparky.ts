@@ -268,8 +268,6 @@ export function prepareNativeSparkyRelay(route: NativeSparkyRoute) {
       });
     const { input, messages } = parseSparkyRequest(body, model);
     signal.throwIfAborted();
-    await authority.revalidate();
-    signal.throwIfAborted();
     authority.assertCurrent();
     const credential = await resolveCredential();
     await authority.revalidate();

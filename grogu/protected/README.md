@@ -3899,6 +3899,9 @@ private inputs. A failure while saving the SDK journal includes
 `sdkFailure.journal` with phase `journal_publish` and a bounded reason.
 For `projection_mismatch`, its `mismatch` field identifies the failed comparison
 without storing any of the compared messages or attachments.
+The detail distinguishes a final reply that disagrees with the sealed journal
+from `no_response`, where the SDK produced no final reply at all. Both use fixed
+messages rather than saving provider output or exception text.
 The timing log remains usable after chat deletion.
 When a turn takes a warm spare, `nativeWarmPreparationMs` measures its full
 background preparation; the worker launch and SDK open notes describe that

@@ -6,6 +6,7 @@ import { isProtectedRunDetails } from "../../src/state/protected-run-details.js"
 import { encodeProtectedToolEvidence } from "../../src/state/protected-tool-telemetry.js";
 import { publicError } from "./errors.js";
 import {
+  boundedNativeReplyFailure,
   JournalProjectionMismatch,
   journalHistoryMismatch,
   journalPublishFailure,
@@ -14,6 +15,20 @@ import {
   turnDiagnostics,
   turnErrorIssue,
 } from "./turn-diagnostics.js";
+
+void test("missing final replies carry a fixed diagnostic accepted by the timing reader", () => {
+  const receipt = {
+    provider: "sparky",
+    model: "fixture",
+    code: "no_response",
+    errorClass: "Error",
+    frames: [],
+    message: boundedNativeReplyFailure("no_response"),
+  };
+  assert.equal(receipt.message, "The SDK did not return a final assistant reply.");
+  assert.ok(Value.Check(retainedSdkFailureSchema, receipt));
+  assert.equal(boundedNativeReplyFailure("Synthetic private input"), undefined);
+});
 
 void test("batched research lookup evidence stays storable", () => {
   const lookup = {
